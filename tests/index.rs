@@ -193,44 +193,9 @@ fn strong_marks_go_only_where_they_are_emphasis() {
             "The Gender  \nAppraisal of",
         ),
         ("共**十二**個，**總計**：12", "共十二個，總計：12"),
-        ("**kw: `**kwargs`** and **x**", "kw: `**kwargs` and x"),
-        (
-            "The **`<meta>`** tag, **a `b` c `d`**",
-            "The `<meta>` tag, a `b` c `d`",
-        ),
-        ("***`a`,** b* and *c, **`d`***", "*`a`, b* and *c, `d`*"),
-        ("**a `b` **c** and `**`", "**a `b` c and `**`"),
-        // Backticks that nothing closes open no code.
-        ("об`єктів» **142** грн.", "об`єктів» 142 грн."),
-        ("**O`ahu** and **Maui**", "O`ahu and Maui"),
-        ("Prize ` **100/-** and `` **5**", "Prize ` 100/- and `` 5"),
+        ("**kw: `**kwargs`** and **x**", "**kw: `**kwargs`** and x"),
     ] {
         assert_eq!(index_text(text), expected, "{text}");
-    }
-}
-
-/// A line of a cell ends at its `<br>`, beside marks and code as anywhere else.
-#[test]
-fn marks_beside_a_line_break_join_no_words() {
-    for (cell, expected) in [
-        ("one<br>**two**", "one two"),
-        ("**one**<br>two", "one two"),
-        ("**one**<br>**two**<br>", "one two"),
-        ("**one<br>**", "one"),
-        ("<br>**one<br><br> two**", "one two"),
-        ("one<br>`two`<br>three", "one `two` three"),
-        ("**one<br>`two`**<br>three", "one `two` three"),
-        ("one &amp;<br>**two**", "one & two"),
-        ("Oahu`<br>**two** &amp; x\\|y", "Oahu` two & x|y"),
-        (
-            "*one*<br>**10<sup>3</sup>**<br>m<sup>2</sup>",
-            "*one* 10^3 m2",
-        ),
-    ] {
-        let row = format!("| {cell} | c |");
-        assert_eq!(index_rows(&row), format!("{expected}  c"), "{row}");
-        let row = format!("<tr><td>{}</td><td>c</td></tr>", cell.replace("\\|", "|"));
-        assert_eq!(index_text(&row), format!("{expected}  c"), "{row}");
     }
 }
 
@@ -268,30 +233,9 @@ fn raised_and_lowered_text_stands_as_people_type_it() {
             "2011`/12^p, ``a<sup>b</sup>`` and 10^3```",
         ),
         ("x<sup>2 and 5<sub>", "x<sup>2 and 5<sub>"),
-        (
-            "x<sup>2</sup> ≠ x<sup>3</sup> in ``x<sub>2</sub>",
-            "x2 ≠ x3 in ``x2",
-        ),
     ] {
         assert_eq!(index_text(text), expected, "{text}");
-        // The characters of Unicode say the same, but in code they are text like the tags.
-        let mut typed = text.to_owned();
-        for (tag, character) in [
-            ("<sup>2</sup>", "²"),
-            ("<sup>3</sup>", "³"),
-            ("<sup>4</sup>", "⁴"),
-            ("<sup>9</sup>", "⁹"),
-            ("<sup>-6</sup>", "⁻⁶"),
-            ("<sub>2</sub>", "₂"),
-        ] {
-            typed = typed.replace(tag, character);
-        }
-        assert_eq!(index_text(&typed), expected, "{typed}");
     }
-    assert_eq!(
-        index_text("`x²` is x²\n\n```\ny = x²\n```\nCO₂"),
-        "`x²` is x2\n\n```\ny = x²\n```\nCO2"
-    );
 }
 
 #[test]
@@ -334,7 +278,7 @@ fn syntax_that_only_looks_like_layout_is_returned_unchanged() {
         "|  |  |",
         // Unclosed marks.
         "**open",
-        "`**a | b",
+        "`**a** | b",
     ] {
         assert!(
             matches!(index_text(text), Cow::Borrowed(same) if same == text),
@@ -376,6 +320,7 @@ fn values_that_differ_stay_different() {
         ("$5", "€5"),
         ("10^3", "10^-3"),
         ("1e6", "1e-6"),
+        ("x²", "x³"),
         ("< 5", "> 5"),
         ("≤5", "<5"),
         ("=5", "≠5"),
@@ -461,6 +406,7 @@ fn exact_identifiers_survive_in_every_shape() {
         "https://example.org/a?b=1&c=2#d",
         "§ 12(3)",
         "2024-01-02T03:04:05+08:00",
+        "H₂O",
         "ＡＢＣ－１２３",
         "第12條",
         "=SUM(A1:A3)",
@@ -573,9 +519,6 @@ fn hostile_marks_take_linear_time() {
         "</sub>",
         "`<sup>",
         "10<sup>10<sup>3</sup></sup>",
-        "**a `b` ",
-        "**a `b`** ",
-        "| **a**<br>`b`<br> |\n",
     ] {
         let text = unit.repeat((1 << 20) / unit.len());
         index_text(&text);

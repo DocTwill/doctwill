@@ -2,7 +2,6 @@
 //! /Height or the dimensions of a TIFF tile.
 use super::picture_limits::{check_scan, PIXELS, SCAN_PIXELS};
 use crate::error::{Error, Result};
-use std::array::from_fn;
 
 fn unsafe_header() -> Error {
     Error::Image("invalid or excessive compressed image header".into())
@@ -317,18 +316,15 @@ pub(crate) fn jbig2(
     if map.width() < width || map.height() < height {
         return Err(unsafe_header());
     }
-    // The eight pixels of a byte at once. A bit that is set is black.
-    let pixel = |byte: usize, bit: usize| if byte & (0x80 >> bit) == 0 { 255 } else { 0 };
-    let table: [[u8; 8]; 256] = from_fn(|byte| from_fn(|bit| pixel(byte, bit)));
-    let (whole, rest) = (width as usize / 8, width as usize % 8);
     let mut pixels = Vec::with_capacity(width as usize * height as usize);
     for row in map.bytes().chunks_exact(map.stride()).take(height as usize) {
-        for byte in &row[..whole] {
-            pixels.extend_from_slice(&table[usize::from(*byte)]);
-        }
-        if rest > 0 {
-            pixels.extend_from_slice(&table[usize::from(row[whole])][..rest]);
-        }
+        pixels.extend((0..width as usize).map(|x| {
+            if row[x / 8] & (0x80 >> (x % 8)) == 0 {
+                255
+            } else {
+                0
+            }
+        }));
     }
     Ok(pixels)
 }

@@ -8,7 +8,7 @@ from collections import Counter
 from lxml.html import fromstring
 
 TABLE = re.compile(r"<table\b[^>]*>.*?</table>", re.IGNORECASE | re.DOTALL)
-TAG = re.compile(r"<!--.*?-->|</?[A-Za-z][^<>]*>", re.DOTALL)
+TAG = re.compile(r"<!--.*?-->|<[^>]*>", re.DOTALL)
 # The generator only emits compact alphanumeric labels, integers and percentages.
 TOKEN = re.compile(r"[a-zA-Z]+[0-9]*|[0-9]+(?:\.[0-9]+)?%?")
 

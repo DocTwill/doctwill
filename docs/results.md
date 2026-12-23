@@ -7,7 +7,7 @@ DocTwill and five other readers read the same files: [Apache Tika](https://tika.
 [PyMuPDF4LLM](https://pymupdf.readthedocs.io/en/latest/pymupdf4llm/) 2.2 with its layout model. OCR was off in every
 reader, and so was Xberg's cache. † marks the two that read the page layout with a model; DocTwill, Tika, Xberg and
 MarkItDown read by rules. Every number of DocTwill on this page was measured with 0.3.2 (`pip install doctwill==0.3.2`);
-the measurement of 0.4.0 follows. Handing a page to a large language model is another approach, which this page does not measure. [The rules for
+the next measurement is that of 0.4.0. Handing a page to a large language model is another approach, which this page does not measure. [The rules for
 this version](../benchmarks/claims/CONDITIONS-032.md) were written before its first score; every change to them and
 every exception is dated there. About half of the 104,049 public files, and the score on olmOCR-bench, were also used
 during development.

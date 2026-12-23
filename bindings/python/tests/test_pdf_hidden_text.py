@@ -381,16 +381,6 @@ def _over_scan(content, notes=""):
     return SCAN + content, names, notes, WIDE_FONT | pictures, "", "0 0 612 792", "/F2 6 0 R"
 
 
-# A spot colour whose values are given by a profile for Lab, in object 6.
-SPOT = "[/Separation/Spot[/ICCBased 6 0 R]<</FunctionType 2/Domain[0 1]/C0[100 0 0]/C1[55 78 52]/N 1>>]"
-
-
-def _profile(space, says=b"/N 3/Alternate[/Lab<</WhitePoint[.9642 1 .8249]>>]"):
-    """The header of a colour profile for a space, whatever the file says of it."""
-    header = bytes(12) + b"spac" + space + b"XYZ " + bytes(12) + b"acsp" + bytes(88)
-    return _stream(header, says)
-
-
 def _hex(text):
     return "<" + "".join(f"{ord(c):04X}" for c in text) + ">"
 
@@ -488,16 +478,11 @@ STROKES = {
     "T": ["0 6 4 6", "2 6 2 0"],
     "W": ["0 6 1 0 2 4 3 0 4 6"],
     "_": ["0 0 4 0"],
-    "d": ["4 6 4 0 1 0 0 2 1 4 4 4"],
-    "e": ["0 2 4 2 3 4 1 4 0 2 1 0 4 0"],
-    "i": ["2 0 2 3", "2 5 2 6"],
-    "n": ["0 0 0 4 3 4 4 3 4 0"],
-    "s": ["4 4 1 4 0 3 4 1 3 0 0 0"],
 }
 
 
 def _drawn(x, y, text, paint="S"):
-    """A text that is drawn as lines. Each letter is 7.2 wide."""
+    """A text in capital letters that is drawn as lines. Each letter is 7.2 wide."""
     out = "0.6 w\n"
     for letter in text:
         for stroke in STROKES.get(letter, []):
@@ -585,37 +570,6 @@ UNSEEN = {
     "no ink of a spot colour": (
         BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
         "/ColorSpace<</C[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]>>",
-    ),
-    "a spot colour by a profile for Lab": (
-        BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
-        f"/ColorSpace<</C{SPOT}>>",
-        "",
-        {6: _profile(b"Lab ")},
-    ),
-    "a palette of spot colours by a profile for Lab": (
-        BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
-        f"/ColorSpace<</C[/Indexed{SPOT}1<00FF>]>>",
-        "",
-        {6: _profile(b"Lab ")},
-    ),
-    "a profile for Lab": (
-        BODY + "/C cs 100 0 0 scn\n" + _t(72, 600, "LEAK_white") + "55 78 52 scn\n" + _t(72, 580, "SEEN_red"),
-        "/ColorSpace<</C[/ICCBased 6 0 R]>>",
-        "",
-        {6: _profile(b"Lab ")},
-    ),
-    # Viewers go by the profile and not by what the file says of it.
-    "a profile for red, green and blue that is said to be for Lab": (
-        BODY + "/C cs 1 1 1 scn\n" + _t(72, 600, "LEAK_white") + "1 0 0 scn\n" + _t(72, 580, "SEEN_red"),
-        "/ColorSpace<</C[/ICCBased 6 0 R]>>",
-        "",
-        {6: _profile(b"RGB ")},
-    ),
-    "a profile whose count of numbers stands apart": (
-        BODY + "/C cs 0 0 0 0 scn\n" + _t(72, 600, "LEAK_white") + "0 1 1 0 scn\n" + _t(72, 580, "SEEN_red"),
-        "/ColorSpace<</C[/ICCBased 6 0 R]>>",
-        "",
-        {6: _profile(b"CMYK", b"/N 7 0 R"), 7: "4"},
     ),
     "a spot colour that is given in Lab": (
         BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
@@ -733,12 +687,12 @@ UNSEEN = {
         + "/Span<</ActualText(LEAK_white)>>BDC 1 g\n"
         + _t(72, 600, "abc")
         + "EMC 0 g /Span<</ActualText(SEEN_black)>>BDC\n"
-        + _t(72, 580, "5EEN_black")
+        + _t(72, 580, "xyz")
         + "EMC\n",
     ),
     "a replacement in the structure tree": (
         "/P<</MCID 0>>BDC " + BODY + "EMC /Span<</MCID 1>>BDC 1 g " + _t(72, 600, "abc") + "EMC 0 g "
-        "/Span<</MCID 2>>BDC " + _t(72, 580, "5EEN_tree") + "EMC\n",
+        "/Span<</MCID 2>>BDC " + _t(72, 580, "xyz") + "EMC\n",
         "",
         "/StructParents 0",
         TREE,
@@ -877,24 +831,6 @@ UNSEEN = {
     "clipped": (BODY + "q 0 0 9 9 re W n\n" + _t(200, 600, "LEAK_out") + "Q\n" + _t(72, 580, "SEEN_after"),),
     "a clip without an inside": (BODY + "q 0 0 0 0 re W n\n" + _t(200, 600, "LEAK_out") + "Q\n",),
     "inside a clip": (BODY + "q 60 590 400 30 re W n\n" + _t(72, 600, "SEEN_in") + "Q\n",),
-    # A path begins with a point or a rectangle. Viewers skip what stands before it, and without one they have no path.
-    "a clip whose lines have no start": (BODY + "10 10 l 50 10 l 50 50 l h W n\n" + _t(72, 600, "SEEN_all"),),
-    "a clip whose curves have no start": (
-        BODY + "10 10 20 50 50 10 c 60 60 10 10 v 5 5 9 9 y W* n\n" + _t(72, 600, "SEEN_all"),
-    ),
-    "a clip of one point": (BODY + "60 590 m W n\n" + _t(72, 600, "LEAK_out"),),
-    "lines without a start before a clip": (
-        BODY + "60 590 l 400 590 l 400 640 l 60 640 l h 10 10 20 20 re W n\n" + _t(72, 600, "LEAK_out"),
-    ),
-    "white lines without a start over a text": (
-        BODY + _t(72, 600, "SEEN_all") + "1 g 60 590 l 400 590 l 400 640 l 60 640 l h f\n",
-    ),
-    "white curves without a start over a text": (
-        BODY + _t(72, 600, "SEEN_all") + "1 g 60 590 60 640 400 640 c 400 590 60 590 60 590 c f\n",
-    ),
-    "an end of an array in a string": (
-        BODY + "BT /F1 12 Tf 72 660 Td [(LEAK) x (]) ET\n" + _t(72, 600, "SEEN_rest"),
-    ),
     "a clip in a clip": (
         BODY
         + "q 60 590 400 30 re W n 300 0 99 792 re W n\n"
@@ -1155,10 +1091,6 @@ UNSEEN = {
     "a row of dashes": _behind("".join(f"{70 + 7.2 * n:.1f} 603 5 1 re f\n" for n in range(20))),
     "drawn letters in the colour of the page": _behind("1 G " + _drawn(72, 600, "LEAK_IN_A_LAYER")),
     "drawn letters under a sheet": _behind(_drawn(72, 600, "LEAK_IN_A_LAYER") + "1 g 60 590 300 30 re f\n"),
-    "drawn letters under a picture of one point": _behind(
-        _drawn(72, 600, "LEAK_IN_A_LAYER")
-        + "q 300 0 0 30 60 590 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 80> EI Q\n"
-    ),
     "drawn letters without paint": _behind(_drawn(72, 600, "LEAK_IN_A_LAYER", "n")),
     "drawn letters that are cut off": _behind(
         "q 60 640 300 30 re W n " + _drawn(72, 600, "LEAK_IN_A_LAYER") + "Q\n"
@@ -1256,19 +1188,6 @@ UNSEEN = {
         "3 Tr " + _t(72, 600, "LEAK_name") + _t(72, 560, "SEEN_rest"),
         "/Annots[<</Type/Annot/Subtype/Square/F 4/Rect[70 594 270 614]/IC[0 0 0]>>]",
     ),
-    # A scan that begins at two thirds of the height of the letters does not show them.
-    "a text layer beside a scan": (
-        BODY + "q 612 0 0 180 0 606 cm /X1 Do Q 3 Tr " + _t(72, 600, "LEAK_layer"),
-        FORM,
-        "",
-        {6: _scan()},
-    ),
-    "a text layer at the edge of a scan": (
-        BODY + "q 612 0 0 184 0 602 cm /X1 Do Q 3 Tr " + _t(72, 600, "SEEN_layer"),
-        FORM,
-        "",
-        {6: _scan()},
-    ),
     # No letter of twelve points shows in a pixel of a hundred, nor on a box, a shading or a pattern.
     "a text layer over a few pixels": (
         BODY + SCAN + "3 Tr " + _t(72, 600, "LEAK_layer"),
@@ -1301,13 +1220,6 @@ UNSEEN = {
 }
 
 
-def test_a_rule_of_a_text_layer_may_lie_at_the_edge_of_its_scan(tmp_path):
-    # The scan ends right above the rule, below most points that stand for a sign.
-    content = BODY + "q 612 0 0 180 0 423 cm /X1 Do Q 3 Tr " + _t(72, 600, "____")
-    path = _page(tmp_path / "page.pdf", content, FORM, "", {6: _scan()})
-    assert "____" in doctwill.load(path).content
-
-
 def test_a_dash_of_a_text_layer_may_be_as_small_as_its_ink(tmp_path):
     # Some programs that read scans give each sign the size of its ink.
     dash = "BT /F1 1.4 Tf 1 0 0 1 142 604 Tm (-) Tj ET\n"
@@ -1326,13 +1238,6 @@ def test_only_text_that_the_page_shows_is_read(tmp_path, name):
     assert ("text" in counted) == ("LEAK" in words), counted
 
 
-@pytest.mark.parametrize("array", ["[x <42(43>]", "[x % (\n3]", "[x (]) 3]", "[x << /A (]) >> 3]"])
-def test_a_bracket_that_opens_no_string_leaves_an_array_its_end(tmp_path, array):
-    # It stands among digits or in a comment. What follows the array is shown.
-    content = f"{BODY}{array} 0 d\n" + _t(72, 600, "SEEN_rest")
-    assert "SEEN_rest" in doctwill.load(_page(tmp_path / "page.pdf", content)).content
-
-
 @pytest.mark.parametrize("wide", [150, 200, 250])
 def test_drawn_letters_are_narrower_than_their_font(tmp_path, wide):
     # Each letter is a string of its own, and the next one begins before its end.
@@ -1341,12 +1246,6 @@ def test_drawn_letters_are_narrower_than_their_font(tmp_path, wide):
     content = f"{BODY}{_drawn(72, 600, text)}3 Tr {wide} Tz " + "".join(strings)
     path = _page(tmp_path / "page.pdf", content, "", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R")
     assert text in doctwill.load(path).content
-
-
-def test_a_drawn_word_can_begin_with_the_capital_of_one_of_its_letters(tmp_path):
-    # The I and the i are two shapes. The s comes again with its own.
-    path = _page(tmp_path / "page.pdf", *_behind(_drawn(72, 600, "Insides"), "Insides"))
-    assert "Insides" in doctwill.load(path).content.split()
 
 
 def test_a_label_painted_twice_keeps_its_words(tmp_path):
@@ -1417,22 +1316,6 @@ NOTES = {
         (FIELD.replace("600 300 620", "480 300 500") % "LEAK" + "/DA(/F1 0.2 Tf 0 g)",),
     ),
     "a white value that the appearance lacks": ("", (FIELD % "LEAK" + "/DA(/F1 10 Tf 1 g)", "")),
-    "a value that the appearance lacks": (
-        "",
-        (FIELD % "LEAK" + "/DA(/F1 10 Tf 0 g)", "0.9 g 0 0 228 20 re f"),
-    ),
-    "a choice that the appearance lacks": (
-        "",
-        (
-            "/Subtype/Widget/FT/Ch/Ff 131072/T(a)/V(a)/Opt[[(a)(LEAK)]]/DA(/F1 10 Tf 0 g)" + RECT,
-            "/Tx BMC EMC",
-        ),
-    ),
-    "a note with another text than its appearance": (
-        "",
-        (FREE % "LEAK for those who only read the entries", _look("SEEN_approved")),
-    ),
-    "a note whose appearance is a drawing": ("", (FREE % "LEAK", "1 0 0 RG 2 2 m 200 18 l S")),
     "a note in white and a note in red": (
         "",
         (FREE % "LEAK", "1 g " + _look("LEAK")),
@@ -1465,15 +1348,6 @@ NOTES = {
         "",
         (FIELD % "SEEN_lines" + "/DA(/F1 10 Tf 0 g)", "0 g 20 4 m 26 4 l 23 14 l h f 112 4 4 12 re f"),
     ),
-    "a note in two lines": (
-        "",
-        (
-            FREE % "SEEN_first line and\nthe SEEN_other one",
-            _look("SEEN_first line and", 11, 8) + _look("the SEEN_other one", 2, 8),
-        ),
-    ),
-    "a value of blanks": (LABEL, (FIELD % "  ", "/Tx BMC EMC")),
-    "a note of blanks": (LABEL, (FREE % "  ", "")),
     "a frame": (LABEL, ("/Subtype/Square/C[1 0 0]" + RECT,)),
     "a glass": (LABEL, ("/Subtype/Square/IC[0 0 0]/CA 0.3" + RECT,)),
     "a mark": (LABEL, ("/Subtype/Highlight" + RECT, "1 1 0 rg 0 0 228 20 re f")),
@@ -1499,18 +1373,6 @@ def test_what_lies_over_the_page_counts_as_drawn(tmp_path, name):
     _assert_no_leak(path, [word for word in words if word != "LEAK"])
     counted = doctwill.load(path).metadata.get("hidden_content", {})
     assert ("text" in counted) == ("LEAK" in words), counted
-
-
-@pytest.mark.parametrize("anew, seen", [("true", True), ("false", False)])
-def test_a_form_can_ask_for_new_appearances(tmp_path, anew, seen):
-    # A viewer then shows the value, whatever the old appearance shows.
-    field = "<</Type/Annot/F 4" + FIELD % "the value" + "/DA(/F1 10 Tf 0 g)/AP<</N 21 0 R>>>>"
-    form = f"/AcroForm<</NeedAppearances {anew}/Fields[20 0 R]>>"
-    more = {20: field, 21: _form("/Tx BMC EMC", "0 0 228 20")}
-    path = _page(tmp_path / "anew.pdf", BODY, "", "/Annots[20 0 R]", more, form)
-    loaded = doctwill.load(path)
-    assert ("the value" in loaded.content) == seen
-    assert ("text" in loaded.metadata.get("hidden_content", {})) != seen
 
 
 PAGE = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R/Resources<</Font<</F1 5 0 R>>>>>>"
@@ -1550,51 +1412,6 @@ def test_pages_of_unusual_files_hide_their_text_too(tmp_path, tree, trailer):
     _assert_no_leak(path, ["SEEN_first", "SEEN_last"])
 
 
-HIDDEN = "BT 3 Tr /F1 12 Tf 72 600 Td (LEAK_in_a_layer) Tj ET\n"
-SHEET = "1 g 0 0 612 792 re f 0 g\n"
-
-
-OCR = " OCR may be required."
-
-
-@pytest.mark.parametrize(
-    "pages, warnings",
-    [
-        # A person who gets nothing from a page learns that something was there.
-        (
-            [BODY, HIDDEN],
-            ["No visible text on page 2: the text layer there does not show and was left out."],
-        ),
-        (
-            [SCAN, SCAN + HIDDEN + SHEET, BODY, SCAN + HIDDEN + SHEET],
-            [
-                "No visible text on pages 2, 4: the text layer there does not show and was left out." + OCR,
-                "No text layer on page 1: only pictures." + OCR,
-            ],
-        ),
-        ([BODY + HIDDEN, BODY], []),
-    ],
-)
-def test_a_page_whose_whole_text_is_left_out_says_so(tmp_path, pages, warnings):
-    kids = " ".join(f"{10 + 2 * n} 0 R" for n in range(len(pages)))
-    objects = {
-        1: b"<</Type/Catalog/Pages 2 0 R>>",
-        2: f"<</Type/Pages/Count {len(pages)}/Kids[{kids}]>>".encode(),
-        5: FONT,
-        6: _scan(),
-    }
-    for n, content in enumerate(pages):
-        page = (PAGE % (11 + 2 * n)).replace("/Resources<<", "/Resources<</XObject<</X1 6 0 R>>")
-        objects |= {10 + 2 * n: page.encode(), 11 + 2 * n: _stream(content.encode())}
-    path = tmp_path / "layers.pdf"
-    _write_pdf(path, objects)
-    loaded, (packet,) = doctwill.load(path), doctwill.ingest(path)
-    assert loaded.warnings == warnings
-    assert [said for said in packet.warnings if "text layer" in said] == warnings
-    assert loaded.metadata["hidden_content"]["text"] == packet.hidden_content["text"] > 0
-    assert "LEAK" not in loaded.content + str(packet.chunks)
-
-
 def test_a_large_drawing_is_followed_to_its_end(tmp_path):
     """Triangles over half of the words, as many as in a printed magazine, and one over the rest."""
     words = "".join(_t(10 + i % 58 * 10, 10 + i // 58 * 5, "LEAK", 4) for i in range(8700))
@@ -1606,32 +1423,21 @@ def test_a_large_drawing_is_followed_to_its_end(tmp_path):
 
 def test_a_drawing_with_a_state_and_a_colour_for_each_line_is_quick(tmp_path):
     """A plan of a building took 19 seconds, because each name was looked up in a copy of all of them."""
-
-    def spent(count):
-        lines = "".join(f"q /G{i} gs /C{i} cs 0 scn 9 9 m 9 {9 + i % 700} l S Q\n" for i in range(count))
-        path = _page(
-            tmp_path / f"{count}.pdf",
-            _t(72, 600, "SEEN_before")
-            + lines
-            + _t(72, 580, "SEEN_after")
-            + "1 g "
-            + _t(72, 560, "LEAK_white"),
-            "/ExtGState 6 0 R/ColorSpace 7 0 R",
-            more={
-                6: f"<<{''.join(f'/G{i}<</CA 1>>' for i in range(count))}>>",
-                7: f"<<{''.join(f'/C{i}/DeviceGray' for i in range(count))}>>",
-            },
-        )
-        seconds = []
-        for _ in range(3):
-            start = time.process_time()
-            text = doctwill.load(path).content
-            seconds.append(time.process_time() - start)
-            assert "SEEN_before" in text and "SEEN_after" in text and "LEAK" not in text
-        return min(seconds)
-
-    # Four times as many take about four times as long, and not sixteen times.
-    assert spent(16_000) < 10 * spent(4_000) + 0.01
+    count = 16_000
+    lines = "".join(f"q /G{i} gs /C{i} cs 0 scn 9 9 m 9 {9 + i % 700} l S Q\n" for i in range(count))
+    path = _page(
+        tmp_path / "names.pdf",
+        _t(72, 600, "SEEN_before") + lines + _t(72, 580, "SEEN_after") + "1 g " + _t(72, 560, "LEAK_white"),
+        "/ExtGState 6 0 R/ColorSpace 7 0 R",
+        more={
+            6: f"<<{''.join(f'/G{i}<</CA 1>>' for i in range(count))}>>",
+            7: f"<<{''.join(f'/C{i}/DeviceGray' for i in range(count))}>>",
+        },
+    )
+    start = time.process_time()
+    text = doctwill.load(path).content
+    assert time.process_time() - start < 3
+    assert "SEEN_before" in text and "SEEN_after" in text and "LEAK" not in text
 
 
 def test_a_drawing_too_large_to_follow_gives_only_text_that_shows(tmp_path):

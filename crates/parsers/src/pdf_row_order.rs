@@ -2,7 +2,7 @@
 //! A page column detector can then split a true row across distant paragraphs.
 //! Only trust paint order when several successive rows agree geometrically.
 use super::columns::{Gaps, parted};
-use super::compose::{Links, bullet, displayed, ends_sentence};
+use super::compose::{Links, bullet, displayed};
 use super::{clean_key, contents, grow, links, paint, pdf_evidence, pdf_numbers, titled};
 use doctwill_core::is_currency;
 use doctwill_pdf::{
@@ -257,8 +257,6 @@ const WIDE_LINES: usize = 1000;
 /// The most lines of a paragraph, and paragraphs with the same first line to look at.
 const PARAGRAPH_LINES: usize = 100;
 const ALIKE: usize = 8;
-/// The letters of a text that is longer than most labels in the rows of a table.
-const LABEL: usize = 24;
 /// The most rows that a table gets above it, and below it.
 const MORE_ROWS: usize = 64;
 /// How often two lines of a page are compared with each other to put them in order.
@@ -644,27 +642,13 @@ fn titles<'a>(
             rest = &rest[lines[next].0.len()..];
             parts.push(next);
         }
-        let own: Vec<_> = parts.iter().map(|&i| lines[i].1.as_str()).collect();
-        if rest.is_empty() && parts.len() > 1 && !cut(&parts) && !glued(&[title], &own) {
+        if rest.is_empty() && parts.len() > 1 && !cut(&parts) {
             let first = parts.iter().min().copied();
             found.extend(parts.into_iter().map(|i| (i, "")));
             found.extend(first.map(|i| (i, *title)));
         }
     }
     found
-}
-
-/// Whether titles have words in one that their lines have apart, as the names of narrow columns in large
-/// type. A word can go on in the next line, and the letters of one can stand apart. Two titles can share
-/// a line, as those in two languages do.
-fn glued(titles: &[&str], lines: &[&str]) -> bool {
-    let words = |line: &&str| {
-        let words = line.split_whitespace();
-        words.filter(|word| word.chars().nth(1).is_some()).count()
-    };
-    let shown: usize = lines.iter().map(words).sum();
-    let own = titles.iter().flat_map(|title| title.split_whitespace());
-    shown > own.count() + lines.len()
 }
 
 /// The titles that stand beside each other on a line of the page, each of one cell or more of it. A
@@ -761,98 +745,6 @@ fn paragraph<'a, 'l>(
             }
         }
     })
-}
-
-/// The sentences that one of the readings has whole although something else was painted between their
-/// lines, as the table is that a text goes around, or although the other one tears them: the paragraph
-/// is written at its first line, and its other lines are left out. `free` tells which lines are none of
-/// a table, and `found` which ones are taken.
-fn halves<'a>(
-    lines: &[(String, String)],
-    free: &[bool],
-    known: &[Vec<(String, &'a str)>],
-    found: &mut HashMap<usize, &'a str>,
-) {
-    // The letters of a paragraph that a line has. The hyphen at its end can be gone.
-    let taken = |rest: &str, line: &str| {
-        let stem = line.trim_end_matches('-');
-        let after = rest.strip_prefix(stem).filter(|_| !stem.is_empty())?;
-        let after = after.strip_prefix(&line[stem.len()..]).unwrap_or(after);
-        Some(rest.len() - after.len())
-    };
-    let small = |i: usize| lines[i].1.starts_with(char::is_lowercase);
-    let long = |i: usize| {
-        let mut letters = lines[i].0.chars().filter(|c| c.is_alphabetic());
-        letters.nth(LABEL).is_some()
-    };
-    for i in 0..lines.len() {
-        let stem = lines[i].0.trim_end_matches('-');
-        if !free[i] || stem.is_empty() || found.contains_key(&i) {
-            continue;
-        }
-        // The lines of a paragraph that begins with this one, and whether they stand apart.
-        let parts = |key: &str| -> Option<(Vec<usize>, bool)> {
-            let (mut parts, mut torn) = (vec![i], false);
-            let mut rest = &key[taken(key, &lines[i].0)?..];
-            while !rest.is_empty() {
-                let last = parts[parts.len() - 1];
-                let new = |j: &usize| {
-                    free[*j]
-                        && !found.contains_key(j)
-                        && !parts.contains(j)
-                        && taken(rest, &lines[*j].0).is_some()
-                };
-                let next = Some(last + 1).filter(|j| *j < lines.len() && new(j));
-                let far = || {
-                    let text = !torn && long(last);
-                    let mut other = (last + 1..lines.len()).chain(0..i);
-                    other.find(|j| text && small(*j) && new(j))
-                };
-                let next = next.or_else(far)?;
-                torn |= next != last + 1;
-                rest = &rest[taken(rest, &lines[next].0)?..];
-                parts.push(next);
-                if parts.len() > PARAGRAPH_LINES {
-                    return None;
-                }
-            }
-            Some((parts, torn))
-        };
-        let alike = known.iter().flat_map(|known| {
-            let from = known.partition_point(|(key, _)| key.as_str() < stem);
-            let alike = known[from..].iter().take(ALIKE);
-            alike.take_while(|(key, _)| key.starts_with(stem))
-        });
-        // The longest one whose lines stand together and the longest one of the others, and the shortest
-        // one that ends inside a sentence that goes on below it.
-        let [mut whole, mut torn]: [Option<(&str, &str, Vec<usize>)>; 2] = [None, None];
-        let mut cut = usize::MAX;
-        for (key, text) in alike {
-            let Some((parts, apart)) = parts(key) else {
-                continue;
-            };
-            let below = parts[parts.len() - 1] + 1;
-            let open = !apart && !ends_sentence(key) && long(below - 1);
-            if open && free.get(below) == Some(&true) && small(below) {
-                cut = cut.min(key.len());
-            }
-            let best = if apart { &mut torn } else { &mut whole };
-            if (best.as_ref()).is_none_or(|(longest, ..)| key.len() > longest.len()) {
-                *best = Some((key, text, parts));
-            }
-        }
-        // Another paragraph can begin with the same words.
-        let goes_on = |key: &str| match &whole {
-            Some((start, ..)) => key.starts_with(*start) && !ends_sentence(start),
-            None => true,
-        };
-        let torn = torn.filter(|(key, ..)| goes_on(key));
-        let whole = whole.filter(|(key, ..)| cut < key.len());
-        if let Some((_, text, parts)) = torn.or(whole) {
-            found.extend(parts.into_iter().map(|j| (j, "")));
-            found.insert(i, text);
-        }
-    }
 }
 
 /// The paragraphs that begin with the first of these lines and end with one of them, and how many
@@ -1774,8 +1666,7 @@ pub(super) fn recover(
     });
     let views = [view, painted.as_deref().unwrap_or_default()];
     let free: Vec<_> = free.collect();
-    let mut titles = titles(&lines, &free, views);
-    halves(&lines, &free, &known, &mut titles);
+    let titles = titles(&lines, &free, views);
     let headings = |text: &str| -> Vec<String> {
         let lines = text.lines().filter(|line| line.starts_with('#'));
         lines.map(clean_key).filter(|key| !key.is_empty()).collect()
@@ -1839,11 +1730,7 @@ pub(super) fn recover(
             };
             let own = || (vec![lines[at].1.as_str()], 1);
             let title = title.or_else(|| Some((alone()?, 1)));
-            let title = title.or_else(paragraphs).filter(|(found, count)| {
-                let own: Vec<_> = lines[at..at + count].iter().map(|l| l.1.as_str()).collect();
-                !found.iter().any(|text| text.starts_with('#')) || !glued(found, &own)
-            });
-            let (found, count) = title.unwrap_or_else(own);
+            let (found, count) = title.or_else(paragraphs).unwrap_or_else(own);
             at += count;
             let found = found.into_iter().filter(|text| !text.is_empty());
             for (i, paragraph) in found.enumerate() {
@@ -2003,9 +1890,13 @@ fn relinked(mut text: String, addresses: &[&str]) -> Option<String> {
     Some(text)
 }
 
-/// Writes a cell as the other readers of a page do: only its bars have a backslash.
 fn escape(cell: &str, text: &mut String) {
-    text.push_str(&cell.replace('|', "\\|"));
+    for v in cell.chars() {
+        if matches!(v, '|' | '\\') {
+            text.push('\\');
+        }
+        text.push(v);
+    }
 }
 
 /// Whether each number of a view is in the text of these lines too. One that the view has put
@@ -2247,65 +2138,6 @@ mod tests {
             found(&parts, views),
             [whole(1, "# Who has no peace is not at home"), whole(2, "")]
         );
-    }
-
-    #[test]
-    fn titles_that_share_a_line_have_all_of_its_words() {
-        let lines = [
-            "The Free Harbour Town by the Lake",
-            "Office for the Higher Schools",
-            "College of the Lake 2 Hochschule am See 2",
-        ];
-        let (one, two) = lines[2].split_at(22);
-        let one = format!("# {} {} {}", lines[0], lines[1], one.trim_end());
-        assert!(!glued(&[&one, &format!("# {two}")], &lines));
-        // The names of three narrow columns are no title.
-        let names = ["Name Day of birth", "Town Street", "Mark of the school"];
-        assert!(glued(&["## NameDay TownStreet Markof"], &names));
-    }
-
-    #[test]
-    fn a_sentence_that_one_view_has_whole_is_written_at_its_first_line() {
-        let found = |lines: &[&str], views: [&str; 2]| {
-            let keyed = |text: &&str| (bare(text), (*text).to_owned());
-            let lines: Vec<_> = lines.iter().map(keyed).collect();
-            let (known, mut found) = (views.map(paragraphs), HashMap::new());
-            halves(&lines, &vec![true; lines.len()], &known, &mut found);
-            let mut found: Vec<_> = found.into_iter().map(|(i, t)| (i, t.to_owned())).collect();
-            found.sort();
-            found
-        };
-        let halves = [
-            "The miller went to the gate with a lamp and",
-            "found it open in the night.",
-        ];
-        let whole = halves.join(" ");
-        // The name of a table was painted between them.
-        let lines = [halves[0], "Wheels", halves[1]];
-        assert_eq!(
-            found(&lines, [&whole, ""]),
-            [(0, whole.clone()), (2, String::new())]
-        );
-        // One of the views tears them.
-        let torn = halves.join("\n\n");
-        assert_eq!(
-            found(&halves, [&torn, &whole]),
-            [(0, whole.clone()), (1, String::new())]
-        );
-        // One of the views goes on with the words of another text. The other one has ended the sentence.
-        let lines = [halves[0], halves[1], "a mill with two wheels"];
-        let other = format!("{} {}", halves[0], lines[2]);
-        assert!(found(&lines, [&whole, &other]).is_empty());
-        // Two notes that begin in small letters. One of the views has them as one paragraph.
-        let lines = [
-            "a no patient is at risk at five years.",
-            "b the model did not fit the other data.",
-        ];
-        assert!(found(&lines, [&lines.join("\n\n"), &lines.join(" ")]).is_empty());
-        // Nothing shows that the other half, which begins with a capital letter, is one.
-        let lines = [halves[0], "Wheels", "Found it open in the night."];
-        let other = format!("{} {}", halves[0], lines[2]);
-        assert!(found(&lines, [&other, ""]).is_empty());
     }
 
     #[test]

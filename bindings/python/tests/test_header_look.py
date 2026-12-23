@@ -304,29 +304,6 @@ def test_names_above_rows_of_single_cells_stay(tmp_path):
     assert header(page(tmp_path, names, *rows)) == [1]
 
 
-def test_a_row_above_lines_over_the_whole_width_names_nothing(tmp_path):
-    names, line = "<td><b>Choir of Bergen</b></td><td><b>Spring 2021</b></td>", "<td colspan=2>{}</td>"
-    lines = [line.format(text) for text in ("Leave the list | Change it", "Sent by the office")]
-    assert header(page(tmp_path, names, *lines)) == []
-    assert "<th" not in doctwill.load(tmp_path / "t.html").content
-    # They name the columns of a row below, and those of a form that nobody has filled in yet.
-    values = "<td>Mass in D</td><td>Every Monday</td>"
-    assert header(page(tmp_path, names, lines[0], values)) == [1]
-    assert header(page(tmp_path, names, *["<td></td><td></td>"] * 3)) == [1]
-
-
-@pytest.mark.parametrize("kind", KINDS)
-def test_a_text_that_is_longer_than_any_name_names_nothing(tmp_path, kind):
-    path = tmp_path / f"t.{kind}"
-    singers, players = ("; ".join(f"{who} {n} of Bergen" for n in range(20)) for who in ("Singer", "Player"))
-    rows = [[singers, players], ["On leave", "Nobody"]]
-    assert header(write(path, rows, [BOLD, PLAIN])) == []
-    # A question can be as long. Short answers stand below it.
-    question = "How often did you sing or play with others " + "at home, at school or in a hall " * 6
-    answers = [[f"Person {name}", answer] for name, answer in zip("ABCDE", ("Often", "Never") * 3)]
-    assert header(write(path, [["Who", question], *answers], [BOLD] + [PLAIN] * 5)) == [1]
-
-
 def test_a_cell_that_reaches_the_last_row_names_nothing(tmp_path):
     links = "<td rowspan=2>&lt;&lt; Tides</td><td>Up</td><td rowspan=2>Winds &gt;&gt;</td>"
     assert header(page(tmp_path, links, "<td>Home</td>")) == []

@@ -206,30 +206,20 @@ impl<'a> Update<'a> {
     /// its forms, or all its resources, so nobody may use the new names in
     /// another way.
     pub fn let_draw(&mut self, owner: &mut Dict, forms: Vec<(String, ObjectRef)>) -> Option<()> {
-        self.let_use(owner, "XObject", forms)
-    }
-
-    /// The same for objects of another kind, such as fonts.
-    pub fn let_use(
-        &mut self,
-        owner: &mut Dict,
-        kind: &str,
-        objects: Vec<(String, ObjectRef)>,
-    ) -> Option<()> {
         let own = owner.get_mut("Resources")?;
         let place = own.as_reference();
         let list = self.entries(own)?;
-        let list = list.get(kind).and_then(Object::as_reference);
+        let list = list.get("XObject").and_then(Object::as_reference);
         let entries = match (list, place) {
             (Some(list), _) => self.change(list)?,
-            (None, Some(place)) => part(self.change(place)?, kind)?,
+            (None, Some(place)) => part(self.change(place)?)?,
             (None, None) => match own {
-                Object::Dictionary(own) => part(own, kind)?,
+                Object::Dictionary(own) => part(own)?,
                 _ => return None,
             },
         };
-        let objects = objects.into_iter();
-        entries.extend(objects.map(|(name, id)| (name, Object::Reference(id))));
+        let forms = forms.into_iter();
+        entries.extend(forms.map(|(name, id)| (name, Object::Reference(id))));
         Some(())
     }
 
@@ -348,9 +338,9 @@ impl<'a> Update<'a> {
     }
 }
 
-/// The forms and pictures that stand in resources, or the objects of another kind.
-fn part<'a>(resources: &'a mut Dict, kind: &str) -> Option<&'a mut Dict> {
-    let list = resources.entry(kind.into());
+/// The forms and pictures that stand in resources.
+fn part(resources: &mut Dict) -> Option<&mut Dict> {
+    let list = resources.entry("XObject".into());
     match list.or_insert_with(|| Object::Dictionary(Dict::default())) {
         Object::Dictionary(list) => Some(list),
         _ => None,

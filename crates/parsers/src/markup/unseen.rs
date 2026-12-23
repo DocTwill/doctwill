@@ -19,10 +19,7 @@
 //! index it can carry instructions to a model that nobody sees. An element that the page's own
 //! program handles can come to the screen; a planted text has no such name. An id that is an
 //! ordinary word can be named by chance, and then the element is read.
-use super::{
-    nodes::{joined, key, made, shared},
-    sheets::Sheets,
-};
+use super::sheets::Sheets;
 use htmd::node::{Node as Dom, NodeType};
 use std::{
     cell::RefCell,
@@ -46,7 +43,7 @@ thread_local! {
     static PAGES: RefCell<Vec<Page>> = const { RefCell::new(Vec::new()) };
 }
 
-/// How many of the pages that all threads are reading have an element that something else hides.
+/// How many of the pages that all threads are reading have an element that a style sheet hides.
 /// Without one, only an element that hides itself can be left out.
 static RULED: AtomicUsize = AtomicUsize::new(0);
 
@@ -57,10 +54,8 @@ struct Page {
     elements: HashMap<Vec<u8>, (Hiding, bool)>,
     /// A bit for the mark of each of them. Most other elements of the page have none.
     marks: [u64; 8],
-    /// Whether a style sheet hides one of them, or the hidden row around a cell
+    /// Whether a style sheet hides one of them
     ruled: bool,
-    /// Whether the converter reads some of them as one
-    joined: bool,
 }
 
 impl Page {
@@ -93,41 +88,33 @@ impl Page {
         let (at, mark) = Self::mark(node);
         self.marks[at] |= mark;
         self.elements.insert(key(node), found);
-        if joined(node) || node.prev_sibling().as_ref().is_some_and(joined) {
-            self.elements.insert(shared(node), found);
-            self.joined = true;
-        }
-    }
-
-    /// The rows and the cells in hidden rows of a table in which something shows itself again. They
-    /// are read one by one, and each has to know that it is hidden.
-    fn leave_out_cells(&mut self, rows: &Dom) {
-        for node in rows.children().iter() {
-            let tag = node.tag_name().unwrap_or("");
-            let style = node.attr("style");
-            if !(is_rows(tag) || matches!(tag, "td" | "th"))
-                || visibility(style.as_deref()).is_some()
-            {
-                continue;
-            }
-            self.leave_out(&node, (Hiding::Visible, true));
-            self.ruled = true;
-            if is_rows(tag) {
-                self.leave_out_cells(&node);
-            }
-        }
     }
 
     fn found(&self, node: &Dom) -> Option<(Hiding, bool)> {
         let (at, mark) = Self::mark(node);
-        if self.joined && made(node) {
-            return self.elements.get(&shared(node)).copied();
-        }
         match self.marks[at] & mark {
             0 => None,
             _ => self.elements.get(&key(node)).copied(),
         }
     }
+}
+
+/// A node of one tree, as its `Hash` names it: htmd writes the tree and the place of the node in
+/// it, so equal bytes mean the same node.
+fn key(node: &Dom) -> Vec<u8> {
+    #[derive(Default)]
+    struct Bytes(Vec<u8>);
+    impl Hasher for Bytes {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+        fn finish(&self) -> u64 {
+            0
+        }
+    }
+    let mut bytes = Bytes::default();
+    node.hash(&mut bytes);
+    bytes.0
 }
 
 /// How an element that the page being read leaves out is hidden, and whether elements in it show
@@ -303,22 +290,6 @@ pub(super) fn visibility(style: Option<&str>) -> Option<bool> {
     rules(style).1
 }
 
-/// Whether a tag names a row of a table or a group of rows.
-fn is_rows(tag: &str) -> bool {
-    matches!(tag, "tr" | "thead" | "tbody" | "tfoot")
-}
-
-/// Whether a style makes a row collapse, which takes it out of the table with all that it holds.
-fn collapses(style: Option<&str>) -> bool {
-    let mut collapses = false;
-    rules_of(style.unwrap_or_default(), |name, value| {
-        if name == "visibility" {
-            collapses = value.eq_ignore_ascii_case("collapse");
-        }
-    });
-    collapses
-}
-
 /// Whether a `<col>` or `<colgroup>` hides its column(s): via `hidden`
 /// (except `until-found`), `display:none`, or `visibility:collapse` (CSS 2.1 §17.5.5;
 /// plain `visibility:hidden` does not hide table columns per CSS 2.1 §17.3).
@@ -375,15 +346,10 @@ pub(super) fn within(node: &Dom) -> bool {
     false
 }
 
-/// Whether elements in a left-out element show themselves again.
-pub(super) fn again(node: &Dom) -> bool {
-    found(node).is_some_and(|(_, again)| again)
-}
-
 /// The elements in a left-out element that show themselves again, in order, none inside another.
 pub(super) fn islands<'a>(node: &Dom<'a>) -> Vec<Dom<'a>> {
     let mut islands = vec![];
-    if !again(node) {
+    if !found(node).is_some_and(|(_, again)| again) {
         return islands;
     }
     let mut stack = vec![];
@@ -413,7 +379,7 @@ pub(super) fn islands<'a>(node: &Dom<'a>) -> Vec<Dom<'a>> {
 
 /// How the walk meets a node.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Visit {
+enum Visit {
     Enter,
     Leave,
     /// An element that no page shows, such as its `head` or a script: what it holds is not walked.
@@ -421,7 +387,7 @@ pub(super) enum Visit {
 }
 
 /// The elements of a page that no page shows, such as its `head` and scripts, are not walked.
-pub(super) fn walk<'a>(root: &Dom<'a>, mut step: impl FnMut(&Dom<'a>, Visit)) {
+fn walk<'a>(root: &Dom<'a>, mut step: impl FnMut(&Dom<'a>, Visit)) {
     let mut open: Vec<Dom<'a>> = Vec::new();
     let mut next = root.first_child();
     loop {
@@ -708,12 +674,7 @@ impl Unseen {
                 return;
             }
             let attrs = node.attrs();
-            let own = match hiding(attrs.get("hidden"), attrs.get("style")) {
-                Some(Hiding::Visible) if is_rows(tag) && collapses(attrs.get("style")) => {
-                    Some(Hiding::Displayed)
-                }
-                own => own,
-            };
+            let own = hiding(attrs.get("hidden"), attrs.get("style"));
             let ruled = own != Some(Hiding::Displayed)
                 && (sheets.as_ref()).is_some_and(|sheets| sheets.hides(node, tag, &attrs));
             let hiding = if ruled { Some(Hiding::Displayed) } else { own };
@@ -945,9 +906,6 @@ impl Unseen {
         for (_, part) in parts.iter().enumerate().filter(|&(at, _)| !revealed[at]) {
             let islands = part.hiding == Hiding::Visible && part.lit != (0, 0);
             unseen.page.leave_out(&part.node, (part.hiding, islands));
-            if islands && is_rows(&part.tag) {
-                unseen.page.leave_out_cells(&part.node);
-            }
             unseen.page.ruled |= part.ruled;
             tags.insert(part.tag.clone());
         }

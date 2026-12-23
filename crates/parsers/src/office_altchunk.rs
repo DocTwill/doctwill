@@ -8,11 +8,11 @@
 //! then splice the native parsed blocks at that exact document position.
 use super::package::{self, Edits, Package};
 use crate::services::Session;
-use crate::tree::Node;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use doctwill_core::{Block, Builder, Error, Format, Limits, ParentCell, Result, Source, marks};
 use memchr::memmem;
 use quick_xml::escape::escape;
+use roxmltree::Node;
 use serde_json::Value;
 use std::{
     borrow::Cow,

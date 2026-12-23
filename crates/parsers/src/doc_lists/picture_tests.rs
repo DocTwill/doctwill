@@ -3,7 +3,7 @@ use super::{append, make_with, put};
 use crate::{Answer, Recognizer, Services};
 use doctwill_core::{Document, Options, Result};
 use std::{
-    io::{Cursor, Seek, SeekFrom, Write},
+    io::{Cursor, Write},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -203,95 +203,39 @@ fn character_style_and_piece_properties_apply_to_picture_anchors() {
     assert!(doc.images.is_empty());
 }
 
-/// A shape with the number 107 and a picture, which its entry in the store finds at `at` of a stream.
-/// The text places the shape with the number `placed`.
-fn beside(
-    doc: &mut [u8],
-    table: &mut Vec<u8>,
-    (at, uid): (usize, u8),
-    flags: usize,
-    placed: usize,
-) {
-    let mut plc = [0; 34];
-    put(&mut plc, 4, 3);
-    put(&mut plc, 8, placed);
-    append(doc, table, 0x1da, &plc);
-    let mut entry = vec![0; 36];
-    entry[2..18].fill(uid);
-    put(&mut entry, 28, at);
-    let store = record(0xf001, 31, &record(0xf007, 2, &entry));
-    let mut art = record(0xf000, 15, &store);
-    let mut props = vec![4, 0x41, 1, 0, 0, 0, 0xbf, 3, 0, 0, 0, 0];
-    put(&mut props, 8, flags);
-    let shape = record(
-        0xf004,
-        15,
-        &[
-            record(0xf00a, 2, &[107, 0, 0, 0, 0, 0, 0, 0]),
-            record(0xf00b, 0x23, &props),
-        ]
-        .concat(),
-    );
-    art.push(0);
-    art.extend(record(0xf002, 15, &record(0xf003, 15, &shape)));
-    append(doc, table, 0x22a, &art);
-}
-
-#[test]
-fn ocr_reads_a_picture_that_floats_beside_the_text() {
-    // Word keeps such a picture in the stream of the text, behind the text.
-    const AT: usize = 4096;
-    let cases = [
-        // It shows.
-        (0, 7, 0, 107, 1),
-        // Its anchor is hidden text, its shape is hidden, or nothing places the shape.
-        (1, 7, 0, 107, 0),
-        (0, 7, 0x20002, 107, 0),
-        (0, 7, 0, 108, 0),
-        // What stands there is another picture.
-        (0, 8, 0, 107, 0),
-    ];
-    for (vanish, uid, flags, placed, expected) in cases {
-        let run = vec![0x55, 8, 1, 0x3c, 8, vanish];
-        let bytes = make("\x08P", &[run], &[], |doc, table| {
-            assert_eq!(doc.len(), AT);
-            beside(doc, table, (AT, uid), flags, placed);
-        });
-        let mut file = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
-        let mut text = file.open_stream("/WordDocument").unwrap();
-        text.seek(SeekFrom::End(0)).unwrap();
-        text.write_all(&png(108)).unwrap();
-        drop(text);
-        file.flush().unwrap();
-        let bytes = file.into_inner().into_inner();
-        let plain = super::load(bytes.clone());
-        assert!(plain.readings.is_empty() && plain.images.is_empty());
-        let spy = Arc::new(Reader::default());
-        let services = Services {
-            ocr: Some(spy.clone()),
-            ..Default::default()
-        };
-        let path = Path::new("pictures.doc");
-        let doc = services.load(path, bytes, Options::default()).unwrap();
-        let seen = spy.0.lock().unwrap();
-        assert_eq!(
-            *seen,
-            vec![108; expected],
-            "{vanish} {uid} {flags} {placed}"
-        );
-        assert_eq!(doc.content.contains("seen 108"), expected == 1);
-        assert_eq!(doc.readings.len(), expected);
-    }
-}
-
 #[test]
 fn a_floating_picture_is_hidden_by_its_anchor_or_its_drawing() {
     for (vanish, flags, expected) in [(1, 0, 0), (0, 0x20002, 0), (0, 2, 1), (0, 0, 1)] {
         let data = png(108);
-        let run = vec![0x55, 8, 1, 0x3c, 8, vanish];
-        let doc = extract(make("\x08P", &[run], &data, |doc, table| {
-            beside(doc, table, (0, 7), flags, 107);
-        }));
+        let doc = extract(make(
+            "\x08P",
+            &[vec![0x55, 8, 1, 0x3c, 8, vanish]],
+            &data,
+            |doc, table| {
+                let mut plc = [0; 34];
+                put(&mut plc, 4, 3);
+                put(&mut plc, 8, 107);
+                append(doc, table, 0x1da, &plc);
+                let mut entry = vec![0; 36];
+                entry[2..18].fill(7);
+                let store = record(0xf001, 31, &record(0xf007, 2, &entry));
+                let mut art = record(0xf000, 15, &store);
+                let mut props = vec![4, 0x41, 1, 0, 0, 0, 0xbf, 3, 0, 0, 0, 0];
+                put(&mut props, 8, flags);
+                let shape = record(
+                    0xf004,
+                    15,
+                    &[
+                        record(0xf00a, 2, &[107, 0, 0, 0, 0, 0, 0, 0]),
+                        record(0xf00b, 0x23, &props),
+                    ]
+                    .concat(),
+                );
+                art.push(0);
+                art.extend(record(0xf002, 15, &record(0xf003, 15, &shape)));
+                append(doc, table, 0x22a, &art);
+            },
+        ));
         assert_eq!(doc.images.len(), expected);
         assert_eq!(
             doc.metadata.fields.contains_key("hidden_content"),

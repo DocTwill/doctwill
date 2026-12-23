@@ -28,8 +28,6 @@ pub(crate) struct Picture {
     /// How much of the page it takes, from 0 to 1.
     pub share: f64,
     pub file: Option<File>,
-    /// What the page has below it is surely dark.
-    pub dark: bool,
 }
 
 /// What stands for a picture in the text.
@@ -69,11 +67,9 @@ impl Signs {
             for picture in page {
                 // Of two with one name the larger one counts.
                 let place = known.entry(picture.id).or_insert(picture);
-                let dark = place.dark && picture.dark;
                 if picture.share > place.share {
                     *place = picture;
                 }
-                place.dark = dark;
             }
             signs.pages.push(known);
         }
@@ -83,12 +79,6 @@ impl Signs {
             .filter(|(_, pages)| *pages >= ORNAMENT.max(half));
         signs.ornaments = often.map(|(file, _)| file).collect();
         signs
-    }
-
-    /// Whether the picture `id` of a page surely stands on a dark ground.
-    pub fn dark(&self, page: usize, id: Option<u32>) -> bool {
-        let known = id.and_then(|id| self.pages.get(page)?.get(&id));
-        known.is_some_and(|picture| picture.dark)
     }
 
     /// What stands for the picture `id` of a page. A picture whose size nobody knows is told only by its
@@ -154,7 +144,6 @@ mod tests {
             id,
             share,
             file: Some((file, 1)),
-            dark: false,
         }
     }
 

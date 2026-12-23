@@ -20,7 +20,6 @@ use nom::IResult;
 use nom::Parser;
 use smallvec::SmallVec;
 use std::collections::HashMap;
-use std::ops::Range;
 
 /// Default maximum number of operators to parse from a single content
 /// stream. Prevents pathological inputs (e.g., Isartor 6.1.12) from
@@ -452,19 +451,7 @@ fn visit_paths(data: &[u8], mut visit: impl FnMut(Operator) -> bool) {
 
                 // Skip BT/ET text blocks
                 if op == b"BT" {
-                    // Modified by DocTwill: a colour that is set in one goes on to be that of
-                    // the paths behind it.
-                    let (most, mut goes_on) = (effective_max_operators(), true);
-                    let rest = scan_text(&data[i..], |name, operands| {
-                        if let Some(op) = lasting_operator(name, operands) {
-                            goes_on = goes_on && emitted < most && visit(op);
-                            emitted += 1;
-                        }
-                    });
-                    if !goes_on {
-                        return;
-                    }
-                    match rest {
+                    match scan_to_et(&data[i..]) {
                         Some(rest) => {
                             i = len - rest.len();
                             operand_start = i;
@@ -705,7 +692,7 @@ pub fn parse_content_stream_text_only(data: &[u8]) -> Result<Vec<Operator>> {
                     inside_text = true;
                 }
                 ScanResult::InlineImage { rest } => {
-                    match parse_inline_image(rest, |s| literals.operand(s), &literals.pictures) {
+                    match parse_inline_image(rest, &literals.pictures) {
                         Ok((rest2, _)) => input = rest2,
                         Err(_) => input = rest,
                     }
@@ -1158,14 +1145,10 @@ enum PrescanResult {
 ///
 /// Returns `None` if the forward scan fails, signaling the caller to fall back
 /// to full stream parsing.
-fn prescan_text_regions(data: &[u8]) -> Option<(PrescanResult, Vec<Mark>)> {
-    let TextObjects {
-        starts: text_positions,
-        ends,
-        marks,
-    } = text_objects(data)?;
+fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
+    let (text_positions, ends) = text_objects(data)?;
     if text_positions.is_empty() {
-        return Some((PrescanResult::Empty, marks));
+        return Some(PrescanResult::Empty);
     }
 
     // `Do` dominating `BT` means chart/figure graphics whose regions would
@@ -1235,7 +1218,7 @@ fn prescan_text_regions(data: &[u8]) -> Option<(PrescanResult, Vec<Mark>)> {
         let region_starts: Vec<usize> = text_positions
             .iter()
             .map(|&tp| {
-                let mc = find_preceding_marked_content(&marks, tp);
+                let mc = find_preceding_marked_content(data, tp);
                 let start = if has_unbalanced_restore(data, mc, tp) {
                     tp
                 } else {
@@ -1266,7 +1249,7 @@ fn prescan_text_regions(data: &[u8]) -> Option<(PrescanResult, Vec<Mark>)> {
         let mut ctm_regions: Vec<(usize, usize)> = Vec::new();
         for ((&tp, &region_start), &end) in text_positions.iter().zip(&region_starts).zip(&ends) {
             let region_end = if data[tp] == b'B' {
-                find_following_emc(&marks, end)
+                find_following_emc(data, end)
             } else {
                 end
             };
@@ -1303,11 +1286,10 @@ fn prescan_text_regions(data: &[u8]) -> Option<(PrescanResult, Vec<Mark>)> {
             (closed, followed, saves) = (end, r.0, 0);
         }
 
-        let result = PrescanResult::RegionsWithCtm {
+        return Some(PrescanResult::RegionsWithCtm {
             regions: merged,
             region_states: merged_states,
-        };
-        return Some((result, marks));
+        });
     }
 
     regions.sort_unstable_by_key(|r| r.0);
@@ -1322,7 +1304,7 @@ fn prescan_text_regions(data: &[u8]) -> Option<(PrescanResult, Vec<Mark>)> {
         merged.push(r);
     }
 
-    Some((PrescanResult::Regions(merged), marks))
+    Some(PrescanResult::Regions(merged))
 }
 
 /// Scan backwards from `pos` to find the start of the graphics state context.
@@ -1426,16 +1408,34 @@ fn find_region_start(data: &[u8], pos: usize, window: usize) -> (usize, bool) {
     (best_q_pos, hit_limit)
 }
 
-/// Where the last `BDC` or `BMC` within 256 bytes before `pos` begins with its operands, otherwise `pos`.
-/// What stands between the two, such as a colour, is read with the text.
-fn find_preceding_marked_content(marks: &[Mark], pos: usize) -> usize {
-    let before = marks.partition_point(|mark| mark.at.end <= pos);
-    let mut near = marks[..before]
-        .iter()
-        .rev()
-        .take_while(|mark| pos - mark.at.end < 256);
-    near.find(|mark| mark.opens)
-        .map_or(pos, |mark| mark.at.start)
+/// Scan backward from `pos` to find any immediately preceding BDC/BMC operator.
+/// Returns the position of the BDC/BMC if found within 256 bytes, otherwise `pos`.
+fn find_preceding_marked_content(data: &[u8], pos: usize) -> usize {
+    let scan_start = pos.saturating_sub(256);
+    for offset in memchr::memrchr_iter(b'C', &data[scan_start..pos]) {
+        let i = scan_start + offset;
+        // Look for 'C' which ends BDC or BMC
+        if i >= 2 && data[i - 2] == b'B' && (data[i - 1] == b'D' || data[i - 1] == b'M') {
+            let op_start = i - 2;
+            // Verify operator boundary
+            let before_ok = op_start == 0 || !data[op_start - 1].is_ascii_alphanumeric();
+            let after_ok = i + 1 >= data.len() || !data[i + 1].is_ascii_alphanumeric();
+            if before_ok && after_ok {
+                // For BDC, scan further back to include the tag and properties dict
+                // e.g., "/Span << /MCID 0 >> BDC"
+                // Find the start of the line/command
+                let mut line_start = op_start;
+                while line_start > scan_start
+                    && data[line_start - 1] != b'\n'
+                    && data[line_start - 1] != b'\r'
+                {
+                    line_start -= 1;
+                }
+                return line_start;
+            }
+        }
+    }
+    pos
 }
 
 /// Start of the `/Name` operand immediately preceding the operator at `pos`.
@@ -1520,38 +1520,29 @@ fn follow_saves(data: &[u8], saves: &mut usize) -> bool {
     true
 }
 
-/// Where the first `EMC` within 256 bytes behind `pos` ends, otherwise `pos`.
-fn find_following_emc(marks: &[Mark], pos: usize) -> usize {
-    let behind = marks.partition_point(|mark| mark.at.end <= pos);
-    let mut near = marks[behind..]
-        .iter()
-        .take_while(|mark| mark.at.end - pos <= 256);
-    near.find(|mark| !mark.opens)
-        .map_or(pos, |mark| mark.at.end)
-}
-
-/// What [`text_objects`] finds in a stream.
-struct TextObjects {
-    /// Where the text objects begin, and the operators that draw a form.
-    starts: Vec<usize>,
-    /// Where each of them ends.
-    ends: Vec<usize>,
-    marks: Vec<Mark>,
-}
-
-/// An operator that opens or closes marked content, with its operands.
-#[derive(Debug, Clone)]
-struct Mark {
-    at: Range<usize>,
-    opens: bool,
+/// Scan forward from `pos` to find any immediately following EMC operator.
+/// Returns the position after the EMC if found within 256 bytes, otherwise `pos`.
+fn find_following_emc(data: &[u8], pos: usize) -> usize {
+    let scan_end = (pos + 256).min(data.len());
+    for offset in memchr::memchr_iter(b'C', &data[pos..scan_end]) {
+        if offset >= 2 && &data[pos + offset - 2..pos + offset] == b"EM" {
+            let i = pos + offset - 2;
+            let before_ok = i == 0 || data[i - 1].is_ascii_whitespace();
+            let after_ok = i + 3 >= data.len() || data[i + 3].is_ascii_whitespace();
+            if before_ok && after_ok {
+                return i + 3;
+            }
+        }
+    }
+    pos
 }
 
 /// Where the text objects of a stream begin and end, from each `BT` to behind
-/// its `ET`, the operators that draw a form, and the marks. The same letters in
-/// a string, a name, a comment or a picture are no operators. `None` if a string
-/// or a picture has no end, so that the page is read in full, as a short one is.
-fn text_objects(data: &[u8]) -> Option<TextObjects> {
-    let (mut starts, mut ends, mut marks) = (Vec::new(), Vec::new(), Vec::new());
+/// its `ET`, and the operators that draw a form. The same letters in a string,
+/// a name, a comment or a picture are no operators. `None` if a string or a
+/// picture has no end, so that the page is read in full, as a short one is.
+fn text_objects(data: &[u8]) -> Option<(Vec<usize>, Vec<usize>)> {
+    let (mut starts, mut ends) = (Vec::new(), Vec::new());
     let mut scan = Scan::new(data);
     while let Some((operator, operands)) = scan.next() {
         // Text objects do not nest: each has an end before the next begins.
@@ -1563,86 +1554,11 @@ fn text_objects(data: &[u8]) -> Option<TextObjects> {
                 starts.push(operands.end);
                 ends.push(scan.at);
             }
-            b"BDC" | b"BMC" | b"EMC" => marks.push(Mark {
-                at: operands.start..scan.at,
-                opens: operator[0] == b'B',
-            }),
             _ => {}
         }
     }
     ends.resize(starts.len(), data.len());
-    let found = TextObjects {
-        starts,
-        ends,
-        marks,
-    };
-    (!scan.is_broken()).then_some(found)
-}
-
-/// Modified by DocTwill: the marks of a stream of which only the parts with text are read. A mark holds as far as
-/// its `EMC` (ISO 32000-1 §14.6), however many drawings stand between the two. It can say that a text is a heading,
-/// that it belongs to a layer, or what it reads.
-struct Marks<'a> {
-    data: &'a [u8],
-    /// Those that are not passed yet.
-    rest: &'a [Mark],
-    /// How many are open.
-    open: usize,
-}
-
-impl<'a> Marks<'a> {
-    /// The next one that ends before a place.
-    fn next(&mut self, to: usize) -> Option<&'a Mark> {
-        let (mark, rest) = self.rest.split_first()?;
-        (mark.at.end <= to).then(|| {
-            self.rest = rest;
-            mark
-        })
-    }
-
-    /// Go on to the start of a part with text, and give `handler` the marks before it. Those that close again
-    /// before it hold for no text.
-    fn skip_to<F>(&mut self, to: usize, handler: &mut F) -> Result<()>
-    where
-        F: FnMut(Operator) -> Result<()>,
-    {
-        let mut opened = Vec::new();
-        while let Some(mark) = self.next(to) {
-            if mark.opens {
-                opened.push(mark.at.clone());
-            } else if opened.pop().is_none() && self.open > 0 {
-                self.open -= 1;
-                handler(Operator::EndMarkedContent)?;
-            }
-        }
-        self.open += opened.len();
-        for at in opened {
-            handler(match LiteralRecovery::default().parse(&self.data[at]) {
-                Ok((
-                    _,
-                    op @ (Operator::BeginMarkedContent { .. }
-                    | Operator::BeginMarkedContentDict { .. }),
-                )) => op,
-                // Its operands are damaged, and its `EMC` still comes.
-                _ => Operator::BeginMarkedContent { tag: String::new() },
-            })?;
-        }
-        Ok(())
-    }
-
-    /// Go on to the end of a part that is read, and say how many marks it leaves open.
-    fn read_to(&mut self, to: usize) -> usize {
-        let mut opened = 0;
-        while let Some(mark) = self.next(to) {
-            match (mark.opens, opened) {
-                (true, _) => opened += 1,
-                (false, 0) => self.open = self.open.saturating_sub(1),
-                (false, _) => opened -= 1,
-            }
-        }
-        self.open += opened;
-        opened
-    }
+    (!scan.is_broken()).then_some((starts, ends))
 }
 
 /// Streaming text-only parser: parse operators and call handler immediately.
@@ -1652,8 +1568,7 @@ impl<'a> Marks<'a> {
 ///
 /// Not equivalent to [`parse_content_stream_text_only`]: for streams over 256KB
 /// this parser prescans for text regions and reconstructs the graphics state
-/// around each one by injecting synthetic `q`/`cm`/`Tf`/`Q` operators and the
-/// marks that are open there, while the
+/// around each one by injecting synthetic `q`/`cm`/`Tf`/`Q` operators, while the
 /// vec-building parser walks the whole stream sequentially. The two can emit the
 /// same text operators and still leave the handler with a different CTM, and
 /// they truncate differently on hostile bytes between text regions. Extraction
@@ -1666,9 +1581,6 @@ where
     execute_with_recovery(data, handler).map(|_| ())
 }
 
-/// Of a longer stream only the parts with text are read.
-pub(crate) const LONG_STREAM: usize = 256 * 1024;
-
 /// Return what was left out, also in a nested form or in one of the
 /// independently parsed text regions.
 pub(crate) fn execute_with_recovery<F>(data: &[u8], mut handler: F) -> Result<Lost>
@@ -1677,23 +1589,16 @@ where
 {
     // For large streams (>256KB), use SIMD pre-scan to identify text regions.
     // This avoids byte-by-byte scanning of megabytes of path/color operators.
-    if data.len() > LONG_STREAM {
-        if let Some((result, marks)) = prescan_text_regions(data) {
+    if data.len() > 256 * 1024 {
+        if let Some(result) = prescan_text_regions(data) {
             let mut lost = Lost::default();
-            let mut marks = Marks {
-                data,
-                rest: &marks,
-                open: 0,
-            };
             match result {
                 PrescanResult::Empty => return Ok(lost),
                 PrescanResult::Regions(regions) => {
-                    for (start, end) in regions {
-                        marks.skip_to(start, &mut handler)?;
-                        let open = marks.read_to(end);
-                        lost |=
-                            parse_region_text_only(&data[start..end], &mut handler, false, open)?;
+                    for (start, end) in &regions {
+                        lost |= parse_region_text_only(&data[*start..*end], &mut handler, false)?;
                     }
+                    return Ok(lost);
                 }
                 PrescanResult::RegionsWithCtm {
                     regions,
@@ -1703,8 +1608,6 @@ where
                     // Each region is wrapped in SaveState/RestoreState so state
                     // from one region doesn't leak into the next.
                     for (i, (start, end)) in regions.iter().enumerate() {
-                        marks.skip_to(*start, &mut handler)?;
-                        let open = marks.read_to(*end);
                         let state = &region_states[i];
                         let (a, b, c, d, e, f) = state.ctm;
                         handler(Operator::SaveState)?;
@@ -1721,16 +1624,12 @@ where
                         for op in state.text.operators() {
                             handler(op)?;
                         }
-                        lost |=
-                            parse_region_text_only(&data[*start..*end], &mut handler, true, open)?;
+                        lost |= parse_region_text_only(&data[*start..*end], &mut handler, true)?;
                         handler(Operator::RestoreState)?;
                     }
+                    return Ok(lost);
                 }
             }
-            for _ in 0..marks.open {
-                handler(Operator::EndMarkedContent)?;
-            }
-            return Ok(lost);
         }
         // Fallback: pre-scan inconclusive, use full scan below
     }
@@ -1805,7 +1704,7 @@ where
                     inside_text = true;
                 }
                 ScanResult::InlineImage { rest } => {
-                    match parse_inline_image(rest, |s| literals.operand(s), &literals.pictures) {
+                    match parse_inline_image(rest, &literals.pictures) {
                         Ok((rest2, _)) => input = rest2,
                         Err(_) => input = rest,
                     }
@@ -1866,16 +1765,17 @@ where
 /// Used by the pre-scan path to parse only identified text-bearing regions.
 ///
 /// Each region is bracketed in `SaveState`/`RestoreState` by the caller, and
-/// CTM/font state is injected fresh per region. A mark that a region opens
-/// (BDC/BMC) can close (EMC) behind it, and [`Marks`] counted those: `open`.
-/// More of them stay open if a damaged region ends before its last operator.
-/// They would hold for all text behind it, so they are closed here.
-fn parse_region_text_only<F>(
-    data: &[u8],
-    handler: &mut F,
-    bracketed: bool,
-    open: usize,
-) -> Result<Lost>
+/// CTM/font state is injected fresh per region — but the marked-content
+/// stack gets no such treatment, and a scope this region *opens* (BDC/BMC)
+/// without also *closing* (EMC) before the region ends would otherwise leak
+/// into every subsequent region indefinitely (#1033). Tracks this region's own
+/// BDC/BMC vs EMC balance and emits synthetic `EndMarkedContent` operators
+/// for anything still open when the region ends — closing only what THIS
+/// region itself opened, never touching scopes open when it started (the
+/// safer half of a full cross-region marked-content-state carry, which
+/// isn't needed for the reported failure mode: it can only ever end scopes
+/// this region opened, never fabricate a scope's original tag/properties).
+fn parse_region_text_only<F>(data: &[u8], handler: &mut F, bracketed: bool) -> Result<Lost>
 where
     F: FnMut(Operator) -> Result<()>,
 {
@@ -1885,7 +1785,7 @@ where
     let mut lost = Lost::default();
     let mut inside_text = false;
     let mut op_count: usize = 0;
-    let mut mc_depth: usize = 0;
+    let mut mc_depth: u32 = 0;
     let mut q_depth: u32 = 0;
     let mut call = |op: Operator, handler: &mut F| -> Result<()> {
         match &op {
@@ -1968,7 +1868,7 @@ where
                     inside_text = true;
                 }
                 ScanResult::InlineImage { rest } => {
-                    match parse_inline_image(rest, |s| literals.operand(s), &literals.pictures) {
+                    match parse_inline_image(rest, &literals.pictures) {
                         Ok((rest2, _)) => input = rest2,
                         Err(_) => input = rest,
                     }
@@ -2014,7 +1914,12 @@ where
         }
     }
 
-    for _ in open..mc_depth {
+    // Balance any marked-content scope this region opened but did not
+    // close (BDC/BMC with no matching EMC before the region ended) — see
+    // the function doc comment. Closing only what this region itself
+    // opened is always safe: it never affects a scope that was already
+    // open when the region started.
+    for _ in 0..mc_depth {
         handler(Operator::EndMarkedContent)?;
     }
 
@@ -2074,7 +1979,7 @@ pub fn parse_content_stream_images_only(data: &[u8]) -> Result<Vec<Operator>> {
                     inside_text = true;
                 }
                 ScanResult::InlineImage { rest } => {
-                    match parse_inline_image(rest, |s| literals.operand(s), &literals.pictures) {
+                    match parse_inline_image(rest, &literals.pictures) {
                         Ok((rest2, op)) => {
                             operators.push(op);
                             input = rest2;
@@ -2126,86 +2031,48 @@ pub fn parse_content_stream_images_only(data: &[u8]) -> Result<Vec<Operator>> {
 /// Skip forward until we find the ET operator (end text).
 /// Returns the remaining input after ET, or None if not found.
 fn scan_to_et(data: &[u8]) -> Option<&[u8]> {
-    scan_text(data, |_, _| ())
-}
-
-/// Modified by DocTwill: the same. `see` gets the name of each operator on the way, and what stands
-/// between it and the operator or the string before it.
-fn scan_text<'a>(data: &'a [u8], mut see: impl FnMut(&'a [u8], &'a [u8])) -> Option<&'a [u8]> {
-    let (mut i, mut operands) = (0, 0);
+    let mut i = 0;
     while i + 1 < data.len() {
-        match data[i] {
-            // Skip strings to avoid false matches inside text
-            b'(' => {
-                i += 1;
-                let mut depth = 1;
-                while i < data.len() && depth > 0 {
-                    match data[i] {
-                        b'(' => depth += 1,
-                        b')' => depth -= 1,
-                        b'\\' => i += 1, // skip escaped char
-                        _ => {}
-                    }
-                    i += 1;
-                }
-                operands = i;
+        if data[i] == b'E' && data[i + 1] == b'T' {
+            // Verify it's a real ET operator (not part of a string)
+            let before_ok = i == 0
+                || data[i - 1].is_ascii_whitespace()
+                || data[i - 1] == b')'
+                || data[i - 1] == b'>';
+            let after_ok =
+                i + 2 >= data.len() || data[i + 2].is_ascii_whitespace() || data[i + 2] == b'%';
+            if before_ok && after_ok {
+                return Some(&data[i + 2..]);
             }
-            b'<' if data[i + 1] != b'<' => {
-                let close = memchr::memchr(b'>', &data[i..]);
-                i = close.map_or(data.len(), |close| i + close + 1);
-                operands = i;
-            }
-            b'/' => i = skip_name_raw(data, i),
-            first if first.is_ascii_alphabetic() => {
-                let name = data[i..]
-                    .iter()
-                    .take_while(|byte| byte.is_ascii_alphabetic());
-                let end = i + name.count();
-                // Verify it's a real ET operator (not part of a string)
-                let before_ok = i == 0
-                    || data[i - 1].is_ascii_whitespace()
-                    || data[i - 1] == b')'
-                    || data[i - 1] == b'>';
-                let after_ok =
-                    end >= data.len() || data[end].is_ascii_whitespace() || data[end] == b'%';
-                if &data[i..end] == b"ET" && before_ok && after_ok {
-                    return Some(&data[end..]);
-                }
-                see(&data[i..end], data.get(operands..i).unwrap_or_default());
-                (i, operands) = (end, end);
-            }
-            _ => i += 1,
         }
+        // Skip strings to avoid false matches inside text
+        if data[i] == b'(' {
+            i += 1;
+            let mut depth = 1;
+            while i < data.len() && depth > 0 {
+                match data[i] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    b'\\' => i += 1, // skip escaped char
+                    _ => {}
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if data[i] == b'<' && (i + 1 >= data.len() || data[i + 1] != b'<') {
+            i += 1;
+            while i < data.len() && data[i] != b'>' {
+                i += 1;
+            }
+            if i < data.len() {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
     }
     None
-}
-
-/// Modified by DocTwill: an operator of a text object that holds behind it as well, for it says with
-/// what paths are drawn, or where.
-fn lasting_operator(name: &[u8], operands: &[u8]) -> Option<Operator> {
-    match name {
-        b"q" => Some(Operator::SaveState),
-        b"Q" => Some(Operator::RestoreState),
-        b"cm" => {
-            parse_six_floats(operands).map(|(a, b, c, d, e, f)| Operator::Cm { a, b, c, d, e, f })
-        }
-        b"w" => parse_floats(operands).map(|[width]| Operator::SetLineWidth { width }),
-        b"g" => parse_floats(operands).map(|[gray]| Operator::SetFillGray { gray }),
-        b"G" => parse_floats(operands).map(|[gray]| Operator::SetStrokeGray { gray }),
-        b"rg" => parse_floats(operands).map(|[r, g, b]| Operator::SetFillRgb { r, g, b }),
-        b"RG" => parse_floats(operands).map(|[r, g, b]| Operator::SetStrokeRgb { r, g, b }),
-        b"k" => parse_floats(operands).map(|[c, m, y, k]| Operator::SetFillCmyk { c, m, y, k }),
-        b"K" => parse_floats(operands).map(|[c, m, y, k]| Operator::SetStrokeCmyk { c, m, y, k }),
-        b"cs" => last_name(operands).map(|name| Operator::SetFillColorSpace { name }),
-        b"CS" => last_name(operands).map(|name| Operator::SetStrokeColorSpace { name }),
-        b"sc" | b"scn" => Some(Operator::SetFillColor {
-            components: all_floats(operands),
-        }),
-        b"SC" | b"SCN" => Some(Operator::SetStrokeColor {
-            components: all_floats(operands),
-        }),
-        _ => None,
-    }
 }
 
 /// Parse a single operator with its operands.
@@ -2251,7 +2118,7 @@ fn parse_operator_with_operands<'a>(
             // Special handling for inline images (BI...ID...EI sequence)
             if op_name == "BI" {
                 // Parse inline image: BI <dict entries> ID <binary data> EI
-                return parse_inline_image(rest, operand, pictures);
+                return parse_inline_image(rest, pictures);
             }
 
             let op = build_operator(op_name, operands);
@@ -2300,41 +2167,36 @@ fn parse_operator_name(input: &[u8]) -> IResult<&[u8], &str> {
 /// (most PDF operators have 0-6 operands). The operands are consumed and dropped
 /// after extraction.
 fn build_operator(name: &str, operands: SmallVec<[Object; 6]>) -> Operator {
-    let last = operands.len().saturating_sub(1);
-    // Modified by DocTwill: an operator takes the operands right before it.
-    let first = |count: usize| operands.len().saturating_sub(count);
     match name {
         // Text positioning
         "Td" => {
-            let tx = get_number(&operands, first(2)).unwrap_or(0.0);
-            let ty = get_number(&operands, first(2) + 1).unwrap_or(0.0);
+            let tx = get_number(&operands, 0).unwrap_or(0.0);
+            let ty = get_number(&operands, 1).unwrap_or(0.0);
             Operator::Td { tx, ty }
         }
         "TD" => {
-            let tx = get_number(&operands, first(2)).unwrap_or(0.0);
-            let ty = get_number(&operands, first(2) + 1).unwrap_or(0.0);
+            let tx = get_number(&operands, 0).unwrap_or(0.0);
+            let ty = get_number(&operands, 1).unwrap_or(0.0);
             Operator::TD { tx, ty }
         }
         "Tm" => {
-            let a = get_number(&operands, first(6)).unwrap_or(1.0);
-            let b = get_number(&operands, first(6) + 1).unwrap_or(0.0);
-            let c = get_number(&operands, first(6) + 2).unwrap_or(0.0);
-            let d = get_number(&operands, first(6) + 3).unwrap_or(1.0);
-            let e = get_number(&operands, first(6) + 4).unwrap_or(0.0);
-            let f = get_number(&operands, first(6) + 5).unwrap_or(0.0);
+            let a = get_number(&operands, 0).unwrap_or(1.0);
+            let b = get_number(&operands, 1).unwrap_or(0.0);
+            let c = get_number(&operands, 2).unwrap_or(0.0);
+            let d = get_number(&operands, 3).unwrap_or(1.0);
+            let e = get_number(&operands, 4).unwrap_or(0.0);
+            let f = get_number(&operands, 5).unwrap_or(0.0);
             Operator::Tm { a, b, c, d, e, f }
         }
         "T*" => Operator::TStar,
 
         // Text showing
-        // Modified by DocTwill: viewers show the operand right before the
-        // operator, and nobody sees others before it.
         "Tj" => {
-            let text = get_string(&operands, last).unwrap_or_default();
+            let text = get_string(&operands, 0).unwrap_or_default();
             Operator::Tj { text }
         }
         "TJ" => {
-            let elements = if let Some(array) = get_array(&operands, last) {
+            let elements = if let Some(array) = get_array(&operands, 0) {
                 array
                     .iter()
                     .filter_map(|obj| match obj {
@@ -2350,13 +2212,13 @@ fn build_operator(name: &str, operands: SmallVec<[Object; 6]>) -> Operator {
             Operator::TJ { array: elements }
         }
         "'" => {
-            let text = get_string(&operands, last).unwrap_or_default();
+            let text = get_string(&operands, 0).unwrap_or_default();
             Operator::Quote { text }
         }
         "\"" => {
-            let word_space = get_number(&operands, first(3)).unwrap_or(0.0);
-            let char_space = get_number(&operands, first(3) + 1).unwrap_or(0.0);
-            let text = get_string(&operands, last).unwrap_or_default();
+            let word_space = get_number(&operands, 0).unwrap_or(0.0);
+            let char_space = get_number(&operands, 1).unwrap_or(0.0);
+            let text = get_string(&operands, 2).unwrap_or_default();
             Operator::DoubleQuote {
                 word_space,
                 char_space,
@@ -2366,32 +2228,32 @@ fn build_operator(name: &str, operands: SmallVec<[Object; 6]>) -> Operator {
 
         // Text state
         "Tc" => {
-            let char_space = get_number(&operands, last).unwrap_or(0.0);
+            let char_space = get_number(&operands, 0).unwrap_or(0.0);
             Operator::Tc { char_space }
         }
         "Tw" => {
-            let word_space = get_number(&operands, last).unwrap_or(0.0);
+            let word_space = get_number(&operands, 0).unwrap_or(0.0);
             Operator::Tw { word_space }
         }
         "Tz" => {
-            let scale = get_number(&operands, last).unwrap_or(100.0);
+            let scale = get_number(&operands, 0).unwrap_or(100.0);
             Operator::Tz { scale }
         }
         "TL" => {
-            let leading = get_number(&operands, last).unwrap_or(0.0);
+            let leading = get_number(&operands, 0).unwrap_or(0.0);
             Operator::TL { leading }
         }
         "Tf" => {
-            let font = get_name(&operands, first(2)).unwrap_or("").to_string();
-            let size = get_number(&operands, first(2) + 1).unwrap_or(12.0);
+            let font = get_name(&operands, 0).unwrap_or("").to_string();
+            let size = get_number(&operands, 1).unwrap_or(12.0);
             Operator::Tf { font, size }
         }
         "Tr" => {
-            let render = get_integer(&operands, last).unwrap_or(0) as u8;
+            let render = get_integer(&operands, 0).unwrap_or(0) as u8;
             Operator::Tr { render }
         }
         "Ts" => {
-            let rise = get_number(&operands, last).unwrap_or(0.0);
+            let rise = get_number(&operands, 0).unwrap_or(0.0);
             Operator::Ts { rise }
         }
 
@@ -2399,12 +2261,12 @@ fn build_operator(name: &str, operands: SmallVec<[Object; 6]>) -> Operator {
         "q" => Operator::SaveState,
         "Q" => Operator::RestoreState,
         "cm" => {
-            let a = get_number(&operands, first(6)).unwrap_or(1.0);
-            let b = get_number(&operands, first(6) + 1).unwrap_or(0.0);
-            let c = get_number(&operands, first(6) + 2).unwrap_or(0.0);
-            let d = get_number(&operands, first(6) + 3).unwrap_or(1.0);
-            let e = get_number(&operands, first(6) + 4).unwrap_or(0.0);
-            let f = get_number(&operands, first(6) + 5).unwrap_or(0.0);
+            let a = get_number(&operands, 0).unwrap_or(1.0);
+            let b = get_number(&operands, 1).unwrap_or(0.0);
+            let c = get_number(&operands, 2).unwrap_or(0.0);
+            let d = get_number(&operands, 3).unwrap_or(1.0);
+            let e = get_number(&operands, 4).unwrap_or(0.0);
+            let f = get_number(&operands, 5).unwrap_or(0.0);
             Operator::Cm { a, b, c, d, e, f }
         }
 
@@ -2766,7 +2628,6 @@ fn get_array(operands: &[Object], index: usize) -> Option<&Vec<Object>> {
 /// - Followed by whitespace or end of stream
 fn parse_inline_image<'a>(
     input: &'a [u8],
-    mut operand: impl FnMut(&'a [u8]) -> IResult<&'a [u8], Object>,
     pictures: &InlinePictures,
 ) -> IResult<&'a [u8], Operator> {
     let mut dict = HashMap::new();
@@ -2795,7 +2656,7 @@ fn parse_inline_image<'a>(
         }
 
         // Parse a key (name object, often abbreviated)
-        let (inp, key_obj) = operand(remaining)?;
+        let (inp, key_obj) = parse_object(remaining)?;
         remaining = inp;
 
         // Skip whitespace after key
@@ -2803,7 +2664,7 @@ fn parse_inline_image<'a>(
         remaining = inp;
 
         // Parse the corresponding value
-        let (inp, value_obj) = operand(remaining)?;
+        let (inp, value_obj) = parse_object(remaining)?;
         remaining = inp;
 
         // Add to dictionary
@@ -2894,14 +2755,12 @@ fn parse_floats<const N: usize>(data: &[u8]) -> Option<[f32; N]> {
     if !data.is_ascii() {
         std::str::from_utf8(data).ok()?;
     }
-    let (mut result, mut at) = ([0.0f32; N], 0);
+    let mut iter = data
+        .split(u8::is_ascii_whitespace)
+        .filter(|token| !token.is_empty());
+    let mut result = [0.0f32; N];
     for val in &mut result {
-        while data.get(at)?.is_ascii_whitespace() {
-            at += 1;
-        }
-        let (number, length) = first_float(&data[at..])?;
-        *val = number;
-        at += length;
+        *val = parse_float(iter.next()?)?;
     }
     Some(result)
 }
@@ -2922,53 +2781,37 @@ fn all_floats(operands: &[u8]) -> Vec<f32> {
     numbers.unwrap_or_default()
 }
 
-/// The number that `str::parse` gives for a token.
+/// The number that `str::parse` gives. A drawing has millions of them, nearly
+/// all with few digits. Their digits and the power of ten are exact numbers
+/// then, so that one division gives the nearest number, as `parse` does.
+#[inline]
 fn parse_float(token: &[u8]) -> Option<f32> {
-    first_float(token).map(|(number, _)| number)
-}
-
-/// The number that `str::parse` gives for the token at the start, and the length of this. A
-/// drawing has millions of them, nearly all with less than 16 digits. Their digits and the power
-/// of ten are exact numbers of 64 bits then, so that one division gives the nearest one of these,
-/// and that lies on the same side of each half between two numbers of 32 bits as the token does.
-#[inline(always)]
-fn first_float(data: &[u8]) -> Option<(f32, usize)> {
-    const TENS: [f64; 16] = [
-        1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
-    ];
-    let start = usize::from(data.first() == Some(&b'-'));
-    let (mut at, mut point, mut value) = (start, None, 0i64);
-    while let Some(&byte) = data.get(at) {
+    const TENS: [f32; 8] = [1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7];
+    let other = || std::str::from_utf8(token).ok()?.parse().ok();
+    let digits = token.strip_prefix(b"-").unwrap_or(token);
+    if digits.len() > TENS.len() {
+        return other();
+    }
+    let (mut value, mut count, mut places) = (0u32, 0, None);
+    for &byte in digits {
         match byte {
             b'0'..=b'9' => {
-                let digit = i64::from(byte - b'0');
-                value = value.wrapping_mul(10).wrapping_add(digit);
+                value = value * 10 + u32::from(byte - b'0');
+                count += 1;
             }
-            b'.' if point.is_none() => point = Some(at),
-            _ if byte.is_ascii_whitespace() => break,
-            _ => return any_float(data),
+            b'.' if places.is_none() => places = Some(count),
+            _ => return other(),
         }
-        at += 1;
     }
-    let digits = at - start - usize::from(point.is_some());
-    if digits == 0 || digits >= TENS.len() {
-        return any_float(data);
+    if count == 0 || count == TENS.len() {
+        return other();
     }
-    let number = value as f64 / TENS[point.map_or(0, |point| at - point - 1)];
-    // The digits say to which side of the half the token belongs.
-    if number.to_bits() << (u64::BITS - 29) == 1 << 63 {
-        return any_float(data);
-    }
-    let number = number as f32;
-    Some((if start > 0 { -number } else { number }, at))
-}
-
-#[cold]
-fn any_float(data: &[u8]) -> Option<(f32, usize)> {
-    let end = data.iter().position(u8::is_ascii_whitespace);
-    let token = &data[..end.unwrap_or(data.len())];
-    let number = std::str::from_utf8(token).ok()?.parse().ok()?;
-    Some((number, token.len()))
+    let number = value as f32 / TENS[count - places.unwrap_or(count)];
+    Some(if digits.len() < token.len() {
+        -number
+    } else {
+        number
+    })
 }
 
 /// Parse 6 float operands from a raw byte slice (for inline `cm` parsing).
@@ -3037,11 +2880,6 @@ struct LiteralRecovery {
     pictures: InlinePictures,
 }
 
-/// How many blanks stand at the start of some bytes.
-fn blanks(input: &[u8]) -> usize {
-    input.iter().take_while(|b| is_whitespace(**b)).count()
-}
-
 impl LiteralRecovery {
     #[inline]
     fn known(&self, input: &[u8]) -> bool {
@@ -3066,14 +2904,6 @@ impl LiteralRecovery {
             }
             let escapes = input[..i].iter().rev().take_while(|&&b| b == b'\\').count();
             if escapes % 2 == 1 {
-                // Outside of a string the backslash means nothing and the
-                // reader tries this opener too. It would close where the
-                // next free ')' stands: without one it is known as well,
-                // or each of them reads to the end of the stream again.
-                if c == b'(' && closes == 0 {
-                    let n = input.len() - i;
-                    self.unmatched[n / 64] |= 1 << (n % 64);
-                }
                 continue;
             }
             if c == b')' {
@@ -3137,9 +2967,7 @@ impl LiteralRecovery {
             nom::Err::Incomplete(_) => input.len(),
         };
         let next = self.retry(input, error);
-        // The blanks that `retry` skips are no progress. Bad bytes with zeros between them would else
-        // renew the budget each time, and strings inside each other be read again from each of theirs.
-        let advanced = input.len() - blanks(input) - next.len();
+        let advanced = input.len() - next.len();
         if advanced > 1 && scanned <= advanced.saturating_mul(64).max(4096) {
             *consecutive_errors = 1;
         }
@@ -3163,10 +2991,6 @@ impl LiteralRecovery {
             nom::Err::Error(e) | nom::Err::Failure(e) => e.input,
             nom::Err::Incomplete(_) => input,
         };
-        // Every try skips the blanks before the operator, zeros among them.
-        // Going on behind the first one only would read a long run of them,
-        // such as a picture has, again from each of its bytes.
-        let input = &input[blanks(input)..];
         let mut rest = input;
         let mut count = 0;
         while rest.len() > failed.len() {
@@ -3247,10 +3071,8 @@ impl LiteralRecovery {
         }
     }
 
-    fn operand<'a>(&self, input: &'a [u8]) -> IResult<&'a [u8], Object> {
-        // The marks stand at the opener, also where a comment is before it.
-        let at = crate::lexer::skip_ws(input);
-        if self.broken(at) || self.known(at) {
+    fn operand<'a>(&mut self, input: &'a [u8]) -> IResult<&'a [u8], Object> {
+        if self.broken(input) || self.known(input) {
             return Err(nom::Err::Error(nom::error::Error::new(
                 input,
                 nom::error::ErrorKind::Tag,
@@ -3848,11 +3670,6 @@ fn parse_tj_array_fast<const CHECK: bool>(
                     return None;
                 }
             }
-            // Modified by DocTwill: a comment shows nothing.
-            b'%' => {
-                let line = memchr::memchr2(b'\n', b'\r', &data[i..]);
-                i = line.map_or(data.len(), |length| i + length);
-            }
             _ => {
                 // Skip unknown token
                 i += 1;
@@ -3870,17 +3687,6 @@ fn parse_name_fast(data: &[u8], start: usize) -> (String, usize) {
         i += 1;
     }
     (name_text(&data[name_start..i]), i)
-}
-
-/// Modified by DocTwill: keep an operand. No text operator has eight, and an
-/// operator takes those right before it.
-fn push_operand(operands: &mut [Option<FastOperand>; 8], count: &mut usize, operand: FastOperand) {
-    if *count == operands.len() {
-        operands.rotate_left(1);
-        *count -= 1;
-    }
-    operands[*count] = Some(operand);
-    *count += 1;
 }
 
 /// Fast parser for a single operator inside a BT/ET text block.
@@ -3917,7 +3723,10 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     return None; // fallback
                 }
                 if let Some((num, consumed)) = parse_float_fast(&input[pos..]) {
-                    push_operand(&mut operands, &mut op_count, FastOperand::Number(num));
+                    if op_count < 8 {
+                        operands[op_count] = Some(FastOperand::Number(num));
+                        op_count += 1;
+                    }
                     pos += consumed;
                 } else {
                     return None;
@@ -3929,11 +3738,10 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     return None;
                 }
                 if let Some((bytes, end)) = parse_literal_string_fast(input, pos) {
-                    push_operand(
-                        &mut operands,
-                        &mut op_count,
-                        FastOperand::StringBytes(bytes),
-                    );
+                    if op_count < 8 {
+                        operands[op_count] = Some(FastOperand::StringBytes(bytes));
+                        op_count += 1;
+                    }
                     pos = end;
                 } else {
                     return None;
@@ -3949,11 +3757,10 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     return None;
                 }
                 if let Some((bytes, end)) = parse_hex_string_fast(input, pos) {
-                    push_operand(
-                        &mut operands,
-                        &mut op_count,
-                        FastOperand::StringBytes(bytes),
-                    );
+                    if op_count < 8 {
+                        operands[op_count] = Some(FastOperand::StringBytes(bytes));
+                        op_count += 1;
+                    }
                     pos = end;
                 } else {
                     return None;
@@ -3962,7 +3769,10 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
             // Name
             b'/' => {
                 let (name, end) = parse_name_fast(input, pos);
-                push_operand(&mut operands, &mut op_count, FastOperand::Name(name));
+                if op_count < 8 {
+                    operands[op_count] = Some(FastOperand::Name(name));
+                    op_count += 1;
+                }
                 pos = end;
             }
             // Array (for TJ)
@@ -3971,11 +3781,10 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     return None;
                 }
                 if let Some((elements, end)) = parse_tj_array_fast::<CHECK>(input, pos, recovery) {
-                    push_operand(
-                        &mut operands,
-                        &mut op_count,
-                        FastOperand::TextArray(elements),
-                    );
+                    if op_count < 8 {
+                        operands[op_count] = Some(FastOperand::TextArray(elements));
+                        op_count += 1;
+                    }
                     pos = end;
                 } else {
                     return None;
@@ -4001,27 +3810,16 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     continue;
                 }
 
-                // Modified by DocTwill: an operator takes the operands right before
-                // it, so many as it has.
-                let last = op_count.saturating_sub(1);
-                let number = |of: usize, i: usize, other: f32| {
-                    let operand = operands.get(op_count.saturating_sub(of) + i);
-                    match operand.and_then(Option::as_ref) {
-                        Some(FastOperand::Number(n)) => *n,
-                        _ => other,
-                    }
-                };
                 // Match operator and build typed variant
                 let operator = match op_bytes {
                     b"ET" => Operator::EndText,
                     b"BT" => Operator::BeginText,
                     b"Tf" => {
-                        let first = op_count.saturating_sub(2);
-                        let font = match &operands[first] {
+                        let font = match &operands[0] {
                             Some(FastOperand::Name(n)) => n.clone(),
                             _ => String::new(),
                         };
-                        let size = match &operands[first + 1] {
+                        let size = match &operands[1] {
                             Some(FastOperand::Number(n)) => *n,
                             // Font name might be in slot 0 and size in slot 1,
                             // but if only one operand, try it as the font name
@@ -4030,48 +3828,73 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                         Operator::Tf { font, size }
                     }
                     b"Td" => {
-                        let (tx, ty) = (number(2, 0, 0.0), number(2, 1, 0.0));
+                        let tx = match &operands[0] {
+                            Some(FastOperand::Number(n)) => *n,
+                            _ => 0.0,
+                        };
+                        let ty = match &operands[1] {
+                            Some(FastOperand::Number(n)) => *n,
+                            _ => 0.0,
+                        };
                         Operator::Td { tx, ty }
                     }
                     b"TD" => {
-                        let (tx, ty) = (number(2, 0, 0.0), number(2, 1, 0.0));
+                        let tx = match &operands[0] {
+                            Some(FastOperand::Number(n)) => *n,
+                            _ => 0.0,
+                        };
+                        let ty = match &operands[1] {
+                            Some(FastOperand::Number(n)) => *n,
+                            _ => 0.0,
+                        };
                         Operator::TD { tx, ty }
                     }
-                    b"Tm" => Operator::Tm {
-                        a: number(6, 0, 1.0),
-                        b: number(6, 1, 0.0),
-                        c: number(6, 2, 0.0),
-                        d: number(6, 3, 1.0),
-                        e: number(6, 4, 0.0),
-                        f: number(6, 5, 0.0),
-                    },
+                    b"Tm" => {
+                        let get_n = |i: usize, def: f32| match &operands[i] {
+                            Some(FastOperand::Number(n)) => *n,
+                            _ => def,
+                        };
+                        Operator::Tm {
+                            a: get_n(0, 1.0),
+                            b: get_n(1, 0.0),
+                            c: get_n(2, 0.0),
+                            d: get_n(3, 1.0),
+                            e: get_n(4, 0.0),
+                            f: get_n(5, 0.0),
+                        }
+                    }
                     b"T*" => Operator::TStar,
-                    // Modified by DocTwill: viewers show the operand right
-                    // before the operator, and nobody sees others before it.
                     b"Tj" => {
-                        let text = match operands[last].take() {
+                        let text = match operands[0].take() {
                             Some(FastOperand::StringBytes(b)) => b,
                             _ => Vec::new(),
                         };
                         Operator::Tj { text }
                     }
                     b"TJ" => {
-                        let array = match operands[last].take() {
+                        let array = match operands[0].take() {
                             Some(FastOperand::TextArray(a)) => a,
                             _ => Vec::new(),
                         };
                         Operator::TJ { array }
                     }
                     b"'" => {
-                        let text = match operands[last].take() {
+                        let text = match operands[0].take() {
                             Some(FastOperand::StringBytes(b)) => b,
                             _ => Vec::new(),
                         };
                         Operator::Quote { text }
                     }
                     b"\"" => {
-                        let (word_space, char_space) = (number(3, 0, 0.0), number(3, 1, 0.0));
-                        let text = match operands[last].take() {
+                        let word_space = match &operands[0] {
+                            Some(FastOperand::Number(n)) => *n,
+                            _ => 0.0,
+                        };
+                        let char_space = match &operands[1] {
+                            Some(FastOperand::Number(n)) => *n,
+                            _ => 0.0,
+                        };
+                        let text = match operands[2].take() {
                             Some(FastOperand::StringBytes(b)) => b,
                             _ => Vec::new(),
                         };
@@ -4082,27 +3905,45 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                         }
                     }
                     b"Tc" => {
-                        let char_space = number(1, 0, 0.0);
+                        let char_space = match &operands[0] {
+                            Some(FastOperand::Number(n)) => *n,
+                            _ => 0.0,
+                        };
                         Operator::Tc { char_space }
                     }
                     b"Tw" => {
-                        let word_space = number(1, 0, 0.0);
+                        let word_space = match &operands[0] {
+                            Some(FastOperand::Number(n)) => *n,
+                            _ => 0.0,
+                        };
                         Operator::Tw { word_space }
                     }
                     b"Tz" => {
-                        let scale = number(1, 0, 100.0);
+                        let scale = match &operands[0] {
+                            Some(FastOperand::Number(n)) => *n,
+                            _ => 100.0,
+                        };
                         Operator::Tz { scale }
                     }
                     b"TL" => {
-                        let leading = number(1, 0, 0.0);
+                        let leading = match &operands[0] {
+                            Some(FastOperand::Number(n)) => *n,
+                            _ => 0.0,
+                        };
                         Operator::TL { leading }
                     }
                     b"Tr" => {
-                        let render = number(1, 0, 0.0) as u8;
+                        let render = match &operands[0] {
+                            Some(FastOperand::Number(n)) => *n as u8,
+                            _ => 0,
+                        };
                         Operator::Tr { render }
                     }
                     b"Ts" => {
-                        let rise = number(1, 0, 0.0);
+                        let rise = match &operands[0] {
+                            Some(FastOperand::Number(n)) => *n,
+                            _ => 0.0,
+                        };
                         Operator::Ts { rise }
                     }
                     b"q" => Operator::SaveState,
@@ -4322,7 +4163,7 @@ pub(crate) const SCAN_SKIP: u8 = 0;
 pub(crate) const SCAN_ALPHA: u8 = 1;
 pub(crate) const SCAN_PAREN: u8 = 2;
 pub(crate) const SCAN_ANGLE: u8 = 3;
-pub(crate) const SCAN_BRACKET: u8 = 4;
+const SCAN_BRACKET: u8 = 4;
 pub(crate) const SCAN_SLASH: u8 = 5;
 pub(crate) const SCAN_PERCENT: u8 = 6;
 const SCAN_OTHER: u8 = 7;
@@ -4779,20 +4620,6 @@ mod literal_tests {
             }
             same::<1>(&token);
         }
-        // Long numbers, and those near the half between two numbers of 32 bits.
-        for step in 0..100_000u32 {
-            let bits = step.wrapping_mul(2_654_435_761);
-            let number = f32::from_bits(0x3b00_0000 + bits % 0x1000_0000);
-            let next = f32::from_bits(number.to_bits() + 1);
-            let half = (f64::from(number) + f64::from(next)) / 2.0;
-            let whole = format!("{half:.0}").len();
-            for digits in [8, 9, 14, 15, 16] {
-                let places = usize::saturating_sub(digits, whole);
-                same::<1>(format!("{half:.places$}").as_bytes());
-                same::<1>(format!("-{number:.places$}").as_bytes());
-            }
-            same::<1>(half.to_string().as_bytes());
-        }
     }
 
     #[test]
@@ -4801,15 +4628,15 @@ mod literal_tests {
             let mut data = b"BT (one) Tj ET ".to_vec();
             data.resize(length, b' ');
             data.extend_from_slice(b"BT (two) Tj ET");
-            let (found, _) = prescan_text_regions(&data).unwrap();
+            let found = prescan_text_regions(&data).unwrap();
             assert_eq!(
                 matches!(found, PrescanResult::RegionsWithCtm { .. }),
                 length > 4096
             );
         }
-        let marks = text_objects(b"q\n/X BMC BT ET EMC Q").unwrap().marks;
-        assert_eq!(find_preceding_marked_content(&marks, 9), 1);
-        assert_eq!(find_following_emc(&marks, 14), 18);
+        let data = b"q\n/X BMC BT ET EMC Q";
+        assert_eq!(find_preceding_marked_content(data, 9), 2);
+        assert_eq!(find_following_emc(data, 14), 18);
     }
 
     #[test]
@@ -5054,7 +4881,7 @@ mod literal_tests {
                 emitted |= shows(&op);
                 Ok(())
             };
-            parse_region_text_only(data.as_bytes(), &mut visit, false, 0).unwrap();
+            parse_region_text_only(data.as_bytes(), &mut visit, false).unwrap();
             assert!(emitted, "{broken}");
         }
     }
@@ -5131,7 +4958,7 @@ mod literal_tests {
             Ok(())
         };
         assert!(
-            parse_region_text_only(&bytes, &mut visit, false, 0)
+            parse_region_text_only(&bytes, &mut visit, false)
                 .unwrap()
                 .operand
         );
@@ -5168,24 +4995,10 @@ mod literal_tests {
                 Ok(())
             },
             false,
-            0,
         )
         .unwrap();
         check(&ops);
         assert!(parse_content_stream_paths_only(&bytes).unwrap().is_empty());
-    }
-
-    /// The zeros between bad bytes are skipped at once, and are no progress.
-    #[test]
-    fn blanks_between_bad_bytes_keep_the_error_budget() {
-        for bad in [&b"}\0"[..], b"}\x0c", b"}\0\0\0"] {
-            let mut bytes = b"BT (a) Tj ".to_vec();
-            bytes.extend_from_slice(&bad.repeat(2 * MAX_CONSECUTIVE_ERRORS));
-            bytes.extend_from_slice(b" (b) Tj ET");
-            let shown = parse_content_stream(&bytes).unwrap().into_iter();
-            let shown = shown.filter(|op| matches!(op, Operator::Tj { .. }));
-            assert_eq!(shown.count(), 1);
-        }
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! the room of the name in the stream. It leaves with hidden text like any other word, and what
 //! the field shows takes its place in the finished document.
 use super::{
-    records::{Runs, Text, long, part, properties, take, word},
+    records::{Runs, Text, long, part, take, word},
     symbols::free,
     texts,
 };
@@ -46,7 +46,7 @@ impl Forms {
             return None;
         }
         let stand = free(doc, &text)?.pop()?;
-        let runs = Runs::read(doc, part(doc, table, 0xfa)?, &[], false, properties)?;
+        let runs = Runs::read(doc, part(doc, table, 0xfa)?, &[], false)?;
         let mut forms = Self(stand.into(), Vec::new());
         let mut room = doc.len() + data.len();
         for name in names {

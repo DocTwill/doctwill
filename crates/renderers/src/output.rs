@@ -3,7 +3,7 @@
 //! structure the blocks record, and JSON is the whole document model.
 use crate::inline::{Span, plain};
 use crate::outline::{self, Cell, Entry, Grid, Item, Part, Place, Role};
-use doctwill_core::{Document, Error, Format, Reading, Result};
+use doctwill_core::{Document, Error, Reading, Result};
 use serde_json::Value;
 use std::str::FromStr;
 
@@ -58,8 +58,8 @@ fn output(doc: &Document, to: Output, limit: usize) -> Result<String> {
         Output::Markdown => doc.content.clone(),
         Output::Json => serde_json::to_string(doc).map_err(doctwill_core::invalid)?,
         Output::Text => {
-            let mut w = Writer::new(doc, limit);
-            outline::walk(doc, false, |part| text_part(&mut w, &part))?;
+            let mut w = Writer::new(limit, doc.content.len());
+            outline::walk(doc, |part| text_part(&mut w, &part))?;
             while w.buf.ends_with('\n') {
                 w.buf.pop();
             }
@@ -80,17 +80,13 @@ fn output(doc: &Document, to: Output, limit: usize) -> Result<String> {
 struct Writer {
     buf: String,
     limit: usize,
-    /// Whether the end of a line of the text only wraps it, as in a Markdown file.
-    wraps: bool,
 }
 
 impl Writer {
-    fn new(doc: &Document, limit: usize) -> Self {
-        let hint = doc.content.len();
+    fn new(limit: usize, hint: usize) -> Self {
         Self {
             buf: String::with_capacity(hint.saturating_add(hint / 4).min(limit)),
             limit,
-            wraps: matches!(doc.metadata.format, Format::Md | Format::Xml),
         }
     }
     fn raw(&mut self, s: &str) {
@@ -121,18 +117,6 @@ impl Writer {
     }
     fn text(&mut self, s: &str) {
         self.escaped(s, false);
-    }
-    /// The text of a paragraph or a `cell`, with `mark` where one of its lines ends.
-    fn lines(&mut self, text: &str, cell: bool, mark: &str) {
-        if (self.wraps && !cell) || !text.contains('\n') {
-            return self.text(text);
-        }
-        for (i, line) in text.split('\n').enumerate() {
-            if i > 0 {
-                self.raw(mark);
-            }
-            self.text(line);
-        }
     }
     fn attribute(&mut self, name: &str, value: &str) {
         self.buf.push(' ');
@@ -208,15 +192,10 @@ fn format_name(doc: &Document) -> String {
         .unwrap_or_default()
 }
 
-/// A line break of a page and of XML. The end of a line behind it keeps two words apart for a reader that
-/// only drops the tags.
-const BREAK: &str = "<br>\n";
-const XML_BREAK: &str = "<br/>\n";
-
 // ---------------------------------------------------------------- XML
 
 fn xml(doc: &Document, limit: usize) -> Result<String> {
-    let mut w = Writer::new(doc, limit);
+    let mut w = Writer::new(limit, doc.content.len());
     w.raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<document");
     w.number("schema_version", doc.schema_version);
     w.attribute("file", &doc.metadata.filename);
@@ -233,7 +212,7 @@ fn xml(doc: &Document, limit: usize) -> Result<String> {
         xml_reading(&mut w, index, reading);
     }
     let mut sections = Vec::new();
-    outline::walk(doc, true, |part| xml_part(&mut w, &part, &mut sections))?;
+    outline::walk(doc, |part| xml_part(&mut w, &part, &mut sections))?;
     close_sections(&mut w, &mut sections, 0);
     w.raw("</document>\n");
     w.check()?;
@@ -354,7 +333,7 @@ fn xml_item(w: &mut Writer, item: &Item<'_>) {
             w.raw("<heading");
             w.number("level", level);
             w.raw(">");
-            xml_spans(w, spans, false);
+            xml_spans(w, spans);
             w.raw("</heading>\n");
         }
         Item::Paragraph {
@@ -375,7 +354,7 @@ fn xml_item(w: &mut Writer, item: &Item<'_>) {
                 w.attribute("kind", kind);
             }
             w.raw(">");
-            xml_spans(w, spans, false);
+            xml_spans(w, spans);
             w.raw("</object>\n");
         }
         Item::Paragraph { role, spans, .. } => {
@@ -384,7 +363,7 @@ fn xml_item(w: &mut Writer, item: &Item<'_>) {
                 w.attribute("kind", kind);
             }
             w.raw(">");
-            xml_spans(w, spans, false);
+            xml_spans(w, spans);
             w.raw("</p>\n");
         }
         Item::List { ordered, entries } => xml_list(w, *ordered, entries),
@@ -412,7 +391,7 @@ fn xml_item(w: &mut Writer, item: &Item<'_>) {
                 w.number("height", height);
             }
             w.raw(">");
-            xml_spans(w, spans, false);
+            xml_spans(w, spans);
             w.raw("</figure>\n");
         }
     }
@@ -430,12 +409,12 @@ fn xml_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
             w.number("number", number);
         }
         w.raw(">");
-        xml_spans(w, &entry.spans, false);
-        for item in &entry.below {
-            if !w.buf.ends_with('\n') {
+        xml_spans(w, &entry.spans);
+        for list in &entry.lists {
+            if let Item::List { ordered, entries } = list {
                 w.raw("\n");
+                xml_list(w, *ordered, entries);
             }
-            xml_item(w, item);
         }
         w.raw("</item>\n");
     }
@@ -489,11 +468,7 @@ fn xml_cell(w: &mut Writer, cell: &Cell<'_>) {
         w.attribute("formula", formula);
     }
     w.raw(">");
-    xml_spans(w, &cell.spans, true);
-    if !cell.items.is_empty() {
-        w.raw("\n");
-        cell.items.iter().for_each(|item| xml_item(w, item));
-    }
+    xml_spans(w, &cell.spans);
     w.raw("</cell>");
 }
 
@@ -504,23 +479,23 @@ fn titled(w: &mut Writer, title: &str) {
     }
 }
 
-fn xml_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
+fn xml_spans(w: &mut Writer, spans: &[Span<'_>]) {
     for span in spans {
         match span {
-            Span::Text(t) => w.lines(t, cell, XML_BREAK),
+            Span::Text(t) => w.text(t),
             Span::Strong(inner) => {
                 w.raw("<strong>");
-                xml_spans(w, inner, cell);
+                xml_spans(w, inner);
                 w.raw("</strong>");
             }
             Span::Emphasis(inner) => {
                 w.raw("<em>");
-                xml_spans(w, inner, cell);
+                xml_spans(w, inner);
                 w.raw("</em>");
             }
             Span::Struck(inner) => {
                 w.raw("<del>");
-                xml_spans(w, inner, cell);
+                xml_spans(w, inner);
                 w.raw("</del>");
             }
             Span::Code(t) => {
@@ -533,7 +508,7 @@ fn xml_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 w.attribute("href", href);
                 titled(w, title);
                 w.raw(">");
-                xml_spans(w, text, cell);
+                xml_spans(w, text);
                 w.raw("</link>");
             }
             Span::Image { alt, src, title } => {
@@ -546,10 +521,10 @@ fn xml_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
             }
             Span::Script { raised, text } => {
                 w.raw(if *raised { "<sup>" } else { "<sub>" });
-                xml_spans(w, text, cell);
+                xml_spans(w, text);
                 w.raw(if *raised { "</sup>" } else { "</sub>" });
             }
-            Span::Break => w.raw(XML_BREAK),
+            Span::Break => w.raw("<br/>"),
         }
     }
 }
@@ -563,7 +538,7 @@ section.page,section.sheet,section.slide,section.layout{border-top:1px solid #cc
 aside{background:#fff8e0;border:1px solid #e0b000;padding:.2em 1em}p.caption{font-style:italic}";
 
 fn html(doc: &Document, limit: usize) -> Result<String> {
-    let mut w = Writer::new(doc, limit);
+    let mut w = Writer::new(limit, doc.content.len());
     w.raw("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
     // The page loads nothing and runs nothing, whatever the document says.
     w.raw("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n");
@@ -581,7 +556,7 @@ fn html(doc: &Document, limit: usize) -> Result<String> {
         }
         w.raw("</aside>\n");
     }
-    outline::walk(doc, true, |part| html_part(&mut w, &part))?;
+    outline::walk(doc, |part| html_part(&mut w, &part))?;
     if !doc.readings.is_empty() {
         // What OCR was given; the elements read from a picture name it in data-reading.
         w.raw("<aside class=\"readings\">\n<ol start=\"0\">\n");
@@ -674,7 +649,30 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
             w.raw("</p>\n");
         }
         Item::List { ordered, entries } => html_list(w, *ordered, entries),
-        Item::Table(grid) => html_table(w, grid),
+        Item::Table(grid) => {
+            w.raw("<table>\n");
+            for row in &grid.rows {
+                w.raw("<tr>");
+                for cell in &row.cells {
+                    let tag = if row.header { "th" } else { "td" };
+                    w.raw("<");
+                    w.raw(tag);
+                    if cell.rowspan > 1 {
+                        w.number("rowspan", cell.rowspan);
+                    }
+                    if cell.colspan > 1 {
+                        w.number("colspan", cell.colspan);
+                    }
+                    w.raw(">");
+                    html_spans(w, &cell.spans, true);
+                    w.raw("</");
+                    w.raw(tag);
+                    w.raw(">");
+                }
+                w.raw("</tr>\n");
+            }
+            w.raw("</table>\n");
+        }
         Item::Code { text, .. } => {
             w.raw("<pre><code>");
             w.text(text);
@@ -692,35 +690,6 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
     }
 }
 
-fn html_table(w: &mut Writer, grid: &Grid<'_>) {
-    w.raw("<table>\n");
-    for row in &grid.rows {
-        w.raw("<tr>");
-        for cell in &row.cells {
-            let tag = if row.header { "th" } else { "td" };
-            w.raw("<");
-            w.raw(tag);
-            if cell.rowspan > 1 {
-                w.number("rowspan", cell.rowspan);
-            }
-            if cell.colspan > 1 {
-                w.number("colspan", cell.colspan);
-            }
-            w.raw(">");
-            html_spans(w, &cell.spans, true);
-            if !cell.items.is_empty() {
-                w.raw("\n");
-                cell.items.iter().for_each(|item| html_item(w, item));
-            }
-            w.raw("</");
-            w.raw(tag);
-            w.raw(">");
-        }
-        w.raw("</tr>\n");
-    }
-    w.raw("</table>\n");
-}
-
 fn html_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
     let tag = if ordered { "ol" } else { "ul" };
     w.raw("<");
@@ -733,11 +702,11 @@ fn html_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
         }
         w.raw(">");
         html_spans(w, &entry.spans, false);
-        for item in &entry.below {
-            if !w.buf.ends_with('\n') {
+        for list in &entry.lists {
+            if let Item::List { ordered, entries } = list {
                 w.raw("\n");
+                html_list(w, *ordered, entries);
             }
-            html_item(w, item);
         }
         w.raw("</li>\n");
     }
@@ -758,7 +727,15 @@ fn safe(href: &str) -> bool {
 fn html_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
     for span in spans {
         match span {
-            Span::Text(t) => w.lines(t, cell, BREAK),
+            Span::Text(t) if cell && t.contains('\n') => {
+                for (i, line) in t.split('\n').enumerate() {
+                    if i > 0 {
+                        w.raw("<br>");
+                    }
+                    w.text(line);
+                }
+            }
+            Span::Text(t) => w.text(t),
             Span::Strong(inner) => {
                 w.raw("<strong>");
                 html_spans(w, inner, cell);
@@ -800,7 +777,7 @@ fn html_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 html_spans(w, text, cell);
                 w.raw(if *raised { "</sup>" } else { "</sub>" });
             }
-            Span::Break => w.raw(BREAK),
+            Span::Break => w.raw("<br>"),
         }
     }
 }
@@ -830,42 +807,28 @@ fn text_item(w: &mut Writer, item: &Item<'_>, depth: usize) {
                 if !w.buf.ends_with(' ') {
                     w.raw(&"  ".repeat(depth));
                 }
-                match &entry.number {
-                    Some((_, digits, sign)) => w.raw(&format!("{digits}{sign} ")),
-                    None => w.raw("- "),
-                }
+                let (digits, sign) = entry
+                    .number
+                    .map_or(("-", ""), |(_, digits, sign)| (digits, sign));
+                w.raw(digits);
+                w.raw(sign);
+                w.raw(" ");
                 let body = plain(&entry.spans);
-                let indent = "  ".repeat(depth + 1);
-                w.raw(&body.trim_end().replace('\n', &format!("\n{indent}")));
+                let indent = format!("\n{}", "  ".repeat(depth + 1));
+                w.raw(&body.trim_end().replace('\n', &indent));
                 // The list that an item begins with stands on its line: `- - one`.
-                if !body.trim_end().is_empty() || entry.below.is_empty() {
+                if !body.trim_end().is_empty() || entry.lists.is_empty() {
                     w.raw("\n");
                 }
-                for item in &entry.below {
-                    if let Item::List { .. } = item {
-                        text_item(w, item, depth + 1);
-                        continue;
+                for list in &entry.lists {
+                    text_item(w, list, depth + 1);
+                    // A nested list ends with a blank line of its own.
+                    if w.buf.ends_with("\n\n") {
+                        w.buf.pop();
                     }
-                    // Anything else has a blank line above and below it.
-                    let mut part = Writer {
-                        buf: String::new(),
-                        ..*w
-                    };
-                    text_item(&mut part, item, 0);
-                    if !w.buf.ends_with("\n\n") {
-                        w.raw("\n");
-                    }
-                    for line in part.buf.trim_end().split('\n') {
-                        if !line.is_empty() {
-                            w.raw(&indent);
-                            w.raw(line);
-                        }
-                        w.raw("\n");
-                    }
-                    w.raw("\n");
                 }
             }
-            if depth == 0 && !w.buf.ends_with("\n\n") {
+            if depth == 0 {
                 w.raw("\n");
             }
         }
@@ -1007,7 +970,7 @@ mod tests {
             "<list ordered=\"true\">\n<item number=\"1\">first</item>\n<item number=\"2\">second</item>",
             "</section>\n</page>\n<page number=\"2\">",
             "<row><cell column=\"1\" colspan=\"2\">Cost</cell></row>",
-            "<cell column=\"1\">Valve | x</cell><cell column=\"2\">a<br/>\nb</cell>",
+            "<cell column=\"1\">Valve | x</cell><cell column=\"2\">a\nb</cell>",
             "<pre language=\"rust\">fn main() {}</pre>",
             "<figure width=\"640\" height=\"480\">[Image 640 × 480]</figure>",
         ] {
@@ -1039,7 +1002,7 @@ mod tests {
     fn html_shows_spans_and_runs_nothing() {
         let html = render(&report(), Output::Html, usize::MAX).unwrap();
         assert!(html.contains("<td colspan=\"2\">Cost</td>"), "{html}");
-        assert!(html.contains("<td>a<br>\nb</td>"), "{html}");
+        assert!(html.contains("<td>a<br>b</td>"), "{html}");
         assert!(html.contains(
             "<a href=\"https://example.com\" rel=\"noopener noreferrer nofollow\">a link</a>"
         ));
@@ -1048,74 +1011,6 @@ mod tests {
         assert!(html.contains("<ol>\n<li value=\"1\">first</li>"), "{html}");
         assert!(html.contains("m<sup>2</sup>, H<sub>2</sub>O."), "{html}");
         assert!(!html.contains("<script"));
-    }
-
-    #[test]
-    fn a_line_break_is_an_element() {
-        let shown = |format, blocks: &[&str]| {
-            let path = Path::new("a");
-            let mut out = Builder::new(path, format, b"x", Limits::default()).unwrap();
-            for text in blocks {
-                out.append(if text.starts_with('\n') { "  " } else { "" })
-                    .unwrap();
-                let (gap, text) = text.split_at(usize::from(text.starts_with('\n')));
-                out.append(gap).unwrap();
-                let start = out.start_block().unwrap();
-                out.append(text).unwrap();
-                out.finish_block(start, Kind::Text, Source::Document, None)
-                    .unwrap();
-            }
-            let part = |to, open: &str, close: &str| {
-                let page = render(&out.doc, to, usize::MAX).unwrap();
-                let (_, page) = page.split_once(open).unwrap();
-                page.rsplit_once(close).unwrap().0.trim().to_owned()
-            };
-            let text = render(&out.doc, Output::Text, usize::MAX).unwrap();
-            let xml = part(Output::Xml, "\">\n", "</document>").replace("<br/>", "<br>");
-            let html = part(Output::Html, "<body>", "</body>");
-            (html, xml, text.trim_end().to_owned())
-        };
-        for (format, blocks, html, text) in [
-            (
-                Format::Docx,
-                &["Kind regards  \n**Eva  \nLind**"][..],
-                "<p>Kind regards<br>\n<strong>Eva<br>\nLind</strong></p>",
-                "Kind regards\nEva\nLind",
-            ),
-            // Each line of an HTML file is a block.
-            (
-                Format::Html,
-                &["**Kind regards", "\n1\\. Eva**", "\nLind"],
-                "<p><strong>Kind regards<br>\n1. Eva</strong><br>\nLind</p>",
-                "Kind regards\n1. Eva\nLind",
-            ),
-            (
-                Format::Pdf,
-                &["12 Mill Lane\nYork"],
-                "<p>12 Mill Lane<br>\nYork</p>",
-                "12 Mill Lane\nYork",
-            ),
-            (
-                Format::Txt,
-                &["a < b\nc"],
-                "<p>a &lt; b<br>\nc</p>",
-                "a < b\nc",
-            ),
-            // The end of a line in these files only wraps it, but for the breaks of Markdown.
-            (
-                Format::Md,
-                &["one\ntwo  \n   three\\\nfour \\\\\nfive"],
-                "<p>one\ntwo<br>\n   three<br>\nfour \\\nfive</p>",
-                "one\ntwo\n   three\nfour \\\nfive",
-            ),
-            (Format::Xml, &["one\ntwo"], "<p>one\ntwo</p>", "one\ntwo"),
-        ] {
-            let same = |shown: String| shown.replace("strong>", "b>");
-            let (page, xml, plain) = shown(format, blocks);
-            assert_eq!(same(page), same(html.to_owned()), "{format:?}");
-            assert_eq!(same(xml), same(html.to_owned()), "{format:?}");
-            assert_eq!(plain, text, "{format:?}");
-        }
     }
 
     #[test]

@@ -5,10 +5,7 @@
 //! changes what is read next.
 use super::{Answer, MIN_CONFIDENCE, Recognizer, Services, Session, digest};
 use crate::picture::{self, Piece};
-use doctwill_core::{
-    Builder, Error, Kind, ReadStatus, Reading, Result, Sent, Source, callback, marks,
-    scripts::Script,
-};
+use doctwill_core::{Builder, Error, Kind, ReadStatus, Reading, Result, Sent, Source, callback};
 use image::RgbImage;
 use regex::Regex;
 use std::sync::{Arc, LazyLock};
@@ -233,14 +230,7 @@ impl Session<'_> {
         }
         let text = join(&texts);
         out.reading = Some(index);
-        let marks = match callback(|| provider.markdown()) {
-            false => Marks::None,
-            // A page or a file that is a picture has the headings of the document. What a picture
-            // in a document says is part of that picture.
-            true if place.object == "picture" => Marks::Figure,
-            true => Marks::Document,
-        };
-        let written = write(out, &text, &place.source, marks);
+        let written = write(out, &text, &place.source, callback(|| provider.markdown()));
         out.reading = None;
         written?;
         reading.end_block = out.doc.blocks.len();
@@ -488,22 +478,10 @@ pub(crate) fn join(parts: &[String]) -> String {
     lines.join("\n").trim().to_owned()
 }
 
-/// What the marks of Markdown in an answer mean.
-#[derive(Clone, Copy, PartialEq)]
-enum Marks {
-    /// Nothing: the answer is plain text.
-    None,
-    /// The parts of a document, with its headings.
-    Document,
-    /// The parts of a figure. Its title names the figure alone: as a heading it would close the
-    /// section around the figure and open one for the text behind it.
-    Figure,
-}
-
 /// Markdown into blocks: headings, paragraphs, list entries, code, formulas
 /// and tables, each with the place of the picture as its source. Plain
 /// answers, such as those of Tesseract, are paragraphs of lines.
-fn write(out: &mut Builder, text: &str, source: &Source, marks: Marks) -> Result<()> {
+fn write(out: &mut Builder, text: &str, source: &Source, markdown: bool) -> Result<()> {
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     let mut paragraph: Vec<&str> = Vec::new();
     let mut i = 0;
@@ -515,7 +493,7 @@ fn write(out: &mut Builder, text: &str, source: &Source, marks: Marks) -> Result
             i += 1;
             continue;
         }
-        if marks == Marks::None {
+        if !markdown {
             paragraph.push(trimmed);
             i += 1;
             continue;
@@ -567,23 +545,13 @@ fn write(out: &mut Builder, text: &str, source: &Source, marks: Marks) -> Result
             }
             let width = rows.iter().map(Vec::len).max().unwrap_or(0);
             for row in &mut rows {
-                row.iter_mut().for_each(|cell| *cell = inline(cell));
                 row.resize(width, String::new());
             }
             doctwill_renderers::grid(out, &rows, Vec::new(), source.clone())?;
             continue;
         }
         let level = trimmed.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&level) && marks == Marks::Figure {
-            if let Some(title) = title(&trimmed[level..]) {
-                flush(out, &mut paragraph, source)?;
-                if !title.is_empty() {
-                    out.block(&format!("**{title}**"), Kind::Text, source.clone(), None)?;
-                }
-                i += 1;
-                continue;
-            }
-        } else if (1..=6).contains(&level) && trimmed[level..].starts_with(' ') {
+        if (1..=6).contains(&level) && trimmed[level..].starts_with(' ') {
             flush(out, &mut paragraph, source)?;
             out.block(trimmed, Kind::Heading, source.clone(), Some(level as u8))?;
             i += 1;
@@ -613,19 +581,6 @@ fn write(out: &mut Builder, text: &str, source: &Source, marks: Marks) -> Result
         i += 1;
     }
     flush(out, &mut paragraph, source)
-}
-
-/// The words of a heading behind its signs, without the signs that can close it and without marks
-/// of bold type. None if the signs are part of a word, as in `#5`.
-fn title(rest: &str) -> Option<String> {
-    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
-        return None;
-    }
-    let words = rest.trim();
-    let open = words.trim_end_matches('#');
-    let closed = open.is_empty() || open.ends_with([' ', '\t']);
-    let words = if closed { open } else { words };
-    Some(words.replace("**", "").trim().to_owned())
 }
 
 fn flush(out: &mut Builder, paragraph: &mut Vec<&str>, source: &Source) -> Result<()> {
@@ -703,90 +658,6 @@ fn cells(line: &str) -> Option<Vec<String>> {
         }
     }
     Some(cells.into_iter().map(|c| c.trim().to_owned()).collect())
-}
-
-/// A cell as the writer of tables takes it: its words without the stars that the answer put around
-/// them, its lines and its formulas. Every other sign is text.
-fn inline(cell: &str) -> String {
-    let mut out = String::with_capacity(cell.len());
-    let mut rest = cell;
-    while let Some(sign) = rest.chars().next() {
-        let next = if sign == '\\' {
-            // A sign with a backslash is one of the text. In a formula it is a command.
-            let escaped = rest[1..]
-                .chars()
-                .next()
-                .filter(|c| "\\*_|<>`#".contains(*c));
-            escaped.map(|c| (c.to_string(), &rest[2..]))
-        } else if sign == '$' {
-            let signs = 1 + usize::from(rest[1..].starts_with('$'));
-            let end = rest[signs..].find(&rest[..signs]).map(|at| at + 2 * signs);
-            let end = end.filter(|end| *end > 2 * signs);
-            end.map(|end| (marks::own(&rest[..end]), &rest[end..]))
-        } else {
-            tag(rest).or_else(|| emphasis(rest, out.chars().next_back()))
-        };
-        rest = match next {
-            Some((text, after)) => {
-                out.push_str(&text);
-                after
-            }
-            None => {
-                out.push(sign);
-                &rest[sign.len_utf8()..]
-            }
-        };
-    }
-    out
-}
-
-/// The end of a line, or a raised or lowered text, at the beginning of a text.
-fn tag(text: &str) -> Option<(String, &str)> {
-    static TAG: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:[ \t]*<br ?/?>[ \t]*|<sup>([^<>]+)</sup>|<sub>([^<>]+)</sub>)")
-            .unwrap()
-    });
-    let found = TAG.captures(text)?;
-    let shown = match (found.get(1), found.get(2)) {
-        (Some(raised), _) => Script::Raised.mark(raised.as_str()),
-        (_, Some(lowered)) => Script::Lowered.mark(lowered.as_str()),
-        _ => "\n".into(),
-    };
-    Some((shown, &text[found[0].len()..]))
-}
-
-/// The words of a bold or slanted text at the beginning of a text. The stars of a product, `5*3*2`,
-/// and those of a significance, `0.31***`, are signs: a mark opens behind no letter, digit or closing
-/// bracket, and closes before no letter or digit.
-fn emphasis(text: &str, before: Option<char>) -> Option<(String, &str)> {
-    let stars = text.len() - text.trim_start_matches('*').len();
-    let opens = |c: char| c.is_whitespace() || !c.is_ascii() || "([{/\"'-".contains(c);
-    if !(1..=3).contains(&stars) || !before.is_none_or(opens) {
-        return None;
-    }
-    let inner = &text[stars..];
-    if inner.starts_with(char::is_whitespace) {
-        return None;
-    }
-    // An answer can have any number of stars that nothing closes.
-    let near = inner.char_indices().nth(1_000).map_or(inner.len(), |c| c.0);
-    let mut from = 0;
-    while let Some(at) = inner[..near.max(from)][from..]
-        .find('*')
-        .map(|at| from + at)
-    {
-        let run = inner[at..].len() - inner[at..].trim_start_matches('*').len();
-        let (words, after) = (&inner[..at], &inner[at + run..]);
-        let closes = after
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_ascii_alphanumeric());
-        if run == stars && closes && !words.ends_with(|c: char| c.is_whitespace() || c == '\\') {
-            return Some((inline(words), after));
-        }
-        from = at + run;
-    }
-    None
 }
 
 /// The line under the header of a pipe table.
@@ -922,7 +793,7 @@ mod tests {
         let source = Source::Page { page: 2 };
         let text = "# Invoice 78421\n\nBilled to ACME\nMain Street 1\n\n- first\n- second\n  continued\n\n| Item | Qty |\n|---|---:|\n| Bolt | 4 |\n| Nut | 10 |\n\n$$\nE = mc^2\n$$\n\n<table><tr><td rowspan=\"2\">A</td><td>B</td></tr><tr><td>C</td></tr></table>";
         out.reading = Some(0);
-        write(&mut out, text, &source, Marks::Document).unwrap();
+        write(&mut out, text, &source, true).unwrap();
         let kinds: Vec<Kind> = out.doc.blocks.iter().map(|b| b.kind).collect();
         assert_eq!(
             kinds[..4],
@@ -951,90 +822,13 @@ mod tests {
     }
 
     #[test]
-    fn marks_in_the_cells_of_an_answer_are_no_text() {
-        let table = |cells: [&str; 2]| {
-            let mut out = builder();
-            out.include_table_cells = true;
-            let [name, value] = cells;
-            let text = format!("| **Name** | *p* value |\n|---|---|\n| {name} | {value} |");
-            write(&mut out, &text, &Source::Document, Marks::Figure).unwrap();
-            let row = out.doc.block_text(&out.doc.blocks[1]).unwrap().to_owned();
-            let table = &out.doc.tables[0];
-            assert_eq!(table.headers, ["Name", "p value"]);
-            let cells = table.cells.iter().flatten().filter(|cell| cell.row == 2);
-            (row, cells.map(|cell| cell.text.clone()).collect::<Vec<_>>())
-        };
-        for (cells, row, texts) in [
-            (
-                ["**ACT score** (mean±SD)", "PEFR<br>(l/min),<br/>***all***"],
-                "| ACT score (mean±SD) | PEFR<br>(l/min),<br>all |",
-                ["ACT score (mean±SD)", "PEFR\n(l/min),\nall"],
-            ),
-            (
-                ["H<sub>2</sub>O", "10<sup>3</sup> m"],
-                "| H<sub>2</sub>O | 10<sup>3</sup> m |",
-                ["H₂O", "10³ m"],
-            ),
-            (
-                ["主旨**重點**說明", r"$$\mathrm{C}_{14}\,x^*_1$$"],
-                r"| 主旨重點說明 | $$\mathrm{C}_{14}\,x^*_1$$ |",
-                ["主旨重點說明", r"$$\mathrm{C}_{14}\,x^*_1$$"],
-            ),
-        ] {
-            let (shown, plain) = table(cells);
-            assert_eq!(shown, row);
-            assert_eq!(plain, texts, "{cells:?}");
-        }
-        // Signs of the picture that only look like marks stay in the text of the cell.
-        for text in [
-            "5*3*2",
-            "5 * 3 * 2",
-            "0.31***",
-            "1.2** (0.3)**",
-            "*p < 0.05, **p < 0.01",
-            "__init__",
-            "a < b > c",
-            r"C:\new",
-            r"$\frac{a}{b}\,*c*$",
-            "(12)*(13)*(14)",
-        ] {
-            assert_eq!(table([text, "1"]).1[0], text);
-        }
-        assert_eq!(table([r"\*note\* a\_b", "1"]).1[0], "*note* a_b");
-    }
-
-    #[test]
-    fn a_title_in_a_figure_is_bold_text_and_no_heading() {
-        let mut out = builder();
-        let text = "Axis\n## **Water** use ##\n#5 bolts\n\n# Costs of C#\n###\nEnd";
-        write(&mut out, text, &Source::Document, Marks::Figure).unwrap();
-        let blocks = out.doc.blocks.iter();
-        assert!(
-            blocks
-                .clone()
-                .all(|b| b.kind == Kind::Text && b.level.is_none())
-        );
-        let texts: Vec<_> = blocks.filter_map(|b| out.doc.block_text(b)).collect();
-        assert_eq!(
-            texts,
-            [
-                "Axis",
-                "**Water use**",
-                "#5 bolts",
-                "**Costs of C#**",
-                "End"
-            ]
-        );
-    }
-
-    #[test]
     fn plain_answers_are_paragraphs_even_with_signs() {
         let mut out = builder();
         write(
             &mut out,
             "# 12 bolts\n| not a table |\n\nNext",
             &Source::Document,
-            Marks::None,
+            false,
         )
         .unwrap();
         assert_eq!(out.doc.blocks.len(), 2);

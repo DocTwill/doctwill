@@ -618,7 +618,7 @@ def test_the_frozen_grader_is_run_only_as_frozen_and_writes_what_grade_py_writes
     import grade_frozen
 
     assert judge.grader_hash() == grade_frozen.FROZEN  # grade.py is still the grader frozen on 17 December
-    conditions = (HERE.parent / "claims/CONDITIONS-040.md").read_text()
+    conditions = (HERE.parent / "claims/CONDITIONS.md").read_text()
     assert f"hash is now `{grade_frozen.FROZEN}`" in conditions
     monkeypatch.setattr(grade_frozen.judge, "grader_hash", lambda: "0" * 64)
     with pytest.raises(SystemExit, match="not the frozen grader"):

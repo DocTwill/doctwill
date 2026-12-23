@@ -40,9 +40,6 @@ LATIN = {
 }
 LATIN.update({digit: 500 for digit in "0123456789"})
 
-# The outline of a glyph, half as wide as the font is high: a move and three lines.
-LETTER = bytes([139, 139, 21, 248, 136, 139, 139, 249, 80, 252, 136, 139, 5, 14])
-
 
 def number(value):
     """A DICT operand in its five-byte form, so that offsets keep their size."""
@@ -68,7 +65,7 @@ def program(codes, *, charset=False):
     """A CFF program whose glyph n (from 1) is shown for codes[n - 1], with a
     custom encoding of format 0 and, if `charset`, the charset that names each
     glyph by the standard name of its code."""
-    glyphs = index([b"\x0e"] + [LETTER] * len(codes))
+    glyphs = index([b"\x0e"] * (len(codes) + 1))
     private = bytes([139, 20])
 
     def top(encoding, charstrings, private_at, charset_at):

@@ -113,9 +113,7 @@ impl Listed {
         if !words.contains(char::is_alphanumeric) {
             return None;
         }
-        // Behind a dash the words begin with the sign that stays.
-        let own = shown.sign && list_sign(sign);
-        Some((shown, if own { line } else { words }))
+        Some((shown, if shown.sign { line } else { words }))
     }
 }
 
@@ -176,10 +174,6 @@ mod tests {
         assert_eq!(listed.mark(lines).as_deref(), Some(view));
         // No sentence begins with a bullet.
         assert_eq!(listed.mark("• Salt\n").as_deref(), Some("- Salt\n"));
-        // A line can be written as an item already.
-        for line in ["- ☐ Honey\n", "- **☐ Honey**\n", "- Flour from the mill\n"] {
-            assert_eq!(listed.mark(line).as_deref(), Some(line));
-        }
         // The first view has no such items, or the sign is something else.
         for line in [
             "– Come in, said the cook.",

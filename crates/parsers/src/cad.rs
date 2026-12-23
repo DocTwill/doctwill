@@ -18,13 +18,9 @@ use acadrust::{
 };
 use annotation::Notes;
 use assembly::{Assembly, Attribute};
-use doctwill_core::{
-    Builder, Error, Format, Kind, Merge, Result, Source, invalid, quietly, silent,
-};
-use serde::Serialize;
+use doctwill_core::{Builder, Error, Format, Kind, Merge, Result, Source, invalid, quietly};
 use serde_json::{Value, json};
 use std::{
-    cell::Cell,
     collections::{BTreeMap, HashMap, HashSet},
     io::Cursor,
 };
@@ -1868,8 +1864,7 @@ impl Drawing<'_> {
         let limit = self.out.limits.max_output_bytes;
         let native = if self.counted > 0 {
             Value::Null
-        } else if let Some(plain) = fits(self.doc, limit)? {
-            self.out.doc.plain_model = plain;
+        } else if fits(self.doc, limit)? {
             // The decoder keeps objects in randomly seeded hash maps. Their
             // keys must not change the bytes of a drawing between two reads.
             let mut native = serde_json::to_value(self.doc).map_err(invalid)?;
@@ -1899,49 +1894,24 @@ impl Drawing<'_> {
 /// file and its value about ten times its JSON: 38 MB of DWG gave 297 MB and
 /// then 2.6 GB. Like the text, it is output, and the same limit bounds it. The
 /// count stops at the limit, so a large model costs no more than that.
-///
-/// A model that fits also tells whether it is plain: no name and no text in it
-/// has a sign that no viewer shows.
-fn fits(doc: &CadDocument, limit: usize) -> Result<Option<bool>> {
-    use std::io::{Error, ErrorKind, Result, Write};
+fn fits(doc: &CadDocument, limit: usize) -> Result<bool> {
     struct Count(usize, usize);
-    impl Write for Count {
-        #[inline]
-        fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             self.0 += bytes.len();
-            match self.0 > self.1 {
-                true => Err(Error::from(ErrorKind::FileTooLarge)),
-                false => Ok(()),
+            if self.0 > self.1 {
+                return Err(std::io::ErrorKind::FileTooLarge.into());
             }
+            Ok(bytes.len())
         }
-        fn write(&mut self, bytes: &[u8]) -> Result<usize> {
-            self.write_all(bytes).map(|()| bytes.len())
-        }
-        fn flush(&mut self) -> Result<()> {
+        fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
     }
-    /// Names and texts come here, but for the characters that JSON escapes, which are all ASCII.
-    struct Look<'a>(&'a Cell<bool>);
-    impl serde_json::ser::Formatter for Look<'_> {
-        #[inline]
-        fn write_string_fragment<W: ?Sized + Write>(
-            &mut self,
-            writer: &mut W,
-            text: &str,
-        ) -> Result<()> {
-            if silent::may_have(text) {
-                self.0.set(false);
-            }
-            writer.write_all(text.as_bytes())
-        }
-    }
     let mut count = Count(0, limit);
-    let plain = Cell::new(true);
-    let mut json = serde_json::Serializer::with_formatter(&mut count, Look(&plain));
-    match doc.serialize(&mut json) {
-        Ok(()) => Ok(Some(plain.get())),
-        Err(_) if count.0 > limit => Ok(None),
+    match serde_json::to_writer(&mut count, doc) {
+        Ok(()) => Ok(true),
+        Err(_) if count.0 > limit => Ok(false),
         Err(e) => Err(invalid(e)),
     }
 }
@@ -2185,7 +2155,5 @@ mod leader_tests;
 mod parts_tests;
 #[cfg(test)]
 mod repair_tests;
-#[cfg(test)]
-mod silent_tests;
 #[cfg(test)]
 mod visibility_tests;

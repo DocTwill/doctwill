@@ -9,13 +9,15 @@ use crate::pdf_sheet::Blank;
 use doctwill_core::letters::Letter;
 use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
-    QuickMap,
-    extractors::forms::parted_by_box,
     geometry::{Point, Rect},
     layout::{TextChar, TextSpan, begins, had_room, line_runs_on, runs_on},
     pipeline::converters::{Run, list_sign},
 };
-use std::{borrow::Cow, collections::HashSet, rc::Rc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 #[path = "pdf_beside.rs"]
 mod beside;
@@ -906,15 +908,14 @@ impl<'a> Cell<'a> {
         self.x1 = self.x1.max(p.x1);
         self.lines.push(p);
     }
-    // All lines of a field can have gone to the ones beside it. It counts for no row then.
     pub fn top(&self) -> f32 {
-        self.lines.first().map_or(f32::MIN, |line| line.y)
+        self.lines[0].y
     }
     pub fn low(&self) -> f32 {
         self.lines.iter().map(|l| l.y).fold(f32::MAX, f32::min)
     }
     pub fn em(&self) -> f32 {
-        self.lines.first().map_or(0., |line| line.em)
+        self.lines[0].em
     }
     /// Characters in the field, wherever they are.
     pub fn length(&self) -> usize {
@@ -965,11 +966,6 @@ impl<'a> Group<'a> {
         let em = row.em().max(p.em);
         let n = row.cells.len();
         let left = if n > 1 { row.cells[n - 2].x1 } else { f32::MAX };
-        // A bullet above a row that begins with one is in the next column of a list.
-        let listed = n > 1
-            && p.y > top + 0.45 * em
-            && lone_bullet(&p.text())
-            && lone_bullet(&row.cells[0].lines[0].text());
         let cell = row.cells.last_mut().unwrap();
         if n.max(cell.lines.len()) > 400 {
             return Some(p);
@@ -999,8 +995,7 @@ impl<'a> Group<'a> {
                 || (-0.85 * em..=-0.2 * em).contains(&drop)
                     && gap.abs() < 0.5 * em
                     && names_note(&p.text()));
-        let level = p.y <= top + 3.2 * em && p.y >= low - 0.6 * em;
-        if !listed && p.x0 >= cell.x1 - 0.3 * em && level {
+        if p.x0 >= cell.x1 - 0.3 * em && p.y <= top + 3.2 * em && p.y >= low - 0.6 * em {
             // Next field of the row. Centred fields may start higher.
             row.cells.push(Cell::of(vec![p.clone()]));
         } else if item {
@@ -1043,12 +1038,6 @@ pub(super) fn names_note(text: &str) -> bool {
     text.chars().count() <= 5 && !text.contains(char::is_alphabetic)
 }
 
-/// Whether a text is the bullet of an item and nothing else.
-fn lone_bullet(text: &str) -> bool {
-    let mut signs = text.trim().chars();
-    signs.next().is_some_and(super::compose::bullet) && signs.next().is_none()
-}
-
 /// Whether a text is the sign or the number of an item. Digits alone can be a value.
 fn names_item(text: &str) -> bool {
     let digits = |c: char| c.is_ascii_digit() || c.is_whitespace();
@@ -1058,17 +1047,12 @@ fn names_item(text: &str) -> bool {
 /// Visible pieces of a page in paint order, or none if the page needs a
 /// different treatment (right-to-left or vertical scripts, broken geometry).
 pub(crate) fn pieces(spans: &[TextSpan]) -> Option<Vec<Piece<'_>>> {
-    pieces_over(spans, &[], false)
+    pieces_over(spans, &[])
 }
 
 /// The pieces of a page on which `blanks`, glyphs that pdf_oxide reads as no
-/// letter, take their room as the first view gives it to them. `ordered`: each run holds a whole
-/// stretch of a line, also one that is read from the right.
-pub(crate) fn pieces_over<'a>(
-    spans: &'a [TextSpan],
-    blanks: &[Blank],
-    ordered: bool,
-) -> Option<Vec<Piece<'a>>> {
+/// letter, take their room as the first view gives it to them.
+pub(crate) fn pieces_over<'a>(spans: &'a [TextSpan], blanks: &[Blank]) -> Option<Vec<Piece<'a>>> {
     if spans.len() > 20_000 {
         return None;
     }
@@ -1077,8 +1061,7 @@ pub(crate) fn pieces_over<'a>(
     for s in items.iter().filter(|s| !blank(&s.text)) {
         let b = s.bbox;
         if s.wmode != 0
-            || !ordered
-                && !s.text.is_ascii()
+            || !s.text.is_ascii()
                 && (s.text.chars())
                     .any(|c| matches!(c, '\u{0590}'..='\u{08ff}' | '\u{fb1d}'..='\u{fefc}'))
             || ![b.x, b.y, b.width, b.height, s.font_size]
@@ -1399,9 +1382,6 @@ pub(crate) fn space(a: &Bit, b: &Bit) -> &'static str {
     let (left, right) = (a.text.chars().next_back(), b.text.chars().next());
     let gap = (b.x0 - a.x1) / a.em.max(b.em);
     let ideographs = left.is_some_and(cjk) && right.is_some_and(cjk);
-    if parted_by_box(left, right) {
-        return " ";
-    }
     if let Some(on) = goes_on(a, b) {
         return if on { "" } else { " " };
     }
@@ -1496,12 +1476,12 @@ pub(crate) fn rebase_shared<'a>(
     glyphs: impl FnOnce() -> Option<std::sync::Arc<Vec<TextChar>>>,
 ) -> Cow<'a, [TextSpan]> {
     // The runs on each baseline, by their right ends, and the largest size.
-    let mut ends: QuickMap<u32, Vec<(f32, &TextSpan)>> = QuickMap::default();
+    let mut ends: HashMap<u32, Vec<(f32, &TextSpan)>> = HashMap::new();
     for s in spans {
         let line = ends.entry(s.bbox.y.to_bits()).or_default();
         line.push((s.bbox.x + s.bbox.width, s));
     }
-    let mut largest: QuickMap<u32, f32> = QuickMap::default();
+    let mut largest: HashMap<u32, f32> = HashMap::new();
     for (y, line) in ends.iter_mut() {
         line.sort_by(|a, b| a.0.total_cmp(&b.0));
         largest.insert(*y, line.iter().map(|e| e.1.font_size).fold(0., f32::max));
@@ -1542,7 +1522,7 @@ pub(crate) fn rebase_shared<'a>(
     };
     // The baselines of the glyphs of each character at each place.
     let key = |c: char, x: f32| (c, (x * 8.).round() as i64);
-    let mut at: QuickMap<(char, i64), Vec<f32>> = QuickMap::default();
+    let mut at: HashMap<(char, i64), Vec<f32>> = HashMap::new();
     for g in glyphs.iter() {
         if doctwill_pdf::layout::is_slanted(g.rotation_degrees) {
             continue;
@@ -1822,17 +1802,15 @@ fn flow(mut lines: Vec<Piece>) -> Vec<Piece> {
     lines
 }
 
-/// Text painted in layers, e.g. font by font, leaves holes for a later layer. A field that covers rows
-/// below its own was painted before them and fills none of their holes, if fields `join` these rows.
-pub(crate) fn layered(groups: &[Group], join: bool) -> bool {
-    let mut all: Vec<(i8, f32, f32)> = Vec::new();
-    for g in groups {
-        for (r, beside) in g.rows.iter().zip(super::weave::beside(&g.rows, join)) {
-            let lines = r.cells.iter().flat_map(|c| &c.lines);
-            let own = lines.filter(|l| !beside.contains(&l.y));
-            all.extend(own.map(|l| (l.axis, l.y, (l.x0 + l.x1) * 0.5)));
-        }
-    }
+/// Text painted in layers, e.g. font by font, leaves holes for a later layer.
+pub(crate) fn layered(groups: &[Group]) -> bool {
+    let mut all: Vec<(i8, f32, f32)> = groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .flat_map(|r| &r.cells)
+        .flat_map(|c| &c.lines)
+        .map(|l| (l.axis, l.y, (l.x0 + l.x1) * 0.5))
+        .collect();
     all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let mut filled = 0;
     for g in groups {
@@ -1865,7 +1843,7 @@ pub(crate) struct Joints {
     windows: Vec<(usize, usize, bool)>,
 }
 
-pub(crate) const WINDOW: usize = 8;
+const WINDOW: usize = 8;
 
 impl Joints {
     pub fn piece(&mut self, p: &Piece, linked: bool) {
@@ -1948,10 +1926,10 @@ impl Joints {
     }
 
     /// How often the letters around each place stand on the page, and in the other reading.
-    fn found(&mut self, text: &str, rows: bool, grids: bool) -> QuickMap<&[char], (usize, usize)> {
+    fn found(&mut self, text: &str, rows: bool, grids: bool) -> HashMap<&[char], (usize, usize)> {
         self.close();
         if self.windows.is_empty() {
-            return QuickMap::default();
+            return HashMap::new();
         }
         let page: Vec<char> = text
             .chars()
@@ -1963,7 +1941,7 @@ impl Joints {
         let next =
             |key: u64, c: &char| key << 8 ^ u64::from(*c).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut keys = vec![false; 1 << 16];
-        let mut left: QuickMap<&[char], (usize, usize)> = QuickMap::default();
+        let mut left: HashMap<&[char], (usize, usize)> = HashMap::new();
         for &(from, to, _) in self.windows.iter().filter(|w| grids || !w.2) {
             let window = &self.text[from..to];
             keys[(window.iter().fold(0, next) >> 48) as usize] = true;
@@ -1981,45 +1959,6 @@ impl Joints {
         }
         left
     }
-}
-
-/// Where some texts begin in a view of the page, by their first letters, if no other text begins with
-/// these and the view has them once.
-pub(crate) fn beginnings(texts: &[String], view: &str) -> Vec<Option<usize>> {
-    const { assert!(WINDOW == 8) };
-    let next = |key: u64, c: char| key << 8 ^ u64::from(c).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    let letters = |text: &str| -> Vec<char> {
-        let letters = text.chars().filter(|c| c.is_letter_or_digit());
-        letters.take(WINDOW).collect()
-    };
-    let first = |text: &String| {
-        let letters = letters(text);
-        (letters.len() == WINDOW).then(|| letters.into_iter().fold(0, next))
-    };
-    let firsts: Vec<Option<u64>> = texts.iter().map(first).collect();
-    // How often the view has each of them, and where. A second text with the same ones counts as well.
-    let mut found: QuickMap<u64, (usize, usize)> = QuickMap::default();
-    let mut keys = vec![false; 1 << 16];
-    for key in firsts.iter().flatten() {
-        keys[(key >> 48) as usize] = true;
-        let same = found.entry(*key);
-        same.and_modify(|(count, _)| *count = 2).or_default();
-    }
-    let mut key = 0;
-    let letters = view.chars().filter(|c| c.is_letter_or_digit());
-    for (at, c) in letters.enumerate() {
-        key = next(key, c);
-        if keys[(key >> 48) as usize]
-            && let Some((count, place)) = found.get_mut(&key)
-        {
-            (*count, *place) = (*count + 1, at);
-        }
-    }
-    let once = |key: &Option<u64>| {
-        let (count, place) = found.get(&(*key)?)?;
-        (*count == 1).then_some(*place)
-    };
-    firsts.iter().map(once).collect()
 }
 
 pub(crate) fn bounds<'a>(bits: impl Iterator<Item = &'a Bit<'a>>) -> Option<Rect> {
@@ -2047,22 +1986,6 @@ pub(crate) mod tests {
             char_widths: vec![w; n],
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn a_field_without_lines_counts_for_no_row() {
-        let spans = [run("Area", 50., 700., 5., 0), run("Size", 50., 688., 5., 1)];
-        let pieces = pieces(&spans).unwrap();
-        let row = |n: usize| Row {
-            cells: vec![Cell::of(vec![pieces[n].clone()]), Cell::of(Vec::new())],
-        };
-        let rows = [row(0), row(1)];
-        assert_eq!(
-            (rows[0].top(), rows[0].low(), rows[0].em()),
-            (700., 700., 10.)
-        );
-        let beside = super::super::weave::beside(&rows, true);
-        assert_eq!(beside, [695.5..695.5, 683.5..683.5]);
     }
 
     /// The places of the letters, with a list of those that are no blanks.
@@ -2194,23 +2117,6 @@ pub(crate) mod tests {
         assert_eq!(joints.broken(whole, false), (1, 4));
         assert_eq!(joints.absent(whole), 0);
         assert_eq!(joints.absent("| Group | 54 |\nTown | 57 | 60 | 66 |"), 3);
-    }
-
-    #[test]
-    fn the_beginning_of_a_text_is_found_where_it_is_the_only_one() {
-        let texts = [
-            "The river rises",
-            "In spring, the town",
-            "In spring, they said",
-            "Short",
-            "Not there at all",
-        ];
-        let view = "In spring the town. Short! **The river** rises, THE river falls.";
-        let found = beginnings(&texts.map(String::from), view);
-        // Two texts begin with the same letters, one is too short to be known, and one is not there.
-        assert_eq!(found, [Some(27), None, None, None, None]);
-        assert_eq!(beginnings(&["The river".into()], &view.repeat(2)), [None]);
-        assert_eq!(beginnings(&["In spring".into()], view), [Some(7)]);
     }
 
     /// The places that another reading separates, counted one after the other.
@@ -2609,7 +2515,7 @@ pub(crate) mod tests {
         // around the glyphs stand a word space from them.
         let spans = [run("45%", 50., 0., 5., 0), run("quarter", 85., 0., 5., 1)];
         let blank = |x0: f32, x1: f32| Blank { x0, x1, y: 0. };
-        let count = |blanks: &[Blank]| pieces_over(&spans, blanks, false).unwrap().len();
+        let count = |blanks: &[Blank]| pieces_over(&spans, blanks).unwrap().len();
         assert_eq!(count(&[]), 2);
         assert_eq!(count(&[blank(68., 75.), blank(75., 82.)]), 1);
         // Near miss: glyphs far behind the first word leave the gap open.
@@ -2654,7 +2560,7 @@ pub(crate) mod tests {
                 y: 0.,
             }];
             let owned = |p: Vec<&str>| p.into_iter().map(String::from).collect::<Vec<_>>();
-            let read = pieces_over(&spans, &blanks, false).unwrap();
+            let read = pieces_over(&spans, &blanks).unwrap();
             texts(&read).into_iter().map(owned).collect::<Vec<_>>()
         };
         for late in [false, true] {

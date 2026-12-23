@@ -268,38 +268,6 @@ def test_a_title_can_have_a_second_line(tmp_path, write):
     assert [texts.index(part) for part in order] == sorted(texts.index(part) for part in order)
 
 
-@pytest.mark.parametrize("write", [docx, doc, odt, rtf, web, mail, md])
-@pytest.mark.parametrize(
-    "lines", [["Boats in the north"], ["and their nets", "in thousands"], ["a", "b", "c"]]
-)
-def test_a_few_lines_can_stand_between_a_title_and_its_table(tmp_path, write, lines):
-    # A table without a title of its own does not take that of the next one.
-    parts = [NORTH, *lines, ALBA, SOUTH, *lines, BREST, WEST, *lines, CORFU]
-    for before in ([TEXT], [TEXT, [["Nets", "Ropes"], ["7", "9"]]]):
-        found = titles(tmp_path, write(*before, *parts, TEXT))
-        assert found == {"Alba": NORTH, "Brest": SOUTH, "Corfu": WEST}
-
-
-@pytest.mark.parametrize("lines", [["a", "b", "c", "d"], ["a", TEXT], [TEXT, "b"], ["a", "b", TEXT]])
-def test_a_sentence_or_many_lines_part_a_title_from_a_table(tmp_path, lines):
-    assert titles(tmp_path, docx(TEXT, NORTH, *lines, ALBA, TEXT)) == {"Alba": None}
-
-
-def test_the_passages_of_a_table_show_the_few_lines_below_its_title(tmp_path):
-    lines = ["Boats in the north", "and their nets", "in thousands"]
-    rows = ([f"Alba {i}", f"{i} boats with {i + 2} sails for the way home"] for i in range(200))
-    name, data = docx(TEXT, "Table 1", *lines, [["Town", "Boats"], *rows], TEXT)
-    path = tmp_path / name
-    path.write_bytes(data)
-    [result] = doctwill.ingest(path, chunk_size=2048)
-    parts = [chunk for chunk in result.chunks if "| Alba " in chunk["text"]]
-    title = " ".join(["Table 1", *lines])
-    assert len(parts) > 1 and all(part["text"].count(f"{title}\n") == 1 for part in parts)
-    assert sum(chunk["text"].count("and their nets") for chunk in result.chunks) == len(parts)
-    # The evidence of the first part names the title, the lines and the table.
-    assert len(parts[0]["evidence"]) == 5
-
-
 def test_a_rule_below_a_title_is_no_part_of_it(tmp_path):
     name, data = docx(TEXT, NORTH, "_____", ALBA, TEXT)
     path = tmp_path / name
@@ -363,22 +331,6 @@ def test_tables_and_titles_in_turn_say_the_side_themselves(tmp_path):
     # The last title may name the table behind the texts.
     unsure = titles(tmp_path, docx(*above, *first, TEXT, TEXT, CORFU, TEXT))
     assert unsure == {"Alba": None, "Brest": NORTH, "Corfu": None}
-
-
-@pytest.mark.parametrize("write", [docx, doc, odt, rtf, web, mail, md])
-def test_a_title_that_touches_the_table_above_it_and_not_the_one_below(tmp_path, write):
-    # The last table has no title, so each of the others stands between two tables.
-    parts = [TEXT, ALBA, NORTH, TEXT, BREST, SOUTH, TEXT, CORFU]
-    assert titles(tmp_path, write(*parts)) == {"Alba": NORTH, "Brest": SOUTH, "Corfu": None}
-    # A unit or the words of a title below its number go to the table below them.
-    for line in ("in thousands, without the ferries", "(in thousands, without the ferries that lay there.)"):
-        parts = [TEXT, ALBA, NORTH, line, BREST, SOUTH, line, CORFU]
-        assert titles(tmp_path, write(*parts)) == {"Alba": None, "Brest": NORTH, "Corfu": SOUTH}
-    parts = [TEXT, ALBA, "Table 1", TEXT, BREST, "Table 2", TEXT, CORFU]
-    assert titles(tmp_path, write(*parts)) == {"Alba": None, "Brest": "Table 1", "Corfu": "Table 2"}
-    # What another title says counts more.
-    parts = [NORTH, ALBA, SOUTH, TEXT, BREST, WEST, TEXT, CORFU]
-    assert titles(tmp_path, write(*parts)) == {"Alba": NORTH, "Brest": SOUTH, "Corfu": WEST}
 
 
 def test_a_line_in_the_style_of_a_caption_takes_no_title_away(tmp_path):

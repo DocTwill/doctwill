@@ -133,15 +133,14 @@ fn end_at(run: &mut TextSpan, count: usize, x: f32) {
 
 /// The characters of a run with their widths. If these are not known none is
 /// narrow.
-pub(super) fn read(run: &TextSpan) -> Vec<(char, f32)> {
+fn read(run: &TextSpan) -> Vec<(char, f32)> {
     let known = run.char_widths.len() == run.text.chars().count();
     let width = |i: usize| if known { run.char_widths[i] } else { f32::MAX };
     let chars = run.text.chars().enumerate();
     chars.map(|(i, c)| (c, width(i))).collect()
 }
 
-/// Gives a run these characters. The places of its old ones are lost.
-pub(super) fn write(run: &mut TextSpan, chars: &[(char, f32)]) {
+fn write(run: &mut TextSpan, chars: &[(char, f32)]) {
     if run.char_widths.len() == run.text.chars().count() {
         run.char_widths = chars.iter().map(|(_, width)| *width).collect();
     }

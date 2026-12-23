@@ -79,7 +79,7 @@ TITLES = {
 
 @pytest.mark.parametrize("case", sorted(TITLES))
 def test_a_plain_text_that_looks_like_the_title(case):
-    title = "## Results of the year" if "two lines" in case else "## Results"
+    title = "# Results of the year" if "two lines" in case else "# Results"
     # Whether it is drawn first or last.
     for shapes in ((GREW, TITLES[case]), (TITLES[case], GREW)):
         assert content(*shapes) == [title, *SAID]
@@ -110,9 +110,9 @@ def test_a_text_that_nobody_would_call_the_title(case):
 def test_letters_take_their_size_from_the_master():
     plain = [text(HEAD, line("Results", None)), GREW]
     assert content(*plain) == ["Results", *SAID]
-    assert content(*plain, styles=(master(OTHER, 28),)) == ["## Results", *SAID]
+    assert content(*plain, styles=(master(OTHER, 28),)) == ["# Results", *SAID]
     thin = text(TEXT, *(line(words, bold=False) for words in SAID))
-    assert content(plain[0], thin, styles=(master(OTHER, None, True),)) == ["## Results", *SAID]
+    assert content(plain[0], thin, styles=(master(OTHER, None, True),)) == ["# Results", *SAID]
     # Half a body takes it from the style of a body.
     half = text(TEXT, *(line(words, None) for words in SAID), kind=7)
     assert content(text(HEAD, line("Results", 28)), half, styles=(master(BODY, 32),)) == ["Results", *SAID]
@@ -122,11 +122,11 @@ def test_the_first_lines_of_a_text_can_be_the_title():
     source = text((300, 3700, 5000, 400), line("Source: the board"))
     whole = text(TEXT, line("Results", 40), line(""), *map(line, SAID))
     for shapes in ((whole, source), (source, whole)):
-        assert content(*shapes) == ["## Results", *SAID, "Source: the board"]
+        assert content(*shapes) == ["# Results", *SAID, "Source: the board"]
     # What follows in the text keeps its marks and their numbers.
     marks = [line(words, bullet=True) for words in SAID]
     assert content(text(TEXT, line("Results", 40), *marks), source) == [
-        "## Results",
+        "# Results",
         *(f"- {words}" for words in SAID),
         "Source: the board",
     ]
@@ -137,9 +137,9 @@ def test_the_lines_of_a_title_in_its_placeholder():
         return content(GREW, text(HEAD, *lines, kind=TITLE))
 
     # Lines alike are one title, and smaller ones below are text, also behind a break within a paragraph.
-    assert titled(line("Results", 40), line("of the year", 40)) == ["## Results of the year", *SAID]
+    assert titled(line("Results", 40), line("of the year", 40)) == ["# Results of the year", *SAID]
     assert titled(line("Results", 40), line("Board of the year", 20)) == [
-        "## Results",
+        "# Results",
         "Board of the year",
         *SAID,
     ]
@@ -157,10 +157,10 @@ def test_the_lines_of_a_title_in_its_placeholder():
         ),
     )
     broken = ppt_holder(0xF004, form(), anchor(HEAD), broken)
-    assert content(GREW, broken) == ["## Our results", "Board of the year", *SAID]
+    assert content(GREW, broken) == ["# Our results", "Board of the year", *SAID]
     # A long text stays as it is: its first paragraph is the title.
     long = ["one two three four five six seven eight nine ten"] * 3
-    assert titled(*(line(words, 20) for words in long)) == [f"## {long[0]}", *long[1:], *SAID]
+    assert titled(*(line(words, 20) for words in long)) == [f"# {long[0]}", *long[1:], *SAID]
 
 
 def test_the_found_title_heads_the_passages_of_its_slide(tmp_path):
@@ -169,7 +169,7 @@ def test_the_found_title_heads_the_passages_of_its_slide(tmp_path):
     path.write_bytes(deck(GREW, text(HEAD, line("Results", 28)), more_slides=(second,)))
     (item,) = doctwill.ingest(path, chunk_size=15)
     assert [chunk["context"] for chunk in item.chunks] == [["Results"], ["Outlook"]]
-    assert item.chunks[1]["text"] == "## Outlook\nCosts rose."
+    assert item.chunks[1]["text"] == "# Outlook\nCosts rose."
 
 
 def test_a_hidden_text_is_not_the_title(tmp_path):
@@ -181,7 +181,7 @@ def test_a_hidden_text_is_not_the_title(tmp_path):
         text(HEAD, line("Results", 28)),
         GREW,
     ]
-    assert content(*shapes) == ["## Results", *SAID]
+    assert content(*shapes) == ["# Results", *SAID]
 
 
 def described(words, place=(300, 2700, 2400, 1200), number=1, *more):
@@ -200,7 +200,7 @@ def test_what_somebody_wrote_about_a_picture_stands_in_its_sign():
     def signs(*shapes):
         title = text(HEAD, line("Results", 28), kind=TITLE)
         lines = content(title, GREW, *shapes, pictures=PICTURES)
-        assert lines[:3] == ["## Results", *SAID]
+        assert lines[:3] == ["# Results", *SAID]
         return lines[3:]
 
     for words in ("Map of the routes", "Größe der Pumpe"):

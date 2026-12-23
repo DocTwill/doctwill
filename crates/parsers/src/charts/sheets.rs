@@ -5,7 +5,6 @@ use super::{
     load, one_line, part_text, sentence,
     tables::Chart,
 };
-use crate::tree::Node;
 use crate::{
     office::{pictures::written, sheet_title},
     room,
@@ -15,6 +14,7 @@ use crate::{
 };
 use doctwill_core::{Builder, Result, Source, invalid};
 use ooxml_numfmt::DateSystem;
+use roxmltree::Node;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::Cursor,

@@ -140,7 +140,7 @@ fn mcid_order_zigzags_columns(
     page: u32,
 ) -> bool {
     // Build ordered list of (span_index, x_center) in MCID order
-    let mcid_to_idx: crate::QuickMap<McidKey, usize> = spans
+    let mcid_to_idx: std::collections::HashMap<McidKey, usize> = spans
         .iter()
         .enumerate()
         .filter_map(|(i, s)| s.mcid.map(|m| (span_mcid_key(s, m, page), i)))
@@ -231,109 +231,6 @@ fn in_drawing_order(runs: &mut [(TextSpan, usize)]) {
     }
 }
 
-/// Modified by DocTwill: whether a page is drawn row by row, as a table or a list of contents is, and not column by
-/// column. Then most of the texts that stand far apart on a line are drawn one directly after the other.
-pub(crate) fn drawn_row_by_row(spans: &[TextSpan]) -> bool {
-    let em = |span: &TextSpan| span.font_size.max(1.0);
-    let shown = |s: &&TextSpan| s.rotation_degrees == 0.0 && !s.text.trim().is_empty();
-    let mut drawn: Vec<&TextSpan> = spans.iter().filter(shown).collect();
-    drawn.sort_by_key(|span| span.sequence);
-    let mut lines: Vec<(usize, &TextSpan)> = drawn.into_iter().enumerate().collect();
-    lines.sort_by(|a, b| crate::utils::safe_float_cmp(b.1.bbox.y, a.1.bbox.y));
-    let (mut together, mut apart) = (0usize, 0usize);
-    for line in lines.chunk_by_mut(|a, b| a.1.bbox.y - b.1.bbox.y < 0.3 * em(a.1)) {
-        line.sort_by(|a, b| crate::utils::safe_float_cmp(a.1.bbox.x, b.1.bbox.x));
-        for pair in line.windows(2) {
-            let ((i, a), (j, b)) = (pair[0], pair[1]);
-            if b.bbox.x - a.bbox.right() > 2.0 * em(a).max(em(b)) {
-                if j == i + 1 {
-                    together += 1;
-                } else {
-                    apart += 1;
-                }
-            }
-        }
-    }
-    together > apart
-}
-
-/// Modified by DocTwill: whether the eye goes much less far over a page from row to row than in the order of its layout,
-/// from the end of each text to the start of the next one. Columns are nearer one by one. A layout that cuts the rows
-/// where syllables stand far apart goes further. The spans are `ordered` if they stand as the layout reads them.
-pub(crate) fn rows_are_nearer(
-    spans: &[TextSpan],
-    ordered: bool,
-    context: &ReadingOrderContext,
-) -> bool {
-    let way = |order: &[TextSpan]| -> f64 {
-        let steps = order.windows(2).map(|pair| {
-            let (a, b) = (&pair[0].bbox, &pair[1].bbox);
-            f64::from((b.x - a.right()).hypot(b.y - a.y))
-        });
-        steps.sum()
-    };
-    let mut rows: Vec<TextSpan> = spans.iter().filter(is_shown).cloned().collect();
-    let layout = if ordered {
-        way(&rows)
-    } else {
-        let Ok(order) = XYCutStrategy::new().apply(rows.clone(), context) else {
-            return false;
-        };
-        way(&order.into_iter().map(|run| run.span).collect::<Vec<_>>())
-    };
-    rows.sort_by(|a, b| crate::utils::safe_float_cmp(b.bbox.y, a.bbox.y));
-    for row in rows.chunk_by_mut(|a, b| a.bbox.y - b.bbox.y < 0.3 * a.font_size.max(1.0)) {
-        row.sort_by(|a, b| crate::utils::safe_float_cmp(a.bbox.x, b.bbox.x));
-    }
-    way(&rows) < 0.8 * layout
-}
-
-/// Modified by DocTwill: whether an order of marks goes back up in the columns of a page: two thirds of the letters or
-/// more would be read after a text that stands below them. Tags of a chart or a newspaper that jump less than that tell
-/// more than the layout.
-pub(crate) fn goes_back_up(spans: &[TextSpan], marks: &[McidKey], page: u32) -> bool {
-    /// Upright strips of the page. A text lies in all the strips that it touches.
-    const STRIPS: usize = 64;
-    let places: std::collections::HashMap<&McidKey, usize> =
-        marks.iter().enumerate().map(|(i, key)| (key, i)).collect();
-    let mut order: Vec<(usize, &TextSpan)> = spans
-        .iter()
-        .filter(is_shown)
-        .filter_map(|s| Some((*places.get(&span_mcid_key(s, s.mcid?, page))?, s)))
-        .collect();
-    // What one mark holds is read from the top to the bottom.
-    order.sort_by(|a, b| {
-        let down = crate::utils::safe_float_cmp(b.1.bbox.y, a.1.bbox.y);
-        a.0.cmp(&b.0).then(down)
-    });
-    let left = order.iter().map(|(_, s)| s.bbox.x).fold(f32::MAX, f32::min);
-    let ends = order.iter().map(|(_, s)| s.bbox.right());
-    let right = ends.fold(f32::MIN, f32::max);
-    let strip = |x: f32| {
-        let part = (x - left) / (right - left).max(1.0);
-        ((part * STRIPS as f32) as usize).min(STRIPS - 1)
-    };
-    let mut lowest = [f32::MAX; STRIPS];
-    let (mut late, mut all) = (0usize, 0usize);
-    for (_, span) in order {
-        let from = strip(span.bbox.x);
-        let strips = &mut lowest[from..=strip(span.bbox.right()).max(from)];
-        let above = span.bbox.y - span.font_size.max(1.0);
-        let below = strips.iter().filter(|y| **y < above).count();
-        let letters = span.text.chars().filter(|c| !c.is_whitespace()).count();
-        all += letters;
-        late += if 2 * below > strips.len() { letters } else { 0 };
-        for y in strips {
-            *y = y.min(span.bbox.y);
-        }
-    }
-    all > 0 && 3 * late >= 2 * all
-}
-
-fn is_shown(span: &&TextSpan) -> bool {
-    span.rotation_degrees == 0.0 && !span.text.trim().is_empty()
-}
-
 impl Default for StructureTreeStrategy {
     fn default() -> Self {
         Self::new()
@@ -388,7 +285,7 @@ impl ReadingOrderStrategy for StructureTreeStrategy {
         // XObject may each number theirs from 0. Keyed on the bare id, a
         // form's MCID 0 collided with the page's and the form's text was
         // ordered into the page's structural slot.
-        let mcid_to_order: crate::QuickMap<McidKey, usize> = mcid_order
+        let mcid_to_order: std::collections::HashMap<McidKey, usize> = mcid_order
             .iter()
             .enumerate()
             .map(|(order, key)| (key.clone(), order))

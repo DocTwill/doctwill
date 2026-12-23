@@ -110,10 +110,6 @@ impl Looks {
         let (style, _) = self.of(sheet, row, column)?;
         let read;
         let cell = match value {
-            // Excel shows this error for bits that are no number.
-            CellValue::Number(n) if !n.is_finite() => {
-                return (!unseen.below(at)).then(|| ("#NUM!".to_owned(), None));
-            }
             CellValue::Number(n) => DataRef::Float(*n),
             CellValue::String(s) => {
                 read = self.page.text(s);

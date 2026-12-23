@@ -1,13 +1,12 @@
 //! The tables of one worksheet: runs of rows, and runs of columns inside them.
 //!
-//! A blank row or column separates two tables. There are five exceptions, and each needs proof in
+//! A blank row or column separates two tables. There are four exceptions, and each needs proof in
 //! the file: rows and columns that nobody sees, because they are hidden or because they are empty
 //! and too thin for any text, part a table only from another one with names of its own; a merged
 //! range holds its rows and columns together; the rows after a single blank row carry on the table
 //! above when they fit its columns and bring no header of their own, as they do some rows below
-//! names that have no values yet; merged cells above a single blank row stay with the names that they
-//! divide into groups up to the last one; and values without labels of their own stay with the labels
-//! at their left. Tables beside each other can end at different rows, so what stands below the shorter
+//! names that have no values yet; and values without labels of their own stay with the labels at
+//! their left. Tables beside each other can end at different rows, so what stands below the shorter
 //! one is read as if it stood alone. Hidden values never show.
 use super::{spreadsheet::address, spreadsheet_links::Links};
 use crate::room::{End, Gauge, Merged};
@@ -35,8 +34,6 @@ const GAP: usize = 256;
 /// The cells that a sheet keeps to read parts beside each other again, at most, and the rows of a
 /// table that keep them until an empty column shows such parts.
 const KEPT: (usize, usize) = (1 << 18, 64);
-/// So many cells of a table say whether a word below it is one of its values.
-const KNOWN: usize = 1 << 10;
 /// Parts inside parts of a sheet are read to this depth.
 const DEPTH: usize = 8;
 /// Values stand at most this many empty columns away from their labels.
@@ -131,13 +128,12 @@ pub(super) trait Hiding {
 /// How many blank rows a person sees in these empty ones below a table with these columns. Where
 /// the lines between its columns go on through all of them, they are rows of the table that nobody
 /// has filled in, and there is no gap. A third of the lines is enough: some frames leave out others.
-/// Those around a table do not count, as one box can hold two tables. Titles and lists have no
-/// columns, and a blank row parts them from what is below.
-fn gap(rows: Range<u32>, columns: Option<impl Iterator<Item = u32>>, hidden: &impl Hiding) -> u32 {
+/// Those around a table do not count, as one box can hold two tables.
+fn gap(rows: Range<u32>, columns: impl Iterator<Item = u32>, hidden: &impl Hiding) -> u32 {
     let blanks = hidden.blanks(rows.clone());
-    let Some(columns) = columns.filter(|_| (1..FAR).contains(&blanks)) else {
+    if !(1..FAR).contains(&blanks) {
         return blanks;
-    };
+    }
     let mut columns: Vec<_> = columns.collect();
     columns.sort_unstable();
     columns.dedup();
@@ -196,8 +192,6 @@ struct Seen {
     /// Whether it can name a column: such a cell, a year, or a text such as `2019/20`. A mark such as
     /// `-` cannot, nor a number that is stored as a text, nor a label such as `Month:`.
     speaks: bool,
-    /// A text with a digit in it.
-    digits: bool,
 }
 
 impl Seen {
@@ -292,8 +286,6 @@ struct Column {
     cells: usize,
     /// The number of cells that can name their row.
     names: usize,
-    /// The number of texts with a digit.
-    digits: usize,
     /// Whether the header has a name for it. A mark such as `*` is none.
     named: bool,
     /// The cells below the header: how many are values, how many are words, and what they hold.
@@ -315,7 +307,6 @@ impl Column {
         kinds: 0,
         cells: 0,
         names: 0,
-        digits: 0,
         named: false,
         values: 0,
         words: 0,
@@ -439,19 +430,10 @@ pub(super) struct Band {
     kept: Vec<(u32, Seen)>,
     since: u32,
     spent: usize,
-    /// Where nobody sees a gap between the bands above and this one: what they are together. Such bands
-    /// can be one table and keep their cells together.
-    follows: Option<Together>,
-}
-
-/// A band with those that it follows.
-#[derive(Clone, Copy, Default)]
-struct Together {
-    rows: usize,
-    /// Whether an empty column lies inside of one.
-    apart: bool,
-    /// Whether one has several cells in a row. Single texts below each other are titles or a list.
-    several: bool,
+    /// Where nobody sees a gap between the bands above and this one: the number of their rows, and
+    /// whether an empty column lies inside them. Such bands can be one table and keep their cells
+    /// together.
+    follows: Option<(usize, bool)>,
 }
 
 /// How a part of a table begins that stands beside others. All names of a table stand above its values,
@@ -647,17 +629,17 @@ impl Bands {
 
     /// A filled cell that shows. Returns the rows it belongs to.
     pub fn cell(&mut self, row: u32, column: u32, value: Value<'_>) -> &mut Band {
-        let (mut words, mut names, mut speaks, mut digits) = (0, false, false, false);
+        let (mut words, mut names, mut speaks) = (0, false, false);
         let kind = match value {
             Value::Text(text) => {
                 let text = text.trim();
                 names = text.contains(char::is_alphabetic);
-                digits = text.bytes().any(|b| b.is_ascii_digit());
                 speaks = if names {
                     // `Month:` is the label of the value beside it.
                     !text.ends_with([':', '：'])
                 } else {
-                    digits && doctwill_core::Shown::of(text) != doctwill_core::Shown::Number
+                    text.contains(|c: char| c.is_ascii_digit())
+                        && doctwill_core::Shown::of(text) != doctwill_core::Shown::Number
                 };
                 words = mark(text);
                 TEXT
@@ -682,7 +664,6 @@ impl Bands {
             words,
             names,
             speaks: speaks || kind == YEAR,
-            digits,
         };
         self.seen(row, seen)
     }
@@ -692,16 +673,13 @@ impl Bands {
         if let Some(last) = self.last.filter(|&last| row > last + 1)
             && self.close.0 != row
         {
-            let band = self.bands.last();
-            let several = self.row.len() > 1 || band.is_some_and(|band| band.together().several);
+            let band = self.bands.last().into_iter().flat_map(Band::front);
             let rows = self.waiting.iter().map(|row| &row.cells);
             let cells = rows
                 .chain([&self.row])
                 .flat_map(|row| row.iter().take(LOOKED_AT));
-            let columns = band.into_iter().flat_map(Band::front);
-            let columns = columns.chain(cells.map(|cell| cell.column));
-            let blanks = gap(last + 1..row, several.then_some(columns), hidden);
-            self.close = (row, blanks == 0);
+            let columns = band.chain(cells.map(|cell| cell.column));
+            self.close = (row, gap(last + 1..row, columns, hidden) == 0);
         }
     }
 
@@ -728,7 +706,7 @@ impl Bands {
     fn open(&mut self, mut band: Band) {
         if let Some(above) = self.bands.last_mut() {
             (above.titles, above.names) = Default::default();
-            if band.follows.is_none() && !above.together().apart {
+            if band.follows.is_none() && !above.together().1 {
                 for above in self.bands.iter_mut().rev() {
                     above.forget(above.last + 1);
                     band.spent = above.spent;
@@ -1035,7 +1013,6 @@ impl Band {
             column.add(row, row, if below { cell.kind } else { 0 });
             column.cells += 1;
             column.names += usize::from(below && cell.names);
-            column.digits += usize::from(cell.digits);
             column.named |= cell.speaks && !self.body && (below || several);
             if self.body && (cell.kind != TEXT || cell.speaks) {
                 column.values += usize::from(cell.kind & VALUES != 0);
@@ -1094,8 +1071,7 @@ impl Band {
 
     /// How many blank rows a person sees between this table and the one below it.
     fn gap(&self, below: &Self, hidden: &impl Hiding) -> u32 {
-        let several = self.together().several;
-        let columns = several.then(|| self.front().chain(below.front()));
+        let columns = self.front().chain(below.front());
         gap(self.last + 1..below.first, columns, hidden)
     }
 
@@ -1106,18 +1082,15 @@ impl Band {
         hidden.kept(self.last + 1..below.first).filter(move |_| gap)
     }
 
-    fn together(&self) -> Together {
-        let above = self.follows.unwrap_or_default();
-        Together {
-            rows: above.rows + self.rows.len(),
-            apart: above.apart || self.is_apart(),
-            several: above.several || self.head.is_some(),
-        }
+    /// The rows of this band and of those that it follows, and whether one has an empty column inside.
+    fn together(&self) -> (usize, bool) {
+        let (rows, apart) = self.follows.unwrap_or_default();
+        (rows + self.rows.len(), apart || self.is_apart())
     }
 
     /// Keeps the cells of a row while the table is short or has an empty column inside.
     fn keep(&mut self, row: u32, cells: &[Seen]) {
-        let Together { rows, apart, .. } = self.together();
+        let (rows, apart) = self.together();
         let few = rows <= KEPT.1 || apart;
         if few && self.spent + self.kept.len() + cells.len() <= KEPT.0 {
             self.kept.extend(cells.iter().map(|&seen| (row, seen)));
@@ -1360,7 +1333,6 @@ impl Band {
             column.add(seen.first, seen.last, seen.kinds);
             column.cells += seen.cells;
             column.names += seen.names;
-            column.digits += seen.digits;
             column.named |= seen.named;
             column.values += seen.values;
             column.words += seen.words;
@@ -1399,9 +1371,8 @@ impl Band {
     }
 
     /// Whether the rows below a gap that nobody sees belong to this table. They do unless they bring
-    /// names of their own, as another table does. Words alone can be the title of what follows. In a
-    /// gap that is `framed` a person sees empty rows, and the lines between the columns go on.
-    fn goes_on(&self, below: &Self, bold: &Bold, framed: bool) -> bool {
+    /// names of their own, as another table does. Words alone can be the title of what follows.
+    fn goes_on(&self, below: &Self, bold: &Bold) -> bool {
         let Some(first) = &below.head else {
             let known = below.columns.keys().all(|c| self.columns.contains_key(c));
             return known && (self.head.is_none() || below.lone & TEXT == 0);
@@ -1431,47 +1402,7 @@ impl Band {
             let values = |column: &Column| column.kinds & VALUES != 0;
             below.columns.values().any(values) && self.opens_group(below)
         };
-        only_names
-            || !(framed && below.renames(self, bold))
-                && (!below.has_names(self, bold) && !below.asks() || opens_group())
-    }
-
-    /// Whether the first row names what is below it, in the same lines as the table above but behind
-    /// empty rows, and nothing but its words says so. They stand above values or above texts with
-    /// digits, and are no such text and none that the column above holds as well.
-    fn renames(&self, above: &Self, bold: &Bold) -> bool {
-        let (Some(header), Some(first)) = (&above.head, &self.head) else {
-            return false;
-        };
-        let word = |cell: &Seen| cell.speaks && (cell.kind != TEXT || !cell.digits);
-        if first.kinds & !LABELS != 0
-            || first.kinds & TEXT == 0
-            || !first.cells.iter().all(word)
-            || !differ(&first.cells)
-            || bold.all(header.row) && !bold.all(first.row)
-            // Nobody knows the values of a long table any more.
-            || above.since > header.row
-        {
-            return false;
-        }
-        let values = |(&c, column): (&u32, &Column)| column.kinds & VALUES & !first.kind(c) != 0;
-        let codes = |cell: &&Seen| {
-            let column = &self.columns[&cell.column];
-            column.digits * 2 >= column.cells
-        };
-        let proof = match self.columns.iter().any(values) {
-            true => !above.opens_group(self),
-            false => first.cells.iter().filter(codes).count() > 1,
-        };
-        if !proof {
-            return false;
-        }
-        let known = |cell: &Seen| {
-            let own = above.kept.iter().rev().take(KNOWN);
-            let mut own = own.filter(|(row, own)| *row > header.row && own.column == cell.column);
-            own.any(|(_, own)| own.words == cell.words)
-        };
-        first.cells[0].words == header.cells[0].words || !first.cells.iter().any(known)
+        only_names || !below.has_names(self, bold) && !below.asks() || opens_group()
     }
 
     /// Whether the values below stand in columns of this table that hold values, or only names so far.
@@ -1649,47 +1580,6 @@ impl Band {
             && first.kinds & VALUES != 0
             && named.count() > 1
             && values.all(|(column, _)| known(column).is_some())
-    }
-
-    /// Whether the last row holds nothing but merged cells side by side that divide the names in the first
-    /// row below up to the last one, as `First half | Second half` do. Only titles stand above it. The
-    /// first names, which are those of the labels, stand beside the groups, or all groups have the same.
-    fn groups(&self, below: &Self) -> bool {
-        let (Some(line), Some(names)) = (&self.head, &below.head) else {
-            return false;
-        };
-        let near = self.rows.last() == Some(&line.row) && below.rows.first() == Some(&names.row);
-        let (heads, names) = (&line.cells, &names.cells);
-        if !near || below.rows.len() < 2 || !heads.iter().chain(names).all(|cell| cell.speaks) {
-            return false;
-        }
-        let ends = |band: &Self, row: u32| -> BTreeMap<u32, u32> {
-            let spans = band.spans.iter().filter(|span| span.start.0 == row);
-            spans.map(|span| (span.start.1, span.end.1)).collect()
-        };
-        let (over, wide) = (ends(self, line.row), ends(below, below.rows[0]));
-        let end = |name: &Seen| *wide.get(&name.column).unwrap_or(&name.column);
-        let under = |head: &Seen| {
-            let right = *over.get(&head.column)?;
-            let from = names.partition_point(|name| name.column < head.column);
-            let upto = names.partition_point(|name| name.column <= right);
-            let under = &names[from..upto];
-            let (first, last) = (under.first()?, under.last()?);
-            let whole = first.column == head.column && end(last) == right;
-            (whole && under.len() > 1).then_some((right, under))
-        };
-        let Some(groups) = heads.iter().map(under).collect::<Option<Vec<_>>>() else {
-            return false;
-        };
-        let words = |under: &[Seen]| under.iter().map(|name| name.words).collect::<Vec<_>>();
-        let beside = (groups.windows(2)).all(|pair| pair[1].1[0].column == pair[0].0 + 1);
-        let again = || (groups.windows(2)).all(|pair| words(pair[0].1) == words(pair[1].1));
-        beside
-            && groups.len() > 1
-            && names
-                .last()
-                .is_some_and(|last| end(last) == groups[groups.len() - 1].0)
-            && (heads[0].column > names[0].column || again())
     }
 
     /// Whether the first row below holds words above the labels alone, such as `A. | Income`, which open
@@ -2253,9 +2143,7 @@ pub(super) fn join(
             // Names below a table with values belong to the rows below them, also if a second gap
             // parts them from these.
             let next = bands.peek().filter(|next| !next.touches);
-            let heads = |next: &Band| {
-                band.heads(next, band.gap(next, hidden)) && !next.renames(&band, bold)
-            };
+            let heads = |next: &Band| band.heads(next, band.gap(next, hidden));
             match next.is_some_and(heads) && !run.above().names_only() {
                 true => run.begin(band),
                 false => run.push(band, hidden, bold, spare),
@@ -2266,9 +2154,7 @@ pub(super) fn join(
                 && let blanks = hidden.blanks(above.last + 1..band.first)
                 && (blanks == 1 || above.heads(&band, blanks))
                 && above.room(&[&band], hidden, *spare)
-                && !(above.gap(&band, hidden) == 0 && band.renames(above, bold))
                 && (above.continues(&band, bold)
-                    || above.groups(&band)
                     || i == 0 && goes_on && !band.has_names(above, bold))
             {
                 above.join(band, hidden, spare);
@@ -2312,11 +2198,10 @@ impl Run {
     }
 
     fn push(&mut self, band: Band, hidden: &impl Hiding, bold: &Bold, spare: &mut usize) {
-        let framed = hidden.blanks(self.above().last + 1..band.first) > 0;
         if self.opens
             && let [.., table, line] = &self.parts[..]
             && table.has_values_where(&band)
-            && table.goes_on(&band, bold, framed)
+            && table.goes_on(&band, bold)
             && table.room(&[line, &band], hidden, *spare)
         {
             let line = self.parts.pop().unwrap();
@@ -2327,7 +2212,7 @@ impl Run {
             return;
         }
         let above = self.parts.last_mut().unwrap();
-        if above.goes_on(&band, bold, framed) && above.room(&[&band], hidden, *spare) {
+        if above.goes_on(&band, bold) && above.room(&[&band], hidden, *spare) {
             self.opens &= band.head.is_none();
             above.join(band, hidden, spare);
         } else {

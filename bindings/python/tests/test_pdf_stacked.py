@@ -4,7 +4,7 @@ from itertools import pairwise
 
 import pytest
 from test_pdf_crowded import BODY, NAMES, SIDES, STEP, WALLS, cells, draw, line, load
-from test_pdf_paint import canvas, rows
+from test_pdf_paint import rows
 
 
 @pytest.mark.parametrize("walls", [[130], WALLS])
@@ -126,70 +126,6 @@ def test_the_note_below_a_grid_is_no_row(tmp_path):
     level = [(n, *SIDES) for n in range(7)]
     doc = load(draw(tmp_path / "note.pdf", lines, level, [(x, 0, 5) for x in WALLS]))
     assert len(rows(doc.content)) == 5
-
-
-@pytest.mark.parametrize("sides", [[], [(SIDES[0], 0), (SIDES[1], 1)]])
-def test_the_last_name_of_a_row_needs_no_rule_behind_it(tmp_path, sides):
-    # Names over two columns, as LaTeX sets them right below a caption. The rules between these columns
-    # begin below the names. The outer sides are not drawn at all, or the right one is missing beside the
-    # last name.
-    lines = [[(175, "Strong"), (265, "Weak")], line(NAMES), *map(line, BODY)]
-    level = [(n, *SIDES) for n in range(7)]
-    upright = [(x, first, 6) for x, first in [(130, 0), (170, 1), (220, 0), (270, 1), *sides]]
-
-    def caption(page):
-        page.setFont("Helvetica", 9)
-        page.drawCentredString(
-            183, 703, "Table 1: How well all parts of the brain were found in the first year of the trial"
-        )
-
-    doc = load(draw(tmp_path / "names.pdf", lines, level, upright, before=caption))
-    assert rows(doc.content)[1:] == [NAMES, *BODY]
-    assert {(1, 2, 1, 2, "Strong"), (1, 4, 1, 2, "Weak")} <= cells(doc)
-
-
-def test_values_beside_each_other_in_a_drawn_cell_are_no_field(tmp_path):
-    # Upright rules stand behind the labels only, and a name over both of them shows the side of the table.
-    # Each drawn row has two printed ones, the second of them with dashes.
-    path = tmp_path / "chains.pdf"
-    page = canvas(path, (595, 842))
-    heights = [465, 436, 399, 362, 324]
-    for y in heights:
-        page.line(119, y, 508, y)
-    page.line(190, heights[0], 190, heights[-1])
-    page.line(159, heights[1], 159, heights[-1])
-    page.setFont("Helvetica", 8)
-    places = [196 + 39.5 * k for k in range(8)]
-    page.drawString(121, 446, "Alternative chains")
-    for k, x in enumerate(places):
-        page.drawString(x + 3, 446, f"Set {k + 1}")
-    body = [[f"1.{n}{k}375" for k in range(8)] for n in (4, 5, 6)]
-    for n, (y, values) in enumerate(zip([418, 381, 344], body, strict=True), 1):
-        page.drawString(144, y - 9, f"A{n}")
-        page.drawString(165, y, f"Lot{n}")
-        for x, value in zip(places, values, strict=True):
-            page.drawString(x, y, value)
-        page.drawString(165, y - 18, f"Cost{n}")
-        for x in places:
-            page.drawString(x + 11, y - 18, "-")
-    page.save()
-    found = [row[-9:] for row in rows(load(path).content)]
-    lots = [[f"Lot{n}", *values] for n, values in enumerate(body, 1)]
-    assert [row for row in found if row[0].startswith("Lot")] == lots
-
-
-def test_a_triple_rule_parts_no_table(tmp_path):
-    # The upright rules are interrupted by it, and those between the columns begin below the names of
-    # each part.
-    names = [(-62, "Method"), (175, "Strong"), (265, "Weak")]
-    lines = [names, *map(line, BODY[:2]), [], names, *map(line, BODY[2:])]
-    level = [(n, *SIDES) for n in (0, 1, 2, 3.6, 3.6 + 2 / STEP, 3.6 + 4 / STEP, 5, 6, 7)]
-    ends = [(0, 3.6), (3.6 + 4 / STEP, 7)]
-    upright = [(x, *own) for x in [130, 220] for own in ends]
-    upright += [(x, *own) for x in [170, 270] for own in [(1, 3.6), (5, 7)]]
-    doc = load(draw(tmp_path / "triple.pdf", lines, level, upright))
-    assert [r for r in rows(doc.content) if r[0] != "Method"] == BODY
-    assert {(n, *at) for n in (1, 4) for at in [(2, 1, 2, "Strong"), (4, 1, 2, "Weak")]} <= cells(doc)
 
 
 def test_an_open_corner_is_an_empty_cell(tmp_path):

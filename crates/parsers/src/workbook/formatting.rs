@@ -789,8 +789,6 @@ fn format_value(speaker: &Speaker<'_>, formula: &str, stand: &Stand) -> String {
 fn parse_rgb(s: &str) -> Option<(u8, u8, u8)> {
     let hex = s.trim().trim_start_matches('#');
     let rgb = match hex.len() {
-        // Its letters are taken in pairs of bytes.
-        _ if !hex.is_ascii() => return None,
         8 => &hex[2..],
         6 => hex,
         _ => return None,

@@ -120,23 +120,11 @@ impl Reading {
             likeness: self.likeness,
         };
         let is_low = |(_, c): &(u16, char)| *c < 'A';
-        let is_spare = |(_, c): &(u16, char)| matches!(c, '['..='`' | '{'..='~');
-        let (mut low, text): (Vec<_>, Vec<_>) = self.text.into_iter().partition(is_low);
+        let (mut low, mut text): (Vec<_>, Vec<_>) = self.text.into_iter().partition(is_low);
         let (low_misfits, misfits): (Vec<_>, Vec<_>) = self.misfits.into_iter().partition(is_low);
         low.extend(low_misfits);
-        let (spare, mut text): (Vec<_>, Vec<_>) = text.into_iter().partition(is_spare);
-        let (spare_misfits, misfits): (Vec<_>, Vec<_>) = misfits.into_iter().partition(is_spare);
         if is_sure {
             text.extend(misfits);
-        }
-        // An alphabet with more letters than the English one has them in the places
-        // of these signs, as in the national forms of ISO 646. A letter can have the
-        // edges of the sign, so most of them must fit.
-        if spare_misfits.len() < spare.len() {
-            text.extend(spare);
-            if is_sure {
-                text.extend(spare_misfits);
-            }
         }
         let guesses: HashMap<u16, char> = low.into_iter().collect();
         let low = glyphs
@@ -166,34 +154,11 @@ pub(super) struct GlyphOrder {
 }
 
 impl GlyphOrder {
-    /// The codes that the file names are read first and by themselves. A font program can
-    /// have the same glyphs once more for other codes, and the file gives those a width that
-    /// is not theirs.
     fn new(font: &FontInfo) -> Option<Self> {
         if is_pictures(&font.base_font) {
             return None;
         }
-        let named = Self::of(font, shown_glyphs(font, false)?);
-        if font.program_codes.is_empty() {
-            return named;
-        }
-        let all = shown_glyphs(font, true).and_then(|glyphs| Self::of(font, glyphs));
-        match (named, all) {
-            (Some(mut named), Some(all)) => {
-                let differs =
-                    |(key, c): (&u16, &char)| named.text.get(key).is_some_and(|own| own != c);
-                if !all.text.iter().any(differs) {
-                    for (key, c) in all.text {
-                        named.text.entry(key).or_insert(c);
-                    }
-                }
-                Some(named)
-            }
-            (named, all) => named.or(all),
-        }
-    }
-
-    fn of(font: &FontInfo, mut glyphs: Vec<Shown>) -> Option<Self> {
+        let mut glyphs = shown_glyphs(font)?;
         if glyphs.len() < LEAST {
             return None;
         }
@@ -317,23 +282,18 @@ fn are_unicode(glyphs: &[Shown]) -> bool {
 }
 
 impl FontInfo {
-    /// The CID or the byte that a code stands for.
-    pub(super) fn key_of(&self, code: u32, width: usize) -> Option<u16> {
-        let key = u16::try_from(code).ok()?;
-        match (&self.code_to_cid, self.subtype == "Type0") {
-            (Some(encoding), true) => encoding.cid_for_width(key, width),
-            (None, true) if !matches!(self.encoding, Encoding::Identity) => None,
-            _ => Some(key),
-        }
-    }
-
     /// The text of a glyph by its place in a proven order. For use only after
     /// the usual ways and the proof of a blank have failed.
     pub(super) fn text_by_order(&self, code: u32, width: usize) -> Option<String> {
         if self.tex_slots.is_some() {
             return None;
         }
-        let key = self.key_of(code, width)?;
+        let key = u16::try_from(code).ok()?;
+        let key = match (&self.code_to_cid, self.subtype == "Type0") {
+            (Some(encoding), true) => encoding.cid_for_width(key, width)?,
+            (None, true) if !matches!(self.encoding, Encoding::Identity) => return None,
+            _ => key,
+        };
         let order = self.glyph_order.get_or_init(|| GlyphOrder::new(self));
         let order = order.as_ref()?;
         if order.blank == Some(key) {

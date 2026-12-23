@@ -1,5 +1,4 @@
-"""The digest of a large package is made beside its reader, that of a small file when somebody asks. Whoever
-asks for it gets it."""
+"""The digest of a large package is made beside its reader. Whoever asks for it gets it."""
 
 import hashlib
 import os
@@ -53,40 +52,6 @@ def test_every_view_of_a_document_has_the_digest(package):
     assert doctwill.Loader().load_bytes("file.docx", package.read_bytes()).metadata["sha256"] == known
     [item] = doctwill.ingest(package)
     assert [packet["document"]["sha256"] for packet in item.chunks] == [known] == [item.sha256]
-
-
-FILES = {
-    "a.txt": b"Ordinary words\n",
-    "a.csv": b"Ort,Menge\nKiel,4\n",
-    "a.html": b"<p>Ordinary words</p>",
-    "a.rtf": rb"{\rtf1 Ordinary words\par}",
-    "a.eml": b"Subject: Ordinary words\r\nFrom: a@example.com\r\n\r\nWords\r\n",
-    "a.json": b'{"words": 4}',
-    "a.xml": b"<a><b>Ordinary words</b></a>",
-}
-
-
-@pytest.mark.parametrize("name", FILES)
-@pytest.mark.parametrize("size", [0, 1 << 20], ids=["small", "large"])
-def test_a_file_of_any_format_has_its_digest(name, size, tmp_path):
-    path = tmp_path / name
-    path.write_bytes(FILES[name] + b" " * size)
-    known = hashlib.sha256(path.read_bytes()).hexdigest()
-    for doc in (doctwill.load(path), doctwill.Loader().load_bytes(name, path.read_bytes())):
-        text = doc.content
-        assert "4" in text or "words" in text
-        assert (doc.metadata["sha256"], doc.content) == (known, text)
-
-
-def test_who_keeps_many_documents_gets_the_digest_of_each(tmp_path):
-    """More than may wait in a process."""
-    path, docs = tmp_path / "a.txt", []
-    for n in range(48):
-        path.write_bytes(b"%d words\n" % n + b" " * 500_000)
-        docs.append((doctwill.load(path), hashlib.sha256(path.read_bytes()).hexdigest(), f"{n} words"))
-    path.write_bytes(b"Another text")
-    assert all(doc.content.strip() == text for doc, _, text in docs)
-    assert all(doc.metadata["sha256"] == known for doc, known, _ in docs)
 
 
 def test_threads_that_ask_at_once_get_one_answer(package):

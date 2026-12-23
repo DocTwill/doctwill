@@ -2070,75 +2070,6 @@ def test_marked_heads_that_differ_only_in_the_number_of_their_part_stay_once(tmp
     assert doc.content.count("Harbour Council") == doc.content.count("15/07/2021") == 1
 
 
-@pytest.mark.parametrize("head", ["Chapter {}", "Chapter {} page {}"])
-def test_a_marked_head_keeps_the_number_of_its_part_beside_that_of_its_page(tmp_path, head):
-    path = tmp_path / "chapters.pdf"
-    page = canvas(path)
-    for n in range(1, 13):
-        page._code.append("/Artifact <</Attached [/Top] /Type /Pagination>> BDC")
-        page.setFont("Helvetica-Bold", 10)
-        page.drawString(72, 760, head.format(1 + (n - 1) // 4, n))
-        if "page" not in head:
-            page.drawRightString(540, 760, str(n))
-        page._code.append("EMC")
-        text(page, n)
-        page.showPage()
-    page.save()
-    doc = doctwill.load(path)
-    assert re.findall(r"Chapter \d+", doc.content) == ["Chapter 1", "Chapter 2", "Chapter 3"]
-    assert {n for n, _, _ in furniture(doc)} >= set(range(1, 13)) - {1, 5, 9}
-
-
-def test_the_time_of_the_print_makes_no_other_line(tmp_path):
-    path = tmp_path / "printed.pdf"
-    page = canvas(path)
-    for n, second in enumerate((3, 4, 6, 7, 9, 12), 1):
-        page._code.append("/Artifact <</Attached [/Top] /Type /Pagination>> BDC")
-        page.setFont("Helvetica", 9)
-        page.drawString(72, 760, f"Printed 15/07/2021 10:31:{second:02}")
-        page.drawRightString(540, 760, str(n))
-        page._code.append("EMC")
-        text(page, n)
-        page.showPage()
-    page.save()
-    assert doctwill.load(path).content.count("Printed") == 1
-
-
-@pytest.mark.parametrize("line", ["Item 7.2 Annex {}", "Annex {}", "Harbour rules, part {}"])
-@pytest.mark.parametrize("folio", [False, True])
-def test_the_running_line_of_every_part_stays_once(tmp_path, line, folio):
-    # A page number is another one on the next page. That of a part is not.
-    path = tmp_path / "parts.pdf"
-    page = canvas(path)
-    for n in range(12):
-        text(page, n + 1)
-        page.setFont("Helvetica", 9)
-        page.drawString(72, 40, line.format(3 + n // 4))
-        if folio:
-            page.drawString(300, 760, str(n + 1))
-        page.showPage()
-    page.save()
-    doc = doctwill.load(path)
-    assert [doc.content.count(line.format(n)) for n in (3, 4, 5)] == [1, 1, 1]
-    assert [n for n, place, _ in furniture(doc) if place == "footer"] == [2, 3, 4, 6, 7, 8, 10, 11, 12]
-
-
-@pytest.mark.parametrize("total", [" / 6", ""])
-def test_the_steps_of_a_slide_have_one_number(tmp_path, total):
-    path = tmp_path / "slides.pdf"
-    page = canvas(path)
-    for n in range(12):
-        text(page, n + 1)
-        page.setFont("Helvetica", 9)
-        page.drawString(72, 40, "Boats of the quay, lecture 3")
-        page.drawRightString(540, 40, f"{1 + n // 2}{total}")
-        page.showPage()
-    page.save()
-    doc = doctwill.load(path)
-    assert doc.content.count("Boats of the quay") == 1
-    assert {n for n, _, _ in furniture(doc)} >= set(range(2, 13))
-
-
 @pytest.mark.parametrize("place", ["end", "middle", "item"])
 def test_a_page_number_read_into_a_sentence_leaves(tmp_path, place):
     path = tmp_path / "gazette.pdf"
@@ -2264,7 +2195,7 @@ def test_a_sentence_with_the_words_of_a_title_keeps_them(tmp_path, said):
     doc = doctwill.load(path)
     assert len(re.findall(r"\brepair manual\b", doc.content)) == 8
     kept = {text for _, _, text in furniture(doc)}
-    assert kept <= {"Harbour Engine", "Repair Manual", "Harbour Engine Repair Manual"} and kept
+    assert kept <= {"Harbour Engine", "Harbour Engine Repair Manual"} and kept
 
 
 @pytest.mark.parametrize("pages", [1, 3])
@@ -2559,9 +2490,7 @@ def test_the_text_of_a_placed_graphic_is_that_of_its_page(tmp_path):
     page.save()
     doc = doctwill.load(path)
     assert doc.content.count("Harbour Office") == 1
-    # The number at the foot of the first page is none of the title that stands above it.
-    assert "# Siskin Merlin Bittern\n" in doc.content
-    assert [p for p, _, words in furniture(doc) if str(p + 30) in words] == list(range(1, 7))
+    assert [p for p, _, words in furniture(doc) if str(p + 30) in words] == list(range(2, 7))
 
 
 def test_a_page_with_a_picture_alone_loses_the_head_that_the_pages_of_text_have(tmp_path):

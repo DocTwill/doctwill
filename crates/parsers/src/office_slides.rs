@@ -8,14 +8,12 @@
 //! contradict it, the shapes are put into the order in which one reads them,
 //! and so are the members of each group.
 use super::package::{self, Edits, Package};
-use super::scene::{Cover, Family, Head, Look, Scene, Shared, Title, UPRIGHT, from_right};
+use super::scene::{Cover, Family, Look, Scene, Shared, Title, UPRIGHT, from_right};
 use super::xml::Tags;
 use crate::picture_signs::Picture;
-use crate::slide_heads;
 use crate::slide_order::Order;
 use crate::symbol_fonts::{self, Font};
 use crate::threads;
-use crate::tree::Node;
 use crate::visibility::truth;
 use doctwill_core::{Error, Result, invalid};
 use memchr::memmem;
@@ -24,6 +22,7 @@ use quick_xml::{
     escape::escape,
     events::{BytesStart, Event},
 };
+use roxmltree::Node;
 use std::{
     cmp::Reverse,
     collections::HashMap,
@@ -564,21 +563,6 @@ pub(super) fn prepare_diagram(
         }
     }
     Ok(text)
-}
-
-/// The lines of a diagram in the order of reading, without their levels: for a worksheet, which has no
-/// reader of its own for them.
-pub(crate) fn diagram_lines(xml: &str, limits: &doctwill_core::Limits) -> Result<Vec<String>> {
-    let prepared = prepare_diagram(xml, limits, true)?;
-    let doc = crate::tree::parse(prepared.as_deref().unwrap_or(xml))?;
-    let named = |node: &Node<'_, '_>, name: &str| node.tag_name().name() == name;
-    let points = doc.descendants().filter(|node| named(node, "pt"));
-    let lines = points.flat_map(|point| point.children().filter(|node| named(node, "t")));
-    let lines = lines.filter_map(|line| line.text()).map(str::trim);
-    Ok(lines
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect())
 }
 
 /// Flatten each `<dgm:t>` in a Word SmartArt data part into one `<dgm:t>` per
@@ -2106,54 +2090,6 @@ fn soft_break(xml: &str) -> Option<(&str, usize)> {
     Some((prefix, end + 1))
 }
 
-/// The prefix of the paragraph with which this markup begins, and where its properties stand in it.
-fn properties(xml: &str) -> Option<(&str, Range<usize>)> {
-    let tag = &xml[..=xml.find('>')?];
-    let prefix = tag.strip_prefix('<')?.strip_suffix("p>")?;
-    let rest = xml[tag.len()..].trim_start();
-    let start = xml.len() - rest.len();
-    let name = format!("<{prefix}pPr");
-    let own = rest.strip_prefix(&name);
-    if !own
-        .is_some_and(|own| own.starts_with(|c: char| c.is_ascii_whitespace() || "/>".contains(c)))
-    {
-        return Some((prefix, tag.len()..tag.len()));
-    }
-    let end = rest.find('>')? + 1;
-    let end = match rest[..end].ends_with("/>") {
-        true => end,
-        false => {
-            let close = format!("</{prefix}pPr>");
-            rest.find(&close)? + close.len()
-        }
-    };
-    Some((prefix, start..start + end))
-}
-
-/// Mark the lines of a heading within a text. What stands behind a break becomes a paragraph of its own if
-/// it is the first line or the one below them, without a mark of a list.
-fn entitle(xml: &str, head: &Head, edits: &mut Edits) {
-    for (n, &at) in head.lines.iter().enumerate() {
-        let own = &xml[at..];
-        let (place, mark) = match (soft_break(own), properties(own)) {
-            (Some((prefix, length)), _) if n == 0 => {
-                let mark = slide_heads::mark(prefix, true);
-                (0..length, format!("</{prefix}p><{prefix}p>{mark}"))
-            }
-            (None, Some((prefix, place))) => (place, slide_heads::mark(prefix, n == 0)),
-            _ => continue,
-        };
-        edits.push((at + place.start..at + place.end, mark));
-    }
-    let below = head
-        .below
-        .and_then(|at| Some((at, soft_break(&xml[at..])?)));
-    if let Some((at, (prefix, length))) = below {
-        let next = format!("</{prefix}p><{prefix}p><{prefix}pPr><{prefix}buNone/></{prefix}pPr>");
-        edits.push((at..at + length, next));
-    }
-}
-
 /// The slide with its shapes in order, or `None` when nothing changes. The
 /// shapes that it hides are added to `hidden` if the slide itself shows.
 fn slide(
@@ -2173,10 +2109,10 @@ fn slide(
         backward,
         ..
     } = found;
-    let (mut order, mut title, mut heads) = (None, None, Vec::new());
+    let (mut order, mut title) = (None, None);
     if let Some((scene, package)) = stage {
         let look: Look = scene.look(package, xml, &shapes, backward);
-        (order, title, heads) = (look.order, look.title, look.heads);
+        (order, title) = (look.order, look.title);
         for at in look.filled {
             // The shared reader passes over a box without words, but not one that somebody described and
             // that has no place for words.
@@ -2244,7 +2180,6 @@ fn slide(
             edits.push(mark);
         }
     }
-    heads.iter().for_each(|head| entitle(xml, head, &mut edits));
     for (at, shape) in shapes.iter().enumerate() {
         let title = matches!(shape.holder, Some((Family::Title, _))) && Some(at) != first;
         if let Some(mark) = shape.mark.clone().filter(|_| title) {

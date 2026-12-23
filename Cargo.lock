@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill"
-version = "0.4.0"
+version = "0.3.3"
 dependencies = [
  "doctwill-chunking",
  "doctwill-core",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-chunking"
-version = "0.4.0"
+version = "0.3.3"
 dependencies = [
  "doctwill-core",
  "serde",
@@ -758,7 +758,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-cli"
-version = "0.4.0"
+version = "0.3.3"
 dependencies = [
  "clap",
  "doctwill",
@@ -769,19 +769,18 @@ dependencies = [
 
 [[package]]
 name = "doctwill-core"
-version = "0.4.0"
+version = "0.3.3"
 dependencies = [
  "memchr",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "thiserror",
- "unicode-normalization",
 ]
 
 [[package]]
 name = "doctwill-layout"
-version = "0.4.0"
+version = "0.3.3"
 dependencies = [
  "doctwill-core",
  "regex",
@@ -789,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-parsers"
-version = "0.4.0"
+version = "0.3.3"
 dependencies = [
  "acadrust",
  "aes 0.9.4",
@@ -850,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-pdf"
-version = "0.4.0"
+version = "0.3.3"
 dependencies = [
  "aes 0.9.4",
  "brotli",
@@ -892,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-python"
-version = "0.4.0"
+version = "0.3.3"
 dependencies = [
  "bytes",
  "doctwill",
@@ -909,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-renderers"
-version = "0.4.0"
+version = "0.3.3"
 dependencies = [
  "doctwill-core",
  "foldhash",

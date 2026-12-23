@@ -3,7 +3,6 @@
 import csv
 import html
 import io
-import re
 import warnings
 from email.message import EmailMessage
 from html.parser import HTMLParser
@@ -203,50 +202,6 @@ def test_a_table_has_references_only_for_signs_that_would_be_markup(merged):
         assert f"| {sign} | end |" in chunk["text"]
 
 
-LINES = {
-    "numbers": "\n".join(map(str, range(900))),
-    "no blanks": "\n".join("合計排出量" * (n % 7) for n in range(500)),
-    "a sentence each": "\n".join(f"Pump {n} runs. It is dry." for n in range(200)),
-    "empty": "Sum" + "\n" * 900 + "End",
-}
-
-
-def workbook(rows):
-    out = io.BytesIO()
-    with pytest.importorskip("xlsxwriter").Workbook(out) as book:
-        sheet = book.add_worksheet("Notes")
-        for n, row in enumerate(rows):
-            sheet.write_row(n, 0, row)
-    return out.getvalue()
-
-
-@pytest.mark.parametrize("lines", LINES)
-@pytest.mark.parametrize("name", ["page.html", "memo.docx", "book.xlsx"])
-def test_the_line_break_of_a_cell_is_not_cut_in_two(name, lines, tmp_path):
-    """A passage writes it as `<br>`. No text begins or ends inside of it."""
-    rows = [["Name", "Note"], ["North", LINES[lines]], ["South", "short"]]
-    if name == "book.xlsx":
-        data = workbook(rows)
-    elif name == "memo.docx":
-        broken = [[cell.replace("\n", "</w:t><w:br/><w:t>") for cell in row] for row in rows]
-        data = word(table(*[[paragraph(run(cell)) for cell in row] for row in broken]))
-    else:
-        broken = "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in rows).replace("\n", "<br>")
-        data = f"<meta charset=utf-8><table>{broken}</table>".encode()
-    chunks = passages(name, data, 4096)
-    units = [unit for chunk in chunks for unit in chunk["embed"]]
-    path = tmp_path / name
-    path.write_bytes(data)
-    texts = [chunk["text"] for chunk in [*chunks, *doctwill.read_agent(path).chunks()]]
-    texts += [
-        part["text"] for size in (150, 151, 152, 153, 2000) for part in doctwill.load(path).passages(size)
-    ]
-    excerpts = [unit["excerpt"] for unit in units]
-    assert len(texts) > 5 and excerpts
-    for text in (*texts, *excerpts, *(unit["text"] for unit in units)):
-        assert not re.search(r"<(?:b(?:r/?)?)?$|^(?:b?r/?)?>", text)
-
-
 def test_only_the_markdown_has_escapes():
     doc = doctwill.load_bytes("page.html", page().encode())
     assert r"\<Company Name>" in doc.content and r"| AT\&amp;T |" in doc.content
@@ -298,46 +253,22 @@ def test_a_bar_inside_a_cell_keeps_the_row_whole():
     ]
 
 
-def test_the_caption_of_a_table_has_no_marks_in_the_index_text(tmp_path):
-    rows = "".join(
-        f"<tr><td>Berth {n}</td><td>Quay {n % 7}</td><td>free since May {n}</td></tr>" for n in range(90)
-    )
-    body = (
-        "<p><b>Table 2.</b> Berths of the harbour with 40 m<sup>2</sup> and more<b>*</b></p>"
-        f"<table><tr><th>Berth</th><th>Quay</th><th>State</th></tr>{rows}</table>"
-    )
-    chunks = passages("berths.html", body.encode(), 1024)
-    units = [unit for chunk in chunks for unit in chunk["embed"]]
-    assert len(units) > len(chunks) > 1
-    for chunk in chunks:
-        assert (
-            chunk["text"].split("\n")[0]
-            == r"**Table 2.** Berths of the harbour with 40 m<sup>2</sup> and more**\***"
-        )
-    path = tmp_path / "berths.html"
-    path.write_text(body)
-    [document] = doctwill.ingest(path)
-    packets = document.chunks
-    for text in [unit["text"] for unit in units] + [packet["index_text"] for packet in packets]:
-        assert text.split("\n")[0] == "Table 2. Berths of the harbour with 40 m2 and more*"
-
-
 def test_a_sign_beside_a_mark_of_its_kind_keeps_its_backslash():
     body = "<p><b>*p &lt; 0.05 for both</b> against *p</p><p><b>400 mg**</b> and <b>x*</b> too</p>"
     (chunk,) = passages("notes.html", body.encode(), 4096)
-    # `***p` would read as a longer mark. The index text drops the marks, and what they need.
+    # `***p` would read as a longer mark. The index text drops the marks and nothing else.
     assert chunk["text"].split("\n") == [
         r"**\*p < 0.05 for both** against *p",
         r"**400 mg\*\*** and **x\*** too",
     ]
     assert chunk["embed"][0]["text"].split("\n") == [
-        "*p < 0.05 for both against *p",
-        "400 mg** and x* too",
+        r"\*p < 0.05 for both against *p",
+        r"400 mg\*\* and x\* too",
     ]
 
 
 def test_equal_indexes_are_told_apart_with_the_words_of_the_file():
-    # Two tables that differ in their amounts alone keep them in the index text.
+    # Two tables that differ in their amounts alone get one index text for each row.
     body = "{}{}".format(
         *(
             "<table><tr><th>R&amp;D</th><th>p &lt; 1</th></tr>"
@@ -346,7 +277,7 @@ def test_equal_indexes_are_told_apart_with_the_words_of_the_file():
         )
     )
     units = [u for c in passages("a.html", body.encode(), 4096) if c["kind"] == "data" for u in c["embed"]]
-    assert "R&D  p < 1\na & b  31.5\nc  32.5" in [u["text"] for u in units]
+    assert "R&D  p < 1\na & b  31.5" in [u["text"] for u in units]
     assert not any("&amp;" in u["text"] + u["excerpt"] for u in units)
 
 

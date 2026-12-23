@@ -1,19 +1,23 @@
 //! Excel 2003 XML (`urn:schemas-microsoft-com:office:spreadsheet`), read from the first element to
 //! the last one, without a tree of the whole file.
-use super::{
-    elements::{self, Elements, attributes, count, flagged},
-    formula,
-};
+use super::formula;
 use crate::{
-    markup::spreadsheetml::{NAMESPACE, named_format},
+    markup::spreadsheetml::{NAMESPACE, named_format, script},
     xls_book::{
         Book, Caps,
         sheets::{Cell, Kind, Look, MAX_COLUMNS, MAX_ROWS, Sheets},
     },
 };
 use chrono::{NaiveDate, NaiveTime, Timelike};
-use doctwill_core::{Error, Result, invalid};
-use quick_xml::events::BytesStart;
+use doctwill_core::{
+    Error, Result, invalid,
+    scripts::{self, Script},
+};
+use quick_xml::{
+    Reader,
+    escape::unescape,
+    events::{BytesStart, Event},
+};
 use std::{borrow::Cow, collections::HashMap};
 
 /// The style of the cells for which nothing names another one.
@@ -21,9 +25,54 @@ const USUAL: &str = "Default";
 /// A style takes from the one it goes on from what it does not say, over so many of them.
 const PARENTS: usize = 16;
 
+/// The attributes of an element by their names without the prefix. Programs forget the quotes of some.
+fn attributes<'t>(
+    tag: &'t BytesStart<'_>,
+) -> impl Iterator<Item = Result<(&'t str, Cow<'t, str>)>> {
+    let mut list = tag.html_attributes();
+    list.with_checks(false);
+    list.flatten().map(|attribute| {
+        let name = attribute.key.0;
+        let name = name.rsplit_once(':').map_or(name, |(_, name)| name);
+        let value = match attribute.value {
+            Cow::Borrowed(value) => unescape(value).map_err(invalid)?,
+            Cow::Owned(value) => unescape(&value).map_err(invalid)?.into_owned().into(),
+        };
+        Ok((name, value))
+    })
+}
+
+fn flagged(value: &str) -> bool {
+    matches!(value.trim(), "1" | "true" | "TRUE")
+}
+
+fn count(value: &str) -> u32 {
+    value.trim().parse().unwrap_or(0)
+}
+
 /// Whether the text begins with a workbook of this kind.
 pub(super) fn is(text: &str) -> bool {
-    elements::begins(text, "Workbook", |space| space == NAMESPACE)
+    let mut xml = Reader::from_str(text);
+    loop {
+        match xml.read_event() {
+            Ok(Event::Start(tag) | Event::Empty(tag)) => {
+                let name = tag.name().0;
+                let (prefix, name) = name.split_once(':').unwrap_or(("", name));
+                let own = |key: &str| match key.strip_prefix("xmlns") {
+                    Some(rest) => rest.strip_prefix(':').unwrap_or(rest) == prefix,
+                    None => false,
+                };
+                let mut list = tag.attributes();
+                list.with_checks(false);
+                return name == "Workbook"
+                    && list
+                        .flatten()
+                        .any(|a| own(a.key.0) && a.value.trim() == NAMESPACE);
+            }
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -90,7 +139,6 @@ impl Styles {
             format: self.format(number).map(str::to_owned),
             secret: self.find(number, |style| style.secret).unwrap_or(false),
             centered: self.find(number, |style| style.centered).unwrap_or(false),
-            bold: false,
         });
         looks.collect()
     }
@@ -182,7 +230,7 @@ fn value(
 }
 
 struct Walk<'t> {
-    xml: Elements<'t>,
+    xml: Reader<&'t [u8]>,
     book: Sheets,
     styles: Styles,
     date1904: bool,
@@ -196,31 +244,95 @@ struct Table {
     style: usize,
 }
 
-impl Walk<'_> {
+impl<'t> Walk<'t> {
+    /// The next element inside of the one that is open. None at its end.
+    fn child(&mut self) -> Result<Option<BytesStart<'t>>> {
+        loop {
+            match self.xml.read_event().map_err(invalid)? {
+                Event::Start(tag) => return Ok(Some(tag)),
+                Event::End(_) => return Ok(None),
+                Event::Eof => return Err(invalid("the XML ends early")),
+                _ => {}
+            }
+        }
+    }
+
+    /// Passes over the rest of the element that was opened last, and gives its text. What stands
+    /// higher or lower than the rest has its plain form: `10³`.
+    fn text(&mut self) -> Result<String> {
+        let mut text = String::new();
+        self.rest(Some(&mut text))?;
+        Ok(match scripts::plain(&text) {
+            Cow::Owned(plain) => plain,
+            Cow::Borrowed(_) => text,
+        })
+    }
+
+    fn skip(&mut self) -> Result<()> {
+        self.rest(None)
+    }
+
+    fn rest(&mut self, mut text: Option<&mut String>) -> Result<()> {
+        let mut depth = 1usize;
+        // The open elements that raise or lower their text, and how deep they stand.
+        let mut around: Vec<(usize, Script)> = Vec::new();
+        while depth > 0 {
+            let event = self.xml.read_event().map_err(invalid)?;
+            let part = match (&event, &text) {
+                (Event::Start(tag), _) => {
+                    depth += 1;
+                    let script = script(tag.local_name().as_ref());
+                    around.extend(script.map(|script| (depth, script)));
+                    continue;
+                }
+                (Event::End(_), _) => {
+                    around.pop_if(|(at, _)| *at == depth);
+                    depth -= 1;
+                    continue;
+                }
+                (Event::Eof, _) => return Err(invalid("the XML ends early")),
+                (Event::Text(part), Some(_)) => part.xml10_content(),
+                (Event::CData(part), Some(_)) => part.xml10_content(),
+                (Event::GeneralRef(name), Some(_)) => {
+                    let sign = format!("&{};", name.xml10_content());
+                    unescape(&sign).map_err(invalid)?.into_owned().into()
+                }
+                _ => continue,
+            };
+            if let Some(text) = &mut text {
+                match around.last() {
+                    Some((_, script)) => text.push_str(&script.mark(&part)),
+                    None => text.push_str(&part),
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn workbook(&mut self) -> Result<()> {
-        if self.xml.child()?.is_none() {
+        if self.child()?.is_none() {
             return Err(invalid("the XML holds no workbook"));
         }
-        while let Some(tag) = self.xml.child()? {
+        while let Some(tag) = self.child()? {
             match tag.local_name().as_ref() {
                 "ExcelWorkbook" => {
-                    while let Some(tag) = self.xml.child()? {
+                    while let Some(tag) = self.child()? {
                         self.date1904 |= tag.local_name().as_ref() == "Date1904";
-                        self.xml.skip()?;
+                        self.skip()?;
                     }
                 }
                 "Styles" => self.styles()?,
                 "Worksheet" => self.sheet(&tag)?,
-                _ => self.xml.skip()?,
+                _ => self.skip()?,
             }
         }
         Ok(())
     }
 
     fn styles(&mut self) -> Result<()> {
-        while let Some(tag) = self.xml.child()? {
+        while let Some(tag) = self.child()? {
             if tag.local_name().as_ref() != "Style" {
-                self.xml.skip()?;
+                self.skip()?;
                 continue;
             }
             let mut style = Style::default();
@@ -232,7 +344,7 @@ impl Walk<'_> {
                     _ => {}
                 }
             }
-            while let Some(tag) = self.xml.child()? {
+            while let Some(tag) = self.child()? {
                 let name = tag.local_name();
                 if name.as_ref() == "NumberFormat" {
                     // Without a code it is the usual one, whatever the style before it says.
@@ -250,7 +362,7 @@ impl Walk<'_> {
                         _ => {}
                     }
                 }
-                self.xml.skip()?;
+                self.skip()?;
             }
             if let Some(number) = number {
                 self.styles.list[number] = style;
@@ -273,23 +385,23 @@ impl Walk<'_> {
             self.book.protect();
         }
         let mut read = false;
-        while let Some(tag) = self.xml.child()? {
+        while let Some(tag) = self.child()? {
             match tag.local_name().as_ref() {
                 "Table" if !std::mem::replace(&mut read, true) => self.table(&tag)?,
                 "WorksheetOptions" => {
-                    while let Some(tag) = self.xml.child()? {
+                    while let Some(tag) = self.child()? {
                         if tag.local_name().as_ref() != "Visible" {
-                            self.xml.skip()?;
+                            self.skip()?;
                             continue;
                         }
-                        match self.xml.text()?.trim() {
+                        match self.text()?.trim() {
                             "SheetHidden" => self.book.state("hidden"),
                             "SheetVeryHidden" => self.book.state("veryHidden"),
                             _ => {}
                         }
                     }
                 }
-                _ => self.xml.skip()?,
+                _ => self.skip()?,
             }
         }
         self.book.end()
@@ -306,11 +418,11 @@ impl Walk<'_> {
             }
         }
         let mut row = 0;
-        while let Some(tag) = self.xml.child()? {
+        while let Some(tag) = self.child()? {
             match tag.local_name().as_ref() {
                 "Column" => self.columns(&tag, &mut table.columns)?,
                 "Row" => row = self.row(&tag, &table, row)?,
-                _ => self.xml.skip()?,
+                _ => self.skip()?,
             }
         }
         Ok(())
@@ -338,7 +450,7 @@ impl Walk<'_> {
                 self.book.hide_columns(first, last);
             }
         }
-        self.xml.skip()
+        self.skip()
     }
 
     /// A row, which has the number `row` unless it names a later one. Gives the number of the next.
@@ -355,10 +467,10 @@ impl Walk<'_> {
         }
         self.book.row(row, hidden)?;
         let mut column = 0;
-        while let Some(tag) = self.xml.child()? {
+        while let Some(tag) = self.child()? {
             match tag.local_name().as_ref() {
                 "Cell" => column = self.cell(&tag, table, style, (row, column))?,
-                _ => self.xml.skip()?,
+                _ => self.skip()?,
             }
         }
         let last = row.saturating_add(more).min(MAX_ROWS - 1);
@@ -400,7 +512,7 @@ impl Walk<'_> {
             column.saturating_add(across),
         ];
         let mut data = None;
-        while let Some(tag) = self.xml.child()? {
+        while let Some(tag) = self.child()? {
             match tag.local_name().as_ref() {
                 "Data" if data.is_none() => {
                     let mut kind = Cow::from("String");
@@ -409,15 +521,15 @@ impl Walk<'_> {
                             kind = name;
                         }
                     }
-                    let raw = self.xml.text()?;
+                    let raw = self.text()?;
                     let styles = &mut self.styles;
                     data = Some(value(&kind, raw, || styles.temporal(style), self.date1904));
                 }
                 "Comment" => {
-                    let text = self.xml.text()?;
+                    let text = self.text()?;
                     self.book.note((row, column), text)?;
                 }
-                _ => self.xml.skip()?,
+                _ => self.skip()?,
             }
         }
         // The formula of a cell with a value is told only when somebody asks for it.
@@ -447,8 +559,10 @@ impl Walk<'_> {
 
 /// The workbook, and whether it ends where the text is no XML any more.
 pub(super) fn read(text: &str, caps: Caps, formulas: bool) -> Result<(Book, bool)> {
+    let mut xml = Reader::from_str(text);
+    xml.config_mut().expand_empty_elements = true;
     let mut walk = Walk {
-        xml: Elements::new(text),
+        xml,
         book: Sheets::new(caps),
         styles: Styles::new(),
         date1904: false,

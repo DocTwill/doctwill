@@ -6,13 +6,9 @@ import re
 from itertools import groupby
 
 from ._native import (
-    _costly_signs,
-    _held_signs,
     _plain_index_rows,
     _plain_index_text,
-    _released_signs,
     _typed_scripts,
-    _typed_signs,
     count_tokens,
     index_rows,
     index_text,
@@ -25,20 +21,16 @@ GAP = "  "
 LITERAL = {"code", "procedure", "control", "formula", "record", "row", "rule", "note", "workbook"}
 # In these `<sup>` is what the file says. In a note it is the look of a letter.
 CODED = LITERAL - {"note"}
-# These hold what a sheet shows beside its values. There `²` is a raised 2 as anywhere else, and in code it is a character.
-_SAID = {"control", "record", "row", "rule", "workbook"}
 _TABLE = {"table", "table_header", "table_row", "grid"}
 # A small one of these shares its passage with the text beside it (`_beside`).
 FIGURES = frozenset({"table", "chart"})
 _ADDRESS = re.compile(r"(?:^|(?<= ))R[1-9]\d*C[1-9]\d*(?::R[1-9]\d*C[1-9]\d*)?=", re.MULTILINE)
 # A link target is where a click leads, not a word of the passage: `[label](https://...)` keeps its label, and
-# its title where that says more. The target is told by how it begins, since text can hold brackets of its own, or
-# by the ending of a file, `page.html`. In a template a name in braces or between `*|` and `|*` stands for it. One to
-# a place in the same file stays. A link without a label, such as an icon's, keeps its target: it is the only word
-# there is.
+# its title where that says more. The target is told by how it begins, since text can hold brackets of its own.
+# One to a place in the same file stays. A link without a label, such as an icon's, keeps its target: it is the
+# only word there is.
 _TARGET = (
-    r"\(((?:[A-Za-z][A-Za-z0-9+.-]+:|\.{0,2}/|\?|\{\{|\*\\?\|)(?:[^()\s]|\([^()\s]*\)){0,2048}"
-    r"|[^()\s#?]{1,200}\.[A-Za-z]{2,5}(?:[?#](?:[^()\s]|\([^()\s]*\)){0,2048})?)"
+    r"\(((?:[A-Za-z][A-Za-z0-9+.-]+:|\.{0,2}/|\?)(?:[^()\s]|\([^()\s]*\)){0,2048})"
     r"(?:\s+\"([^\"\n]*)\")?\)"
 )
 _LINK = re.compile(r"!?\[([^\[\]\n]*)\]" + _TARGET)
@@ -74,7 +66,7 @@ def signs(packet: dict) -> set[str]:
         return set()
     index = set((packet.get("index_text") or "").split("\n"))
     lines = {line for line in text.split("\n") if _SIGNS.match(line)} - index
-    return {line for line in lines if _typed_scripts(heading_text(line)) in index or headed(packet, line)}
+    return {line for line in lines if heading_text(line) in index or headed(packet, line)}
 
 
 def path_line(titles) -> str:
@@ -116,37 +108,17 @@ def projections(packet: dict):
     return _plain_index_text, _plain_index_rows
 
 
-def typed(packet, text):
-    """The text of a packet with its raised and lowered figures as people type them. All else stays."""
-    kind = packet.get("kind")
-    if kind in _SAID:
-        return _typed_signs(text)
-    return text if kind is None or kind in CODED else _typed_scripts(text)
-
-
-def typed_to_fit(text, read, fits):
-    """What `read` makes of a text for a search when not all of that `fits`: as many characters as there is room for are
-    typed, as in `10^2` and `m2`, and the others stay `10²` and `㎡`. None where not even one more fits."""
-    found, low, high = None, 0, _costly_signs(text)
-    while low < high:
-        first = (low + high) // 2
-        view = _released_signs(read(_held_signs(text, first)))
-        if fits(view):
-            found, low = view, first + 1
-        else:
-            high = first
-    return found
-
-
 def project(packet: dict, text: str) -> str:
     """Drop the marks that only lay out a packet's text. Unknown structure is returned as it is."""
     headings = getattr(packet, "_headings", ())
     text = unsigned(lettered(packet, text), headings)
     prose, rows = projections(packet)
     kind = packet.get("kind")
+    if kind == "note":
+        return _typed_scripts(text)
     # Without a kind, a line of code can look exactly like a table row.
     if kind is None or kind in LITERAL:
-        return typed(packet, text)
+        return text
     text = unlinked(text)
     place = shared(packet)
     if place is not None:
@@ -173,9 +145,9 @@ def _tabular(packet, text, rows):
     # A Markdown row starts with a pipe. The other two table forms never do.
     if not re.search(r"^\|", text, re.MULTILINE):
         if _ADDRESS.search(text):
-            return _typed_scripts(_placed(text))
+            return _placed(text)
         if "slide" in next(iter(packet.get("evidence", ())), {}):
-            return _slide(text) or _typed_scripts(text)
+            return _slide(text) or text
     return rows(text)
 
 
@@ -185,11 +157,10 @@ def passage(packet: dict) -> str:
         return packet["index_text"]
     text = packet["text"]
     plain = project(packet, text)
-    if plain == text:
-        return plain
     # Spacing can cost a tokenizer slightly more than the pipe it replaces.
-    text = typed(packet, text)
-    return plain if count_tokens(plain) <= count_tokens(text) else text
+    if plain == text or count_tokens(plain) <= count_tokens(text):
+        return plain
+    return text if packet.get("kind") in CODED else _typed_scripts(text)
 
 
 def table(packet: dict, header: str, lines: list[str]) -> tuple[str, list[str]]:
@@ -262,6 +233,4 @@ def _slide(text):
     rows = [line.split(" | ") for line in text.split("\n")]
     if len({len(row) for row in rows if len(row) > 1}) != 1 or sum(len(row) > 1 for row in rows) < 2:
         return _plain_index_text(text)
-    return _typed_scripts(
-        "\n".join(filter(None, (GAP.join(cell for cell in row if cell.strip()) for row in rows)))
-    )
+    return "\n".join(filter(None, (GAP.join(cell for cell in row if cell.strip()) for row in rows)))

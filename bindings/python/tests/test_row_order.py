@@ -14,7 +14,7 @@ PACKAGE = "http://schemas.openxmlformats.org/package/2006"
 KIND = "application/vnd.openxmlformats-officedocument.spreadsheetml"
 
 
-def workbook(folder, rows, name="ward.xlsx", look=""):
+def workbook(folder, rows, name="ward.xlsx"):
     parts = {
         "[Content_Types].xml": f'<Types xmlns="{PACKAGE}/content-types">'
         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
@@ -24,7 +24,7 @@ def workbook(folder, rows, name="ward.xlsx", look=""):
         "_rels/.rels": f'<Relationships xmlns="{PACKAGE}/relationships">'
         f'<Relationship Id="rId1" Type="{OFFICE}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
         "xl/workbook.xml": f'<workbook xmlns="{MAIN}" xmlns:r="{OFFICE}">'
-        f'<sheets><sheet name="Ward" sheetId="1"{look} r:id="rId1"/></sheets></workbook>',
+        '<sheets><sheet name="Ward" sheetId="1" r:id="rId1"/></sheets></workbook>',
         "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{PACKAGE}/relationships">'
         f'<Relationship Id="rId1" Type="{OFFICE}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
         "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{MAIN}"><sheetData>{"".join(rows)}</sheetData></worksheet>',
@@ -117,73 +117,3 @@ def test_no_row_is_told_of_a_sheet_in_disorder_that_does_not_fit(tmp_path):
 def test_an_empty_cell_does_not_take_the_place_of_a_text(tmp_path):
     rows = [NAMES, *ROOMS, row(3, ("A3",), ("B3",))]
     assert read(workbook(tmp_path, rows)) == read(workbook(tmp_path, [NAMES, *ROOMS], "plain.xlsx"))
-
-
-def values(path):
-    """The names, the rows and the hidden rows of the only table that read_workbook() gives, and the warnings."""
-    with doctwill.read_workbook(path) as book:
-        assert not book.incomplete
-        (table,) = book.sheets[0].tables
-        names = [column.name for column in table.columns]
-        return (
-            names,
-            [(row.number, row.values) for row in table.iter_rows()],
-            book.sheets[0].hidden_rows,
-            book.warnings,
-        )
-
-
-def told(path):
-    return "".join(chunk["text"] for chunk in doctwill.read_agent(path).chunks())
-
-
-def test_the_other_doors_read_a_row_in_pieces(tmp_path):
-    whole = values(workbook(tmp_path, [NAMES, *ROOMS], "plain.xlsx"))
-    assert whole[0] == ["Room", "Beds", "Nurse"] and whole[1][1] == (3, ("room 3", 9, "nurse 3"))
-    # An element for each cell, as some programs write them, and the names from right to left
-    pieces = [
-        row(n, (f"{letter}{n}", value))
-        for n, cells in enumerate([("Room", "Beds", "Nurse"), *(values for _, values in whole[1])], 1)
-        for letter, value in zip("ABC", cells)
-    ]
-    path = workbook(tmp_path, [*pieces[2::-1], *pieces[3:]])
-    assert values(path) == whole
-    assert "nurse 3" in told(path)
-    assert [block.text for block in doctwill.read_layout(path).blocks] == [
-        block.text for block in doctwill.read_layout(tmp_path / "plain.xlsx").blocks
-    ]
-
-
-@pytest.mark.parametrize("late", ["late", None])
-def test_the_other_doors_take_the_last_text_of_a_cell(late, tmp_path):
-    rows = [NAMES, row(2, ("A2", "early"), ("B2", 6), ("C2", "nurse 2")), row(2, ("A2", late)), *ROOMS[1:]]
-    _, rows, _, warnings = values(workbook(tmp_path, rows))
-    assert rows[0] == (2, (late or "early", 6, "nurse 2"))
-    ignored = "Ignored a cell of sheet Ward that the file states again further on."
-    assert warnings == ((ignored,) if late else ())
-
-
-def test_the_other_doors_do_not_tell_the_name_of_a_hidden_sheet(tmp_path):
-    path = workbook(
-        tmp_path, [NAMES, row(2, ("A2", "early"), ("A2", "late")), *ROOMS[1:]], look=' state="hidden"'
-    )
-    assert values(path)[3] == () and "Ward" not in "".join(doctwill.read_layout(path).warnings)
-
-
-def test_the_other_doors_hide_a_row_that_is_hidden_in_one_piece(tmp_path):
-    pieces = [row(3, ("A3", "LEAK a")), row(3, ("B3", 77123), look=' hidden="1"')]
-    path = workbook(tmp_path, [NAMES, ROOMS[0], *pieces, *ROOMS[2:]])
-    assert values(path)[2] == (3,)
-    layout = "".join(block.text for block in doctwill.read_layout(path).blocks)
-    for text in (told(path), layout):
-        assert "room 4" in text and "LEAK" not in text and "77123" not in text
-
-
-def test_the_two_times_of_a_part_can_differ(tmp_path):
-    # A server that changes the properties of a stored workbook writes some headers again.
-    path = workbook(tmp_path, [NAMES, *ROOMS])
-    plain = [block.text for block in doctwill.read_layout(path).blocks]
-    local = re.compile(rb"(PK\x03\x04.{6})..", re.DOTALL)
-    path.write_bytes(local.sub(lambda header: header[1] + b"\x21\x42", path.read_bytes()))
-    assert "nurse 3" in doctwill.load(path).content
-    assert [block.text for block in doctwill.read_layout(path).blocks] == plain

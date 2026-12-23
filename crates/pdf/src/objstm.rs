@@ -77,11 +77,6 @@ impl Unpacked {
         }
     }
 
-    /// The numbers of the objects.
-    pub(crate) fn numbers(&self) -> impl Iterator<Item = u32> + '_ {
-        self.places.iter().map(|place| place.0)
-    }
-
     /// All objects by number. Of several with one number the last counts that
     /// can be parsed.
     pub(crate) fn objects(&self) -> HashMap<u32, Object> {

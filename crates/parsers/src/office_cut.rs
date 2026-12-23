@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::office::{held::Drawings, joined::View};
-use crate::tree::Node;
+use roxmltree::Node;
 use zip::ZipArchive;
 
 /// What is cut off a picture at the left, the top, the right and the bottom, in parts of

@@ -8,12 +8,12 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use doctwill_core::{
-    Builder, Document, Error, Options, Picture, Result, Source, callback, invalid, silent::clear_in,
+    Builder, Document, Error, Options, Picture, Result, Source, callback, invalid,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::HashMap,
     fs,
     io::{BufReader, Write},
     path::{Path, PathBuf},
@@ -389,8 +389,8 @@ impl Services {
             .map(|(doc, _)| doc)
     }
 
-    /// The document before its digest. Until then the metadata holds an empty one, and
-    /// [`Digest::finish`] gives it.
+    /// The document before its digest, when that takes longer. Until then the metadata holds an empty
+    /// one, and [`Digest::finish`] gives it.
     #[doc(hidden)]
     pub fn begin(
         &self,
@@ -414,7 +414,6 @@ impl Services {
             let mut out = Builder::new(path, doctwill_core::Format::Pbix, bytes, options.limits)?;
             super::powerbi::parse(&mut out, bytes, options.location_markers, true)?;
             super::without_text::file(&mut out);
-            clear(&mut out, &mut []);
             Ok(out.doc)
         })
     }
@@ -487,9 +486,10 @@ impl Services {
         notes: bool,
     ) -> Result<Read> {
         // The cache finds a document by the digest of its file.
-        let later = self.cache_dir.is_none();
+        let aside = self.cache_dir.is_none()
+            && (crate::office::reads(route.format) || route.format == doctwill_core::Format::Pdf);
         // The original container is the source of the digest and size.
-        let (mut out, bytes, digest) = begun(path, route.format, bytes, options, later)?;
+        let (mut out, bytes, digest) = begun(path, route.format, bytes, options, aside)?;
         let bytes = workbook_input(&mut out, bytes, package);
         if let Some(notice) = route.notice {
             out.warn(notice);
@@ -542,8 +542,6 @@ impl Services {
         session.notes = notes.then(Vec::new);
         super::parse(&mut out, bytes, &mut session)?;
         session.report(&mut out);
-        let mut notes = session.notes.take().unwrap_or_default();
-        clear(&mut out, &mut notes);
         let unescaped = std::mem::take(&mut out.doc.unescaped);
         let pictures = std::mem::take(&mut out.doc.pictures);
         let doc = &out.doc;
@@ -557,6 +555,7 @@ impl Services {
         if failed {
             out.warn("Document cache write failed".into());
         }
+        let notes = session.notes.take().unwrap_or_default();
         Ok(Read {
             doc: out.doc,
             package: session.recovered.map(Into::into),
@@ -611,7 +610,7 @@ impl Services {
             Ok(format) => format,
             Err(_) => crate::route::input(path, &bytes, options.limits)?.0.format,
         };
-        if !crate::route::is_workbook(format) {
+        if !matches!(format, Format::Xlsx | Format::Xlsm) {
             return Err(Error::Unsupported(format!("passages of {format:?}")));
         }
         let (mut out, bytes, digest) = begun(path, format, bytes.into(), options, true)?;
@@ -632,22 +631,6 @@ impl Services {
         let mut book = crate::workbook::describe(out.doc, book, &package, size, measure)?;
         settle(&mut book.document, digest);
         Ok(book)
-    }
-}
-
-/// The last step of every reader: leaves out the signs that no viewer shows.
-fn clear(out: &mut Builder, notes: &mut [(Beside, String)]) {
-    let mut count = out.doc.clear();
-    for (beside, text) in notes {
-        count += clear_in(text);
-        if let Beside::Cell(sheet, _) = beside {
-            clear_in(sheet);
-        }
-    }
-    if count > 0 {
-        super::visibility::left_out(out, "characters", count);
-        // They can have been all that the file has.
-        super::without_text::file(out);
     }
 }
 
@@ -677,7 +660,7 @@ struct Read {
     doc: Document,
     package: Option<Vec<u8>>,
     notes: Vec<(Beside, String)>,
-    /// Still to come.
+    /// Still to come, for a file that is large.
     digest: Option<Digest>,
 }
 
@@ -694,18 +677,17 @@ fn settle(doc: &mut Document, digest: Option<Digest>) {
     }
 }
 
-/// A document without text, and the bytes for its reader. The digest of the file may come `later`: when
-/// somebody asks for it, or for a large file of a dear reader as soon as a thread beside it has made it.
+/// A document without text, and the bytes for its reader. With `aside` the digest of a large file is
+/// made beside the reader.
 fn begun(
     path: &Path,
     format: doctwill_core::Format,
     bytes: Bytes,
     options: Options,
-    later: bool,
+    aside: bool,
 ) -> Result<(Builder, Bytes, Option<Digest>)> {
     let mut out = Builder::undigested(path, format, bytes.len(), options.limits)?;
-    let beside = crate::office::reads(format) || format == doctwill_core::Format::Pdf;
-    let digest = later.then(|| Digest::begin(&bytes, beside)).flatten();
+    let digest = aside.then(|| Digest::begin(&bytes)).flatten();
     if digest.is_none() {
         out.doc.metadata.sha256 = self::digest(&bytes);
     }
@@ -771,15 +753,8 @@ pub(crate) struct Session<'a> {
     /// First reading of a single embedded image, keyed by the file bytes.
     /// Only indices are retained, never decoded pixels.
     pub(crate) originals: HashMap<String, usize>,
-    /// The digests of all pictures that came to be read, also of those that cannot be.
-    pub(crate) met: HashSet<String>,
     cache_failed: bool,
     media_full: bool,
-    /// Pictures that are not extracted because each is larger than a limit allows: how many, and where
-    /// the first of them stand.
-    too_large: BTreeMap<(&'static str, usize), (usize, Vec<String>)>,
-    /// The place of the first picture that `max_media_bytes` had no room for, and how many there are.
-    full: Option<(String, usize)>,
     /// Whether the recognizer has answered a call in this read.
     pub(crate) answered: bool,
     pub(crate) video: crate::media_files::Playback,
@@ -796,9 +771,8 @@ pub(crate) struct Session<'a> {
     /// Takes the notes of a deck or an XLS workbook that is read for passages.
     pub notes: Option<Vec<(Beside, String)>>,
     /// The text that metafile pictures say themselves: the first reading of each, by the
-    /// number of its bytes, their digest and whether it stands on a dark ground, which can show other
-    /// words. None for one whose words are not told there.
-    pub(crate) drawn: HashMap<usize, HashMap<(String, bool), Option<usize>>>,
+    /// number of its bytes and their digest.
+    pub(crate) drawn: HashMap<usize, HashMap<String, usize>>,
     /// What those pictures left out of their text: told once for the document.
     pub(crate) drawn_left: DrawnLeft,
     /// The metafiles that the file crops or draws at no size. `None`
@@ -811,8 +785,6 @@ pub(crate) struct Session<'a> {
     pub(crate) drawings: Option<crate::office::held::Drawings>,
     /// The metafiles whose text is not read because parts of it may be hidden.
     pub(crate) drawn_hidden: std::collections::HashSet<String>,
-    /// Whether the picture in hand surely stands on a dark ground.
-    pub(crate) dark: bool,
     /// Repairs of a package are behind this pass. It reads what there is.
     pub settled: bool,
 }
@@ -828,11 +800,8 @@ impl<'a> Session<'a> {
             memo: HashMap::new(),
             seen: HashMap::new(),
             originals: HashMap::new(),
-            met: HashSet::new(),
             cache_failed: false,
             media_full: false,
-            too_large: BTreeMap::new(),
-            full: None,
             answered: false,
             video: Default::default(),
             stopped: None,
@@ -847,7 +816,6 @@ impl<'a> Session<'a> {
             package: None,
             drawings: None,
             drawn_hidden: Default::default(),
-            dark: false,
             settled: false,
         }
     }
@@ -899,24 +867,6 @@ impl<'a> Session<'a> {
         });
     }
 
-    /// A picture that is larger than a limit allows, where nobody reads it. The document stands
-    /// without it.
-    pub(crate) fn too_large(&mut self, source: &Source, limit: &'static str, most: usize) {
-        self.incomplete = true;
-        let (count, places) = self.too_large.entry((limit, most)).or_default();
-        *count += 1;
-        if places.len() < PLACES {
-            places.push(source.place());
-        }
-    }
-
-    /// Whether earlier pictures have used up the room for extracted ones. The one at hand is counted,
-    /// and nobody has to decode it.
-    pub(crate) fn full(&mut self) -> bool {
-        let full = self.full.as_mut().map(|(_, count)| *count += 1);
-        full.is_some()
-    }
-
     /// With OCR, a picture that is never read by rule, such as a separate
     /// file that a drawing links to, named by its place.
     pub fn not_read(&mut self, out: &mut Builder, source: &Source, reason: impl std::fmt::Display) {
@@ -957,16 +907,14 @@ impl<'a> Session<'a> {
 
     /// Count a decoded picture against the media budget, and keep its data
     /// when the caller asked for picture data. OCR reads pictures apart.
-    /// False where the budget has no room for it.
     pub fn keep(
         &mut self,
         out: &mut Builder,
         png: &[u8],
         dims: (u32, u32),
         source: Source,
-    ) -> bool {
-        let room = self.room(out, png.len(), &source);
-        if room && self.options.extract_images {
+    ) -> Result<()> {
+        if self.room(out, png.len())? && self.options.extract_images {
             out.doc.images.push(Picture {
                 source,
                 media_type: "image/png".into(),
@@ -976,14 +924,18 @@ impl<'a> Session<'a> {
                 height: dims.1,
             });
         }
-        room
+        Ok(())
     }
     /// A kept picture at one more place, without its file.
-    pub(crate) fn keep_again(&mut self, out: &mut Builder, first: usize, source: Source) -> bool {
+    pub(crate) fn keep_again(
+        &mut self,
+        out: &mut Builder,
+        first: usize,
+        source: Source,
+    ) -> Result<()> {
         let data = out.doc.images[first].data.trim_end_matches('=');
         let size = data.len() * 3 / 4;
-        let room = self.room(out, size, &source);
-        if room {
+        if self.room(out, size)? {
             let kept = &out.doc.images[first];
             let picture = Picture {
                 source,
@@ -995,38 +947,31 @@ impl<'a> Session<'a> {
             };
             out.doc.images.push(picture);
         }
-        room
+        Ok(())
     }
-    /// Counts the bytes of one more picture. False where the document goes on
+    /// Counts the bytes of one more picture. False where OCR goes on
     /// without keeping them.
-    fn room(&mut self, out: &mut Builder, size: usize, source: &Source) -> bool {
-        if self.full() {
-            return false;
-        }
-        let most = out.limits.max_media_bytes;
+    fn room(&mut self, out: &mut Builder, size: usize) -> Result<bool> {
         let bytes = self.stats.bytes.saturating_add(size);
-        if bytes > most {
+        if bytes > out.limits.max_media_bytes {
             if self.ocr() {
                 // OCR still reads the picture; only its data is not kept.
                 if !self.media_full {
                     self.media_full = true;
                     out.warn(format!(
-                        "Picture data past max_media_bytes ({most}) is not kept in images."
+                        "Picture data past max_media_bytes ({}) is not kept in images.",
+                        out.limits.max_media_bytes
                     ));
                 }
-            } else if size > most {
-                self.too_large(source, "max_media_bytes", most);
-            } else {
-                self.incomplete = true;
-                self.full = Some((source.place(), 1));
+                return Ok(false);
             }
-            return false;
+            return Err(Error::Limit("max_media_bytes", out.limits.max_media_bytes));
         }
         if self.services.ocr.is_none() {
             self.stats.images += 1;
         }
         self.stats.bytes = bytes;
-        true
+        Ok(true)
     }
     pub(crate) fn tokens(&mut self, input: u64, output: u64) {
         self.answered = true;
@@ -1067,31 +1012,6 @@ impl<'a> Session<'a> {
                 out.warn("OCR cache write failed".into());
             }
         }
-        let pictures = |count| match count {
-            1 => "1 picture".into(),
-            _ => format!("{count} pictures"),
-        };
-        for ((limit, most), (count, places)) in &self.too_large {
-            let more = match count - places.len() {
-                0 => String::new(),
-                more => format!(" and {more} more"),
-            };
-            let reason = match *limit {
-                "max_archive_bytes" => "for which {limit} ({most}) leaves no room",
-                _ => "larger than {limit} ({most}) allows",
-            };
-            let reason = reason.replace("{limit}", limit);
-            let reason = reason.replace("{most}", &most.to_string());
-            let (pictures, places) = (pictures(*count), places.join(", "));
-            out.warn(format!("Left out {pictures}, {reason}: {places}{more}."));
-        }
-        if let Some((first, count)) = &self.full {
-            let most = out.limits.max_media_bytes;
-            out.warn(format!(
-                "Left out {} from {first} on: max_media_bytes ({most}) is reached.",
-                pictures(*count)
-            ));
-        }
         if let Some(provider) = &self.services.video {
             self.video.report(out, provider.as_ref());
         }
@@ -1103,9 +1023,6 @@ impl<'a> Session<'a> {
         }
     }
 }
-
-/// So many places does one warning name.
-const PLACES: usize = 20;
 
 /// One warning for each way pictures went unread, naming their places.
 fn unread(out: &mut Builder) {
@@ -1131,13 +1048,6 @@ fn unread(out: &mut Builder) {
                 let place = match (r.frame, r.object.as_str()) {
                     (Some(frame), _) => format!("page {frame}"),
                     (None, "file") => "the picture".into(),
-                    // Nothing says where in the document it stands.
-                    (None, "picture") if r.source == Source::Document => "a picture".into(),
-                    (None, "picture")
-                        if status == Skipped && matches!(r.source, Source::Slide { .. }) =>
-                    {
-                        format!("a picture on {}", r.source.place())
-                    }
                     _ => r.source.place(),
                 };
                 match &r.reason {
@@ -1153,12 +1063,12 @@ fn unread(out: &mut Builder) {
         }
         let mut named = places
             .iter()
-            .take(PLACES)
+            .take(20)
             .cloned()
             .collect::<Vec<_>>()
             .join(", ");
-        if places.len() > PLACES {
-            named.push_str(&format!(" and {} more", places.len() - PLACES));
+        if places.len() > 20 {
+            named.push_str(&format!(" and {} more", places.len() - 20));
         }
         let advice = if status == LowConfidence {
             " Review the picture or choose another language or provider."

@@ -63,12 +63,12 @@ fn pdf<'a>(records: &[(u32, Record<'a>)]) -> Option<&'a [u8]> {
     })
 }
 
-pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, stand: Stand) -> Result<Drawn<'a>> {
+pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, crop: Option<Crop>) -> Result<Drawn<'a>> {
     let opened = open(bytes, limits)?;
     let mut words = gathered(|broad| {
         let mut drawing = Drawing::new("EMF", opened.units, opened.device, limits);
         drawing.broad = broad;
-        drawing.gather(opened.size, stand, opened.framed);
+        drawing.gather(opened.size, crop, opened.framed);
         let walked = opened
             .records
             .iter()

@@ -199,24 +199,9 @@ def test_reuse_takes_the_other_readers_parts_and_leaves_doctwill_s_to_be_made_ag
     again = reuse()
     assert again.returncode != 0 and "holds a reading already" in again.stderr
     shutil.rmtree(out)
-    # a new list of marks that are no words: the other readers' words and the search are counted again
-    env["COUNT_AGAIN"] = "1"
-    counted = reuse()
-    del env["COUNT_AGAIN"]
-    assert counted.returncode == 0, counted.stderr
-    again = ("new/full", "new-unseen/full", "search-rivals")
-    assert sorted(p for p in taken if not (out / p).exists()) == sorted(
-        p for p in taken if p.startswith(again)
-    )
-    assert not set(again) & set(json.loads((out / "reused.json").read_text())["taken"])
-    shutil.rmtree(out)
-    shutil.rmtree(old / "search-rivals")  # an earlier run that did not search them: search.sh does it
-    searched = reuse()
-    assert searched.returncode == 0 and not (out / "search-rivals").exists(), searched.stderr
-    shutil.rmtree(out)
-    (old / "new/full.done").unlink()
+    shutil.rmtree(old / "search-rivals")
     lacking = reuse()
-    assert lacking.returncode != 0 and f"no {old.resolve()}/new/full.done" in lacking.stderr
+    assert lacking.returncode != 0 and f"no {old.resolve()}/search-rivals" in lacking.stderr
     shutil.rmtree(out)
     dev = subprocess.run(
         ["bash", str(final / "reuse.sh"), "dev"],
@@ -226,5 +211,5 @@ def test_reuse_takes_the_other_readers_parts_and_leaves_doctwill_s_to_be_made_ag
         check=False,
     )
     assert dev.returncode == 0, dev.stderr
-    assert "new/full.done: computed again" in dev.stderr
-    assert (tmp_path / "runs/final-dev/new-unseen/full.done").exists()
+    assert "search-rivals: computed again" in dev.stderr
+    assert (tmp_path / "runs/final-dev/new/full.done").exists()

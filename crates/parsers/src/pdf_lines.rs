@@ -11,7 +11,6 @@
 //! their own: a number then stands beside the wrong text. A label stays beside
 //! its words unless the words wrap from the line above.
 use doctwill_core::letters::Letter;
-use doctwill_pdf::QuickMap;
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -258,7 +257,7 @@ impl Homes {
 pub(crate) fn kept(lines: &[Line], before: &[String], after: &[String]) -> Kept {
     // The places in the order of the page, so that the searches below go to
     // the same places in every run.
-    let mut places: QuickMap<&[char], (usize, usize, Vec<Break>)> = QuickMap::default();
+    let mut places: HashMap<&[char], (usize, usize, Vec<Break>)> = HashMap::new();
     let mut order: Vec<&[char]> = Vec::new();
     for (window, split, at) in lines.iter().flat_map(Line::windows) {
         let place = places.entry(window).or_insert_with(|| {
@@ -280,7 +279,7 @@ pub(crate) fn kept(lines: &[Line], before: &[String], after: &[String]) -> Kept 
     if places.is_empty() && heads.len() < 2 {
         return Kept::default();
     }
-    let ids: QuickMap<&[char], usize> = order.iter().enumerate().map(|(i, w)| (*w, i)).collect();
+    let ids: HashMap<&[char], usize> = order.iter().enumerate().map(|(i, w)| (*w, i)).collect();
     // A key of the last eight characters tells most places on the page apart
     // from the few that count.
     const { assert!(WINDOW == 8) };
@@ -424,7 +423,7 @@ pub(crate) struct Index {
     rows: Vec<usize>,
     /// How many pieces were looked for, and the places of the runs, made when there are many.
     asked: Cell<usize>,
-    runs: OnceCell<QuickMap<[char; WINDOW], Vec<usize>>>,
+    runs: OnceCell<HashMap<[char; WINDOW], Vec<usize>>>,
 }
 
 /// Pieces that are looked for in all the letters. The places of all runs cost as much as these.
@@ -454,7 +453,7 @@ impl Index {
             return same.map(|(at, _)| at).take(3).collect();
         }
         let all = self.runs.get_or_init(|| {
-            let mut all: QuickMap<[char; WINDOW], Vec<usize>> = QuickMap::default();
+            let mut all: HashMap<[char; WINDOW], Vec<usize>> = HashMap::new();
             for (at, run) in runs() {
                 let Ok(run) = run.try_into() else { continue };
                 let seen = all.entry(run).or_default();

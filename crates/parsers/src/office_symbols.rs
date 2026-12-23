@@ -12,7 +12,7 @@ use super::{
     package::{self, Edits, Package},
 };
 use crate::symbol_fonts::{Font, drawn, exists, is_limit, known_to_word, unlisted};
-use memchr::{memchr_iter, memmem};
+use memchr::memmem;
 use quick_xml::{
     escape::{escape, unescape},
     events::{BytesStart, Event},
@@ -91,12 +91,7 @@ fn runs(xml: &str, mut holds_symbols: impl FnMut(&str) -> bool) -> Edits {
     const FONTS: &str = "<w:rFonts ";
     let mut edits = Edits::new();
     let mut read = 0;
-    // Most runs have such a tag, and its large letter stands nearly nowhere else.
-    let begins = |at: usize| at.checked_sub("<w:r".len());
-    for at in memchr_iter(b'F', xml.as_bytes()).filter_map(begins) {
-        if !xml.as_bytes()[at..].starts_with(FONTS.as_bytes()) {
-            continue;
-        }
+    for at in memmem::find_iter(xml.as_bytes(), FONTS) {
         // Most fonts are none of these, and their name comes first in the tag.
         let name = xml[at + FONTS.len()..].strip_prefix("w:ascii=\"");
         let name = name.and_then(|rest| rest.split('"').next());

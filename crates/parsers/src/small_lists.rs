@@ -7,7 +7,7 @@
 use crate::office::frames::{is_amount, is_mark};
 use doctwill_core::{Merge, marks};
 use doctwill_renderers::{Header, Looks};
-use std::{borrow::Cow, collections::HashSet};
+use std::collections::HashSet;
 
 /// A list with more rows or more bytes of text fills half of a passage. As a table its rows stay whole
 /// there, and each passage says where it stands.
@@ -30,8 +30,7 @@ impl Inner<'_> {
     /// with its value where no row names the columns, or the only row with several cells. None for a table
     /// whose values need their columns.
     pub(crate) fn lines(&self, looks: Looks) -> Option<String> {
-        let texts = self.rows.iter().flatten().map(|cell| &cell.1);
-        let size: usize = texts.map(|text| marks::words(text).len()).sum();
+        let size: usize = self.rows.iter().flatten().map(|cell| cell.1.len()).sum();
         let declared = self.headers > 0 && self.headers < self.rows.len();
         if self.columns > WIDE || size > LONG || declared {
             return None;
@@ -113,11 +112,9 @@ impl Inner<'_> {
         }
         let mut header = Header::default();
         for row in self.rows.iter().take(Header::ROWS) {
-            let mut fields = vec![Cow::Borrowed(""); self.columns];
-            for (column, text) in row {
-                fields[*column] = marks::words(text);
-            }
-            header.row(fields.iter().map(|text| &**text));
+            let mut fields = vec![""; self.columns];
+            row.iter().for_each(|(column, text)| fields[*column] = text);
+            header.row(fields.into_iter());
         }
         !header
             .read(self.spans, self.headers, Some(looks))

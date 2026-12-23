@@ -7,7 +7,7 @@ import pytest
 from doctwill._index import passage
 from doctwill._join import join
 from doctwill._native import count_tokens
-from doctwill._units import EXCERPT, UNIT, units
+from doctwill._units import EXCERPT, UNIT
 from doctwill.agent import AgentDocument
 from doctwill.layers import ChunkPacket
 from doctwill.layout import DocumentGraph, LayoutChunk
@@ -23,11 +23,6 @@ def long(topic, tokens=UNIT + 100):
         k += 1
         text += f"{topic}, frase {k}: la pompa {k} lavora di notte. "
     return text.strip()
-
-
-def cut(packet):
-    """How a passage is cut for the search, before those pieces are one unit that would give a reader the same text."""
-    return [{"text": text, "span": [a, b], "source_ids": ids} for text, a, b, ids, _ in units(packet)]
 
 
 def passages(graph, size=4096):
@@ -344,16 +339,15 @@ def test_a_shared_passage_keeps_the_kind_and_the_cells_of_its_table_and_names_ea
     assert all("kind" not in e for p in doc.chunks if p is not packet for e in p["evidence"])
     # A stored packet gives the same units.
     stored = json.loads(json.dumps(packet))
-    (unit,) = packet.units
-    assert [x["text"] for x in doctwill.embedding_layers(stored)] == [x["text"] for x in packet.layers]
-    assert unit["text"] == packet["index_text"] and unit["excerpt"] == text
+    assert [(x["text"], x["span"]) for x in doctwill.embedding_layers(stored) if x["kind"] == "detail"] == [
+        (u["text"], u["span"]) for u in packet.units
+    ]
 
 
 def test_the_search_finds_the_table_and_the_text_beside_it_each_for_itself(tmp_path):
-    note = long("Uwaga", 240)
+    note = "Uwaga: w lipcu licznik zakładu Północ stał przez cztery dni, a brakujące odczyty uzupełniono średnią z czerwca i sierpnia, co zawyża wynik o mniej niż jeden procent i nie zmienia kolejności zakładów."
     _, packet = _page(tmp_path, note)
     text = packet["text"]
-    assert UNIT * 2 // 3 < count_tokens(text) <= EXCERPT
     above, table, below = packet.units
     # Each unit reads as if it stood alone, under the heading.
     assert above["text"].startswith("Zużycie\nEnergia zużyta w 2019") and above["text"].endswith("i kosztem.")
@@ -365,31 +359,15 @@ def test_the_search_finds_the_table_and_the_text_beside_it_each_for_itself(tmp_p
     # It cites its own block, and a hit gives the whole passage, which holds what belongs together.
     ids = [e["id"] for e in packet["evidence"]]
     assert [u["source_ids"] for u in packet.units] == [[key] for key in ids]
+    assert count_tokens(text) <= EXCERPT
     for unit in packet.units:
         assert unit["excerpt"] == text and unit["excerpt_span"] == [0, len(text)] and unit["lead"] == 0
         assert unit["excerpt_source_ids"] == ids
 
 
-@pytest.mark.parametrize("size", [40, 150, 230])
-def test_a_small_table_and_a_short_text_are_one_unit(tmp_path, size):
-    # Each of them would give a reader the whole passage, so that the second hit would tell nothing.
-    _, packet = _page(tmp_path, long("Uwaga", size))
-    text = packet["text"]
-    assert len(cut(packet)) == 3 and count_tokens(text) <= EXCERPT
-    if size > UNIT // 2:
-        # A text that fills half a unit by itself is found better alone.
-        assert len(packet.units) == 3
-        return
-    (unit,) = packet.units
-    assert unit["text"] == packet["index_text"] and unit["excerpt"] == text
-    assert unit["source_ids"] == unit["excerpt_source_ids"] == [e["id"] for e in packet["evidence"]]
-    # An index that keeps several texts for a passage says the same.
-    assert [x["text"] for x in packet.layers if x["kind"] == "detail"] == []
-
-
 def test_a_few_words_beside_a_table_are_no_unit_of_their_own(tmp_path):
     _, packet = _page(tmp_path, "Źródło: liczniki.")
-    above, table = cut(packet)
+    above, table = packet.units
     assert "Energia zużyta" in above["text"]
     assert table["text"].endswith("Południe\nŹródło: liczniki.")
 
@@ -458,10 +436,9 @@ def test_a_caption_and_a_label_beside_a_table_keep_their_own_lines():
             ],
         }
     )
-    assert [set(u["source_ids"]) for u in cut(packet)] == [{intro}, {table, caption}, {notes}]
-    assert cut(packet)[2]["text"].startswith("Notes\nDire il prezzo")
-    (unit,) = packet.units
-    assert unit["excerpt_source_ids"] == shared.block_ids
+    assert [set(u["source_ids"]) for u in packet.units] == [{intro}, {table, caption}, {notes}]
+    assert all(u["excerpt_source_ids"] == shared.block_ids for u in packet.units)
+    assert packet.units[2]["text"].startswith("Notes\nDire il prezzo")
 
 
 def test_the_unit_of_a_table_with_a_caption_cites_both(tmp_path):
@@ -479,7 +456,7 @@ def test_the_unit_of_a_table_with_a_caption_cites_both(tmp_path):
     title = "Table 1: Stock at the end of May"
     assert spans["caption"] == title and spans["table"].startswith(f"{title}\n| Item | Pieces |")
     assert packet["text"].count("Stock of the depot") == 1
-    (unit,) = (u for u in cut(packet) if "Nut M8" in packet["text"][slice(*u["span"])])
+    (unit,) = (u for u in packet.units if "Nut M8" in packet["text"][slice(*u["span"])])
     assert set(unit["source_ids"]) == {ids["table"], ids["caption"]}
     assert unit["text"].split("\n")[:2] == ["Stock of the depot", title] and "#" not in unit["text"]
 
@@ -520,7 +497,7 @@ def test_a_block_that_is_found_nowhere_leaves_the_table_its_lines():
         for key, span in chunk.places.items()
     ]
     packet = ChunkPacket({"text": chunk.text, "kind": "table", "category": "data", "evidence": evidence})
-    assert [u["source_ids"] for u in cut(packet)] == [[text], [table, label]]
+    assert [u["source_ids"] for u in packet.units] == [[text], [table, label]]
 
 
 def test_a_table_keeps_the_headings_above_it_beside_text_of_another_section(tmp_path):
@@ -554,7 +531,7 @@ def test_the_text_of_each_slide_and_speaker_notes_stay_units_of_their_own_beside
         at += len(text) + 1
     text = "\n".join(text for _, text, *_ in texts)
     packet = ChunkPacket({"text": text, "kind": "table", "category": "data", "evidence": evidence})
-    assert [u["source_ids"] for u in cut(packet)] == [["text"], ["table"], ["notes"]]
+    assert [u["source_ids"] for u in packet.units] == [["text"], ["table"], ["notes"]]
 
 
 def _packet(texts):
@@ -583,10 +560,10 @@ def test_a_heading_stands_above_the_units_on_both_sides_of_an_empty_line():
             ("note", long("Nota", 90), None),
         ]
     )
-    assert [u["source_ids"] for u in cut(packet)] == [["letterhead"], ["table"], ["note"]]
-    assert all(u["text"].startswith("Consumi\n") for u in cut(packet))
+    assert [u["source_ids"] for u in packet.units] == [["letterhead"], ["table"], ["note"]]
+    assert all(u["text"].startswith("Consumi\n") for u in packet.units)
     text = packet["text"]
-    assert [text[slice(*u["span"])] for u in cut(packet)[1:]] == [ENERGY, long("Nota", 90)]
+    assert [text[slice(*u["span"])] for u in packet.units[1:]] == [ENERGY, long("Nota", 90)]
     # An empty line has no word to search for.
     assert "\n\n" not in passage(packet) and passage(packet).count("Ufficio") == 12
 
@@ -600,7 +577,7 @@ def test_a_heading_does_not_stand_above_the_text_of_the_next_slide():
             ("next", long("Turni", 90), 2),
         ]
     )
-    table, below = cut(packet)
+    table, below = packet.units
     assert table["text"].startswith("Consumi\n") and table["source_ids"] == ["table"]
     assert below["text"] == long("Turni", 90) and below["source_ids"] == ["next"]
 
@@ -616,7 +593,7 @@ def test_the_unit_of_a_small_table_begins_with_the_line_right_above_it():
         ]
         text = "\n".join(texts)
         packet = ChunkPacket({"text": text, "kind": "table", "category": "data", "evidence": evidence})
-        (unit,) = (u for u in cut(packet) if f"b{len(above)}" in u["source_ids"])
+        (unit,) = (u for u in packet.units if f"b{len(above)}" in u["source_ids"])
         assert text[slice(*unit["span"])].endswith("| Sud | 388 |")
         return text[slice(*unit["span"])].split("\n")[0]
 
@@ -640,7 +617,7 @@ def test_a_text_that_is_a_table_itself_has_no_names_of_the_table_above_it():
     packet = ChunkPacket(
         {"text": f"{ENERGY}\n{foot}", "kind": "table", "category": "data", "evidence": evidence}
     )
-    _, below = cut(packet)
+    _, below = packet.units
     assert below["source_ids"] == ["footer"] and "Impianto" not in below["text"]
 
 
@@ -655,7 +632,7 @@ def test_text_beside_a_table_is_searched_as_text(tmp_path):
     note = "**Raport** 2019 | strona 17"
     _, packet = _page(tmp_path, note.replace("**", ""))
     assert packet["index_text"].endswith("\nZakład  Energia\nPółnoc\nPołudnie\nRaport 2019 | strona 17")
-    above, table = cut(packet)
+    above, table = packet.units
     assert table["text"] == "Zużycie\nZakład  Energia\nPółnoc\nPołudnie\nRaport 2019 | strona 17"
     # The same in a passage of a Markdown file and in one whose table has merged cells.
     path = tmp_path / "raport.md"
@@ -716,9 +693,9 @@ def test_a_small_chart_shares_its_passage_with_the_text_of_its_slide(tmp_path, w
     shown = {e["kind"]: packet["text"][slice(*e["span"])] for e in packet["evidence"]}
     assert shown == {"text": words, "chart": "\n".join(chart)}
     # The search finds a longer text for itself, as beside a table.
-    texts = [packet["text"][slice(*unit["span"])] for unit in cut(packet)]
+    texts = [packet["text"][slice(*unit["span"])] for unit in packet.units]
     assert texts == ([packet["text"]] if words != LONG.strip() else [f"## Yards\n{words}", "\n".join(chart)])
-    assert all("Yards" in unit["text"] and "#" not in unit["text"] for unit in cut(packet))
+    assert all("Yards" in unit["text"] and "#" not in unit["text"] for unit in packet.units)
 
 
 @pytest.mark.parametrize("top", [1.2, 6.9])
@@ -750,7 +727,7 @@ def test_each_chart_of_a_slide_is_cited_with_its_own_lines(tmp_path, words, top)
         (lines,) = [text for text in cited if f"Peat of {town}" in text]
         assert not any(other in lines for other in towns if other != town), lines
     # The search finds the charts together, and a longer text beside them for itself.
-    texts = [packet["text"][slice(*unit["span"])] for packet in item.chunks for unit in cut(packet)]
+    texts = [packet["text"][slice(*unit["span"])] for packet in item.chunks for unit in packet.units]
     (charts,) = [text for text in texts if any(town in text for town in towns)]
     assert all(f"Peat of {town}" in charts for town in towns)
     assert len(texts) == 1 + (words == LONG.strip()) and (LONG.strip() not in charts)

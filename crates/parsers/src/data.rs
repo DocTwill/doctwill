@@ -1,4 +1,3 @@
-use crate::data_cut;
 use crate::data_tables::Tables;
 use crate::room::{self, Limit};
 use crate::salvage;
@@ -405,10 +404,7 @@ pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> 
                     return salvage::json(out, text, raw, error);
                 }
                 out.warn("Deeply nested JSON was read as one record without reformatting.".into());
-                return match room::whole(out, |out| verbatim(out, &[text.trim()]))? {
-                    Some(limit) => data_cut::json(out, text, limit),
-                    None => Ok(()),
-                };
+                return verbatim(out, text);
             }
             Err(error) => return salvage::json(out, text, raw, error),
         };
@@ -467,14 +463,12 @@ pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> 
         }
         let lines = over_lines(&value, out);
         let whole = match &lines {
-            Ok(lines) => room::whole(out, |out| verbatim(out, &[lines]))?.is_none(),
+            Ok(lines) => room::whole(out, |out| verbatim(out, lines))?.is_none(),
             Err(error) if room::reached(error).is_some() => false,
             Err(_) => return lines.map(drop),
         };
         if !whole {
-            if let Some(limit) = room::whole(out, |out| verbatim(out, &[text.trim()]))? {
-                return data_cut::json(out, text, limit);
-            }
+            verbatim(out, text)?;
             out.warn("JSON that is too long with a line for each value was read as one record without reformatting.".into());
         }
     } else {
@@ -522,13 +516,11 @@ pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> 
     Ok(())
 }
 
-/// JSON as it is, as one record.
-pub(crate) fn verbatim(out: &mut Builder, parts: &[&str]) -> Result<()> {
+/// JSON as the file has it, as one record.
+fn verbatim(out: &mut Builder, text: &str) -> Result<()> {
     let start = out.start_block()?;
     out.append("```json\n")?;
-    for part in parts {
-        out.append(part)?;
-    }
+    out.append(text.trim())?;
     out.append("\n```")?;
     out.finish_block(start, Kind::Record, Source::Document, None)
 }

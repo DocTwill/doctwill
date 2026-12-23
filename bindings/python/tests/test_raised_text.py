@@ -8,7 +8,6 @@ import re
 import struct
 import time
 import zipfile
-from email.message import EmailMessage
 
 import doctwill
 import pytest
@@ -16,7 +15,7 @@ import test_office_text as office
 import test_opendocument as opendocument
 import test_ppt_hidden_shapes as old_deck
 import test_word_2003 as word_2003
-from doctwill._native import _plain_scripts, count_tokens
+from doctwill._native import _plain_scripts
 from doctwill._units import widen
 from doctwill.layout import _split
 from test_hidden_pictures import ppt_holder, ppt_record, ppt_shape
@@ -87,34 +86,12 @@ def tagged(text):
 def html(rows, before=""):
     lines = ("".join(f"<td>{tagged(text)}</td>" for text in row) for row in rows)
     table = "<table>" + "".join(f"<tr>{line}</tr>" for line in lines) + "</table>"
-    page = f"<html><body>{before}{table if rows else ''}</body></html>"
-    return "a.html", page.encode("ascii", "xmlcharrefreplace")
-
-
-def exported(rows, before=""):
-    """The same page as Google Docs exports it: a rule for a class raises an exponent."""
-    looks = {b"c1": b"baseline", b"c4": b"super", b"c7": b"sub"}
-    rules = b"".join(b".%s{color:#000;vertical-align:%s}" % look for look in looks.items())
-    name, page = html(rows, before)
-    page = page.replace(b"<sup>", b'<span class="c4">').replace(b"<sub>", b'<span class="c7">')
-    head = b'<html><head><style type="text/css">ol{margin:0}%s</style></head>' % rules
-    return name, re.sub(b"</su[bp]>", b"</span>", page).replace(b"<html>", head)
-
-
-def pasted(rows, before=""):
-    """The same page with what a person copied from there: the element of an exponent says so itself."""
-    name, page = html(rows, before)
-    for tag, look in ((b"sup", b"super"), (b"sub", b"sub")):
-        line = b'<span style="font-size:11pt;vertical-align:baseline;white-space:pre-wrap;">'
-        page = page.replace(b"<%s>" % tag, line + b'<span style="font-size:0.6em;vertical-align:%s;">' % look)
-        page = page.replace(b"</%s>" % tag, b"</span></span>")
-    return name, page
+    return "a.html", f"<html><body>{before}{table if rows else ''}</body></html>".encode()
 
 
 def controls(text):
     signs = {"sup": r"{{\super {}}}", "sub": r"{{\sub {}}}", None: "{}"}
-    text = "".join(signs[kind].format(part) for part, kind in pieces(text))
-    return "".join(c if c.isascii() else rf"\u{ord(c)}?" for c in text)
+    return "".join(signs[kind].format(part) for part, kind in pieces(text))
 
 
 def rtf(rows, before=""):
@@ -193,7 +170,7 @@ def xlsx(rows, inline=False, **more):
 
     def cell(name, text):
         number = next(place)
-        if text.isdecimal():
+        if text.isdigit():
             return f'<c r="{name}"><v>{text}</v></c>'
         if text.startswith("="):
             formula, result = text[1:].split("=")
@@ -226,7 +203,7 @@ def xls(rows, merges=()):
     fonts["sub"].escapement = xlwt.Font.ESCAPEMENT_SUBSCRIPT
     for r, row in enumerate(rows):
         for c, text in enumerate(row):
-            if text.isdecimal():
+            if text.isdigit():
                 sheet.write(r, c, int(text))
             elif text:
                 sheet.write_rich_text(r, c, [(part, fonts[kind]) for part, kind in pieces(text)])
@@ -245,7 +222,7 @@ def excel_2003(rows):
         texts = [tagged(text).replace("su", "Su") if "<" in tagged(text) else text for text in row]
         cells = [
             f'<Cell><Data ss:Type="Number">{text}</Data></Cell>'
-            if text.isdecimal()
+            if text.isdigit()
             else f'<Cell><ss:Data ss:Type="String" xmlns="{words}"><B>{text}</B></ss:Data></Cell>'
             for text in texts
         ]
@@ -254,8 +231,7 @@ def excel_2003(rows):
     return f'<?xml version="1.0"?><Workbook xmlns="{space}" xmlns:ss="{space}">{sheet}</Workbook>'.encode()
 
 
-PAGES = [html, exported, pasted]
-FORMATS = [docx, xml_2003, *PAGES, rtf, pptx, odt, odp]
+FORMATS = [docx, xml_2003, html, rtf, pptx, odt, odp]
 
 
 @pytest.mark.parametrize("make", FORMATS)
@@ -363,15 +339,16 @@ def test_a_long_name_of_a_column_is_not_cut_in_an_exponent(columns, tmp_path):
     assert shortened
 
 
-@pytest.mark.parametrize("make", [docx, xml_2003, *PAGES, rtf, odt])
+@pytest.mark.parametrize("make", [docx, xml_2003, html, rtf, odt])
 def test_raised_text_in_running_text(make):
     line = "Dose of 10^3^ kg per m^2^ and H~2~O, 1,234^2^ on the 7^th^ day"
     before = {
         docx: lambda text: office.paragraph(runs(text)),
         xml_2003: lambda text: word_2003.paragraph(runs(text)),
+        html: lambda text: f"<p>{tagged(text)}</p>",
         rtf: lambda text: rf"\pard {controls(text)}\par ",
         odt: lambda text: opendocument.p(spans(text)),
-    }.get(make, lambda text: f"<p>{tagged(text)}</p>")
+    }[make]
     # A line that is raised as a whole is small print. A note begins with its mark.
     small, note = "^This offer ends on 5 May.^", "^1^ Without tax"
     content = doctwill.load_bytes(
@@ -389,120 +366,9 @@ def test_a_cell_in_small_print_is_not_raised(make):
     rows = [["~Company Name~", "~Phone~ ^1^"], ["^Acme^", "555 0100"], ["^3^", "^a^"]]
     doc = doctwill.load_bytes(*make(rows), include_table_cells=True)
     lines = [line for line in doc.content.split("\n") if line.startswith("|") and "--" not in line]
-    # The style of a page can move a word to where it looks well, and the mark behind it is a mark.
-    mark = ("<sup>1</sup>", "¹") if make in (exported, pasted) else ("1", "1")
-    assert lines == [
-        f"| Company Name | Phone {mark[0]} |",
-        "| Acme | 555 0100 |",
-        "| <sup>3</sup> | <sup>a</sup> |",
-    ]
+    assert lines == ["| Company Name | Phone 1 |", "| Acme | 555 0100 |", "| <sup>3</sup> | <sup>a</sup> |"]
     texts = [cell["text"] for cell in doc.tables[0]["cells"]]
-    assert texts == ["Company Name", f"Phone {mark[1]}", "Acme", "555 0100", "³", "^(a)"]
-
-
-@pytest.mark.parametrize(
-    ("rules", "body", "expected"),
-    [
-        # Labels, icons and whole lines, which a page moves to where they look well
-        (
-            ".i{vertical-align:sub}",
-            "<a href='/a'>Home</a> <span class=i>Read more</span> <i class=i>▾</i>",
-            "[Home](/a) Read more *▾*",
-        ),
-        (
-            "nav a{vertical-align:sub}",
-            "<nav><a href='/a'>Home</a><a href='/b'>News</a></nav>",
-            "[Home](/a)[News](/b)",
-        ),
-        (".s{vertical-align:super}", "Total <span class=s>(in thousands)</span>", "Total (in thousands)"),
-        (".s{vertical-align:super}", "one<span class=s>two<br>three</span>", "onetwo  \nthree"),
-        # Text that is moved by a length or to an edge, or for a printer or a pointer
-        (
-            ".m{vertical-align:middle}.t{vertical-align:3px}",
-            "x<span class=m>2</span><span class=t>3</span>",
-            "x23",
-        ),
-        (
-            "@media print{.p{vertical-align:super}}.p:hover{vertical-align:super}",
-            "x<span class=p>2</span>",
-            "x2",
-        ),
-        # The strongest rule counts, and before most of them the style of an element.
-        (
-            "span{vertical-align:sub}.a{vertical-align:super}",
-            "x<span>1</span> y<span class=a>2</span>",
-            "x<sub>1</sub> y<sup>2</sup>",
-        ),
-        (".a{vertical-align:super}#b{vertical-align:baseline}", "x<span class=a id=b>1</span>", "x1"),
-        (".a{vertical-align:super}", "x<span class=a style='vertical-align:baseline'>1</span>", "x1"),
-        (
-            "p .a{vertical-align:sub !important}",
-            "x<b class=a style='vertical-align:super'>1</b>",
-            "x<sub>**1**</sub>",
-        ),
-        # What stands in raised text is raised with it.
-        (
-            ".s{vertical-align:super}",
-            "10<sup><span class=s>3</span></sup> or 10<span class=s><b class=s>4</b></span>",
-            "10<sup>3</sup> or 10<sup>**4**</sup>",
-        ),
-        # Marks of notes, side by side and in front of a note
-        (
-            ".s{vertical-align:super}",
-            "Lee<span class=s>1</span><span class=s>,</span><span class=s>2</span> <a class=s href='#n'>*</a>",
-            "Lee<sup>1,2</sup> <sup>[*](#n)</sup>",
-        ),
-    ],
-)
-def test_a_style_raises_an_exponent_and_no_label(rules, body, expected):
-    page = f"<html><head><style>{rules}</style></head><body><p>{body}</p></body></html>"
-    assert doctwill.load_bytes("a.html", page.encode()).content == expected
-
-
-@pytest.mark.parametrize(
-    ("plain", "rich"),
-    [
-        # What programs write for those who cannot read the other version
-        ("Load: 103 kg for 5 m2.\nCosts: 1,2342 (10-6 lost)", True),
-        ("Load: kg for 5 m2.\nCosts: *1,2342*.", True),
-        # The plain text says it right, or no number is wrong in it.
-        ("Load: 10^3 kg for 5 m2.\nCosts: 1,234 (2), 10^-6 lost", False),
-        ("Load: 10³ kg for 5 m².\nCosts: 1,234² (10⁻⁶ lost)", False),
-        ("Load: see below, for 5 m2.\nCosts: 1,234", False),
-        # It says much that the other version leaves out.
-        (
-            "Load: 103 kg\nThe meeting moves to Tuesday. Bring your notes and a drawing of the old bridge.",
-            False,
-        ),
-    ],
-)
-@pytest.mark.parametrize("make", PAGES)
-def test_a_mail_is_read_from_the_version_with_the_right_numbers(make, plain, rich):
-    _, page = make(
-        [],
-        f"<p>Load: {tagged('10^3^')} kg for 5 {tagged('m^2^')}.</p><p>Costs: <b>{tagged('1,234^2^')}</b> ({tagged('10^-6^')} lost)</p>",
-    )
-    message = EmailMessage()
-    message["Subject"], message["From"] = "Bridge", "mia@example.com"
-    message.set_content(plain)
-    message.add_alternative(page.decode(), subtype="html")
-    doc = doctwill.load_bytes("a.eml", message.as_bytes())
-    right = (
-        "Load: 10<sup>3</sup> kg for 5 m<sup>2</sup>.\n\nCosts: **1,234<sup>2</sup>** (10<sup>-6</sup> lost)"
-    )
-    assert (right in doc.content) == rich, doc.content
-    assert (plain.split("\n")[0] in doc.content) != rich
-    # A number that the plain text has wrong is no word that is missing.
-    assert "hidden_content" not in doc.metadata
-
-
-def test_a_mail_with_units_and_ordinals_stays_plain():
-    message = EmailMessage()
-    message.set_content("The hall has 500 m2. We meet on the 7th.")
-    message.add_alternative(
-        "<p>The <b>hall</b> has 500 m<sup>2</sup>. We meet on the 7<sup>th</sup>.</p>", subtype="html"
-    )
-    assert "The hall has 500 m2" in doctwill.load_bytes("a.eml", message.as_bytes()).content
+    assert texts == ["Company Name", "Phone 1", "Acme", "555 0100", "³", "^(a)"]
 
 
 def test_a_power_in_a_power():
@@ -607,39 +473,6 @@ def test_where_the_text_of_an_opendocument_file_stands(position, tag):
     ]:
         content = opendocument.load("odt", body, styles, common).content
         assert content == ("Dose of 103 kg" if tag is None else f"Dose of 10<{tag}>3</{tag}> kg")
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        # An exponent in smaller letters, as LaTeX converters and LibreOffice write it
-        (r"E = 10{\up6\fs16 -3} J of CO{\dn6\fs16 2}", "E = 10<sup>-3</sup> J of CO<sub>2</sub>"),
-        (r"1,234{\*\updnprop5801}\up8 2\up0  and {\up8 1} Source", "1,234<sup>2</sup> and 1 Source"),
-        # Six half points unless the word says how many, which is half of these letters
-        (r"m{\up 2}, x{\dn 1}", "m<sup>2</sup>, x<sub>1</sub>"),
-        # A sixth of the size, and a little less
-        (r"\fs36 a{\up6 2} b{\up5 2} c{\dn6 2} d{\dn5 2}", "a<sup>2</sup> b2 c<sub>2</sub> d2"),
-        # Several runs are one mark, whatever they look like.
-        (r"Lee{\up8 1{\b ,}2} of Bonn", "Lee<sup>1,2</sup> of Bonn"),
-        (r"x{\up8 2\plain  and 3}", "x<sup>2</sup> and 3"),
-        # Words that are moved to their place, a gap, an ornament, and a line that is moved as a whole
-        (r"Name:{\dn8 Mia Example}", "Name:Mia Example"),
-        (r"Total {\up8 a}{\up8  b}", "Total a b"),
-        (r"W{\up8 a}v{\dn8 e}s", "Waves"),
-        (r"{\up8 Offer}", "Offer"),
-        # The file says itself what it is.
-        (
-            r"x{\up8\super 2} y{\up8\sub 2} z{\super\nosupersub\up8 2}",
-            "x<sup>2</sup> y<sub>2</sub> z<sup>2</sup>",
-        ),
-    ],
-)
-def test_text_that_an_rtf_file_moves_off_its_line(text, expected):
-    data = rf"{{\rtf1\ansi\deff0{{\fonttbl{{\f0 Arial;}}}}\pard {text}\par}}"
-    assert doctwill.load_bytes("a.rtf", data.encode()).content == expected
-    row = rf"{{\rtf1\ansi \trowd\cellx3000\cellx6000 \intbl {text}\cell B\cell \row}}"
-    doc = doctwill.load_bytes("a.rtf", row.encode(), include_table_cells=True)
-    assert doc.content.split("\n")[0] == f"| {expected.replace('**', '')} | B |"
 
 
 def test_raised_text_in_the_spans_and_links_of_an_opendocument_file():
@@ -831,7 +664,7 @@ def test_conversions_of_a_workbook_with_raised_text(tmp_path):
     assert "m<sup>2</sup> *a*\t10³ <br> &lt;" in doctwill.convert(path, to="text")
     text = doctwill.convert(path, to="html")
     assert ">m&lt;sup&gt;2&lt;/sup&gt; *a*</td>" in text
-    assert ">10<sup>3</sup> &lt;br&gt;<br>\n&amp;lt;</td>" in text
+    assert ">10<sup>3</sup> &lt;br&gt;<br>&amp;lt;</td>" in text
 
 
 def test_raised_text_in_a_workbook_with_a_long_list_of_texts():
@@ -1296,9 +1129,9 @@ def test_a_wide_table_says_its_raised_names_once_and_beside_each_value_plain(wor
     texts = [packet["text"] for packet in raised.chunks]
     # A row that takes several passages has no line of names above it.
     line = "Part<sup>[0]</sup> 0, m<sup>2</sup> | Part<sup>[1]</sup> 1, m<sup>2</sup> | "
-    assert texts[0].split("\n")[1].startswith(line if words == "b" else "Part^[0] 0, m²: a0")
+    assert texts[0].split("\n")[1].startswith(line if words == "b" else "Part^([0]) 0, m²: a0")
     assert sum(text.count("<sup>[7]</sup>") for text in texts) == (words == "b")
-    assert sum(text.count("Part^[7] 7, m²: ") for text in texts) >= 8
+    assert sum(text.count("Part^([7]) 7, m²: ") for text in texts) >= 8
     for packet in raised.chunks:
         fields = [cell["field"] for cell in packet["data"]["cells"] if "field" in cell]
         assert all(f"{field}: " in packet["text"] for field in fields)
@@ -1431,133 +1264,3 @@ def test_raised_text_in_the_title_of_a_chart_of_an_old_workbook(tmp_path):
     assert any(shown in packet["text"] for packet in result.chunks)
     assert any("Flow, 10^3 m3/s as CO2" in packet["index_text"] for packet in result.chunks)
     assert "Flow, 10³ m³/s as CO₂" in doctwill.convert(path, to="text")
-
-
-def characters(text):
-    """The same text with the characters of Unicode in place of its raised and lowered digits."""
-    kinds = {
-        "sup": str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻"),
-        "sub": str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉"),
-        None: {},
-    }
-    return "".join(part.translate(kinds[kind]) for part, kind in pieces(text))
-
-
-def searched(name, data, folder):
-    """The passages of a file and what a search reads for each of them and for its units."""
-    path = folder / name
-    path.write_bytes(data)
-    [result] = doctwill.ingest(path)
-    texts = [(text, *(unit["text"] for unit in packet.units)) for text, packet in result.records()]
-    assert texts and all(packet["index_text"] == text for text, packet in result.records())
-    return [packet["text"] for packet in result.chunks], texts
-
-
-@pytest.mark.parametrize(
-    "make", [*FORMATS, lambda rows: ("a.xlsx", xlsx(rows)), lambda rows: ("a.xls", xls(rows))]
-)
-def test_a_search_finds_a_character_like_a_raised_digit(make, tmp_path):
-    """`m²` is typed in one file, and the next one raises the 2 of `m2`. Who asks for `m2` finds both."""
-    rows = [
-        ["Quantity^1^", "Area, m^2^", "Note"],
-        ["CO~2~ in air", "10^3^", "per km^2^ and W/m^2^K"],
-        ["SO~4~^2-^", "10^-6^", "E^2^PROM"],
-        ["Sales", "1,234^2^", "^1^ Source: DocTwill^3^"],
-    ]
-    raised = searched(*make(rows), tmp_path)
-    typed = searched(*make([[characters(text) for text in row] for row in rows]), tmp_path)
-    assert raised[1] == typed[1] and "m²" in typed[0][0] and "m²" not in raised[0][0]
-    [(text, *_)] = typed[1]
-    for words in ("Quantity^1", "Area, m2", "CO2 in air", "10^3", "per km2 and W/m2K", "SO42-", "10^-6"):
-        assert words in text
-    assert "E2PROM" in text and "1 Source: DocTwill^3" in text
-    assert "1,234" not in text or "1,234^2" in text
-
-
-@pytest.mark.parametrize("make", [docx, html])
-def test_a_search_finds_the_characters_of_running_text(make, tmp_path):
-    head, words = "Halls by m^2^", "The area is 5 m^2^, CO~2~ is low, and Revenue^1^ rose. " * 400
-
-    def body(change):
-        if make is html:
-            return f"<h1>{tagged(change(head))}</h1><p>{tagged(change(words))}</p>"
-        title = office.paragraph(runs(change(head)), '<w:outlineLvl w:val="0"/>')
-        return title + office.paragraph(runs(change(words)))
-
-    for change, text in ((str, "5 m<sup>2</sup>, CO<sub>2</sub>"), (characters, "5 m², CO₂")):
-        passages, texts = searched(*make([], body(change)), tmp_path)
-        assert all(text in passage for passage in passages)
-        limits = [4096 if n == 0 else 384 for passage in texts for n, _ in enumerate(passage)]
-        texts = [text for passage in texts for text in passage]
-        assert all(count_tokens(text) <= limit for text, limit in zip(texts, limits, strict=True))
-        # Each unit of a long passage has them, too.
-        assert len(texts) > 5 and all("Halls by m2" in text and "5 m2, CO2" in text for text in texts)
-        assert not any(re.search("[²₂<]", text) for text in texts)
-        # A full passage has no room for the sign in front of each of its notes.
-        assert all("Revenue^1 rose" in text or "Revenue¹ rose" in text for text in texts)
-
-
-def test_the_characters_of_code_stay():
-    text = "Use `x² + m<sup>2</sup>` for m² and CO₂.\n\n```\ny = x²\n```\n\nIt is 10⁻⁶ m."
-    assert doctwill.index_text(text) == text.replace("for m² and CO₂", "for m2 and CO2").replace(
-        "10⁻⁶", "10^-6"
-    )
-
-
-@pytest.mark.parametrize(
-    "make", [*FORMATS, lambda rows: ("a.xlsx", xlsx(rows)), lambda rows: ("a.xls", xls(rows))]
-)
-def test_a_search_finds_a_unit_in_one_character(make, tmp_path):
-    """East Asian fonts have `㎡`, `㎏` and `℃` as one character. People type `m2`, `kg` and `°C`."""
-    rows = [["建坪", "重さ", "温度"], ["100㎡以上", "5㎏", "15℃"], ["面積m^2^", "3㎏/㎝", "10㌔"]]
-    passages, [(text, *_)] = searched(*make(rows), tmp_path)
-    for words in ("m2以上", "kg", "°C", "面積m2", "kg/cm", "キロ"):
-        assert words in text
-    assert not re.search("[㎡㎏℃㎝㌔]", text)
-    # The passage has them as the file does.
-    assert all(words in passages[0] for words in ("㎡以上", "㎏/㎝", "15℃", "10㌔"))
-
-
-def test_a_full_table_is_searched_by_its_units(tmp_path):
-    """`m2` can take more than the character `㎡`. No text for a search is longer for it than it may be."""
-    rows = [["Lot", "Site", "Built"], *([f"Lot {n}", f"{n}.5 ㎡", f"{n * 7} ㎡"] for n in range(1, 500))]
-    for name, data in (docx(rows), html(rows), ("a.xlsx", xlsx(rows))):
-        _, texts = searched(name, data, tmp_path)
-        assert len(texts) > 2 and all(count_tokens(text) <= 4096 for text, *_ in texts)
-        units = [unit for _, *units in texts for unit in units]
-        assert len(units) > 9 and all(count_tokens(unit) <= 384 for unit in units)
-        found = [text for passage in texts for text in passage]
-        assert all("m2" in text for text in found), name
-        assert not any("㎡" in text for text in found), name
-
-
-@pytest.mark.parametrize("name", ["a.txt", "a.html"])
-def test_a_full_text_types_as_many_units_as_fit(name, tmp_path):
-    """Where not all of them fit as `m2` and `10^2`, the first ones do, and only the others stay `㎡` and `10²`."""
-    text = " ".join(f"Site {n} has {n}7 ㎡ and {n}0² lots." for n in range(10, 700))
-    _, texts = searched(name, f"<meta charset=utf-8><p>{text}</p>".encode(), tmp_path)
-    units = [unit for _, *units in texts for unit in units]
-    assert len(units) > 9 and all(count_tokens(unit) <= 384 for unit in units)
-    kept = [re.search("[㎡²]", unit) for unit in units]
-    assert any(kept)
-    for unit, sign in zip(units, kept):
-        words = unit[: sign and sign.start()]
-        assert "7 m2" in words and "0^2" in words
-
-
-def test_the_time_for_a_page_grows_with_its_rules_and_not_with_their_square():
-    """A page can have as many rules for a class as elements of it, and each of these asks for its rules."""
-
-    def seconds(many):
-        page = (
-            b"<style>"
-            + b".a{vertical-align:super}" * many
-            + b"</style><p>"
-            + b"<span class=a>x</span> " * many
-        )
-        start = time.process_time()
-        doctwill.load_bytes("a.html", page)
-        return time.process_time() - start
-
-    # A machine that is busy for a moment is asked again.
-    assert any(seconds(60_000) < 9 * max(seconds(15_000), 0.05) for _ in range(3))

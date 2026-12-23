@@ -425,14 +425,6 @@ pub fn is_line(text: &str) -> bool {
     text.chars().nth(SIGNS).is_none() && !text.starts_with("- ")
 }
 
-/// Whether such a paragraph is a sentence of the running text. The unit of the values is shorter, and a
-/// second line of a title hardly ever ends like this.
-pub fn is_sentence(text: &str) -> bool {
-    const SIGNS: usize = 60;
-    let end = text.trim_end_matches([')', '"', '”', '’', '»', '*', '_', ' ', '\u{a0}']);
-    text.chars().nth(SIGNS).is_some() && (end.ends_with(['.', '!', '?']) || end.ends_with(STOPS))
-}
-
 /// What a paragraph numbers that is the title of a table, a picture or the like, and the words of the
 /// title. None for a sentence such as "Table 2 shows the costs", and none for an entry in a list of
 /// tables, which ends with the number of a page. The marks of Markdown can stand around it.

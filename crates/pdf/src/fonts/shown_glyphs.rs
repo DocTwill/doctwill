@@ -154,14 +154,13 @@ struct Found {
     name: Option<String>,
 }
 
-/// The glyphs with ink that a font shows, each with its form and its numbers. `all` are
-/// also those for codes that only the font program knows.
-pub(super) fn shown_glyphs(font: &FontInfo, all: bool) -> Option<Vec<Shown>> {
+/// The glyphs with ink that a font shows, each with its form and its numbers.
+pub(super) fn shown_glyphs(font: &FontInfo) -> Option<Vec<Shown>> {
     let program = font.embedded_font_data.as_deref().map(Vec::as_slice);
     let outlines = program.and_then(|program| Outlines::new(program, &font.glyph_steps));
     let found = match font.subtype == "Type0" {
         true => of_cids(font, outlines?),
-        false => of_bytes(font, outlines, all),
+        false => of_bytes(font, outlines),
     };
     let names: Vec<Option<&str>> = found.iter().map(|glyph| glyph.name.as_deref()).collect();
     let decimal = common_numbers(&names, 10);
@@ -187,12 +186,12 @@ pub(super) fn shown_glyphs(font: &FontInfo, all: bool) -> Option<Vec<Shown>> {
 }
 
 /// The glyphs of a font with codes of one byte.
-fn of_bytes(font: &FontInfo, mut outlines: Option<Outlines>, all: bool) -> Vec<Found> {
+fn of_bytes(font: &FontInfo, mut outlines: Option<Outlines>) -> Vec<Found> {
     let program = font.embedded_font_data.as_deref().map(Vec::as_slice);
     let face = program.and_then(|program| Face::parse(program, 0).ok());
     let names = program.and_then(cff_table).and_then(cff::Table::parse);
     let found = (0..=u8::MAX)
-        .filter(|byte| font.lists_width(*byte) && (all || !font.program_codes.contains(byte)))
+        .filter(|byte| font.lists_width(*byte))
         .filter_map(|byte| {
             let key = u16::from(byte);
             let name = font.diff_glyph_names.get(&byte).cloned();
@@ -262,29 +261,25 @@ impl FontInfo {
 
     /// The closed lines of the glyph of a CID or a byte and its width, both in em.
     pub(super) fn path_of(&self, key: u16, outlines: &mut Outlines) -> Option<(Path, f32)> {
-        let place = self.place_of(key)?;
-        let width = if self.subtype == "Type0" {
-            self.told_width(key).or_else(|| outlines.width(place))?
+        let (place, width) = if self.subtype == "Type0" {
+            let place = self.glyph_place(key).filter(|place| *place != 0)?;
+            (
+                place,
+                self.told_width(key).or_else(|| outlines.width(place))?,
+            )
         } else {
-            self.width_for_code(key, 1)
+            let byte = u8::try_from(key).ok()?;
+            // The program is opened again only where no table tells the place.
+            let place = self.place_of_byte(byte, None).or_else(|| {
+                if self.cff_gid_map.is_some() {
+                    return None;
+                }
+                let face = Face::parse(self.embedded_font_data.as_deref()?, 0).ok()?;
+                self.place_of_byte(byte, Some(&face))
+            })?;
+            (place, self.width_for_code(key, 1))
         };
         Some((outlines.path(place)?, width / 1000.))
-    }
-
-    /// The place of the glyph of a CID or a byte in the font program.
-    pub(super) fn place_of(&self, key: u16) -> Option<u16> {
-        if self.subtype == "Type0" {
-            return self.glyph_place(key).filter(|place| *place != 0);
-        }
-        let byte = u8::try_from(key).ok()?;
-        // The program is opened again only where no table tells the place.
-        self.place_of_byte(byte, None).or_else(|| {
-            if self.cff_gid_map.is_some() {
-                return None;
-            }
-            let face = Face::parse(self.embedded_font_data.as_deref()?, 0).ok()?;
-            self.place_of_byte(byte, Some(&face))
-        })
     }
 
     /// The CIDs or the bytes that can show a glyph of the font program.

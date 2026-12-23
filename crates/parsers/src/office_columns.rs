@@ -101,11 +101,7 @@ pub(super) fn settle(table: &mut Table, places: &[Vec<Option<[f64; 2]>>]) {
         row.cells
             .retain(|_| places.next().is_some_and(Option::is_some));
         if row.cells.len() < sizes.len() {
-            let gap = TableCell {
-                width_twips: Some(ABSENT),
-                ..TableCell::default()
-            };
-            row.cells.insert(0, gap);
+            row.cells.insert(0, TableCell::default());
         }
         for (cell, [wide, _]) in row.cells.iter_mut().zip(sizes) {
             cell.col_span = wide as u32;
@@ -113,33 +109,18 @@ pub(super) fn settle(table: &mut Table, places: &[Vec<Option<[f64; 2]>>]) {
     }
 }
 
-/// The width of a cell that stands for the columns that its row leaves out. It is over a kilometre.
-const ABSENT: u32 = i32::MAX as u32;
-
-/// Such a cell in the text of a Word file, for `n` columns. The shared reader takes at most a thousand
-/// for one cell. A cell for each column would need far more memory than the file.
-pub(super) fn gap(prefix: &str, n: usize) -> String {
-    let cell = |columns: usize| {
-        let width = format!("<{prefix}tcW {prefix}w=\"{ABSENT}\" {prefix}type=\"dxa\"/>");
-        let span = format!("<{prefix}gridSpan {prefix}val=\"{columns}\"/>");
-        format!("<{prefix}tc><{prefix}tcPr>{width}{span}</{prefix}tcPr><{prefix}p/></{prefix}tc>")
-    };
-    let rest = Some(n % 1000).filter(|rest| *rest > 0);
-    cell(1000).repeat(n / 1000) + &rest.map_or(String::new(), cell)
-}
-
-/// Whether a cell stands for columns that its row leaves out. One of the file that says this width too
-/// and holds something is a cell.
-pub(super) fn absent(cell: &TableCell) -> bool {
+/// Whether a cell was put in for a column that its row leaves out, see `word::align_rows`. Word
+/// gives each of its own cells a width.
+fn absent(cell: &&TableCell) -> bool {
     let blank = |e: &Element| matches!(e, Element::Paragraph(p) if p.content.is_empty());
-    cell.width_twips == Some(ABSENT) && cell.content.iter().all(blank)
+    let single = cell.col_span.max(cell.row_span) <= 1;
+    single && cell.width_twips.is_none() && cell.border.is_none() && cell.content.iter().all(blank)
 }
 
 /// Does so for a table of a DOCX file, which has a width for each column between two edges.
 pub(super) fn level(table: &mut Table) {
     let mut cells = table.rows.iter().flat_map(|row| &row.cells);
-    let wide = |cell: &TableCell| cell.col_span > 1 && !absent(cell);
-    if table.column_widths_twips.is_empty() || !cells.any(wide) {
+    if table.column_widths_twips.is_empty() || !cells.any(|cell| cell.col_span > 1) {
         return;
     }
     let mut edges = vec![0.];
@@ -157,11 +138,13 @@ pub(super) fn level(table: &mut Table) {
             };
             here.push(Some([start, end]));
         }
-        let gaps = row.cells.iter().map(absent);
-        here.iter_mut()
-            .zip(gaps)
-            .filter(|(_, gap)| *gap)
-            .for_each(|(sides, _)| *sides = None);
+        let first = row.cells.iter().take_while(absent).count();
+        if first < here.len() {
+            let last = row.cells.iter().rev().take_while(absent).count();
+            let end = here.len() - last;
+            here[..first].fill(None);
+            here[end..].fill(None);
+        }
         places.push(here);
     }
     settle(table, &places);

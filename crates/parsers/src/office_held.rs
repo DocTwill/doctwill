@@ -18,12 +18,12 @@
 //! shared reader inflated every one, held it and made a copy for each place that shows it. So does a
 //! metafile, once its own words are read, see [`Drawings`].
 use super::joined::{Joined, View, Zip};
-use crate::{long_sheets::SEARCHED, pdf_ahead::Helpers, pictures::Said, threads};
+use crate::{pdf_ahead::Helpers, pictures::Said, threads};
 use bytes::Bytes;
 use doctwill_core::Limits;
 use flate2::{Decompress, FlushDecompress};
 use libdeflater::Decompressor;
-use memchr::{memchr, memchr_iter, memmem};
+use memchr::{memchr, memmem};
 use office_oxide::ir::{DocumentIR, Element};
 use std::{
     collections::{HashMap, HashSet},
@@ -291,16 +291,8 @@ fn spare(name: &[u8], used: &HashSet<Vec<u8>>) -> bool {
     })
 }
 
-/// An entry of this size at most that can move, by its record. Its text is held, so it is no larger
-/// than one that is read.
+/// An entry of this size at most that can move, by its record.
 fn entry(bytes: View<'_>, directory: usize, at: usize, most: usize) -> Option<Entry> {
-    let entry = any(bytes, directory, at, most)?;
-    let allowed = crate::tree::allowed(entry.packed as u64);
-    (entry.size as u64 <= allowed).then_some(entry)
-}
-
-/// The same for data that nobody holds. A drawing of a few lines packs to next to nothing.
-fn any(bytes: View<'_>, directory: usize, at: usize, most: usize) -> Option<Entry> {
     let record = bytes.get(at..at + RECORD)?;
     let (flags, method) = (u16_at(record, 8)?, u16_at(record, 10)?);
     if !matches!(method, 0 | 8) || flags & !KNOWN != 0 {
@@ -308,7 +300,10 @@ fn any(bytes: View<'_>, directory: usize, at: usize, most: usize) -> Option<Entr
     }
     let crc = u32_at(record, 16)?;
     let (packed, size) = (u32_at(record, 20)?, u32_at(record, 24)?);
-    if size as usize > most || method == 0 && packed != size {
+    if size as usize > most
+        || u64::from(size) > crate::tree::allowed(packed.into())
+        || method == 0 && packed != size
+    {
         return None;
     }
     let header = header(bytes, at)?;
@@ -504,20 +499,17 @@ fn latent(styles: &[u8]) -> Option<Range<usize>> {
                 left = behind.trim_ascii_start();
                 break;
             }
-            // Two letters tell which name it can be.
-            let letters = next.get(2..4)?;
-            let known = SAID.iter().position(|name| name[2..4] == *letters)?;
-            let value = next.strip_prefix(SAID[known])?;
+            let known = SAID.iter().position(|name| next.starts_with(name))?;
             // Two of one name, or two without a space between them, are not XML.
             if next.len() == left.len() || std::mem::replace(&mut said[known], true) {
                 return None;
             }
-            // Most values are one digit.
-            left = &value[value.iter().position(|b| *b == b'"')? + 1..];
+            let value = &next[SAID[known].len()..];
+            left = &value[memchr(b'"', value)? + 1..];
         }
     }
     // None within a value either.
-    let tags = memchr_iter(b'<', table).count();
+    let tags = table.iter().filter(|b| **b == b'<').count();
     (entries > 0 && tags == entries).then_some(start..start + table.len())
 }
 
@@ -534,72 +526,15 @@ fn left(photo: &[u8], crc: u32, size: usize) -> Option<[u8; LEFT]> {
     Some(left)
 }
 
-/// Whether this is a list of links where the shared reader finds pictures.
-fn lists(name: &[u8]) -> bool {
+/// The start of the directory, and the photos that a slide, a layout or a document links to. The
+/// shared reader opens no others. The lists of links are read where they are held as plain text.
+fn photos(bytes: View<'_>) -> Option<(usize, Vec<Entry>)> {
     const LISTS: [&[u8]; 4] = [
         b"ppt/slides/_rels/",
         b"ppt/slideLayouts/_rels/",
         b"ppt/slideMasters/_rels/",
         b"word/_rels/",
     ];
-    LISTS.iter().any(|folder| name.starts_with(folder))
-}
-
-/// The name of a picture or a film in its folder.
-pub(crate) fn picture(name: &[u8]) -> Option<&[u8]> {
-    let folders = [
-        &b"ppt/media/"[..],
-        b"word/media/",
-        b"xl/media/",
-        b"Pictures/",
-    ];
-    folders.iter().find_map(|folder| name.strip_prefix(*folder))
-}
-
-/// How much of the pictures of a package counts against `max_archive_bytes`. No reader holds them
-/// together, or [`Photos::rest`] and [`within`] see to that. But somebody may look at each of them, and
-/// that has to end.
-pub(crate) fn counted(pictures: u64, limits: &Limits) -> u64 {
-    let most = (limits.max_archive_bytes as u64).saturating_mul(SEARCHED);
-    if pictures <= most { 0 } else { pictures }
-}
-
-/// The size of the pictures that the shared reader unpacks, without those that give way. It opens no
-/// film, and no picture of a layout that no slide uses. Nothing if a list of links cannot tell.
-fn rest(bytes: View<'_>, gone: &HashSet<usize>) -> Option<u64> {
-    let (directory, records) = directory(bytes)?;
-    let layouts = used(bytes, directory, &records);
-    let (mut pictures, mut others) = (HashSet::new(), HashSet::new());
-    let (mut inflate, mut room) = (Decompressor::new(), Vec::new());
-    for &at in &records {
-        let name = name(bytes, at)?;
-        if !lists(name) {
-            continue;
-        }
-        let list = entry(bytes, directory, at, PART)?;
-        let list = list.whole(list.data(bytes), &mut inflate, &mut room)?;
-        for tag in list.split(|&b| b == b'<') {
-            let mut values = tag.split(|b| matches!(b, b'"' | b'\''));
-            let shown = values.any(|value| value.ends_with(b"/image")) && !spare(name, &layouts);
-            let files = if shown { &mut pictures } else { &mut others };
-            files.extend(links(tag, b"media").map(<[u8]>::to_vec));
-        }
-    }
-    let mut total = 0;
-    for at in records {
-        if let Some(file) = picture(name(bytes, at)?)
-            && !gone.contains(&(at - directory))
-            && (pictures.contains(file) || !others.contains(file))
-        {
-            total += u64::from(u32_at(bytes.rest(at)?, 24)?);
-        }
-    }
-    Some(total)
-}
-
-/// The start of the directory, and the photos that a slide, a layout or a document links to. The
-/// shared reader opens no others. The lists of links are read where they are held as plain text.
-fn photos(bytes: View<'_>) -> Option<(usize, Vec<Entry>)> {
     const KINDS: [&[u8]; 11] = [
         b"png", b"jpg", b"jpeg", b"jpe", b"jfif", b"gif", b"bmp", b"tif", b"tiff", b"webp", b"svg",
     ];
@@ -607,19 +542,25 @@ fn photos(bytes: View<'_>) -> Option<(usize, Vec<Entry>)> {
     let (directory, records) = directory(bytes)?;
     let mut linked = HashSet::new();
     for &at in &records {
-        if lists(name(bytes, at)?)
+        let name = name(bytes, at)?;
+        if LISTS.iter().any(|folder| name.starts_with(folder))
             && let Some(list) = entry(bytes, directory, at, PART).filter(|list| !list.deflated)
         {
             linked.extend(links(list.data(bytes), b"media"));
         }
     }
     let photo = |at: usize| {
-        let file = picture(name(bytes, at)?)?;
+        let name = name(bytes, at)?;
+        let file = [&b"ppt/media/"[..], b"word/media/"]
+            .iter()
+            .find_map(|folder| name.strip_prefix(*folder))?;
         let kind = file.rsplit(|&b| b == b'.').next()?;
         let one = |kinds: &[&[u8]]| kinds.iter().any(|known| kind.eq_ignore_ascii_case(known));
         let drawing = one(&DRAWINGS);
         let known = (drawing || one(&KINDS)) && linked.contains(file);
-        let entry = known.then(|| any(bytes, directory, at, PHOTO)).flatten()?;
+        let entry = known
+            .then(|| entry(bytes, directory, at, PHOTO))
+            .flatten()?;
         Some(Entry { drawing, ..entry })
     };
     let photos: Vec<_> = records.into_iter().filter_map(photo).collect();
@@ -788,13 +729,14 @@ impl Entry {
         use doctwill_core::Format::{Emf, Gif, Jpeg, Png, Tiff, Wmf};
         /// So many bytes tell a metafile.
         const HEAD: usize = 48;
-        let (short, long);
-        let start: &[u8] = if self.drawing {
-            long = self.start::<HEAD>(data, inflate)?;
-            &long
+        let mut room = [0; HEAD];
+        let length = if self.drawing { HEAD } else { START };
+        let start = if self.deflated {
+            inflate.reset(false);
+            let done = inflate.decompress(data, &mut room[..length], FlushDecompress::None);
+            (done.is_ok() && inflate.total_out() == length as u64).then_some(&room[..length])?
         } else {
-            short = self.start::<START>(data, inflate)?;
-            &short
+            data.get(..length)?
         };
         let known = match crate::pictures::identify(start) {
             Some(Gif | Jpeg | Png | Tiff) => !self.drawing,
@@ -802,17 +744,6 @@ impl Entry {
             _ => false,
         };
         known.then(|| left(start, self.crc, self.size)).flatten()
-    }
-
-    /// Its first bytes.
-    fn start<const N: usize>(&self, data: &[u8], inflate: &mut Decompress) -> Option<[u8; N]> {
-        if !self.deflated {
-            return data.get(..N)?.try_into().ok();
-        }
-        let mut start = [0; N];
-        inflate.reset(false);
-        let done = inflate.decompress(data, &mut start, FlushDecompress::None);
-        (done.is_ok() && inflate.total_out() == N as u64).then_some(start)
     }
 }
 
@@ -881,18 +812,6 @@ impl Photos {
             }
         }
         Self(album)
-    }
-
-    /// The size of the pictures that the shared reader still unpacks. Waits for all looks.
-    pub fn rest(&self, package: &Joined<Bytes>) -> Option<u64> {
-        let album = &self.0;
-        album.look();
-        let photos = album.photos.iter().zip(&album.left);
-        let gone = photos.filter(|(_, left)| left.wait().is_some());
-        rest(
-            package.view(),
-            &gone.map(|(photo, _)| photo.record).collect(),
-        )
     }
 
     fn find(&self, photo: &Entry) -> Option<usize> {
@@ -989,7 +908,8 @@ pub(super) fn thin(
     (package, Some(Guesses { looked, guessed }))
 }
 
-/// The size of all pictures that the tree of a document holds, each as often as it is drawn.
+/// The size of all pictures of a document, each as often as it is drawn. What is left of a photo
+/// tells the size of that.
 pub(super) fn drawn(ir: &DocumentIR) -> u64 {
     let mut open = Vec::new();
     for section in &ir.sections {
@@ -1010,7 +930,9 @@ pub(super) fn drawn(ir: &DocumentIR) -> u64 {
             match element {
                 Element::Image(image) => {
                     let data = image.data.as_deref().unwrap_or_default();
-                    total = total.saturating_add(data.len() as u64);
+                    let size = (data.get(START + 4..))
+                        .and_then(|size| Some(u64::from_le_bytes(size.try_into().ok()?)));
+                    total = total.saturating_add(size.unwrap_or(data.len() as u64));
                 }
                 Element::TextBox(text) => open.push(&text.content),
                 Element::Footnote(note) | Element::Endnote(note) => open.push(&note.content),
@@ -1028,40 +950,6 @@ pub(super) fn drawn(ir: &DocumentIR) -> u64 {
         }
     }
     total
-}
-
-/// The package with a sign in the place of each photo for which those before it leave no room. Nothing
-/// if the other pictures have none.
-pub(super) fn within(package: Joined<Bytes>, room: u64) -> Option<Joined<Bytes>> {
-    let (directory, _) = directory(package.view())?;
-    let photos = photos(package.view()).map_or(Vec::new(), |(_, photos)| photos);
-    let gone = photos.iter().map(|photo| photo.record).collect();
-    let mut left = room.checked_sub(rest(package.view(), &gone)?)?;
-    let Joined { file, more, .. } = package;
-    let mut to = Growing::new(&file, more.into(), directory, 0, 0);
-    let mut inflate = Decompress::new(false);
-    for photo in &photos {
-        match left.checked_sub(photo.size as u64) {
-            Some(rest) => left = rest,
-            None => {
-                let data = photo.data(View::new(to.file, &to.more));
-                let start = photo.start::<START>(data, &mut inflate)?;
-                let sign = self::left(&start, photo.crc, photo.size)?;
-                let at = to.header(&photo.header);
-                to.more.extend_from_slice(&sign);
-                to.stored(photo.record, at, crc32fast::hash(&sign), LEFT);
-            }
-        }
-    }
-    let more = to.finish();
-    Some(Joined::new(file, more.into()))
-}
-
-/// Whether this is what is left of a photo.
-pub(crate) fn gave_way(photo: &[u8]) -> bool {
-    let size = (photo.len() == LEFT).then(|| &photo[START + 4..]);
-    let size = size.and_then(|size| Some(u64::from_le_bytes(size.try_into().ok()?)));
-    size.is_some_and(|size| size > LEFT as u64)
 }
 
 /// Where the entries stand that changed parts take the place of.
@@ -1309,10 +1197,6 @@ mod tests {
         for entries in [
             entry.repeat(2),
             format!("\r\n  {entry}\n\t<w:lsdException\n w:locked=\"0\"  />\n"),
-            entry.replace(
-                " w:uiPriority",
-                " w:semiHidden=\"1\" w:locked=\"\" w:qFormat=\"1\" w:unhideWhenUsed=\"1\" w:uiPriority",
-            ),
         ] {
             let styles = table(&entries);
             assert_eq!(read(NAME, &styles), table(&" ".repeat(entries.len())));
@@ -1336,11 +1220,6 @@ mod tests {
             &entry.replace("\" w:", "\"w:"),
             &entry.replace("w:uiPriority", "w:name"),
             &entry.replace("w:uiPriority", "w:vanish"),
-            &entry.replace("w:uiPriority", "w:uiPriorities"),
-            &entry.replace("w:uiPriority", "x:uiPriority"),
-            &entry.replace("w:uiPriority=\"9\"", "w:u"),
-            &entry.replace("w:uiPriority=\"9\"", "w:"),
-            &entry.replace("\"9\"/>", "\"9/>"),
             &entry.replace("w:uiPriority", "xmlns:w"),
             &entry.replace("w:lsdException", "w:lsdExceptions"),
             &entry.replace("/>", ">"),
@@ -1876,98 +1755,31 @@ mod tests {
     }
 
     #[test]
-    fn what_is_left_of_photos_needs_no_room_in_the_shared_reader() {
+    fn the_shared_reader_still_says_what_it_leaves_out() {
         use office_oxide::{Document, DocumentFormat::Docx, options::ParseOptions};
         let photo = |byte| [PNG, &[byte; 1 << 20]].concat();
         let file = drawing(&[("a.png", photo(1), 2), ("b.png", photo(2), 1)]);
         let whole = find(&file).unwrap().hold(file.into());
         let (file, guesses) = thin(whole.clone(), None, &Limits::default(), true);
         assert!(guesses.unwrap().check().is_ok());
+        let read = |file: &Joined<Bytes>, settings: &ParseOptions| {
+            Document::from_reader_with(file.clone(), Docx, settings).unwrap()
+        };
         let mut settings = ParseOptions::default();
-        let one = photo(1).len() as u64;
-        for (memory, room) in [(1 << 30, 3 * one), (4 << 20, one)] {
+        for (memory, notices) in [(1 << 30, 0), (4 << 20, 1)] {
             settings.limits.memory_bytes = memory;
-            let read = |file: &Joined<Bytes>| {
-                let document = Document::from_reader_with(file.clone(), Docx, &settings);
-                document.unwrap().to_ir()
-            };
-            let (old, new) = (read(&whole), read(&file));
-            assert_eq!(drawn(&old), room);
-            assert_eq!(old.metadata.warnings.is_empty(), room > one);
-            assert_eq!(drawn(&new), 3 * LEFT as u64);
-            assert!(new.metadata.warnings.is_empty());
-            assert_eq!(new.to_markdown(), "*a.png*\n\n*a.png*\n\n*b.png*");
-            assert!(old.to_markdown().starts_with(&new.to_markdown()));
+            let old = read(&whole, &settings).to_ir();
+            let document = read(&file, &settings);
+            assert_eq!(drawn(&document.to_ir()), 3 * photo(1).len() as u64);
+            let mut document = document.into();
+            let kept = Some(whole.clone());
+            let new = super::super::tree(&mut document, kept, Docx, &settings, "a.docx").unwrap();
+            assert_eq!(old.metadata.warnings.len(), notices);
+            assert_eq!(old.metadata, new.metadata);
+            // Within the limit only the photos differ.
+            assert_eq!(old == new, notices == 1);
+            assert_eq!(old.to_markdown(), new.to_markdown());
         }
-    }
-
-    /// The pictures of a package that count, of 1 MiB each, and how many of them stay in a room.
-    #[test]
-    fn photos_for_which_there_is_no_room_give_way() {
-        const ONE: u64 = 1 << 20;
-        let photo = |byte| [PNG, &[byte; ONE as usize - 8]].concat();
-        let odd = ("c.bin", photo(3), 1);
-        let file = drawing(&[("a.png", photo(1), 2), ("b.png", photo(2), 1), odd]);
-        let file = find(&file).unwrap().hold(file.into());
-        let sizes = |file: &Joined<Bytes>| {
-            let media = media(&whole(file)).into_iter();
-            media.map(|part| part.unwrap().len()).collect::<Vec<_>>()
-        };
-        let all = sizes(&file);
-        assert_eq!(all.iter().sum::<usize>() as u64, 3 * ONE);
-        let looked = Photos::look(&file, &Limits::default());
-        assert_eq!(looked.rest(&file), Some(ONE));
-        for (room, stay) in [
-            (3 * ONE, 2),
-            (3 * ONE - 1, 1),
-            (2 * ONE, 1),
-            (2 * ONE - 1, 0),
-            (ONE, 0),
-        ] {
-            let left = within(file.clone(), room).unwrap();
-            let sizes = sizes(&left);
-            let whole = sizes.iter().filter(|&&size| size as u64 == ONE);
-            // The one that is no photo by its name always stays.
-            assert_eq!(whole.count(), stay + 1, "{room}");
-            assert!(sizes.iter().all(|&size| size as u64 == ONE || size == LEFT));
-        }
-        assert!(within(file, ONE - 1).is_none());
-        assert!(!gave_way(PNG) && !gave_way(&[7; LEFT - 1]) && !gave_way(&[0; LEFT]));
-        assert!(gave_way(&left(&photo(1), 7, ONE as usize).unwrap()));
-    }
-
-    #[test]
-    fn a_film_does_not_count_unless_it_is_shown_as_a_picture() {
-        const SLIDE: &str = "ppt/slides/_rels/slide1.xml.rels";
-        let film = vec![7; 1 << 20];
-        let link = |kind: &str, file: &str| {
-            format!(
-                "<Relationship Type=\"http://schemas/relationships/{kind}\" Target=\"../media/{file}\"/>"
-            )
-        };
-        let count = |links: &[String]| {
-            let list = format!("<Relationships>{}</Relationships>", links.concat());
-            let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-            let options = SimpleFileOptions::default();
-            for (name, data) in [(SLIDE, list.as_bytes()), ("ppt/media/film1.mp4", &film)] {
-                zip.start_file(name, options).unwrap();
-                zip.write_all(data).unwrap();
-            }
-            let file = zip.finish().unwrap().into_inner();
-            let file = find(&file).unwrap().hold(file.into());
-            Photos::look(&file, &Limits::default()).rest(&file)
-        };
-        let all = Some(film.len() as u64);
-        assert_eq!(
-            count(&[link("video", "film1.mp4"), link("media", "film1.mp4")]),
-            Some(0)
-        );
-        assert_eq!(
-            count(&[link("video", "film1.mp4"), link("image", "film1.mp4")]),
-            all
-        );
-        // Nobody knows who opens a part that no list names.
-        assert_eq!(count(&[link("image", "image1.png")]), all);
     }
 
     #[test]

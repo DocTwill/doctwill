@@ -6,9 +6,7 @@ use super::{
     pdf_second::Reader,
 };
 use doctwill_core::letters::Letter;
-use doctwill_pdf::{
-    PdfDocument, QuickMap, QuickSet, layout::TextSpan, optional_content::compute_default_off_ocgs,
-};
+use doctwill_pdf::{PdfDocument, layout::TextSpan, optional_content::compute_default_off_ocgs};
 // Only choose complete text views. Never guess at a digit or join values
 // in unrelated cells to make a longer number.
 #[derive(Default)]
@@ -56,7 +54,7 @@ pub fn keeps_words(original: &str, alternate: &str) -> bool {
         s.split(|c: char| !right_to_left(c))
             .filter(|w| w.chars().nth(1).is_some())
             .map(str::to_owned)
-            .collect::<QuickSet<_>>()
+            .collect::<HashSet<_>>()
     };
     let (before, after) = (turned(original), turned(alternate));
     if before.intersection(&after).count() * 10 < before.len() * 9 {
@@ -66,7 +64,7 @@ pub fn keeps_words(original: &str, alternate: &str) -> bool {
         s.split(|c: char| !c.is_ascii_alphabetic())
             .filter(|w| w.len() >= 3)
             .map(str::to_ascii_lowercase)
-            .collect::<QuickSet<_>>()
+            .collect::<HashSet<_>>()
     };
     let before = word_set(original);
     if before.len() < 10 {
@@ -163,8 +161,8 @@ pub struct Secondary {
 
 /// How much more often each character of one kind stands in one text than in
 /// another.
-fn surplus(a: &str, b: &str, kind: impl Fn(&char) -> bool) -> QuickMap<char, isize> {
-    let mut left = QuickMap::default();
+fn surplus(a: &str, b: &str, kind: impl Fn(&char) -> bool) -> HashMap<char, isize> {
+    let mut left = HashMap::new();
     for c in a.chars().filter(&kind) {
         *left.entry(c).or_insert(0) += 1;
     }
@@ -273,7 +271,7 @@ impl Faults {
         let lines: Vec<_> = lines.iter().map(|line| tokens(&line.text())).collect();
         let words = tokens(reading);
         // What the reading has and no line has claimed yet.
-        let mut left = QuickMap::<_, usize>::default();
+        let mut left = HashMap::<_, usize>::new();
         for key in neighbours(&words) {
             *left.entry(key).or_default() += 1;
         }

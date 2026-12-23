@@ -11,11 +11,8 @@ use super::{
     paint::{Cell, Piece, Row, cell_text},
 };
 use doctwill_core::{Merge, Shown, is_currency};
-use doctwill_pdf::{
-    geometry::Rect, pipeline::converters::written, reads_from_right, structure::TableShape,
-};
-use std::collections::{HashMap, HashSet};
-use std::ops::Range;
+use doctwill_pdf::{geometry::Rect, pipeline::converters::written, structure::TableShape};
+use std::{collections::HashMap, ops::Range};
 
 /// Dots, points or strokes in a row from here on are a leader.
 const LEADERS: [&str; 4] = ["....", ". . .", "……", "____"];
@@ -227,24 +224,12 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
         .map(|(r, _)| r.cells[0].x0)
         .fold(f32::MAX, f32::min);
     // A text that begins in a column of values goes on with one of them, and so does a text behind a
-    // colon that stands right before this column. Dots stand between a label and its values. The first
-    // words of a paragraph can stand apart from the others, which then go on over the values.
+    // colon that stands right before this column. Dots stand between a label and its values.
     let long = |c: &Cell| c.length() > PROSE && !leads(c);
     let before = |c: &Cell| c.x0 - left < edge - c.x0;
-    let words = |l: &Piece| {
-        let count = |kind: fn(char) -> bool| {
-            let letters = l.bits.iter().flat_map(|b| b.text.chars());
-            letters.filter(|c| kind(*c)).count()
-        };
-        count(|_| true) > PROSE && count(char::is_alphabetic) > count(char::is_numeric)
-    };
     let prose = |r: &Row| match &r.cells[..] {
         [text] => long(text) && text.x0 < edge,
-        [first, text] if long(text) => {
-            let sign = before(first) && enumerator(&cell_text(first));
-            let near = text.x0 - first.x1 < 2. * em(r);
-            sign || near && text.lines.iter().any(words) && text.x0 < edge && text.x1 > edge
-        }
+        [sign, text] => long(text) && before(sign) && enumerator(&cell_text(sign)),
         _ => false,
     };
     let over = |r: &Row| r.cells.last().is_some_and(|c| c.x1 > edge);
@@ -263,27 +248,15 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
     if rows[first..=last].iter().filter(told).count() * 3 >= values().count() {
         return 0..rows.len();
     }
-    // The last line of a paragraph can be short. It stands nearer to the others than to the names.
-    let rest = |n: usize| {
-        let far = |n: usize| rows[n].low() - rows[n + 1].low();
-        n > 0 && rows[n].cells.len() == 1 && far(n - 1) < 0.8 * far(n)
-    };
     let (mut from, mut head) = (0, false);
     for (n, row) in rows[..first].iter().enumerate() {
-        if !head && (title(row) || tail(row) || from == n && rest(n))
-            || prose(row) && (!head || over(row))
-        {
+        if !head && (title(row) || tail(row)) || prose(row) && (!head || over(row)) {
             (from, head) = (n + 1, false);
         } else {
             head |= row.cells.len() > 1 && over(row);
         }
     }
-    // A note below the values can be short. Its sign stands in the column of the labels, which has no
-    // signs like it.
-    let signs = |r: &Row| enumerator(&cell_text(&r.cells[0]));
-    let listed = || values().filter(|(r, _)| signs(r)).count() * 2 > values().count();
-    let note = |r: &Row| r.cells.len() == 2 && r.cells[1].x0 < edge && signs(r) && !listed();
-    let end = (rows[last + 1..].iter()).position(|r| prose(r) || note(r));
+    let end = rows[last + 1..].iter().position(prose);
     from..end.map_or(rows.len(), |n| last + 1 + n)
 }
 
@@ -291,15 +264,8 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
 /// as those of pages, of formulas and of items do.
 pub(super) fn counts(rows: &[Vec<String>]) -> bool {
     let mut last = 0;
-    // The number of an entry, as in "2.1:", can stand in a field of its own before the title.
-    let entry = |f: &String| {
-        let own = f.trim_end_matches(['.', ')', ':']);
-        let figures = |c: char| c.is_ascii_digit() || c == '.';
-        own.len() < f.len() && !own.is_empty() && own.chars().all(figures)
-    };
     rows.iter().all(|row| {
-        let own = |f: &&String| !f.is_empty() && value(f) && !entry(f);
-        let mut values = row.iter().skip(1).filter(own);
+        let mut values = row.iter().skip(1).filter(|f| !f.is_empty() && value(f));
         let Some(only) = values.next() else {
             return true;
         };
@@ -390,11 +356,6 @@ pub(super) fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The words of a table, row by row.
-fn words_of(table: &[Vec<String>]) -> Vec<String> {
-    table.iter().flatten().flat_map(|f| words(f)).collect()
-}
-
 /// A line of a view, or a part of a page.
 struct Line<'a> {
     text: &'a str,
@@ -415,11 +376,6 @@ enum Kind {
 struct Reading<'a> {
     lines: Vec<Line<'a>>,
     begin: HashMap<String, Vec<usize>>,
-    /// How many words stand down to the end of each line.
-    ends: Vec<usize>,
-    /// Whether the page is read from the right. A table can begin at the left there and its lines at
-    /// the right, so that the first word of the table is not the first one of its lines.
-    from_right: bool,
 }
 
 impl<'a> Reading<'a> {
@@ -430,74 +386,12 @@ impl<'a> Reading<'a> {
                 begin.entry(word.clone()).or_default().push(n);
             }
         }
-        let ends = lines.iter().scan(0, |sum, line| {
-            *sum += line.words.len();
-            Some(*sum)
-        });
-        Self {
-            ends: ends.collect(),
-            from_right: reads_from_right(lines.iter().map(|line| line.text)),
-            lines,
-            begin,
-        }
-    }
-
-    /// Which words of the page are those of a table, in any order, but all together.
-    fn window(&self, table: &[String]) -> Option<Range<usize>> {
-        if table.is_empty() {
-            return None;
-        }
-        let mut need: HashMap<&str, i32> = HashMap::new();
-        for word in table {
-            *need.entry(word).or_default() += 1;
-        }
-        let words = self.lines.iter().flat_map(|line| &line.words);
-        let page: Vec<&str> = words.map(String::as_str).collect();
-        // How many words the last ones of the page have that the table has not, or not so often.
-        let mut other = 0;
-        let mut found: Option<(usize, Range<usize>)> = None;
-        for (n, word) in page.iter().enumerate() {
-            let need_more = need.entry(word).or_default();
-            *need_more -= 1;
-            other += usize::from(*need_more < 0);
-            if let Some(first) = n.checked_sub(table.len()) {
-                let need_more = need.entry(page[first]).or_default();
-                *need_more += 1;
-                other -= usize::from(*need_more <= 0);
-            }
-            if other > 0 || n + 1 < table.len() {
-                continue;
-            }
-            // The first word can be one before the table and the last one of it, or the other way round.
-            let window = n + 1 - table.len()..n + 1;
-            let ends = [window.start, window.end].map(|at| usize::from(self.place(at).1 == 0));
-            let score = 2 * ends[0] + ends[1];
-            if found.as_ref().is_none_or(|(best, _)| score > *best) {
-                found = Some((score, window));
-            }
-        }
-        found.map(|(_, window)| window)
-    }
-
-    /// The line of a word of the page, and how many words stand before it there.
-    fn place(&self, word: usize) -> (usize, usize) {
-        let line = self.ends.partition_point(|end| *end <= word);
-        let before = line.checked_sub(1).map_or(0, |last| self.ends[last]);
-        (line, word - before)
+        Self { lines, begin }
     }
 
     /// The lines that hold the words of a table, all of them and no others.
     fn find(&self, table: &[Vec<String>]) -> Option<Range<usize>> {
-        let all = words_of(table);
-        if self.from_right {
-            let window = self.window(&all)?;
-            let ((from, before), (last, _)) =
-                (self.place(window.start), self.place(window.end - 1));
-            // A table has no links, and those of its lines would be lost.
-            let linked = || (self.lines[from..=last].iter()).any(|line| line.text.contains("]("));
-            let whole = before == 0 && self.ends[last] == window.end && !linked();
-            return whole.then_some(from..last + 1);
-        }
+        let all: Vec<String> = table.iter().flatten().flat_map(|f| words(f)).collect();
         let places = self.begin.get(all.first()?)?;
         places.iter().take(MAX_PLACES).find_map(|&from| {
             let mut left: HashMap<&str, usize> = HashMap::new();
@@ -521,13 +415,8 @@ impl<'a> Reading<'a> {
 
     /// The lines for each of some tables, from the top of the page. There are none if other words stand
     /// between its own, or if the reading has these lines as a table that is no worse. Tables that
-    /// follow each other can take the place of one. `covers` says which tables have fields that cover
-    /// several places and that no line can show so.
-    fn take(
-        &self,
-        tables: &[&[Vec<String>]],
-        covers: impl Fn(usize) -> bool,
-    ) -> Vec<(Range<usize>, usize)> {
+    /// follow each other can take the place of one.
+    fn take(&self, tables: &[&[Vec<String>]]) -> Vec<(Range<usize>, usize)> {
         let places = tables.iter().enumerate();
         let places = places.filter_map(|(n, table)| Some((self.find(table)?, n)));
         let mut places: Vec<(Range<usize>, usize)> = places.collect();
@@ -541,8 +430,7 @@ impl<'a> Reading<'a> {
             let own = &self.lines[from..to];
             let has = |kind: Kind| own.iter().any(|l| l.kind == kind);
             let new: Vec<_> = run.iter().map(|(_, n)| tables[*n]).collect();
-            let covers = run.len() == 1 && covers(run[0].1);
-            let stays = || cut(from) || cut(to) || !improve(own, &new, covers);
+            let stays = || cut(from) || cut(to) || !improve(own, &new);
             if !(has(Kind::Taken) || has(Kind::Row) && stays()) {
                 out.extend_from_slice(run);
             }
@@ -552,10 +440,10 @@ impl<'a> Reading<'a> {
 }
 
 /// Whether some tables are better than the one that some lines show with the same words. More values
-/// stand in a field of their own there. Or they have as many, and it is one table with fields that cover
-/// several places, which no line can show, or lines of text are rows of several fields there, or they
-/// are several tables with names of their own.
-fn improve(lines: &[Line], tables: &[&[Vec<String>]], covers: bool) -> bool {
+/// stand in a field of their own there. Or they have as many, and lines of text are rows of several
+/// fields there, or they are several tables with names of their own, and one has no use for all
+/// columns.
+fn improve(lines: &[Line], tables: &[&[Vec<String>]]) -> bool {
     let filled = |f: &&String| !f.trim().is_empty();
     let values = |rows: &[Vec<String>]| {
         let fields = rows.iter().flatten().filter(filled);
@@ -571,6 +459,7 @@ fn improve(lines: &[Line], tables: &[&[Vec<String>]], covers: bool) -> bool {
             .peekable();
         names.peek().is_some() && names.all(|f| label(f))
     };
+    let wide = |rows: &[Vec<String>]| rows.first().map_or(0, Vec::len);
     let rows = lines.iter().filter(|l| l.kind == Kind::Row);
     let rows = rows.filter(|l| !rule(l.text)).map(|l| cells(l.text));
     let rows: Vec<Vec<String>> = rows.collect();
@@ -578,10 +467,6 @@ fn improve(lines: &[Line], tables: &[&[Vec<String>]], covers: bool) -> bool {
     let old = values(&rows);
     if new != old {
         return new > old;
-    }
-    let all = |rows: &[Vec<String>]| rows.iter().flatten().filter(filled).count();
-    if covers && tables.iter().all(|table| all(table) >= all(&rows)) {
-        return true;
     }
     // Lines above the rows are more than titles there, and those below are rows for the most part and
     // not a sum or a heading of the text.
@@ -597,10 +482,12 @@ fn improve(lines: &[Line], tables: &[&[Vec<String>]], covers: bool) -> bool {
     let titles = (tables.first()).map_or(0, |t| t.iter().take_while(title).count());
     let ends = tables.last().into_iter().flat_map(|t| t.iter().rev());
     let ends = ends.take(below).filter(|row| fields(row) > 1).count();
+    let less = |table: &&[Vec<String>]| wide(table) < wide(&rows);
+    let several = || tables.iter().all(named) && tables.iter().any(less);
     above > titles
         || texts(&lines[first..last]) > 0
         || ends * 2 > below
-        || tables.len() > 1 && tables.iter().all(named)
+        || tables.len() > 1 && several()
 }
 
 /// A table in the lines of a view.
@@ -611,7 +498,7 @@ pub(super) fn pipes(rows: &[Vec<String>]) -> String {
             out.push_str("| ");
             for (n, word) in field.split_whitespace().enumerate() {
                 out.push_str(if n > 0 { " " } else { "" });
-                out.push_str(&word.replace('|', "\\|"));
+                out.push_str(&word.replace('\\', "\\\\").replace('|', "\\|"));
             }
             out.push(' ');
         }
@@ -649,7 +536,7 @@ pub(super) fn add(parts: Vec<Part>, view: &str) -> Vec<Part> {
         let own = &parts[own.clone()];
         own.iter().filter(entry).count() * 2 > own.len()
     };
-    let mut found = reading.take(&rows, |_| false);
+    let mut found = reading.take(&rows);
     found.retain(|(range, _)| !contents(range));
     let mut found = found.into_iter().peekable();
     let mut out: Vec<Part> = Vec::with_capacity(parts.len());
@@ -682,31 +569,9 @@ fn around(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, right - x, top - y)
 }
 
-/// Whether two rows of a table, each of them one text over all columns, are a paragraph in some lines:
-/// the words of a line go on from the end of the first text to the beginning of the second one.
-fn torn(rows: &[Vec<String>], merges: &[Merge], lines: &[Line]) -> bool {
-    let columns = rows.first().map_or(0, Vec::len);
-    let over = merges.iter().filter(|m| m.colspan == columns);
-    let text = |m: &Merge| Some((m.row, words(rows.get(m.row.checked_sub(1)?)?.first()?)));
-    let texts: HashMap<usize, Vec<String>> = over.filter_map(text).collect();
-    let seam = |(row, a): (&usize, &'_ Vec<String>)| {
-        let b = texts.get(&(row + 1))?;
-        Some([a.iter().rev().nth(1)?, a.last()?, b.first()?, b.get(1)?].map(String::clone))
-    };
-    let seams: HashSet<[String; 4]> = texts.iter().filter_map(seam).collect();
-    let texts = lines.iter().filter(|l| l.kind == Kind::Text);
-    let mut runs = texts.flat_map(|l| l.words.windows(4));
-    !seams.is_empty() && runs.any(|w| seams.contains(w))
-}
-
 /// A view with tables of values in the place of the lines that hold their words, or of a worse table
-/// with these words, and the shapes of these tables. A heading that the page is `tagged` with is no row,
-/// and a paragraph is not two of them.
-pub(super) fn place(
-    view: &str,
-    tables: &[Part],
-    tagged: bool,
-) -> Option<(String, Vec<TableShape>)> {
+/// with these words, and the shapes of these tables.
+pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableShape>)> {
     let tables = tables.iter().filter_map(|table| match &table.body {
         Body::Table(rows, merges) if holds(rows) => Some((&rows[..], &merges[..])),
         _ => None,
@@ -715,80 +580,6 @@ pub(super) fn place(
     if tables.is_empty() {
         return None;
     }
-    if let Some((parted, count)) = apart(view, &tables)
-        && let Some(out) = put(&parted, &tables, &merges, tagged)
-        && out.1.len() == count
-    {
-        return Some(out);
-    }
-    put(view, &tables, &merges, tagged)
-}
-
-/// A view that is read from the right with these tables on lines of their own, and how many of them it has.
-/// The line with the last field of a table can go on with the text below it. None, if no line has to be parted.
-fn apart(view: &str, tables: &[&[Vec<String>]]) -> Option<(String, usize)> {
-    if !reads_from_right(std::iter::once(view)) {
-        return None;
-    }
-    let line = |text| Line {
-        text,
-        words: words(text),
-        kind: Kind::Text,
-    };
-    let reading = Reading::of(view.lines().map(line).collect());
-    let windows = tables.iter().map(|table| reading.window(&words_of(table)));
-    let windows: Vec<Range<usize>> = windows.flatten().collect();
-    let places = windows.iter().flat_map(|window| [window.start, window.end]);
-    let mut cuts: Vec<(usize, usize)> = places.map(|at| reading.place(at)).collect();
-    cuts.retain(|(_, words)| *words > 0);
-    if cuts.is_empty() {
-        return None;
-    }
-    cuts.sort_unstable();
-    cuts.dedup();
-    let mut out = String::with_capacity(view.len() + 2 * cuts.len());
-    for (n, line) in reading.lines.iter().enumerate() {
-        let own = &cuts[cuts.partition_point(|cut| cut.0 < n)..];
-        // A line keeps the blanks before it, as those of an item in a list.
-        let part = |from: usize, to: usize| match from {
-            0 => &line.text[..to],
-            _ => line.text[from..to].trim_start(),
-        };
-        let mut at = 0;
-        for (_, words) in own.iter().take_while(|cut| cut.0 == n) {
-            let end = parting(line, *words)?;
-            out.push_str(part(at, end));
-            out.push_str("\n\n");
-            at = end;
-        }
-        out.push_str(part(at, line.text.len()));
-        out.push('\n');
-    }
-    Some((out, windows.len()))
-}
-
-/// Where a line of text can be parted behind some of its words.
-fn parting(line: &Line, count: usize) -> Option<usize> {
-    let blanks: Vec<usize> = line.text.match_indices(' ').map(|(at, _)| at).collect();
-    let before = |at: &usize| words(&line.text[..*at]).len() < count;
-    let at = *blanks.get(blanks.partition_point(before))?;
-    let (left, right) = line.text.split_at(at);
-    // A mark around words stays whole, and so do the rows of a table.
-    let whole = left.matches("**").count() % 2 == 0
-        && left.replace("**", "").matches('*').count() % 2 == 0
-        && left.matches('<').count() == left.matches('>').count()
-        && !line.text.trim_start().starts_with(['|', '<', '`']);
-    let (left, right) = (words(left), words(right));
-    (whole && left[..] == line.words[..count] && right[..] == line.words[count..]).then_some(at)
-}
-
-/// A view with tables in the place of the lines that hold their words, and their shapes.
-fn put(
-    view: &str,
-    tables: &[&[Vec<String>]],
-    merges: &[&[Merge]],
-    tagged: bool,
-) -> Option<(String, Vec<TableShape>)> {
     let (mut code, mut rows) = (false, false);
     let mut ahead = view.lines().skip(1);
     let lines = view.lines().map(|text| {
@@ -799,8 +590,7 @@ fn put(
         // row by row.
         rows = line.starts_with('|') && (rows || ahead.clone().next().is_some_and(rule));
         ahead.next();
-        let kept = line.starts_with('<') || tagged && line.starts_with('#');
-        let kind = if code || fence || kept {
+        let kind = if code || fence || line.starts_with('<') {
             Kind::Taken
         } else if rows {
             Kind::Row
@@ -811,16 +601,7 @@ fn put(
         Line { text, words, kind }
     });
     let reading = Reading::of(lines.collect());
-    // A line shows a title over all columns as well.
-    let beside = |n: usize, m: &Merge| {
-        let row = m.row.checked_sub(1).and_then(|row| tables[n].get(row));
-        row.is_some_and(|row| row.iter().filter(|f| !f.trim().is_empty()).count() > 1)
-    };
-    let covers = |n: usize| merges[n].iter().any(|m| m.rowspan > 1 || beside(n, m));
-    let mut found = reading.take(tables, covers);
-    found.retain(|(range, n)| {
-        !tagged || !torn(tables[*n], merges[*n], &reading.lines[range.clone()])
-    });
+    let found = reading.take(&tables);
     let shapes = found.iter().map(|(_, n)| shape(tables[*n], merges[*n]));
     let shapes = shapes.collect();
     let found = found
@@ -897,7 +678,7 @@ mod tests {
     #[test]
     fn a_table_takes_the_place_of_its_own_lines() {
         let view = "The fleet grew.\n\n2019 2018\nBoats ........ 1,204 988\n**Crews ........** 77 —\n\nAll boats are blue.";
-        let (text, shapes) = place(view, &[table(&FLEET)], false).unwrap();
+        let (text, shapes) = place(view, &[table(&FLEET)]).unwrap();
         assert_eq!(
             text,
             "The fleet grew.\n\n\n|  | 2019 | 2018 |\n|---|---|---|\n| Boats ........ | 1,204 | 988 |\n\
@@ -909,91 +690,9 @@ mod tests {
     #[test]
     fn a_table_stays_away_if_other_words_stand_between_its_rows() {
         let torn = "2019 2018\nBoats ........ 1,204 988\nAll boats are blue.\nCrews ........ 77 —";
-        assert!(place(torn, &[table(&FLEET)], false).is_none());
+        assert!(place(torn, &[table(&FLEET)]).is_none());
         let has = "| | 2019 | 2018 |\n|---|---|---|\n| Boats ........ | 1,204 | 988 |\n| Crews ........ | 77 | — |";
-        assert!(place(has, &[table(&FLEET)], false).is_none());
-    }
-
-    #[test]
-    fn contents_with_the_numbers_of_their_entries_in_a_field_are_no_table_of_values() {
-        let contents = |sign: &str| {
-            let [one, two] = ["1.1", "1.2"].map(|number| number.to_owned() + sign);
-            owned(&[
-                &["1", "", "The harbour", "", "4"],
-                &["", &one, "Boats of the lake", "4", ""],
-                &["", &two, "Duties of the crew", "5", ""],
-                &["2", "", "The town", "", "7"],
-            ])
-        };
-        for sign in [":", ".", ")"] {
-            assert!(!holds(&contents(sign)), "{sign}");
-        }
-        // A value with a sign behind it is still one.
-        assert!(holds(&owned(&[
-            &["Boats", "4 kg.", "12"],
-            &["Crews", "5 kg.", "14"],
-        ])));
-    }
-
-    #[test]
-    fn a_heading_of_the_tags_is_no_row() {
-        let view = "2019 2018\nBoats ........ 1,204 988\n## Crews ........ 77 —";
-        assert!(place(view, &[table(&FLEET)], false).is_some());
-        assert!(place(view, &[table(&FLEET)], true).is_none());
-    }
-
-    #[test]
-    fn a_paragraph_of_the_tags_is_not_two_rows() {
-        let view = "Quay 4 758 6134\nWe lend boats and nets to anybody who asks for them in the harbour.\nPier 9 758 6574";
-        let rows: [&[&str]; 4] = [
-            &["Quay 4", "758 6134"],
-            &["We lend boats and nets to anybody", ""],
-            &["who asks for them in the harbour.", ""],
-            &["Pier 9", "758 6574"],
-        ];
-        let over = |row| Merge {
-            row,
-            column: 1,
-            rowspan: 1,
-            colspan: 2,
-        };
-        let part = |merges| Part {
-            rect: Rect::default(),
-            body: Body::Table(owned(&rows), merges),
-        };
-        let paragraph = || part(vec![over(2), over(3)]);
-        assert!(place(view, &[paragraph()], false).is_some());
-        assert!(place(view, &[paragraph()], true).is_none());
-        // A text of two lines in the first column belongs to its row.
-        assert!(place(view, &[part(vec![])], true).is_some());
-    }
-
-    #[test]
-    fn a_line_from_the_right_is_parted_where_a_table_ends() {
-        let ships: [&[&str]; 3] = [
-            &["רבעון", "ספינות", "מטען"],
-            &["ראשון", "128", "4,310"],
-            &["שני", "164", "5,275"],
-        ];
-        let above = "- נמל\n    - רציף\n\n";
-        let fields = "רבעון ספינות מטען\nראשון 128 4,310\nשני 164 5,275";
-        let below = "המספרים נבדקו (*כולם*) בעיר.";
-        let rows = "\n| רבעון | ספינות | מטען |\n|---|---|---|\n| ראשון | 128 | 4,310 |\n| שני | 164 | 5,275 |\n\n";
-        for view in [
-            format!("{above}{fields} {below}"),
-            format!("{above}{fields}\n\n{below}"),
-        ] {
-            let (text, _) = place(&view, &[table(&ships)], false).unwrap();
-            assert_eq!(
-                text.replace("\n\n\n", "\n\n"),
-                format!("{above}{rows}{below}\n").replace("\n\n\n", "\n\n")
-            );
-        }
-        // Not within bold words, nor in a page that is read from the left.
-        let bold = format!("{above}{} {below}**", fields.replace("5,275", "**5,275"));
-        assert!(place(&bold, &[table(&ships)], false).is_none());
-        let latin = "2019 2018\nBoats ........ 1,204 988\nCrews ........ 77 — All boats are blue.";
-        assert!(place(latin, &[table(&FLEET)], false).is_none());
+        assert!(place(has, &[table(&FLEET)]).is_none());
     }
 
     #[test]
@@ -1008,7 +707,7 @@ mod tests {
             let text =
                 |rows: &[&[&str]]| rows.iter().map(|r| r.concat() + "\n\n").collect::<String>();
             let text = [&text(above), view, &text(below)].concat();
-            place(&text, &[table(&[above, &rows[..], below].concat())], false).is_some()
+            place(&text, &[table(&[above, &rows[..], below].concat())]).is_some()
         };
         assert!(!taken(
             &[],

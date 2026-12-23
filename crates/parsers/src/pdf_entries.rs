@@ -16,27 +16,18 @@ const LINES: usize = 8;
 /// The most letters of such a line, in bytes.
 const LINE: usize = 300;
 
-/// What the contents on a page say of the text behind them.
-#[derive(Default)]
-pub(super) struct Contents {
-    /// The lines that are titles of parts or entries, and no titles of the text.
-    pub lines: HashSet<usize>,
-    /// The words of the entries and the numbers of their pages.
-    pub entries: Vec<(String, u32)>,
-}
-
-/// Mends the contents of a page. The lines of it that were headings are in bold type now. The name of a list
-/// stays what it is.
+/// Mends the contents of a page. The lines of it that are titles of parts or entries, and no titles of
+/// the text. Those that were headings are in bold type now. The name of a list stays what it is.
 pub(super) fn settle(
     doc: &mut Document,
     blocks: Range<usize>,
     pages: &dyn Fn() -> usize,
-) -> Contents {
+) -> HashSet<usize> {
     let from = doc.blocks.get(blocks.start).map(|block| block.start);
     let view = from.map_or("", |from| &doc.content[from..]);
     // Every entry has a tab.
     if !view.contains('\t') {
-        return Contents::default();
+        return HashSet::new();
     }
     let text = |i: usize| doc.block_text(&doc.blocks[i]).unwrap_or_default();
     let (mut order, mut entries) = (Order::default(), Vec::new());
@@ -50,7 +41,7 @@ pub(super) fn settle(
     }
     let page = gaps::Page::new(view, pages, &[]);
     if order.again * 2 > order.values || !page.lists(&order) {
-        return Contents::default();
+        return HashSet::new();
     }
     let mut lines = BTreeMap::new();
     for pair in entries.clone().windows(2) {
@@ -114,16 +105,8 @@ pub(super) fn settle(
         lines.insert(i, [sign, words, sign].concat());
     }
     parts.extend(lines.keys());
-    let entries = entries.into_iter().filter_map(|(i, page)| {
-        let line = lines.get(&i).map_or_else(|| text(i), String::as_str);
-        Some((line.rsplit_once('\t')?.0.replace("**", ""), page?))
-    });
-    let entries = entries.collect();
     write(doc, &lines);
-    Contents {
-        lines: parts,
-        entries,
-    }
+    parts
 }
 
 /// An entry whose number stands only a blank or a few points behind its title, as it is written, and
@@ -212,7 +195,7 @@ mod tests {
             .blocks
             .iter()
             .map(|b| out.doc.block_text(b).unwrap().to_owned());
-        let mut parts: Vec<usize> = parts.lines.into_iter().collect();
+        let mut parts: Vec<usize> = parts.into_iter().collect();
         parts.sort_unstable();
         (texts.collect(), parts)
     }

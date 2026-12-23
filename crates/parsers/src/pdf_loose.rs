@@ -2,7 +2,7 @@
 //! while the reading by rows sees whole pages only. Another table on the page that has no lines can
 //! fall into loose values then.
 use super::{
-    compose::{Part, displayed},
+    compose::{Body, Part, displayed},
     grow::words,
     outside::Piece,
     ruled::Region,
@@ -65,8 +65,11 @@ impl Around {
 
 /// How many rows the tables have that were painted around the grids.
 pub(super) fn tables(parts: &[Part]) -> usize {
-    let rows = parts.iter().filter_map(Part::table).flatten();
-    rows.filter(wide).count()
+    let tables = parts.iter().flat_map(|p| match &p.body {
+        Body::Table(rows, _) => &rows[..],
+        _ => &[],
+    });
+    tables.filter(wide).count()
 }
 
 /// The same for a piece of the first view.

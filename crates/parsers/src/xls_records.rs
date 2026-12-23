@@ -19,7 +19,7 @@ use shapes::{Art, Caption, TEXTBOX, TXO};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    io::{Cursor, Seek, SeekFrom, Write},
+    io::Cursor,
 };
 
 const BOF: u16 = 0x0809;
@@ -55,17 +55,6 @@ pub(super) fn whole<'a>(stream: &'a [u8], at: &mut usize, data: &'a [u8]) -> Cow
         data.to_mut().extend_from_slice(more);
     }
     data
-}
-
-/// The same compound file with other bytes at a place of one stream.
-fn changed(file: Vec<u8>, name: &str, at: usize, bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut file = cfb::CompoundFile::open(Cursor::new(file)).ok()?;
-    let mut stream = file.open_stream(name).ok()?;
-    stream.seek(SeekFrom::Start(at as u64)).ok()?;
-    stream.write_all(bytes).ok()?;
-    stream.flush().ok()?;
-    drop(stream);
-    Some(file.into_inner().into_inner())
 }
 
 /// Excel 2–4 have a single sheet, Excel 5 and 95 a workbook with byte strings and Excel 97
@@ -580,9 +569,6 @@ pub(super) struct Shown {
     others: bool,
     open_rows: Vec<u16>,
     columns: Vec<bool>,
-    /// The columns that their records show. The others have the usual width, which can be none.
-    open_columns: Vec<bool>,
-    bare: bool,
     /// Rows that show and are lower than `bands::LINE`, in ascending order, each with its height in
     /// twentieths of a point, and the widths of all columns in parts of a digit, where the file has
     /// one below that size.
@@ -604,8 +590,6 @@ pub(super) struct Shown {
     pub code_name: Option<String>,
     /// The row and column of each cell with a text in `Records::raised`, and its number there.
     raised: Vec<(u16, u16, u32)>,
-    /// How many of the texts that cells share there are at least, for its cells name so many.
-    texts: u32,
 }
 
 /// What somebody wrote about a cell.
@@ -731,11 +715,6 @@ impl Shown {
                     if !short && biff != Biff::Single {
                         sheet.note_cells(tag, data);
                     }
-                    if tag == 0x00fd
-                        && let Some(text) = long(data, 6)
-                    {
-                        sheet.texts = sheet.texts.max(text.saturating_add(1));
-                    }
                     continue;
                 }
             }
@@ -785,8 +764,6 @@ impl Shown {
                     sheet.hide_columns(word(data, 0), word(data, 2), hidden);
                     sheet.narrow_columns(word(data, 0), word(data, 2), word(data, 4));
                 }
-                // STANDARDWIDTH, behind the cells
-                0x0099 => sheet.bare = word(data, 0) == Some(0),
                 // COLWIDTH of Excel 2
                 0x0024 => {
                     let end = |at: usize| data.get(at).copied().map(u16::from);
@@ -876,9 +853,6 @@ impl Shown {
         sheet.open_rows.dedup();
         sheet.low.sort_unstable();
         sheet.low.dedup_by_key(|&mut (row, _)| row);
-        if sheet.bare {
-            sheet.hide_other_columns();
-        }
         sheet.frames.end_row();
         Some(sheet)
     }
@@ -925,30 +899,18 @@ impl Shown {
     }
 
     fn hide_columns(&mut self, first: Option<u16>, last: Option<u16>, hidden: Option<bool>) {
-        let shows = hidden == Some(false);
+        if hidden == Some(false) {
+            return;
+        }
         match (first.map(usize::from), last.map(usize::from)) {
             (Some(first), Some(last)) if first <= last => {
                 self.lost |= hidden.is_none();
-                let columns = match shows {
-                    true => &mut self.open_columns,
-                    false => &mut self.columns,
-                };
-                columns.resize(COLUMNS, false);
+                self.columns.resize(COLUMNS, false);
                 if first < COLUMNS {
-                    columns[first..=last.min(COLUMNS - 1)].fill(true);
+                    self.columns[first..=last.min(COLUMNS - 1)].fill(true);
                 }
             }
-            _ if shows => {}
             _ => self.unclear = Some("rows or columns"),
-        }
-    }
-
-    /// Hides each column without a record that shows it, in a sheet whose usual width is none.
-    fn hide_other_columns(&mut self) {
-        self.columns.resize(COLUMNS, false);
-        self.open_columns.resize(COLUMNS, false);
-        for (hidden, open) in self.columns.iter_mut().zip(&self.open_columns) {
-            *hidden |= !open;
         }
     }
 
@@ -1034,8 +996,6 @@ pub(super) struct Records {
     /// The texts of cells that have raised or lowered letters, by the numbers under which the cells
     /// name them, with marks around these letters.
     raised: HashMap<u32, String>,
-    /// Where the record with the texts that cells share begins.
-    table: Option<usize>,
     /// The names in the directory of a workbook, each with the place of its sheet among `sheets`.
     /// Nothing when the directory cannot be read.
     names: Option<Vec<(Option<String>, Option<usize>)>>,
@@ -1057,7 +1017,6 @@ impl Records {
 
     /// A standalone workbook can supply the clear input to the value
     /// reader too. Leave embedded chart sources on their original path.
-    /// The same input has the number of its texts, which some programs do not write.
     pub fn workbook(bytes: &[u8], pictures: bool, standalone: bool) -> (Self, Option<Vec<u8>>) {
         let mut records = Self::default();
         // Before Excel 5 a file is one sheet and nothing else.
@@ -1076,29 +1035,14 @@ impl Records {
         let Some((name, mut stream)) = stream else {
             return (records, None);
         };
-        let mut clear = if standalone {
+        let clear = if standalone {
             super::xls_filepass::open(bytes, &mut stream, name)
         } else {
             None
         };
         records.cut = records.follow(&stream, pictures, clear.is_some()).is_none();
         records.collect(pictures);
-        if standalone && let Some((at, texts)) = records.uncounted(&stream) {
-            let file = clear.as_deref().unwrap_or(bytes).to_vec();
-            clear = changed(file, name, at, &texts.to_le_bytes()).or(clear);
-        }
         (records, clear)
-    }
-
-    /// How many texts the cells share, and where the stream says it, when they name more of them.
-    fn uncounted(&self, stream: &[u8]) -> Option<(usize, u32)> {
-        let mut at = self.table?;
-        let place = at + 8;
-        let said = long(stream, place)?;
-        self.sheets.iter().find(|sheet| sheet.texts > said)?;
-        let (_, data) = record(stream, &mut at)?;
-        let texts = Pieces::new(stream, &mut at, data).texts();
-        (texts > said).then_some((place, texts))
     }
 
     /// Puts the pictures that stand with their objects behind those that the workbook keeps for all
@@ -1197,7 +1141,6 @@ impl Records {
                 }
                 // SST
                 0x00fc if wide => {
-                    self.table = Some(at - data.len() - 4);
                     self.raised = raised.shared(Pieces::new(stream, &mut at, data));
                 }
                 // XF
@@ -1614,30 +1557,6 @@ mod tests {
         let shown = sheet(&[columns.concat(), row(0, 0), row(1, 0x20)]);
         assert_eq!(hidden(8, |column| shown.column(column)), [1, 3, 5]);
         assert_eq!(hidden(8, |row| shown.row(row)), [1]);
-    }
-
-    #[test]
-    fn a_column_of_no_usual_width_shows_only_by_a_record_of_its_own() {
-        let columns = || {
-            [
-                column(0, 1, 2304, 0),
-                column(3, 3, 2304, 1),
-                column(5, 5, 40, 0),
-            ]
-        };
-        let closed = |records: &[Vec<u8>]| {
-            let shown = sheet(records);
-            assert!(!shown.lost && shown.unclear.is_none());
-            hidden(8, |column| shown.column(column))
-        };
-        // The record stands behind the cells.
-        let usual = |width: u16| [&columns()[..], &[words(0x0099, [width])]].concat();
-        assert_eq!(closed(&usual(0)), [2, 3, 4, 6, 7]);
-        assert_eq!(closed(&usual(1)), [3]);
-        assert_eq!(closed(&columns()), [3]);
-        assert_eq!(closed(&[words(0x0099, [0])]), (0..8).collect::<Vec<_>>());
-        // One that is cut says nothing of the width.
-        assert_eq!(closed(&[entry(0x0099, &[0])]), Vec::<u32>::new());
     }
 
     #[test]

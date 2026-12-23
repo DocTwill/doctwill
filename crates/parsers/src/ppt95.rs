@@ -7,7 +7,6 @@
 //! stream. `office_oxide::ppt` only reads PowerPoint 97–2003 8-byte record
 //! headers, returning an empty document for PowerPoint 95 decks.
 use crate::services::{Beside, Session};
-use crate::slide_titles::LEVEL;
 use doctwill_core::{Builder, Kind, Result, Source, marks};
 use office_oxide::cfb::CfbReader;
 use std::io::{Read, Seek};
@@ -116,8 +115,8 @@ pub(crate) fn try_parse(
                 continue;
             }
             if matches!(text_type, Some(0 | 6)) {
-                let heading = marks::own("## ") + &lines.join(" ");
-                out.prose(&heading, Kind::Heading, source.clone(), Some(LEVEL))?;
+                let heading = marks::own("# ") + &lines.join(" ");
+                out.prose(&heading, Kind::Heading, source.clone(), Some(1))?;
             } else {
                 for line in lines {
                     out.prose(line, Kind::Text, source.clone(), None)?;

@@ -3,8 +3,8 @@
 //! The first and last rows may be headers and totals. Neither belongs to #Data.
 use super::formula::bracket;
 use crate::spreadsheet::area;
-use crate::tree::Node;
 use calamine::Dimensions;
+use roxmltree::Node;
 use std::collections::HashMap;
 
 type Position = (u32, u32);

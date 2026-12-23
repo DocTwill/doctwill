@@ -2,7 +2,7 @@
 use super::{
     Node, Words, fenced, hidden_columns,
     html::{hashes, marks, plain},
-    lifted, lists, row_groups,
+    lists, row_groups,
 };
 use doctwill_core::{
     Result,
@@ -13,7 +13,6 @@ use htmd::{
     Element, HtmlToMarkdownBuilder,
     element_handler::{Context, HandlerResult, Handlers},
 };
-use std::borrow::Cow;
 
 type Dom<'a> = htmd::node::Node<'a>;
 
@@ -72,11 +71,6 @@ fn literal(text: &str) -> String {
     text.replace('\\', "\\\\")
 }
 
-/// The same for what stands between the brackets of a link or a picture.
-fn label(text: &str) -> String {
-    literal(text).replace('[', "\\[").replace(']', "\\]")
-}
-
 pub(super) fn attribute(node: &htmd::node::Node, name: &str) -> Option<String> {
     node.attr(name)
         .map(|value| line(&value))
@@ -99,27 +93,13 @@ pub(super) fn signs(tag: &str) -> (&'static str, &'static str) {
 
 fn inline(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     let body = handlers.walk_children_content(el.node, el.context);
-    Some(signed(body, signs(el.tag), el).into())
-}
-
-/// The text of an element between two signs.
-fn signed(body: String, (start, end): (&str, &str), el: &Element) -> String {
     let text = body.trim();
     if text.is_empty() || text.contains('\n') || el.context.literal {
-        return body;
+        return Some(body.into());
     }
-    let before = body.len() - body.trim_start().len();
-    let after = &body[before + text.len()..];
-    format!("{}{start}{text}{end}{after}", &body[..before])
-}
-
-/// The text of an element that a style raises or lowers ([`lifted`]).
-pub(super) fn lift(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
-    let part = handlers.fallback(el)?;
-    match lifted::script(el.node) {
-        Some(script) => Some(signed(part.content, script.marks().into(), el).into()),
-        None => Some(part),
-    }
+    let (start, end) = signs(el.tag);
+    let (before, after) = body.split_once(text)?;
+    Some(format!("{before}{start}{text}{end}{after}").into())
 }
 
 /// The sign around the text of an element that is bold or italic
@@ -312,13 +292,13 @@ fn definition(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
 
 /// Where a link leads, unless only a script or this page knows.
 pub(super) fn target(href: &str) -> Option<String> {
-    // The data of a picture can be written over many lines.
-    let mut href = Cow::Borrowed(href.trim());
-    if memchr::memchr3(b'\n', b'\r', b'\t', href.as_bytes()).is_some() {
-        href = href.replace(['\n', '\r', '\t'], "").into();
-    }
+    let href: String = href
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '\n' | '\r' | '\t'))
+        .collect();
     let scheme = href.split(':').next().unwrap_or_default();
-    if matches!(&*href, "" | "#")
+    if matches!(href.as_str(), "" | "#")
         || ["javascript", "data", "vbscript"]
             .iter()
             .any(|name| scheme.trim().eq_ignore_ascii_case(name))
@@ -339,7 +319,7 @@ fn area(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     if !announced(el) {
         return None;
     }
-    let words = attribute(el.node, "alt")
+    let label = attribute(el.node, "alt")
         .or_else(|| attribute(el.node, "aria-label"))
         .or_else(|| attribute(el.node, "title"))?;
     let url = el
@@ -347,17 +327,19 @@ fn area(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
         .attr("href")
         .and_then(|href| target(&href))
         .filter(|_| !el.context.literal);
+    let words = literal(&label);
     let text = match url {
         Some(url) => {
-            let title = title(el, &words);
-            let same = |address: &str| address.strip_suffix('/').unwrap_or(address) == words;
+            let escaped = words.replace('[', "\\[").replace(']', "\\]");
+            let title = title(el, &label);
+            let same = |address: &str| address.strip_suffix('/').unwrap_or(address) == label;
             if title.is_empty() && (same(&url) || url.strip_prefix("mailto:").is_some_and(same)) {
-                literal(&words)
+                words
             } else {
-                format!("[{}]({}{title})", label(&words), guarded(&url))
+                format!("[{escaped}]({}{title})", guarded(&url))
             }
         }
-        None => literal(&words),
+        None => words,
     };
     Some(format!(" {text} ").into())
 }
@@ -370,9 +352,9 @@ pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
     let text = body.trim();
     if text.is_empty() {
         // Links that show only an icon say where they lead in an attribute.
-        let words = attribute(el.node, "aria-label").or_else(|| attribute(el.node, "title"));
-        return Some(match words {
-            Some(words) => format!("[{}]({})", label(&words), guarded(&url)).into(),
+        let label = attribute(el.node, "aria-label").or_else(|| attribute(el.node, "title"));
+        return Some(match label {
+            Some(label) => format!("[{}]({})", literal(&label), guarded(&url)).into(),
             None => body.into(),
         });
     }
@@ -393,21 +375,6 @@ pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
     let (before, after) = (&body[..begin], &body[begin + label.len()..]);
     let url = guarded(&url);
     Some(format!("{before}[{label}]({url}{title}){after}").into())
-}
-
-/// The same for a link in the cell of a table, whose words were written from `begin` on. A place in the
-/// same page is no address there: a note has a link at its number in many cells.
-pub(super) fn addressed(node: &Dom, words: &mut Words, begin: usize) {
-    let url = node.attr("href").and_then(|href| target(&href));
-    let Some(url) = url.filter(|url| !url.starts_with('#')) else {
-        return;
-    };
-    if words.text[begin..].trim().is_empty()
-        && let Some(label) = attribute(node, "aria-label").or_else(|| attribute(node, "title"))
-    {
-        words.text.push_str(&label);
-    }
-    words.link(begin, &url);
 }
 
 /// The title of a link or picture, if it adds to what is written there.
@@ -440,12 +407,12 @@ pub(super) fn image(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
         .into_iter()
         .find_map(|name| target(&get(name)?));
     let alt = get("alt").or_else(|| get("title"));
-    let words = alt.as_deref().unwrap_or_default();
+    let words = literal(alt.as_deref().unwrap_or_default());
     let Some(url) = url.filter(|_| !el.context.literal) else {
-        return Some(literal(words).into());
+        return Some(words.into());
     };
-    let title = title(el, words);
-    let words = label(words);
+    let words = words.replace('[', "\\[").replace(']', "\\]");
+    let title = title(el, alt.as_deref().unwrap_or_default());
     let url = guarded(&url);
     Some(format!("![{words}]({url}{title})").into())
 }
@@ -610,7 +577,7 @@ fn labels<'a>(
 /// Headings, lists and tables inside of it stand on their own.
 fn preformatted(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     if el.context.is_inline() || el.context.literal {
-        let text = Node::Html(el.node.clone()).cell(&mut vec![], false).ok()?;
+        let text = Node::Html(el.node.clone()).cell(&mut vec![]).ok()?;
         let text = doctwill_core::marks::unmarked(&text);
         return Some(
             if el.context.literal {
@@ -701,7 +668,7 @@ pub(super) fn arranges(table: &Node) -> bool {
     let (mut text, mut parts) = (false, false);
     for row in row_groups(table).into_iter().flatten() {
         let mut filled = 0;
-        for cell in row.children().filter(|n| !n.gone()) {
+        for cell in row.children().filter(|n| !n.hidden()) {
             match cell.tag() {
                 "th" => heads += 1,
                 "td" => (),
@@ -726,9 +693,6 @@ pub(super) fn arranges(table: &Node) -> bool {
 /// Whether anything in an element shows: words, the words of a picture, or a field. With `tables`,
 /// also in the tables inside.
 fn shows(node: &Node, tables: bool) -> bool {
-    if node.hidden() {
-        return node.lit().iter().any(|part| shows(part, tables));
-    }
     node.children().any(|child| {
         if let Node::Html(n) = &child
             && let Some(text) = n.text()
@@ -738,7 +702,7 @@ fn shows(node: &Node, tables: bool) -> bool {
         match child.tag() {
             "" => false,
             "table" if !tables => false,
-            _ if child.gone() || child.copy() => false,
+            _ if child.hidden() || child.copy() => false,
             "img" | "area" | "input" | "select" | "svg" | "math" => {
                 child.value(&mut vec![]).is_ok_and(|text| !text.is_empty())
             }
@@ -809,22 +773,16 @@ pub(super) fn arranged(handlers: &dyn Handlers, table: &htmd::node::Node) -> Str
 
 fn cells(handlers: &dyn Handlers, node: &htmd::node::Node, parts: &mut Vec<String>) {
     for child in node.children().iter() {
-        let mut add = |text: &str| {
-            if !text.trim().is_empty() {
-                parts.push(text.trim_matches('\n').to_owned());
-            }
-        };
         if Node::Html(child.clone()).hidden() {
-            for part in super::unseen::islands(&child) {
-                let result = handlers.handle(&part, Context::BLOCK);
-                result.iter().for_each(|result| add(&result.content));
-            }
             continue;
         }
         match child.tag_name() {
             Some("thead" | "tbody" | "tfoot" | "tr") => cells(handlers, &child, parts),
             Some("td" | "th" | "caption") => {
-                add(&handlers.walk_children_content(&child, Context::BLOCK));
+                let text = handlers.walk_children_content(&child, Context::BLOCK);
+                if !text.trim().is_empty() {
+                    parts.push(text.trim_matches('\n').to_owned());
+                }
             }
             _ => {}
         }

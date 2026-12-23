@@ -345,9 +345,9 @@ def test_ppt95_16byte_records_extract_titles_body_and_notes():
         }
     )
     doc = doctwill.load_bytes("legacy95.ppt", raw)
-    assert "## PowerPoint 95 Deck" in doc.content
+    assert "# PowerPoint 95 Deck" in doc.content
     assert "Subtitle line one" in doc.content and "Subtitle line two" in doc.content
-    assert "## Overview" in doc.content
+    assert "# Overview" in doc.content
     assert "Café summary – item…" in doc.content
     assert "Click to edit Master title style" not in doc.content
     assert "Speaker note for slide one" not in doc.content

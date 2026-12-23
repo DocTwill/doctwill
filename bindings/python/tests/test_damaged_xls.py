@@ -282,9 +282,9 @@ def test_biff5_without_xf_or_format_records_reads_general_cells():
     assert "Acme" not in doc_masked.content and doc_masked.metadata["incomplete"]
 
 
-def before_excel_5(version, *, flat=(), narrow=(), formats=(), looks=None):
+def before_excel_5(version, *, flat=(), narrow=(), formats=()):
     """One sheet without a container. The rows of `flat` have no height, the columns of `narrow` no
-    width. `looks` has the numbers of the formats of single cells, which only Excel 2 writes in this way."""
+    width."""
     first = {2: 0x0009, 3: 0x0209, 4: 0x0409}[version]
     records = [(first, struct.pack("<HHH", version, 0x0010, 0)[: 4 if version == 2 else 6])]
     for code in ["General", "0.00", "#,##0;-#,##0", "m/d/yy", *formats]:
@@ -302,7 +302,7 @@ def before_excel_5(version, *, flat=(), narrow=(), formats=(), looks=None):
             records.append((ROW, struct.pack("<HHHHHHHH", r, 0, 3, 255, 0, 0, 0 if size else 0x20, 0)))
     for r, values in enumerate(cells):
         for c, value in enumerate(values):
-            at = struct.pack("<HHBB", r, c, 0, (looks or {}).get((r, c), 0))
+            at = struct.pack("<HHH", r, c, 0)
             if isinstance(value, str):
                 size = struct.pack("<H", len(value)) if version > 2 else bytes([0, len(value)])
                 records.append((0x0204 if version > 2 else 0x0004, at + size + value.encode()))
@@ -326,15 +326,8 @@ def test_the_first_versions_of_excel_hide_rows_and_columns_too(version):
     assert rows(doc) == [*whole[:2], whole[3]] and doc.metadata["hidden_content"] == {"rows": 1}
     doc = load(narrow=[1])
     assert rows(doc) == ["| Item | Stock |", "| Pump | 4 |", "| Valve | 5 |", "| Pipe | 6 |"]
-    # One of the formats in the file hides its cells. Excel 2 says with each cell which one it has.
+    # Formats are in the file, and which cell has which is not read. One of them hides its cells.
     doc = load(formats=[";;;"])
-    if version == 2:
-        assert rows(doc) == whole and doc.warnings == []
-        doc = load(formats=[";;;"], looks={(1, 0): 4, (2, 1): 4, (3, 1): 1})
-        assert rows(doc) == [whole[0], "|  | 12.5 | 4 |", "| Valve |  | 5 |", "| Pipe | 3.00 | 6 |"]
-        assert doc.metadata["hidden_content"] == {"cells": 2}
-        return
-    # The records with the looks of Excel 3 and 4 are not in this file.
     assert rows(doc) == [] and doc.metadata["incomplete"]
     assert doc.warnings == [
         "Left out the contents of sheet Sheet1: it hides values, and the file does not say which."

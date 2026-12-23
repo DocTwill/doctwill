@@ -6,13 +6,12 @@ import json
 import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from functools import partial
 from pathlib import Path
 
 from ._beside import apart
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
-from ._index import FIGURES, headed, path_line, project, typed_to_fit, unsigned
+from ._index import FIGURES, headed, path_line, project, unsigned
 from ._native import (
     Loader,
     _fits_bytes,
@@ -26,7 +25,6 @@ from ._native import (
 from ._units import _whole
 from .layers import ChunkPacket
 from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
-from .structure import naming_tables
 
 
 def _encode(payload):
@@ -330,6 +328,8 @@ class AgentDocument:
         # The later parts of tables over pages, and the parts that name their columns.
         self._naming = {}
         if graph._tables or graph._shown:
+            from .structure import naming_tables
+
             self._naming = naming_tables(graph, self._nodes)
         self._formulas = {
             (cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])
@@ -1007,12 +1007,9 @@ class AgentDocument:
                     index = linked
         index = unsigned(index, self.graph._headings)
         plain = project(packet, index)
-        # Spacing can cost a tokenizer more than the marks it replaces, and `10^2` more than `10²`. The view
-        # must fit the same budget, and the packet takes the original text before it gives up any context.
-        if plain != index and measure(plain) > text_budget:
-            read = partial(project, packet)
-            plain = typed_to_fit(index, read, lambda view: measure(view) <= text_budget) or index
-        views = [plain, index] if plain != index else [index]
+        # Spacing can cost a tokenizer more than the marks it replaces. The view must fit the same
+        # budget, and the packet takes the original text before it gives up any context.
+        views = [plain, index] if plain != index and measure(plain) <= text_budget else [index]
         for view in views:
             extra = {"context_nodes": refs, "index_text": view}
             rest = None if left is None else _json_left(extra, left)

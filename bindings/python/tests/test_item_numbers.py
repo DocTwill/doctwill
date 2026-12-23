@@ -91,7 +91,7 @@ def test_a_line_break_ends_no_item_of_the_page():
         + "</text:list>"
     )
     page = doctwill.convert(named("breaks.odt", opendocument("odt", lists)), to="html")
-    assert re.search(r"<ul>\s*<li>One<br>\s+and more</li>\s*<li>Two</li>\s*</ul>", page)
+    assert re.search(r"<ul>\s*<li>One\s+and more</li>\s*<li>Two</li>\s*</ul>", page)
 
 
 def test_an_item_begins_with_a_heading_or_with_another_item():

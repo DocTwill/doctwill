@@ -72,7 +72,7 @@ impl McidScope {
 pub(crate) fn unambiguous_mcid_scopes<'k>(
     keys: impl Iterator<Item = &'k (McidScope, u32)>,
 ) -> HashMap<u32, McidScope> {
-    let mut sole = crate::NumberMap::<u32, Option<McidScope>>::default();
+    let mut sole: HashMap<u32, Option<McidScope>> = HashMap::new();
     for (scope, mcid) in keys {
         match sole.get(mcid) {
             None => {
@@ -96,8 +96,8 @@ pub(crate) fn unambiguous_mcid_scopes<'k>(
 /// match — `unambiguous` describes the map, and the caller must have
 /// established that its own side numbers the id once too. See
 /// [`unambiguous_mcid_scopes`].
-pub(crate) fn resolve_mcid_key<V, S: std::hash::BuildHasher>(
-    map: &HashMap<(McidScope, u32), V, S>,
+pub(crate) fn resolve_mcid_key<V>(
+    map: &HashMap<(McidScope, u32), V>,
     unambiguous: &HashMap<u32, McidScope>,
     key: &(McidScope, u32),
 ) -> Option<(McidScope, u32)> {
@@ -370,8 +370,7 @@ impl StructType {
             "TFoot" => Self::TFoot,
             "Span" => Self::Span,
             "Quote" => Self::Quote,
-            // The name of a foot note since PDF 2.0 is the second one.
-            "Note" | "FENote" => Self::Note,
+            "Note" => Self::Note,
             "Reference" => Self::Reference,
             "BibEntry" => Self::BibEntry,
             "Code" => Self::Code,
@@ -414,28 +413,6 @@ impl StructType {
                 | Self::Figure
                 | Self::Formula
         )
-    }
-
-    /// Modified by DocTwill: whether the element holds other ones, and no text of its own. A type
-    /// that is not known here can be one of these.
-    pub(crate) fn is_grouping(&self) -> bool {
-        match self {
-            Self::Document | Self::Part | Self::Art | Self::Sect | Self::Div => true,
-            Self::Custom(name) => !matches!(&**name, "BlockQuote" | "Caption" | "Title"),
-            _ => false,
-        }
-    }
-
-    /// Modified by DocTwill: whether the element stands inside a line of text (ISO 32000-1,
-    /// 14.8.4.4 and 14.8.4.5, and ISO 32000-2).
-    pub(crate) fn is_inline(&self) -> bool {
-        match self {
-            Self::Span | Self::Quote | Self::Reference | Self::BibEntry | Self::Code => true,
-            Self::Link | Self::Annot | Self::WB => true,
-            Self::Figure | Self::Formula | Self::Form => true,
-            Self::Custom(name) => matches!(&**name, "Em" | "Strong" | "Sub" | "Ruby" | "Warichu"),
-            _ => false,
-        }
     }
 
     /// Get heading level (1-6) if this is a heading type

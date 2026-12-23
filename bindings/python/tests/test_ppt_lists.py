@@ -88,7 +88,7 @@ def read(tmp_path, *shapes, **more):
     path = tmp_path / "deck.ppt"
     path.write_bytes(deck(*shapes, **more))
     title, _, text = doctwill.load(str(path)).content.partition("\n\n")
-    assert title == "## Harvest"
+    assert title == "# Harvest"
     return text
 
 

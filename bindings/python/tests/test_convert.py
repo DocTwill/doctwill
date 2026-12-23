@@ -549,15 +549,6 @@ def _word(body):
     return out.getvalue()
 
 
-@pytest.mark.parametrize("value", [5, "a", [3, 4], {"May": 7}, True])
-def test_a_record_with_a_field_named_rows_cites_no_rows(tmp_path, value):
-    """The data of a record are its own fields. Only those of a table tell which rows a passage shows."""
-    path = tmp_path / "pumps.json"
-    path.write_text(json.dumps([{"pump": "north", "rows": value}]))
-    (chunk,) = doctwill.convert(path, to="chunks")
-    assert "north" in chunk["text"] and "rows" not in chunk["source"] and "row" not in chunk["cite"]
-
-
 def test_a_passage_of_a_word_table_cites_its_rows(tmp_path):
     def cell(text):
         return f"<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"

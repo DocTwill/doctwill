@@ -3,7 +3,7 @@
 import doctwill
 import pytest
 from test_pdf_characters import scan, stream, to_unicode
-from test_pdf_mapping import composite, page, type3
+from test_pdf_mapping import composite, page
 
 
 def mapped(tmp_path, parts, *, reverse=False, invisible=False, gaps=False, mirror=False):
@@ -133,23 +133,20 @@ def test_a_missing_code_is_not_an_explicit_continuation(tmp_path):
     assert any("unreadable text" in w for w in doc.warnings)
 
 
-@pytest.mark.parametrize("operator", [b"<%s%s> Tj", b"[<%s> 15 <%s>] TJ"])
+@pytest.mark.parametrize("operator", [b"(abc) Tj", b"[(a) 15 (bc)] TJ"])
 def test_actualtext_is_already_in_logical_order(tmp_path, operator):
-    # The font does not tell what its glyphs show.
-    operator = operator % (b"0001" * 5, b"0001" * 10)
     replacement = "שלום κόσμε 1978".encode("utf-16-be").hex().encode()
     content = b"/Span <</ActualText <FEFF" + replacement + b">>> BDC " + operator + b" EMC"
-    doc = doctwill.load(page(tmp_path / "replacement.pdf", composite(), content))
+    font = b"/Subtype/Type1/BaseFont/Helvetica"
+    doc = doctwill.load(page(tmp_path / "replacement.pdf", font, content))
     assert doc.content.strip().translate(dict.fromkeys(range(0x2066, 0x206A))) == "שלום κόσμε 1978"
 
 
 def test_a_single_byte_can_stand_for_a_whole_rtl_word(tmp_path):
-    font = type3([b"word"]).replace(b"[600 ]", b"[2400]") + b"/ToUnicode 8 0 R"
-    shape = stream(b"2400 0 d0 0 0 2300 700 re f")
-    table = stream(to_unicode(b"1 beginbfchar\n<41> <05e905dc05d505dd>\nendbfchar"))
-    doc = doctwill.load(page(tmp_path / "word.pdf", font, b"(A) Tj", {7: shape, 8: table}))
-    # Its letters are large enough for a title.
-    assert doc.content.strip("# \n") == "שלום"
+    font = b"/Subtype/Type1/BaseFont/Helvetica/ToUnicode 7 0 R"
+    table = b"1 beginbfchar\n<41> <05e905dc05d505dd>\nendbfchar"
+    doc = doctwill.load(page(tmp_path / "word.pdf", font, b"(A) Tj", {7: stream(to_unicode(table))}))
+    assert doc.content.strip() == "שלום"
 
 
 def positioned(tmp_path, lines, rotate=0):

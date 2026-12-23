@@ -564,34 +564,6 @@ fn delimiter(b: u8) -> bool {
     )
 }
 
-/// The whole part of a number as nearly all are written: what comes out if it is read as an `f64`
-/// and cut off at the point. With at most 15 digits it cannot be rounded up to the next one.
-fn plain(word: &[u8]) -> Option<i64> {
-    let digits = match word {
-        [b'-' | b'+', rest @ ..] => rest,
-        _ => word,
-    };
-    let (mut whole, mut count, mut point) = (0, 0, false);
-    for &b in digits {
-        match b {
-            b'0'..=b'9' if count < 15 => {
-                count += 1;
-                if !point {
-                    whole = whole * 10 + i64::from(b - b'0');
-                }
-            }
-            b'.' if !point => point = true,
-            _ => return None,
-        }
-    }
-    let whole = if word.first() == Some(&b'-') {
-        -whole
-    } else {
-        whole
-    };
-    (count > 0).then_some(whole)
-}
-
 impl<'a> Lexer<'a> {
     fn peek(&self, ahead: usize) -> Option<u8> {
         self.data.get(self.at + ahead).copied()
@@ -640,13 +612,6 @@ impl<'a> Lexer<'a> {
                 if word == b"ID" {
                     self.image(start);
                     return Some(Token::Image);
-                }
-                if let Some(number) = plain(word) {
-                    return Some(Token::Number(number));
-                }
-                // Of words, only those for "infinite" and "no number" can be read as a number.
-                if b.is_ascii_alphabetic() && !matches!(b, b'i' | b'I' | b'n' | b'N') {
-                    return Some(Token::Operator(word));
                 }
                 match std::str::from_utf8(word)
                     .ok()
@@ -767,89 +732,6 @@ mod tests {
             data[range].fill(b' ');
         }
         String::from_utf8(data).unwrap()
-    }
-
-    #[test]
-    fn numbers_and_operators_are_told_apart_as_a_float_is_read() {
-        let mut state = 11_u64;
-        let mut below = |n: usize| {
-            state = (state.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407);
-            (state >> 33) as usize % n
-        };
-        let known = |word: &str| match word.parse::<f64>() {
-            Ok(n) if n.is_finite() => Some(Some(n as i64)),
-            Ok(_) => None,
-            Err(_) => Some(None),
-        };
-        let mut words: Vec<String> = [
-            "+",
-            "-",
-            ".",
-            "-.",
-            "+.5",
-            "-.5",
-            "5.",
-            "-0",
-            "1e3",
-            "1e999",
-            "inf",
-            "-inf",
-            "NaN",
-            "nan",
-            "Infinity",
-            "infinite",
-            "n",
-            "i",
-            "N",
-            "re",
-            "BT",
-            "T*",
-            "0.99999999999999999999",
-            "999999999999999",
-            "9999999999999999",
-            "99999999999999.9",
-            "-9223372036854775809",
-            "0x10",
-            "1_0",
-            "--5",
-            "+-5",
-            "1.2.3",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        for _ in 0..200_000 {
-            let most = [7, 7, 7, 22][below(4)];
-            let length = 1 + below(most);
-            let signs = [
-                &b"0123456789"[..],
-                b"0123456789.-+",
-                b"0123456789.-+eEinfaNTjd*'",
-            ][below(3)];
-            words.push(
-                (0..length)
-                    .map(|_| char::from(signs[below(signs.len())]))
-                    .collect(),
-            );
-        }
-        let mut found = [0; 3];
-        for word in &words {
-            let mut lexer = Lexer {
-                data: word.as_bytes(),
-                at: 0,
-            };
-            let token = match lexer.next() {
-                Some(Token::Number(n)) => Some(Some(n)),
-                Some(Token::Operator(op)) => {
-                    assert_eq!(op, word.as_bytes());
-                    Some(None)
-                }
-                Some(Token::Other) => None,
-                _ => panic!("{word}"),
-            };
-            assert_eq!(token, known(word), "{word}");
-            found[token.map_or(0, |t| 1 + usize::from(t.is_some()))] += 1;
-        }
-        assert!(found.iter().all(|&n| n > 3), "{found:?}");
     }
 
     #[test]

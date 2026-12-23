@@ -460,13 +460,7 @@ pub(super) fn outline(path: &[u8], matrix: &Matrix) -> Vec<Vec<Point>> {
     let (mut last, mut start) = ([0.0; 2], [0.0; 2]);
     // Whether the next segment starts a new line.
     let mut done = true;
-    // Without a point to start from, viewers skip what a path has.
-    let mut begun = false;
     while let Some((op, operands)) = scan.next() {
-        begun |= matches!(op, b"m" | b"re");
-        if !begun {
-            continue;
-        }
         let operands = &path[operands];
         let curve = match op {
             b"m" => {
@@ -524,23 +518,12 @@ pub(super) fn outline(path: &[u8], matrix: &Matrix) -> Vec<Vec<Point>> {
     lines
 }
 
-/// Whether a path has a point to start from. Without one, viewers have no path.
-pub(super) fn is_begun(path: &[u8]) -> bool {
-    let mut scan = Scan::new(path);
-    std::iter::from_fn(|| scan.next()).any(|(op, _)| matches!(op, b"m" | b"re"))
-}
-
 /// The ends of a path that is one straight line, which most thin lines are.
 pub(super) fn straight(path: &[u8], matrix: &Matrix) -> Option<[Point; 2]> {
     let mut scan = Scan::new(path);
     let (mut last, mut start) = ([0.0; 2], [0.0; 2]);
     let (mut open, mut found) = (false, None);
-    let mut begun = false;
     while let Some((op, operands)) = scan.next() {
-        begun |= matches!(op, b"m" | b"re");
-        if !begun {
-            continue;
-        }
         let operands = &path[operands];
         let more = match op {
             b"m" => {
@@ -681,10 +664,6 @@ mod tests {
                 state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 (state >> 16) as usize
             };
-            // Without a point to start from there is no path.
-            if next() % 4 > 0 {
-                path.push_str("1 2 m ");
-            }
             for _ in 0..next() % 5 {
                 let part = next() % (parts.len() + 1);
                 path.push_str(parts.get(part).copied().unwrap_or(&huge));

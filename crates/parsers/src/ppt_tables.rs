@@ -181,8 +181,7 @@ pub(crate) struct Listed<'a> {
     pub(crate) body: &'a [u8],
     /// The records of its texts in the outline.
     pub(crate) outline: &'a [u8],
-    /// Where the container stands in the file.
-    pub(crate) place: Option<usize>,
+    place: Option<usize>,
 }
 
 impl<'a> Live<'a> {

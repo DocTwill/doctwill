@@ -1,6 +1,6 @@
 //! Borderless numeric tables. Require evidence on both axes, including a
 //! matching header band, before treating aligned text as a grid.
-use super::{pdf::several, ruled::Region};
+use super::ruled::Region;
 use doctwill_core::Merge;
 use doctwill_pdf::{geometry::Rect, layout::TextSpan};
 
@@ -9,21 +9,17 @@ struct Cell {
     text: String,
 }
 
-fn numeric(text: &str) -> bool {
-    let mut digits = false;
-    for c in text.chars() {
-        if c.is_ascii_digit() {
-            digits = true;
-        } else if !"−+-–,.$€£¥()%％ ".contains(c) {
-            return false;
-        }
-    }
-    digits
-}
-
 impl Cell {
     fn numeric(&self) -> bool {
-        numeric(&self.text)
+        let mut digits = false;
+        for c in self.text.chars() {
+            if c.is_ascii_digit() {
+                digits = true;
+            } else if !"−+-–,.$€£¥()%％ ".contains(c) {
+                return false;
+            }
+        }
+        digits
     }
 
     fn aligned(&self, other: &Self, tolerance: f32) -> bool {
@@ -79,10 +75,6 @@ impl Row {
             && self.cells[0].text.chars().any(char::is_alphabetic)
             && self.cells[1..].iter().all(Cell::numeric)
     }
-    /// Whether years behind its label name the amounts below.
-    fn dated(&self) -> bool {
-        self.detail() && several::years(self.cells[1..].iter().map(|c| &*c.text))
-    }
     fn near(&self, lower: &Self) -> bool {
         let delta = self.y - lower.y;
         delta >= self.em * 0.65 && delta <= self.em * 2.55
@@ -100,85 +92,6 @@ fn inside(rows: &[Row], anchor: &Row) -> bool {
     rows[..2].iter().all(like)
         && rows.windows(2).all(|pair| pair[0].near(&pair[1]))
         && !(rows[1].detail() && rows[2].cells.iter().all(words))
-}
-
-/// The letters and digits of a field. The two readings differ in spaces and signs.
-fn ink(field: &str) -> String {
-    field.chars().filter(|c| c.is_alphanumeric()).collect()
-}
-
-/// Whether each of these tables of amounts is a part of one of the others: its rows stand there in their
-/// order, with their fields in the same columns, and its names above them. No table has more than `limit`
-/// cells.
-pub fn within(amounts: &[Region], tables: &[&[Vec<String>]], limit: usize) -> bool {
-    let bare = |rows: &&[Vec<String>]| -> Vec<Vec<String>> {
-        rows.iter()
-            .map(|row| row.iter().map(|field| ink(field)).collect())
-            .collect()
-    };
-    let cells = |rows: &&[Vec<String>]| rows.iter().map(Vec::len).sum::<usize>();
-    if tables.iter().map(cells).any(|cells| cells > limit) {
-        return false;
-    }
-    let tables: Vec<_> = tables.iter().map(bare).collect();
-    let held = |r: &Region| tables.iter().any(|table| holds(table, &r.fields));
-    amounts.iter().all(held)
-}
-
-fn holds(table: &[Vec<String>], fields: &[Vec<String>]) -> bool {
-    let amounts = |row: &&Vec<String>| {
-        row[0].contains(char::is_alphabetic) && row[1..].iter().all(|field| numeric(field))
-    };
-    let Some(first) = fields.iter().position(|row| amounts(&row)) else {
-        return false;
-    };
-    let mut columns: Option<Vec<usize>> = None;
-    let (mut from, mut top) = (0, None);
-    for row in &fields[first..] {
-        let row: Vec<String> = row.iter().map(|field| ink(field)).collect();
-        // The label can go over two lines, of which the smaller table has only one.
-        let same = |held: &Vec<String>| {
-            let filled = || {
-                held.iter()
-                    .enumerate()
-                    .filter(|(_, field)| !field.is_empty())
-            };
-            let places: Vec<usize> = filled().map(|(column, _)| column).collect();
-            let like = places.len() == row.len()
-                && filled()
-                    .zip(&row)
-                    .enumerate()
-                    .all(|(n, ((_, held), field))| {
-                        held == field || n == 0 && held.contains(&**field)
-                    });
-            (like && columns.as_ref().is_none_or(|columns| *columns == places)).then_some(places)
-        };
-        let Some((n, places)) = (from..table.len()).find_map(|n| Some((n, same(&table[n])?)))
-        else {
-            return false;
-        };
-        columns = Some(places);
-        top.get_or_insert(n);
-        from = n + 1;
-    }
-    let (columns, top) = (columns.unwrap_or_default(), top.unwrap_or_default());
-    let above = |column: usize| {
-        table[..top]
-            .iter()
-            .map(|row| row.get(column).map_or("", |field| field))
-            .collect::<String>()
-    };
-    let all = table[..top].concat().concat();
-    fields[..first].iter().enumerate().all(|(n, names)| {
-        // A name over several columns can stand in any of them.
-        names
-            .iter()
-            .zip(&columns)
-            .all(|(name, &column)| match n + 1 == first {
-                true => above(column).contains(&ink(name)),
-                false => all.contains(&ink(name)),
-            })
-    })
 }
 
 fn detect(
@@ -211,7 +124,6 @@ fn detect(
     while end < rows.len() {
         let next = &rows[end];
         if !next.detail()
-            || next.dated()
             || !rows[end - 1].near(next)
             || next.cells.len() != n
             || !anchor
@@ -233,8 +145,7 @@ fn detect(
     }
     // Reject adjacent misaligned detail rows rather than silently making
     // one row part of the table and the next part of the prose.
-    let next = rows.get(end).filter(|next| rows[end - 1].near(next));
-    if next.is_some_and(|next| next.detail() && !next.dated()) {
+    if end < rows.len() && rows[end - 1].near(&rows[end]) && rows[end].detail() {
         return None;
     }
     let mut first = start - 1;
@@ -456,46 +367,6 @@ mod tests {
         assert_eq!(found(&long, false), [4]);
         // One row above can be the first line of a header.
         assert_eq!(found(&long[1..], true), [4]);
-    }
-
-    #[test]
-    fn amounts_with_their_names_are_a_part_of_the_table_that_has_them() {
-        let part = Region {
-            column_rules: vec![],
-            bbox: Rect::new(72., 600., 400., 60.),
-            fields: [&[["", "Mean", "Range"]][..], &AMOUNTS]
-                .concat()
-                .iter()
-                .map(|row| row.map(String::from).to_vec())
-                .collect(),
-            merges: vec![],
-        };
-        let held = |rows: &[[&str; 4]]| {
-            let rows: Vec<_> = rows
-                .iter()
-                .map(|row| row.map(String::from).to_vec())
-                .collect();
-            within(std::slice::from_ref(&part), &[&rows], 24)
-        };
-        let whole = [
-            ["", "", "Mean", "Range"],
-            ["Model", "", "in all", "in all"],
-            ["The prior deviation", "", "0.1", "0.01"],
-            ["Part two", "", "", ""],
-            ["dropout rate", "", "0.001", "0.002"],
-            ["random sign", "", "0.5", "1.0"],
-        ];
-        assert!(held(&whole));
-        assert!(!within(std::slice::from_ref(&part), &[], 100));
-        // A name stands above other amounts, a row is missing or comes too early, or an amount stands in
-        // another column.
-        let mut others = [whole; 4];
-        others[0][0] = ["", "Mean", "", "Range"];
-        others[1][4] = ["Part three", "", "", ""];
-        others[2].swap(4, 5);
-        others[3][5] = ["random sign", "0.5", "", "1.0"];
-        assert!(others.iter().all(|rows| !held(rows)));
-        assert!(!held(&[&whole[..], &whole[5..]].concat()));
     }
 
     #[test]

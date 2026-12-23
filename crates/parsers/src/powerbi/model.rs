@@ -297,8 +297,7 @@ impl<'a> Shared<'a> {
 
 /// What an expression is written in.
 enum Code<'a, 'm> {
-    /// The name of a measure, a column or a table.
-    Dax(&'a str),
+    Dax,
     /// A query in M, with all others and its name.
     M(&'a mut Shared<'m>, &'a str),
     /// A command in SQL, with the connection that takes it.
@@ -312,10 +311,10 @@ fn program(
     value: &Value,
     missing: &mut Places,
 ) -> Result<Option<usize>> {
-    let (lang, name) = match code {
-        Code::Dax(name) => ("dax", name),
-        Code::M(_, name) => ("m", name),
-        Code::Sql(_) => ("sql", ""),
+    let lang = match code {
+        Code::Dax => "dax",
+        Code::M(..) => "m",
+        Code::Sql(_) => "sql",
     };
     let shown = folders::text(caption);
     let Some(body) = expression(value) else {
@@ -330,9 +329,7 @@ fn program(
     if body.trim().is_empty() {
         return Ok(None);
     }
-    if lang == "m" && parameter(body) && private_parameter(caption, body)
-        || commands::is_one(name, body, lang)
-    {
+    if lang == "m" && parameter(body) && private_parameter(caption, body) {
         incomplete(
             out,
             "A Power BI parameter value was withheld because it may contain credentials.",
@@ -383,7 +380,7 @@ fn program(
     let clean = match code {
         Code::M(..) => Some(commands::query(body)),
         Code::Sql(_) => commands::command(body),
-        Code::Dax(_) => Some(commands::formula(body)),
+        Code::Dax => Some(body.into()),
     };
     let Some(clean) = clean else {
         incomplete(out, OMITTED);
@@ -398,7 +395,7 @@ fn program(
             folders::query(name, &clean, &shared.names)
         }
         Code::Sql(connection) => folders::statement(&clean, connection),
-        Code::Dax(_) => folders::dax(&clean),
+        Code::Dax => folders::dax(&clean),
     };
     let ticks = body.split(|c| c != '~').map(str::len).max().unwrap_or(0);
     let fence = "~".repeat((ticks + 1).max(3));
@@ -417,7 +414,7 @@ fn description(out: &mut Builder, item: &Value) -> String {
     let Some(value) = expression(&item["description"]) else {
         return String::new();
     };
-    if sensitive(&value) || commands::tells(&value) {
+    if sensitive(&value) {
         incomplete(
             out,
             "A Power BI description was withheld because it may contain credentials.",
@@ -573,7 +570,7 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
                 && let Some(block) = program(
                     out,
                     &format!("Calculated column {table}[{name}]"),
-                    Code::Dax(name),
+                    Code::Dax,
                     expr,
                     &mut missing,
                 )?
@@ -610,7 +607,7 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
             }
             title.push_str(&note);
             let formula = &measure["expression"];
-            if let Some(block) = program(out, &title, Code::Dax(name), formula, &mut missing)? {
+            if let Some(block) = program(out, &title, Code::Dax, formula, &mut missing)? {
                 measures += 1;
                 programs.push(json!({"name":name,"block":block,"format":fmt,"data_type":string(&measure["dataType"])}));
             }
@@ -625,7 +622,7 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
             let connection = source.map_or("", |source| string(&source["connectionString"]));
             let (lang, code, body) = match string(&s["type"]) {
                 "m" => ("m", Code::M(&mut shared, table), &s["expression"]),
-                "calculated" => ("dax", Code::Dax(table), &s["expression"]),
+                "calculated" => ("dax", Code::Dax, &s["expression"]),
                 "query" | "" if s.get("query").is_some() => {
                     ("sql", Code::Sql(connection), &s["query"])
                 }

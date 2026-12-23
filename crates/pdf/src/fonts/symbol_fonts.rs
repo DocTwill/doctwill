@@ -110,38 +110,6 @@ const NAMES: [(&str, Font); 14] = [
     ("monotypesorts", Font::DINGBATS),
 ];
 
-/// Glyphs whose codes follow each other: the place of the first one, and how much higher its code
-/// is. 0 stands where the codes are not known.
-type Run = (u16, i16);
-
-/// The places of the glyphs in these fonts, for a program with so many places. A file that holds a few
-/// glyphs of a font leaves the others empty, so that the number says that no glyph has moved. 900 fonts
-/// in public files tell the codes of their glyphs too, and agree.
-const PLACES: [(Font, u16, &[Run]); 7] = [
-    (Font(0), 192, &[(3, 29), (98, 63)]),
-    (Font(1), 226, &WINGDINGS_PLACES),
-    (Font(2), 220, &[(3, 29), (98, 30)]),
-    (Font(3), 211, &[(3, 29), (98, 30)]),
-    (Font(4), 227, &[(3, 29), (98, 30)]),
-    (
-        Font::DINGBATS,
-        205,
-        &[(3, 29), (98, 0), (112, 49), (191, 0)],
-    ),
-    (
-        Font::DINGBATS,
-        208,
-        &[(3, 29), (98, 0), (112, 49), (191, 0)],
-    ),
-];
-#[rustfmt::skip]
-const WINGDINGS_PLACES: [Run; 26] = [
-    (3, 29), (56, 195), (60, 25), (83, 42), (85, 38), (87, 63), (95, 25), (98, 30), (120, 38),
-    (122, -14), (123, 38), (129, -20), (130, 30), (131, 36), (132, -22), (133, 35), (134, -23),
-    (136, -22), (137, -24), (138, -19), (139, -22), (140, -25), (142, 27), (153, -35), (154, 26),
-    (225, 30),
-];
-
 impl Font {
     /// The symbol font of this name. The names of other fonts begin with `Symbol` too, such as
     /// `Symbola`, whose letters are letters.
@@ -189,16 +157,6 @@ impl Font {
     /// Whether it has no letters at all. Symbol has those of Greek, digits and brackets.
     pub fn signs_only(self) -> bool {
         self.0 != 0
-    }
-
-    /// The sign of a glyph by its place in a program that has so many of them.
-    pub fn sign_at(self, place: u16, places: u16) -> Option<char> {
-        let is_font = |(font, count, _): &&(Self, u16, _)| (*font, *count) == (self, places);
-        let runs = PLACES.iter().find(is_font)?.2;
-        let (_, shift) = runs.iter().rfind(|(first, _)| *first <= place)?;
-        let known = place < places && *shift != 0;
-        self.sign(u32::from(place.checked_add_signed(*shift)?))
-            .filter(|_| known)
     }
 
     pub fn sign(self, code: u32) -> Option<char> {

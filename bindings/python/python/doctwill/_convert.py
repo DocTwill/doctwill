@@ -93,8 +93,6 @@ class _Span(TypedDict, total=False):
     # which hold the former.
     source_ids: list[str]
     excerpt_source_ids: list[str]
-    # Only where it is true: the stretch is a table of contents, a list of figures or tables or an index.
-    contents: bool
 
 
 class Embedding(_Span):
@@ -463,11 +461,6 @@ def _place(name: str, evidence: list[dict], data: dict | None = None) -> tuple[d
     return source, ", ".join(words)
 
 
-def _contents_mark(layer: Any) -> Any:
-    """What says that a layer is a table of contents or an index."""
-    return {"contents": True} if layer.get("contents") else {}
-
-
 def _chunk(packet: dict, name: str, layers: tuple[str, ...] | None) -> Chunk:
     from .layers import ChunkPacket, embedding_layers
 
@@ -485,7 +478,6 @@ def _chunk(packet: dict, name: str, layers: tuple[str, ...] | None) -> Chunk:
                 "excerpt_span": list(u["excerpt_span"]),
                 "source_ids": list(u["source_ids"]),
                 "excerpt_source_ids": list(u["excerpt_source_ids"]),
-                **_contents_mark(u),
             }
             for u in found.units
         ]
@@ -495,13 +487,9 @@ def _chunk(packet: dict, name: str, layers: tuple[str, ...] | None) -> Chunk:
         embed = [{"layer": "content", "text": passage(packet)}]
     else:
         embed = [
-            {"layer": e["kind"], "text": e["text"], **_contents_mark(e)}
-            for e in embedding_layers(packet)
-            if e["kind"] in layers
+            {"layer": e["kind"], "text": e["text"]} for e in embedding_layers(packet) if e["kind"] in layers
         ]
-    # The data of a record are its own fields, of any names.
-    data = packet.get("data") if packet.get("kind") in {"table", "grid"} else None
-    source, cite = _place(name, packet.get("evidence") or [], data)
+    source, cite = _place(name, packet.get("evidence") or [], packet.get("data"))
     sha = (packet.get("document") or {}).get("sha256") or ""
     return {
         "id": f"{sha[:12]}.{packet['id']}" if sha else str(packet["id"]),

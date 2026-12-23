@@ -13,7 +13,6 @@ use super::{
     package::{self, Edits},
     text::{is_marker, scripted},
 };
-use crate::tree::Node;
 use doctwill_core::scripts::{self, Script};
 use memchr::memmem;
 use office_oxide::{
@@ -22,6 +21,7 @@ use office_oxide::{
         AutoShape, BulletStyle, PptxDocument, Shape, Slide, TextBody, TextContent, TextParagraph,
     },
 };
+use roxmltree::Node;
 use std::{borrow::Cow, iter::Peekable};
 
 const LEVELS: usize = 9;

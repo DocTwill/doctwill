@@ -6,10 +6,7 @@
 //! An element counts as hidden only if no rule of the page can bring it back. A rule for another
 //! screen, for a state such as `:hover`, or for a class that the element can still get shows it as
 //! well, if it is strong enough to win. A selector that is not understood here hides nothing.
-//!
-//! The rules that raise or lower text ([`Lifts`]) are read the same way.
 use super::unseen::{displays, uncomment};
-use doctwill_core::scripts::Script;
 use htmd::node::{Node as Dom, NodeAttrs};
 use memchr::{memchr2, memchr3, memmem};
 use std::{borrow::Cow, cell::Cell, collections::HashMap};
@@ -337,40 +334,23 @@ fn selectors(list: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// What the declarations of a rule say of a property, and whether that is important.
-fn stated<T>(declarations: &str, name: &str, read: impl Fn(&str) -> T) -> Option<(T, bool)> {
-    let mut found: Option<(T, bool)> = None;
+/// Whether the declarations of a rule show an element or hide it, and whether that is important.
+fn display(declarations: &str) -> Option<(bool, bool)> {
+    let mut found: Option<(bool, bool)> = None;
     for declaration in uncomment(declarations).split(';') {
         let Some((key, value)) = declaration.split_once(':') else {
             continue;
         };
-        if !key.trim().eq_ignore_ascii_case(name) {
+        if !key.trim().eq_ignore_ascii_case("display") {
             continue;
         }
         let (value, mark) = value.split_once('!').unwrap_or((value, ""));
         let important = mark.trim().eq_ignore_ascii_case("important");
-        if important || found.as_ref().is_none_or(|(_, before)| !before) {
-            found = Some((read(value.trim()), important));
+        if important || found.is_none_or(|(_, before)| !before) {
+            found = Some((!value.trim().eq_ignore_ascii_case("none"), important));
         }
     }
     found
-}
-
-/// Whether they show an element or hide it.
-fn display(declarations: &str) -> Option<(bool, bool)> {
-    stated(declarations, "display", |value| {
-        !value.eq_ignore_ascii_case("none")
-    })
-}
-
-/// How they move the text of an element off its line. A length moves a picture or a label to the
-/// middle of the line, and only these two words say what an exponent is.
-fn lift(declarations: &str) -> Option<(Option<Script>, bool)> {
-    stated(declarations, "vertical-align", |value| match value {
-        _ if value.eq_ignore_ascii_case("super") => Some(Script::Raised),
-        _ if value.eq_ignore_ascii_case("sub") => Some(Script::Lowered),
-        _ => None,
-    })
 }
 
 /// Whether the rules of a group count, and whether they stand in no layer.
@@ -487,203 +467,156 @@ fn passed(css: &str, at: usize) -> Option<usize> {
     }
 }
 
-/// Gives each style sheet in a page: its element, its text, the same without capitals, and whether its
-/// rules count on every screen.
-fn each(root: &Dom, mut give: impl FnMut(&Dom, &str, &str, bool)) {
-    let mut next = Some(root.clone());
-    // Browsers read these rules only while no scripts run.
-    let mut fallback = 0;
-    while let Some(node) = next {
-        let tag = node.tag_name();
-        if tag == Some("style") {
-            let known = |key, plain: &[&str]| {
-                node.attr(key).is_none_or(|value| {
-                    let value = value.trim();
-                    plain.iter().any(|plain| value.eq_ignore_ascii_case(plain))
-                })
-            };
-            let mut css = String::new();
-            let mut child = node
-                .first_child()
-                .filter(|_| known("type", &["", "text/css"]));
-            while let Some(text) = child {
-                child = text.next_sibling();
-                if let Some(text) = text.text() {
-                    css += &text;
-                }
-            }
-            let stands = fallback == 0 && known("media", &["", "all", "screen"]);
-            give(&node, &css, &css.to_ascii_lowercase(), stands);
-        }
-        let inside = node.first_child().filter(|_| tag != Some("template"));
-        fallback += usize::from(tag == Some("noscript") && inside.is_some());
-        next = inside.or_else(|| {
-            let mut at = node;
-            loop {
-                if let Some(next) = at.next_sibling() {
-                    return Some(next);
-                }
-                at = at.parent()?;
-                fallback -= usize::from(at.tag_name() == Some("noscript"));
-            }
-        });
-    }
-}
-
-/// Gives the rules of a style sheet that say something of a property: what stands before their
-/// braces, what stands in them, and their group. `small` is the same text without capitals.
-fn rules(
-    css: &str,
-    small: &str,
-    property: &str,
-    stands: bool,
-    mut give: impl FnMut(&str, &str, Group),
-) {
-    let bytes = css.as_bytes();
-    // Most rules say nothing of it, and are passed over.
-    let mut places = memmem::find_iter(small.as_bytes(), property).peekable();
-    // The groups around, and where the text before the next brace begins
-    let page = Group {
-        stands,
-        unlayered: true,
-    };
-    let (mut group, mut groups, mut from, mut at) = (page, vec![], 0, 0);
-    let mut signs = Signs::new(bytes);
-    loop {
-        at = signs.from(at);
-        let Some(&sign) = bytes.get(at) else {
-            return;
-        };
-        if let Some(end) = passed(css, at) {
-            at = end;
-            continue;
-        }
-        match sign {
-            b'}' => {
-                from = at + 1;
-                group = groups.pop().unwrap_or(page);
-            }
-            b'{' => {
-                let mut head = css.get(from..at).unwrap_or_default();
-                if memchr2(b'@', b';', head.as_bytes()).is_some() {
-                    head = self::head(head);
-                    let name = selector(head);
-                    if self::groups(&name) {
-                        let name = name.to_ascii_lowercase();
-                        groups.push(group);
-                        group.stands &= self::stands(&name);
-                        group.unlayered &= !name.starts_with("@layer");
-                        from = at + 1;
-                        at += 1;
-                        continue;
-                    }
-                }
-                // Rules can stand in a rule. What they show, they may show anywhere.
-                let (start, mut depth, mut nested) = (at + 1, 0, false);
-                loop {
-                    at = signs.from(at);
-                    let Some(&sign) = bytes.get(at) else {
-                        break;
-                    };
-                    if let Some(end) = passed(css, at) {
-                        at = end;
-                        continue;
-                    }
-                    match sign {
-                        b'{' => {
-                            depth += 1;
-                            nested |= depth > 1;
-                        }
-                        b'}' if depth == 1 => break,
-                        b'}' => depth -= 1,
-                        _ => {}
-                    }
-                    at += 1;
-                }
-                let end = at.min(css.len());
-                from = end + 1;
-                while places.next_if(|&place| place < start).is_some() {}
-                if places.peek().is_some_and(|&place| place < end)
-                    && let head = selector(head)
-                    && !head.starts_with('@')
-                    && let Some(body) = css.get(start..end)
-                {
-                    let list = if nested { "*:hover" } else { &*head };
-                    let stands = group.stands && !nested;
-                    give(list, body, Group { stands, ..group });
-                }
-            }
-            _ => {}
-        }
-        at += 1;
-    }
-}
-
-/// Whether an element and those around it are what a selector asks for. `checks` counts the elements.
-fn fits(parts: &[Asked], node: &Dom, checks: &Cell<usize>) -> bool {
-    checks.set(checks.get() + 1);
-    let Some((asked, outer)) = parts.split_first() else {
-        return true;
-    };
-    // Around the outermost element is the page itself.
-    let Some(tag) = node.tag_name() else {
-        return false;
-    };
-    if !asked.tag.is_empty() && tag != asked.tag {
-        return false;
-    }
-    let attrs = node.attrs();
-    let id = attrs.get("id").unwrap_or_default().trim();
-    let classes = attrs.get("class").unwrap_or_default();
-    let has = |class: &String| classes.split_ascii_whitespace().any(|own| own == class);
-    if !asked.ids.iter().all(|asked| asked == id)
-        || !asked.classes.iter().all(has)
-        || !asked.attributes.iter().all(|asked| asked.fits(&attrs))
-    {
-        return false;
-    }
-    if outer.is_empty() {
-        return true;
-    }
-    let around = std::iter::successors(node.parent(), |node| node.parent());
-    let mut around = around.take(if asked.child { 1 } else { usize::MAX });
-    around.any(|node| checks.get() <= CHECKS && fits(outer, &node, checks))
-}
-
 impl Sheets {
     /// The rules of all style sheets in a page, whose source is `text`. None if no rule hides
     /// anything.
     pub(super) fn read(root: &Dom, text: &str) -> Option<Self> {
         let mut sheets = Self::default();
-        each(root, |node, css, small, stands| {
-            let holds = |word: &str| memmem::find(small.as_bytes(), word.as_bytes()).is_some();
-            if !holds("display") {
-                return;
+        let mut next = Some(root.clone());
+        // Browsers read these rules only while no scripts run.
+        let mut fallback = 0;
+        while let Some(node) = next {
+            let tag = node.tag_name();
+            if tag == Some("style") {
+                let known = |key, plain: &[&str]| {
+                    node.attr(key).is_none_or(|value| {
+                        let value = value.trim();
+                        plain.iter().any(|plain| value.eq_ignore_ascii_case(plain))
+                    })
+                };
+                let mut css = String::new();
+                let mut child = node
+                    .first_child()
+                    .filter(|_| known("type", &["", "text/css"]));
+                while let Some(text) = child {
+                    child = text.next_sibling();
+                    if let Some(text) = text.text() {
+                        css += &text;
+                    }
+                }
+                let small = css.to_ascii_lowercase();
+                let holds = |word: &str| memmem::find(small.as_bytes(), word.as_bytes()).is_some();
+                if holds("display") {
+                    // A program can take away a style sheet that it names.
+                    let named = |id: &str| {
+                        let text = text.as_bytes();
+                        memmem::find_iter(text, id).any(|at| {
+                            let (outer, before) = text[..at].split_at(at.saturating_sub(1));
+                            let after = text.get(at + id.len());
+                            matches!(before, b"'" | b"\"" | b"#")
+                                && matches!(after, Some(b'\'' | b'"'))
+                                && !outer.ends_with(b"id=")
+                        })
+                    };
+                    let stands = holds("none")
+                        && fallback == 0
+                        && known("media", &["", "all", "screen"])
+                        && node
+                            .attr("id")
+                            .is_none_or(|id| id.is_empty() || !named(&id));
+                    sheets.add(&css, &small, stands);
+                }
             }
-            // A program can take away a style sheet that it names.
-            let named = |id: &str| {
-                let text = text.as_bytes();
-                memmem::find_iter(text, id).any(|at| {
-                    let (outer, before) = text[..at].split_at(at.saturating_sub(1));
-                    let after = text.get(at + id.len());
-                    matches!(before, b"'" | b"\"" | b"#")
-                        && matches!(after, Some(b'\'' | b'"'))
-                        && !outer.ends_with(b"id=")
-                })
-            };
-            let stands = holds("none")
-                && stands
-                && node
-                    .attr("id")
-                    .is_none_or(|id| id.is_empty() || !named(&id));
-            let add = |list: &str, body: &str, group| sheets.add(list, body, group);
-            rules(css, small, "display", stands, add);
-        });
+            let inside = node.first_child().filter(|_| tag != Some("template"));
+            fallback += usize::from(tag == Some("noscript") && inside.is_some());
+            next = inside.or_else(|| {
+                let mut at = node;
+                loop {
+                    if let Some(next) = at.next_sibling() {
+                        return Some(next);
+                    }
+                    at = at.parent()?;
+                    fallback -= usize::from(at.tag_name() == Some("noscript"));
+                }
+            });
+        }
         (!sheets.hiding.all.is_empty()).then_some(sheets)
     }
 
-    /// Add a rule that says whether elements are displayed.
-    fn add(&mut self, list: &str, body: &str, group: Group) {
+    /// Add the rules of a style sheet that say whether elements are displayed. `small` is the same
+    /// text without capitals.
+    fn add(&mut self, css: &str, small: &str, stands: bool) {
+        let bytes = css.as_bytes();
+        // Most rules say nothing of it, and are passed over.
+        let mut displays = memmem::find_iter(small.as_bytes(), "display").peekable();
+        // The groups around, and where the text before the next brace begins
+        let page = Group {
+            stands,
+            unlayered: true,
+        };
+        let (mut group, mut groups, mut from, mut at) = (page, vec![], 0, 0);
+        let mut signs = Signs::new(bytes);
+        loop {
+            at = signs.from(at);
+            let Some(&sign) = bytes.get(at) else {
+                return;
+            };
+            if let Some(end) = passed(css, at) {
+                at = end;
+                continue;
+            }
+            match sign {
+                b'}' => {
+                    from = at + 1;
+                    group = groups.pop().unwrap_or(page);
+                }
+                b'{' => {
+                    let mut head = css.get(from..at).unwrap_or_default();
+                    if memchr2(b'@', b';', head.as_bytes()).is_some() {
+                        head = self::head(head);
+                        let name = selector(head);
+                        if self::groups(&name) {
+                            let name = name.to_ascii_lowercase();
+                            groups.push(group);
+                            group.stands &= self::stands(&name);
+                            group.unlayered &= !name.starts_with("@layer");
+                            from = at + 1;
+                            at += 1;
+                            continue;
+                        }
+                    }
+                    // Rules can stand in a rule. What they show, they may show anywhere.
+                    let (start, mut depth, mut nested) = (at + 1, 0, false);
+                    loop {
+                        at = signs.from(at);
+                        let Some(&sign) = bytes.get(at) else {
+                            break;
+                        };
+                        if let Some(end) = passed(css, at) {
+                            at = end;
+                            continue;
+                        }
+                        match sign {
+                            b'{' => {
+                                depth += 1;
+                                nested |= depth > 1;
+                            }
+                            b'}' if depth == 1 => break,
+                            b'}' => depth -= 1,
+                            _ => {}
+                        }
+                        at += 1;
+                    }
+                    let end = at.min(css.len());
+                    from = end + 1;
+                    while displays.next_if(|&place| place < start).is_some() {}
+                    if displays.peek().is_some_and(|&place| place < end)
+                        && let head = selector(head)
+                        && !head.starts_with('@')
+                        && let Some(body) = css.get(start..end)
+                    {
+                        let list = if nested { "*:hover" } else { &*head };
+                        let stands = group.stands && !nested;
+                        self.rules(list, body, Group { stands, ..group });
+                    }
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+
+    fn rules(&mut self, list: &str, body: &str, group: Group) {
         let Some((shows, important)) = display(body) else {
             return;
         };
@@ -708,8 +641,7 @@ impl Sheets {
     pub(super) fn hides(&self, node: &Dom, tag: &str, attrs: &NodeAttrs) -> bool {
         let mut best: Option<Strength> = None;
         for rule in self.hiding.near(tag, attrs) {
-            if best.is_none_or(|best| best < rule.strength) && fits(&rule.parts, node, &self.checks)
-            {
+            if best.is_none_or(|best| best < rule.strength) && self.fits(&rule.parts, node) {
                 best = Some(rule.strength);
             }
             if self.checks.get() > CHECKS {
@@ -744,65 +676,35 @@ impl Sheets {
         }
         true
     }
-}
 
-/// The rules that raise text, lower it or leave it on its line.
-#[derive(Default)]
-pub(super) struct Lifts {
-    rules: Rules,
-    /// What each of them says
-    values: Vec<Option<Script>>,
-    checks: Cell<usize>,
-}
-
-impl Lifts {
-    /// Those of all style sheets in a page. A rule for another screen or for a state of the page
-    /// tells nothing of the page as it stands.
-    pub(super) fn read(root: &Dom) -> Self {
-        let mut lifts = Self::default();
-        each(root, |_, css, small, stands| {
-            rules(css, small, "vertical-align", stands, |list, body, group| {
-                let Some((value, important)) = lift(body).filter(|_| group.stands) else {
-                    return;
-                };
-                for selector in selectors(list).filter_map(Selector::read) {
-                    if !selector.exact {
-                        continue;
-                    }
-                    let place = lifts.values.len();
-                    let rule = Rule {
-                        parts: selector.parts,
-                        strength: (important, group.unlayered, selector.weight, place),
-                    };
-                    lifts.rules.add(rule, false);
-                    lifts.values.push(value);
-                }
-            });
-        });
-        lifts
-    }
-
-    /// How the page moves the text of an element: by a style on the element itself, or else by the
-    /// strongest rule for it.
-    pub(super) fn of(&self, node: &Dom, tag: &str, attrs: &NodeAttrs) -> Option<Script> {
-        let own = attrs.get("style").and_then(lift);
-        if let Some((script, true)) = own {
-            return script;
+    /// Whether an element and those around it are what a selector asks for.
+    fn fits(&self, parts: &[Asked], node: &Dom) -> bool {
+        self.checks.set(self.checks.get() + 1);
+        let Some((asked, outer)) = parts.split_first() else {
+            return true;
+        };
+        // Around the outermost element is the page itself.
+        let Some(tag) = node.tag_name() else {
+            return false;
+        };
+        if !asked.tag.is_empty() && tag != asked.tag {
+            return false;
         }
-        let mut best: Option<Strength> = None;
-        let near = self.rules.near(tag, attrs);
-        for rule in near.take_while(|_| self.checks.get() <= CHECKS) {
-            if best.is_some_and(|best| rule.strength <= best) {
-                // A page can have as many weaker rules for a class as it has elements of it.
-                self.checks.set(self.checks.get() + 1);
-            } else if fits(&rule.parts, node, &self.checks) {
-                best = Some(rule.strength);
-            }
+        let attrs = node.attrs();
+        let id = attrs.get("id").unwrap_or_default().trim();
+        let classes = attrs.get("class").unwrap_or_default();
+        let has = |class: &String| classes.split_ascii_whitespace().any(|own| own == class);
+        if !asked.ids.iter().all(|asked| asked == id)
+            || !asked.classes.iter().all(has)
+            || !asked.attributes.iter().all(|asked| asked.fits(&attrs))
+        {
+            return false;
         }
-        match (own, best) {
-            (Some((script, _)), None | Some((false, ..))) => script,
-            (_, Some((.., place))) => self.values[place],
-            (None, None) => None,
+        if outer.is_empty() {
+            return true;
         }
+        let around = std::iter::successors(node.parent(), |node| node.parent());
+        let mut around = around.take(if asked.child { 1 } else { usize::MAX });
+        around.any(|node| self.checks.get() <= CHECKS && self.fits(outer, &node))
     }
 }
