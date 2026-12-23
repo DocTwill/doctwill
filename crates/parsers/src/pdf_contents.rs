@@ -1,7 +1,14 @@
 //! The entries of a table of contents among the printed lines of a page.
-use super::paint::Piece;
+use super::{
+    clean_key,
+    compose::{Part, displayed},
+    paint::Piece,
+};
 use doctwill_pdf::pipeline::converters as contents;
+pub(super) use doctwill_pdf::pipeline::converters::written;
 
+/// Letters of a paragraph that tell its place in another view of its page.
+const PLACED: usize = 12;
 /// The lines that an entry can have, the one with the number of its page included.
 const LINES: usize = 4;
 /// Lines above and below a line that show how far the entries stand from each other.
@@ -20,6 +27,17 @@ pub(super) fn entry(pieces: &[&Piece]) -> bool {
             .1
 }
 
+/// Where the next entry begins in a line that holds those of two columns, side by side.
+pub(super) fn beside(pieces: &[&Piece]) -> Option<usize> {
+    let named = |rest: &[&Piece]| rest[0].text().contains(char::is_alphabetic);
+    let ends = |end: &usize| {
+        let (own, rest) = pieces.split_at(*end);
+        named(rest) && entry(own) && entry(rest)
+    };
+    // Most lines end with a word.
+    entry(pieces).then(|| (1..pieces.len()).find(ends))?
+}
+
 /// The title and the value of a line that is one entry.
 pub(super) fn parts(pieces: &[&Piece]) -> Option<(String, String)> {
     let bits = pieces.iter().flat_map(|p| &p.bits);
@@ -31,12 +49,71 @@ pub(super) fn parts(pieces: &[&Piece]) -> Option<(String, String)> {
     Some((title, value))
 }
 
+/// Whether the text around the entries of a reading follows on in a view of the page as well, letter
+/// by letter. So the entries change nothing but themselves.
+pub(super) fn spares(view: &str, parts: &[Part]) -> bool {
+    let (view, mut at) = (clean_key(view), 0);
+    let entry = |text: &&str| contents::written(text) || contents::entry(text);
+    let others = parts.iter().filter_map(Part::text).filter(|t| !entry(t));
+    let others = others.map(|text| clean_key(&displayed(text)));
+    // The number of a page or a word at its margin tells nothing.
+    let mut others = others.filter(|text| text.chars().take(PLACED).count() == PLACED);
+    others.all(|text| {
+        let found = view[at..].find(&text);
+        at += found.map_or(0, |n| n + text.len());
+        found.is_some()
+    })
+}
+
 /// How many lines of a view are one entry of a table of contents each.
 pub(super) fn alone(view: &str) -> usize {
     let one = |line: &&str| {
         contents::entry(line.trim_end_matches([' ', '|'])) && contents::values(line).count() == 1
     };
     view.lines().filter(one).count()
+}
+
+/// The numbers of the pages in the order of their entries.
+#[derive(Default)]
+pub(super) struct Order {
+    pub all: usize,
+    /// The numbers that have a value, and how many different ones there are if they do not fall.
+    pub values: usize,
+    pub different: usize,
+    pub falls: usize,
+    /// Falls behind a line without a number, which can name a list of its own.
+    pub again: usize,
+    pub greatest: u32,
+    /// Steps from one number to the next one after it.
+    ones: usize,
+    last: Option<(String, u32)>,
+}
+
+impl Order {
+    pub fn add(&mut self, part: &str, value: Option<u32>, fresh: bool) {
+        self.all += 1;
+        let Some(value) = value else {
+            self.last = None;
+            return;
+        };
+        self.values += 1;
+        self.greatest = self.greatest.max(value);
+        match &self.last {
+            Some((before, last)) if before == part => {
+                self.falls += usize::from(value < *last && !fresh);
+                self.again += usize::from(value < *last && fresh);
+                self.different += usize::from(value > *last);
+                self.ones += usize::from(value == last + 1);
+            }
+            _ => self.different += 1,
+        }
+        self.last = Some((part.to_owned(), value));
+    }
+
+    /// Whether they count the rows, as the numbers of a list do.
+    pub fn counts(&self) -> bool {
+        self.ones + 1 >= self.values
+    }
 }
 
 /// Where a printed line stands, how its letters look, and whether it ends an entry.
@@ -79,4 +156,10 @@ pub(super) fn goes_on(lines: &[impl Printed], at: usize) -> bool {
                 && (a.x0 - 0.5 * em..a.x1).contains(&b.x0)
                 && a.bold == b.bold
         })
+}
+
+/// Whether a view names contents, or most of its lines are entries.
+pub(super) fn shown(view: &str) -> bool {
+    super::gaps::named(view)
+        || contents::listed(view.lines().filter(|line| !line.trim().is_empty()))
 }

@@ -142,6 +142,14 @@ struct Said {
     link: Option<String>,
 }
 
+impl crate::markup::More for Said {
+    const LISTS: bool = false;
+
+    fn look(&self) -> Option<doctwill_renderers::Look> {
+        None
+    }
+}
+
 /// What Excel notes about a cell when it writes a page. Other programs know these marks too.
 /// `strings`: every cell of the table is text that does not say that it is a number.
 fn said(cell: &Node, shown: &str, formats: &Formats, looks: &mut Looks, strings: bool) -> Said {

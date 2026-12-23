@@ -286,9 +286,8 @@ def test_ingest_names_a_report_whose_title_is_only_typed(tmp_path):
         *["Oil the shaft of the pump every week, and look at the seals."] * 120,
     ]
     rtf, odt = tmp_path / "a.rtf", tmp_path / "a.odt"
-    rtf.write_text(
-        r"{\rtf1\ansi{\b " + r"\par ".join(lines[:2]) + r"}\par " + r"\par ".join(lines[2:]) + r"\par}"
-    )
+    typed = r"\par ".join(lines[:2]) + r"}\par " + r"\par ".join(lines[2:]) + r"\par}"
+    rtf.write_text(r"{\rtf1\ansi{" + typed)
     names = "".join(f' xmlns:{n}="urn:oasis:names:tc:opendocument:xmlns:{n}:1.0"' for n in ("office", "text"))
     body = "".join(f"<text:p>{line}</text:p>" for line in lines)
     with zipfile.ZipFile(odt, "w") as package:
@@ -305,3 +304,8 @@ def test_ingest_names_a_report_whose_title_is_only_typed(tmp_path):
         assert all("Care of Pumps" in text and "3 May 2023" in text for text in records)
         # The text of the passages stays as the file has it.
         assert sum("Care of Pumps" in chunk["text"] for chunk in item.chunks) == 1
+    # In bold the same lines are a heading, which stands above the text of every passage.
+    rtf.write_text(r"{\rtf1\ansi{\b " + typed)
+    (item,) = doctwill.ingest([rtf], chunk_size=512)
+    assert all(chunk["document"]["title"] == "Care of Pumps Minutes of 3 May 2023" for chunk in item.chunks)
+    assert all(chunk["text"].startswith("# Care of Pumps Minutes of 3 May 2023\n") for chunk in item.chunks)

@@ -6,6 +6,7 @@ import io
 import json
 import re
 import struct
+import time
 import zipfile
 
 import doctwill
@@ -1068,6 +1069,49 @@ def test_raised_text_in_the_comments_and_text_boxes_of_a_workbook(indented, tmp_
     assert "Area of 5 km², " in text and "<" not in text
     with doctwill.read_workbook(path) as book:
         assert book.sheets[0].comments == {"B2": SAID_PLAIN}
+
+
+@pytest.mark.parametrize("place", ["Commented", "Boxed", "Titled"])
+def test_a_run_with_many_texts_is_read_in_one_pass(place, tmp_path):
+    """A run can hold any number of texts and no look. None of them searches the whole run for one."""
+    xlsxwriter = pytest.importorskip("xlsxwriter")
+    data = io.BytesIO()
+    with xlsxwriter.Workbook(data) as made:
+        sheet = made.add_worksheet("Wells")
+        sheet.write_row(0, 0, ["Dose", 5])
+        sheet.write_comment("B1", "Commented")
+        sheet.insert_textbox("D2", "Boxed")
+        chart = made.add_chart({"type": "line"})
+        chart.add_series({"values": "=Wells!$B$1"})
+        chart.set_title({"name": "Titled"})
+        sheet.insert_chart("D20", chart)
+    path = tmp_path / "a.xlsx"
+
+    def spent(many):
+        def runs(found):
+            a = found[1]
+            look = '<a:rPr baseline="30000"/>' if a else '<rPr><vertAlign val="superscript"/></rPr>'
+            texts = f"<{a}t> a</{a}t>" * many
+            return f"<{a}r><{a}t>m</{a}t></{a}r><{a}r>{look}<{a}t>2</{a}t></{a}r><{a}r>{texts}</{a}r>"
+
+        def change(xml):
+            return re.sub(rf"<(a:|)r>(?:(?!<\1r>).)*?>{place}</\1t></\1r>", runs, xml, flags=re.DOTALL)
+
+        parts = r"xl/(comments\d*|drawings/drawing1|charts/chart1)\.xml"
+        path.write_bytes(rewritten(data.getvalue(), parts, change))
+        seconds = []
+        for _ in range(3):
+            start = time.process_time()
+            [result] = doctwill.ingest(path)
+            seconds.append(time.process_time() - start)
+        # Notes stand in the passages alone, and no passage says a title of this length.
+        said = [doctwill.load(path).content, *(packet["text"] for packet in result.chunks)]
+        assert any("m<sup>2</sup> a a a" in text for text in said)
+        return min(seconds)
+
+    small, large = spent(10_000), spent(40_000)
+    # Four times as many texts take about four times as long, and not sixteen times.
+    assert large < 10 * small + 0.01
 
 
 @pytest.mark.parametrize("words", ["b", " ".join(f"word{n}" for n in range(400))])

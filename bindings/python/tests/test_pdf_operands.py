@@ -212,10 +212,11 @@ def test_a_state_is_taken_back_however_many_are_open(tmp_path, deep, change, sho
 
 @pytest.mark.parametrize("change", [b"1 w ", b"1 0 0 1 0.0001 0 cm ", b"0.5 g "])
 def test_a_page_with_a_hundred_thousand_different_states_ends_there(tmp_path, change):
-    # What stands behind them is not judged any more, so none of it comes out.
+    # What stands behind them is not judged any more, so none of it comes out. It may
+    # cover what stands before them, as the white area does here.
     body = text(40, 700, b"Before") + (b"q " + change) * 100_010
-    body += text(40, 600, b"Seen") + b"3 Tr " + text(40, 500, b"Hidden")
+    body += b"1 g 0 690 5000 40 re f 0 g " + text(40, 600, b"Seen") + b"3 Tr " + text(40, 500, b"Hidden")
     doc = doctwill.load(page(tmp_path / "many.pdf", body))
-    assert doc.content.split() == ["Before"]
+    assert not doc.content.split()
     assert any(warning.startswith("Page 1") for warning in map(str, doc.warnings))
     assert doc.metadata["incomplete"]

@@ -60,18 +60,15 @@ fn plain(c: char) -> char {
 /// The letters and digits of a text in lower case and without accents: the
 /// same whether the accents of a word stand on its letters or beside them.
 pub(super) fn key(text: &str) -> String {
-    let key: String = text
-        .chars()
-        .filter(|c| c.is_alphanumeric() && mark(*c).is_none())
-        .map(plain)
-        .flat_map(char::to_lowercase)
-        .collect();
-    if !key.is_empty() {
-        return key;
+    let mut key = String::with_capacity(text.len());
+    let letters = || text.chars().filter(|c| c.is_alphanumeric());
+    let bases = letters().filter(|c| mark(*c).is_none()).map(plain);
+    bases.for_each(|c| super::pdf_evidence::lower(&mut key, c));
+    if key.is_empty() {
+        // Accents alone are found by themselves.
+        letters().for_each(|c| super::pdf_evidence::lower(&mut key, c));
     }
-    // Accents alone are found by themselves.
-    let letters = text.chars().filter(|c| c.is_alphanumeric());
-    letters.flat_map(char::to_lowercase).collect()
+    key
 }
 
 /// A letter on the page with the accents above and below it.

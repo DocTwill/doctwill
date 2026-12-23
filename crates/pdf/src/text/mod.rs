@@ -7,6 +7,7 @@
 pub mod bidi;
 pub mod cjk_punctuation;
 pub mod complex_script_detector;
+pub mod emphasis;
 
 pub mod hyphenation;
 pub mod ideographs;

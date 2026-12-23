@@ -1,6 +1,7 @@
 """A table inside a cell of another table: its passages say in which row and column it stands."""
 
 import re
+import time
 import zipfile
 
 import doctwill
@@ -11,11 +12,14 @@ NS = " ".join(
 )
 
 
+KINDS = ["html", "odt", "rtf"]
+
+
 def inner(town):
     return [["Quarter", "Coal"], *([f"{town} quarter {n}", 10 * n] for n in range(1, 5))]
 
 
-# A list in a cell is a table of its own. The label `North` covers two rows.
+# A table in a cell is one of its own. The label `North` covers two rows.
 PORTS = [
     ["Region", "Port", "Ships", "Trade"],
     [("North", 2), "Bergen", 12, inner("Bergen")],
@@ -51,11 +55,40 @@ def odt(rows):
     return text + "</table:table>"
 
 
+def rtf(rows, depth=1):
+    """A row of a table in a cell has marks of its own, and its edges stand behind it."""
+    text, covered = "", 0
+    for row in rows:
+        kept, cells = [r"\clvmrg"] * (covered > 0), [""] * (covered > 0)
+        covered -= 1
+        for cell in row:
+            value, tall = cell if isinstance(cell, tuple) else (cell, 1)
+            covered = max(covered, tall - 1)
+            kept.append(r"\clvmgf" * (tall > 1))
+            cells.append(value)
+        edges = "".join(f"{keep}\\cellx{2400 // depth * n}" for n, keep in enumerate(kept, 1))
+        end, shown = r"\cell" if depth == 1 else r"\nestcell", ""
+        for value in cells:
+            inner = isinstance(value, list)
+            shown += rtf(value, depth + 1) if inner else ""
+            shown += rf"\pard\intbl\itap{depth} {'' if inner else value}{end}" + "\n"
+        nested = rf"{{\*\nesttableprops\trowd{edges}\nestrow}}{{\nonesttables\par}}"
+        text += rf"\trowd{edges}{shown}\row" if depth == 1 else shown + nested
+    return text
+
+
 def write(path, rows):
-    if path.suffix == ".html":
-        path.write_text(f"<html><body><h1>Ports</h1>{html(rows)}<p>End.</p></body></html>")
+    """A bar in a cell begins another line of it."""
+    if path.suffix == ".rtf":
+        table = rtf(rows).replace("|", r"\line ")
+        path.write_text(rf"{{\rtf1\ansi\pard\outlinelevel0 Ports\par {table}\pard End.\par}}")
         return path
-    body = f'<text:h text:outline-level="1">Ports</text:h>{odt(rows)}<text:p>End.</text:p>'
+    if path.suffix == ".html":
+        table = html(rows).replace("|", "<br>")
+        path.write_text(f"<html><body><h1>Ports</h1>{table}<p>End.</p></body></html>")
+        return path
+    table = odt(rows).replace("|", "<text:line-break/>")
+    body = f'<text:h text:outline-level="1">Ports</text:h>{table}<text:p>End.</text:p>'
     with zipfile.ZipFile(path, "w") as file:
         file.writestr("mimetype", "application/vnd.oasis.opendocument.text")
         content = f"<office:body><office:text>{body}</office:text></office:body>"
@@ -67,7 +100,7 @@ def passages(path, size=4096):
     return [chunk for item in doctwill.ingest(path, chunk_size=size) for chunk in item.chunks]
 
 
-@pytest.mark.parametrize("kind", ["html", "odt"])
+@pytest.mark.parametrize("kind", KINDS)
 def test_each_passage_of_a_table_in_a_cell_names_its_row_and_column(tmp_path, kind):
     path = write(tmp_path / f"t.{kind}", PORTS)
     for size in (4096, 120):
@@ -130,10 +163,93 @@ def test_only_short_texts_that_say_something_are_repeated(tmp_path, rows, title)
 def test_a_row_full_of_tables_takes_no_longer_than_its_cells(tmp_path):
     """The labels of a row are read once for all the tables in it."""
     names = "<td>Port</td><td>Trade</td>" * 4000
-    row = "".join(f"<td>Port {n}</td><td><table><tr><td>a{n}</td></tr></table></td>" for n in range(4000))
+    row = "".join(f"<td>Port {n}</td><td>{html([['Ton', 'Day'], [n, 4], [n, 5]])}</td>" for n in range(4000))
     path = tmp_path / "t.html"
     path.write_text(f"<html><body><table><tr>{names}</tr><tr>{row}</tr></table></body></html>")
     found = "\n".join(chunk["text"] for chunk in passages(path))
     # The labels next to a table count, together no more than a title.
-    (title,) = re.findall(r"^(.*)\n\| a3999 \|", found, re.MULTILINE)
+    (title,) = re.findall(r"^(.*)\n\| Ton \| Day \|\n\| --- \| --- \|\n\| 3999 \|", found, re.MULTILINE)
     assert title.endswith("› Port 3998 › Port 3999") and len(title) <= 120
+
+
+def test_the_cells_around_many_tables_are_found_without_reading_all_others(tmp_path):
+    count, path = 16_000, tmp_path / "t.html"
+    inner = "<table><tr><td>Ton<td>Day<tr><td>{0}<td>4<tr><td>{0}<td>5</table>"
+    row = f"<tr><td>Port {{0}}{inner}<td>{{0}}"
+    path.write_text(f"<table>{''.join(map(row.format, range(count)))}</table>")
+    start = time.process_time()
+    (item,) = doctwill.ingest(path)
+    inside = [c["data"] for c in item.chunks if c["data"]["parent_cell"]]
+    assert time.process_time() - start < 6
+    assert [data["parent_text"] for data in inside] == [f"Port {n}" for n in range(count)]
+
+
+# Each row says by itself what it is: a single one, one line below the other, names with a value each, and
+# entries behind their marks.
+LISTS = [
+    ([["", "Rope", "blue"]], "Rope\tblue"),
+    ([["Anna"], ["Bo"]], "Anna<br>Bo"),
+    ([["Size", "30 m"], ["Colour", "blue"]], "Size\t30 m<br>Colour\tblue"),
+    ([["a.", "Rope", "new"], ["b.", "Chain", "old"]], "a.\tRope\tnew<br>b.\tChain\told"),
+    ([["[ ]", "Rope", "new"], ["[x]", "Chain", "old"]], "[ ]\tRope\tnew<br>[x]\tChain\told"),
+    # The text of an entry goes on in the next row, or in the next line.
+    ([["1.", "Rope"], ["", "for the mast"]], "1.\tRope<br>for the mast"),
+    ([["1.", "Rope|for the mast"], ["2.", "Chain"]], "1.\tRope<br>for the mast<br>2.\tChain"),
+    # A tab would tie `new` to the last line of the text before it.
+    ([["", "Rope|for the mast", "new"]], "Rope<br>for the mast<br>new"),
+]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(("rows", "shown"), LISTS)
+def test_a_small_list_in_a_cell_gives_lines_of_the_cell(tmp_path, kind, rows, shown):
+    """Shops write an article so, with its picture. Behind the end of the order nobody could tell which
+    article was ordered once."""
+    order = [["Article", "Count", "Price"], [rows, 1, "2.52"], ["Anchor", 2, "8.10"]]
+    path = write(tmp_path / f"t.{kind}", order)
+    doc = doctwill.load(path)
+    assert len(doc.tables) == 1
+    assert f"| {shown} | 1 | 2.52 |\n| Anchor | 2 | 8.10 |" in doc.content
+    (chunk,) = passages(path)
+    assert f"| {shown} | 1 | 2.52 |\n| Anchor | 2 | 8.10 |" in chunk["text"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # The names of the columns say what the values are.
+        [["Ship", "Crew", "Load"], ["Anna", 4, 70], ["Bo", 5, 80]],
+        [["Ship", "Crew"], ["Anna", 4], ["Bo", 5]],
+        # The place of an amount tells it from its neighbour.
+        [["a.", 12, 13], ["b.", 14, 15]],
+        # A label stands beside two rows or two lines, or above an empty cell.
+        [[("Crew", 2), "Anna"], ["Bo"]],
+        [["Crew", "Anna|Bo"], ["Load", "Tea"]],
+        [["Crew", "Anna"], ["", "Bo"], ["Load", "Tea"]],
+    ],
+)
+def test_a_table_in_a_cell_that_needs_its_columns_stays_one(tmp_path, kind, rows):
+    path = write(tmp_path / f"t.{kind}", [["Article", "Count"], [rows, 1], ["Anchor", 2]])
+    (_, table) = doctwill.load(path, include_table_cells=True).tables
+    assert table["parent_cell"] == {"table_index": 0, "row": 2, "column": 1}
+    assert table["columns"] == len(rows[0])
+
+
+@pytest.mark.parametrize("head", ["<caption>Crew</caption>", "<tr><th>Crew</th></tr>"])
+def test_a_table_in_a_cell_that_the_page_names_stays_one(tmp_path, head):
+    path = tmp_path / "t.html"
+    crew = f"<table>{head}<tr><td>Anna</td></tr><tr><td>Bo</td></tr></table>"
+    path.write_text(f"<table><tr><td>Ship</td><td>Who</td></tr><tr><td>Elbe</td><td>{crew}</td></tr></table>")
+    assert len(doctwill.load(path).tables) == 2
+
+
+def test_the_lines_of_a_list_stand_where_it_does(tmp_path):
+    path = tmp_path / "t.html"
+    lists = [html([[name, "4"], ["Colour", "blue"]]) for name in ("Size", "Length")]
+    cell = f"<p>Rope</p>{lists[0]}<p>or</p>{lists[1]}<p>Paid.</p>"
+    names = "<tr><td>Article</td><td>Count</td></tr>"
+    path.write_text(f"<table>{names}<tr><td>{cell}</td><td>1</td></tr></table>")
+    doc = doctwill.load(path)
+    lines = "Rope<br>Size\t4<br>Colour\tblue<br>or<br>Length\t4<br>Colour\tblue<br>Paid."
+    assert f"| {lines} | 1 |" in doc.content and len(doc.tables) == 1
