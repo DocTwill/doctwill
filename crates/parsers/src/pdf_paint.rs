@@ -752,13 +752,24 @@ impl<'a> Piece<'a> {
         }
     }
 
-    /// Whether at least two of its words begin like a number.
+    /// Whether its first word or its last one begins like a number and another one does not.
+    pub fn names_value(&self) -> bool {
+        let mut words = self.bits.iter().flat_map(|b| b.text.split_whitespace());
+        let digit = |w: &str| w.starts_with(|c: char| c.is_ascii_digit() || "$€£¥".contains(c));
+        let (Some(first), Some(last)) = (words.next(), words.next_back()) else {
+            return false;
+        };
+        digit(first) != digit(last)
+    }
+
+    /// Whether at least two of its words begin like a number or are a dash in the place of one.
     pub fn counts(&self) -> bool {
         let words = |b: &'_ Bit<'a>| b.text.split_whitespace();
         let number = |w: &&str| {
             let digit = |c: char| c.is_ascii_digit();
             w.starts_with(digit)
                 || w.starts_with(['(', '-', '−', '–', '$', '.']) && w.contains(digit)
+                || matches!(*w, "-" | "−" | "–" | "—")
         };
         self.bits
             .iter()

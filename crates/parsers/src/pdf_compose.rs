@@ -1086,6 +1086,21 @@ fn letters_of_text(looks: &BTreeMap<(i32, bool), usize>) -> (f32, bool) {
     })
 }
 
+/// The colour that most letters of a page have.
+fn ink(pieces: &[Piece]) -> Option<[u8; 3]> {
+    let mut counts = BTreeMap::<_, usize>::new();
+    for bit in pieces.iter().flat_map(|p| &p.bits) {
+        *counts.entry(shade(bit.span)).or_default() += bit.text.len();
+    }
+    let most = counts.into_iter().max_by_key(|(_, count)| *count);
+    most.map(|(shade, _)| shade)
+}
+
+fn shade(run: &TextSpan) -> [u8; 3] {
+    let color = &run.color;
+    [color.r, color.g, color.b].map(|part| (part * 255.) as u8)
+}
+
 /// The full stops of scripts that have one of their own. It is nothing but the end of a sentence.
 const STOPS: [char; 6] = ['。', '｡', '।', '॥', '۔', '։'];
 
@@ -1226,6 +1241,9 @@ struct Composer<'c> {
     links: &'c Links,
     marks: Option<&'c HeadingMarks>,
     headings: HashMap<String, u8>,
+    /// Whether the page has drawn tables, and the colour of most of its letters then.
+    drawn: bool,
+    ink: Option<[u8; 3]>,
     listed: &'c Listed,
     body: f32,
     /// The size of the letters that most of the page has, and whether they are bold.
@@ -1958,8 +1976,26 @@ impl Composer<'_> {
         } else {
             seen(&lines[0])
         };
+        // The first view of a page with drawn tables is empty, so it knows no title that only the tags name.
+        // Some programs give the tag to notes and to text, too, so its letters tell it from those as well.
+        let named = || {
+            let short = self.drawn && lines.len() < TITLE_LINES && !lines[0].typed;
+            let ratio = lines[0].em / self.body;
+            let other = || {
+                let first = lines[0].pieces.first().and_then(|p| p.bits.first());
+                let far = |(a, b): (u8, u8)| a.abs_diff(b) > 25;
+                let own = first.map(|bit| shade(bit.span));
+                (self.ink.zip(own)).is_some_and(|(ink, own)| ink.into_iter().zip(own).any(far))
+            };
+            let apart =
+                ratio >= 1.05 || ratio >= 0.95 && (lines[0].bold && !self.text.1 || other());
+            (short && apart && title(&plain, false) && heads(&plain))
+                .then(tagged)
+                .flatten()
+        };
         let level = known
             .or_else(|| level(&lines[0], &plain, size / self.body).filter(|_| !amid()))
+            .or_else(named)
             .filter(|_| !signed && !lines.iter().any(|l| l.entry) && !overlaid(&lines[0]));
         let own = known.is_none() && level.is_some() && own();
         let look = Look {
@@ -2621,6 +2657,8 @@ fn compose_as<'a>(
         links: ctx.links,
         marks: ctx.marks,
         headings,
+        drawn: !ctx.regions.is_empty(),
+        ink: (!ctx.regions.is_empty()).then(|| ink(&pieces)).flatten(),
         listed: ctx.listed,
         body,
         text: letters_of_text(&looks),
@@ -3191,6 +3229,37 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
     })
 }
 
+/// The tables of a page that was read line by line, without a first or a last row that was cut: the rest of
+/// its line stands as another text over the columns of the table.
+fn uncut(parts: Vec<Part>) -> Vec<Part> {
+    let all: Vec<Rect> = parts.iter().map(|part| part.rect).collect();
+    let whole = |(n, part): (usize, Part)| {
+        let (rect, Body::Table(mut rows, merges)) = (part.rect, part.body) else {
+            return None;
+        };
+        let count = rows.len();
+        let line = rect.height / count.max(1) as f32;
+        let cut = |y: f32| {
+            all.iter().enumerate().any(|(m, other)| {
+                let shared = (other.y + other.height).min(y + line) - other.y.max(y);
+                let over = other.x < rect.x + rect.width && other.x + other.width > rect.x;
+                m != n && over && shared > 0.5 * line.min(other.height)
+            })
+        };
+        if cut(rect.y) {
+            rows.pop();
+        }
+        if cut(rect.y + rect.height - line) && !rows.is_empty() {
+            rows.remove(0);
+        }
+        // A table with fields over several places is not cut.
+        let kept = rows.len() == count || rows.len() > 1 && merges.is_empty();
+        let body = Body::Table(rows, merges);
+        kept.then_some(Part { rect, body })
+    };
+    parts.into_iter().enumerate().filter_map(whole).collect()
+}
+
 /// Replace a view of the page which separates what was painted together. A view that follows the tags
 /// of the page, `tagged`, has the right order: only contents speak against it, where they are most of
 /// the page.
@@ -3315,11 +3384,13 @@ fn weigh(
         ..Plain::default()
     };
     // Blocks that break a printed line are read line by line, so that the
-    // rest of the page keeps its repair.
+    // rest of the page keeps its repair. A page that follows its tags keeps its
+    // lines and gets only the tables, so its blocks stay whole.
+    let stays = tagged && !contents::shown(view);
     let mut read = |plain: &Plain| {
         let reading = Reading::of(spans, ctx, plain)?;
         *paired = reading.evidence.paired;
-        let (covers, cut) = (reading.evidence.covers, reading.kept.broken());
+        let (covers, cut) = (reading.evidence.covers, reading.kept.broken() && !stays);
         let reading = match cut {
             true => Reading::by_line(spans, ctx, plain, &reading.kept.breaks)?,
             false => reading,
@@ -3348,7 +3419,11 @@ fn weigh(
         Some(Better::View(titled, Better::Page(parts).tables()))
     };
     if kept.broken() {
-        return tables(parts, None);
+        // A label in the margin can be a field of the whole table that the view has elsewhere.
+        let lines = || Reading::by_line(spans, ctx, &plain, &kept.breaks);
+        let pieces = stays.then(lines).flatten().map(|page| uncut(page.parts));
+        let parts = parts.into_iter().chain(pieces.into_iter().flatten());
+        return tables(parts.collect(), None);
     }
     let parts = grow::add(parts, view);
     let behind = evidence.behind;
@@ -4405,6 +4480,37 @@ pub(super) mod tests {
     fn want() -> Vec<Vec<String>> {
         let row = |r: &[&str; 4]| r.iter().map(|f| f.to_string()).collect();
         TABLE.iter().map(row).collect()
+    }
+
+    #[test]
+    fn a_row_that_another_text_goes_on_with_is_cut_from_its_table() {
+        let row = |fields: [&str; 2]| fields.map(String::from).to_vec();
+        let part = |x: f32, y: f32, width: f32, height: f32, body: Body| Part {
+            rect: Rect::new(x, y, width, height),
+            body,
+        };
+        // Three rows of ten points each.
+        let table = |merges: Vec<Merge>| {
+            let rows = vec![row(["Dover", "5"]), row(["Ely", "7"]), row(["Hull", "9"])];
+            part(200., 100., 100., 30., Body::Table(rows, merges))
+        };
+        // The number of rows that are left of the table, if any, beside a text `y` points up the page.
+        let left = |y: f32, merges: Vec<Merge>| {
+            let text = part(50., y, 180., 10., Body::Text("4 May".into()));
+            let parts = uncut(vec![text, table(merges)]);
+            parts.iter().filter_map(Part::table).map(<[_]>::len).next()
+        };
+        assert_eq!(left(150., vec![]), Some(3));
+        assert_eq!(left(120., vec![]), Some(2));
+        assert_eq!(left(100., vec![]), Some(2));
+        let over = Merge {
+            row: 2,
+            column: 1,
+            rowspan: 1,
+            colspan: 2,
+        };
+        assert_eq!(left(150., vec![over]), Some(3));
+        assert_eq!(left(120., vec![over]), None);
     }
 
     /// The lines of a page whose first view is known, with their marks.
