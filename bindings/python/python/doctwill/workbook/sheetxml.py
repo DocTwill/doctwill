@@ -36,6 +36,7 @@ class SheetXml:
         self._stream, self._where, self._clock, self._limits = stream, where, clock, limits
         self._centered = centered
         self.across: list[tuple[int, int, int]] = []  # such texts: row, first and last column
+        self.again = 0  # cells that the part states again further on, where they count
         self.merges: list[str] = []
         self.links: list[tuple[str, str | None, str | None]] = []  # range, relationship id, location
         self.hidden_columns: list[tuple[int, int]] = []
@@ -83,6 +84,7 @@ class SheetXml:
             for name, attrs in notes:
                 self._around(name, attrs)
             self.across += reader.across()
+            self.again = reader.again
             if done and self._bare:
                 self.hidden_columns += self._others()
             yield from rows

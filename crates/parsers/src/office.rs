@@ -54,7 +54,7 @@ mod origins;
 mod package;
 #[path = "office_paper.rs"]
 mod paper;
-pub(crate) use package::ampersands;
+pub(crate) use package::{aligned, ampersands};
 #[path = "office_pictures.rs"]
 pub(crate) mod pictures;
 #[path = "office_reports.rs"]
