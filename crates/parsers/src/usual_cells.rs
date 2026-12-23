@@ -7,12 +7,13 @@
 use super::{
     office::encoding::needs_conversion,
     spreadsheet::Book,
+    threads,
     usual::{self, Cell, Group, Kind, Miss, Tag, Window},
-    visibility::{Hidden, local},
+    visibility::{Hidden, Usual, local},
 };
 use calamine::{
     CellErrorType, DataRef, ExcelDateTime, ExcelDateTimeType, Style, XlsxCellFormulaMetadataRecord,
-    XlsxCellReader, XlsxFormulaMetadata,
+    XlsxCellReader, XlsxError, XlsxFormulaMetadata,
 };
 use doctwill_core::{Result, invalid};
 use quick_xml::{
@@ -24,7 +25,7 @@ use std::{
     borrow::Cow,
     cell::{self, OnceCell},
     collections::{HashMap, HashSet},
-    io::{BufRead, BufReader, Cursor, Read},
+    io::{self, BufRead, BufReader, Cursor, Read},
 };
 use zip::{CompressionMethod, ZipArchive};
 
@@ -35,13 +36,22 @@ const STRINGS: &str = "xl/sharedStrings.xml";
 
 /// Cells that take fewer bytes are left to calamine: to open the package costs more than they do.
 const WORTH: usize = 16 << 10;
+/// Cells that take more bytes than this are read on several threads, up to so many others, in pieces
+/// of this size.
+const MANY: usize = 512 << 10;
+const OTHERS: usize = 3;
+const PIECE: usize = 128 << 10;
+/// Calamine keeps the shared texts as well. A larger table, or one so many times larger than the cells
+/// that use it, is not worth to be kept twice.
+const TEXTS: u64 = 64 << 20;
+const TIMES: u64 = 16;
 
 /// Opens the sheets of a workbook.
 pub(super) struct Sheets<'a> {
     bytes: &'a [u8],
-    /// The part of the shared texts, and whether a sheet needs it.
+    /// The part of the shared texts, and the size of the cells that use it.
     shared: Option<String>,
-    needed: bool,
+    needed: u64,
     is_1904: bool,
     table: OnceCell<Option<Table<'a>>>,
     gave_up: &'a cell::Cell<bool>,
@@ -57,11 +67,14 @@ impl<'a> Sheets<'a> {
         book: &Book<'_>,
         gave_up: &'a cell::Cell<bool>,
     ) -> Self {
-        let needs = |sheet: &Hidden| sheet.cells.is_some() && sheet.uses_strings;
+        let needs = |sheet: &Hidden| {
+            let cells = sheet.cells.as_ref().filter(|_| sheet.uses_strings);
+            cells.map_or(0, |cells| cells.span.len() as u64)
+        };
         Self {
             bytes,
             shared,
-            needed: sheets.values().any(needs),
+            needed: sheets.values().map(needs).sum(),
             is_1904: book.has_1904_epoch(),
             table: OnceCell::new(),
             gave_up,
@@ -77,13 +90,19 @@ impl<'a> Sheets<'a> {
     ) -> Result<Source<'t, 'b>> {
         // It also looks at what stands before the cells, and it has the styles.
         let calamine = book.worksheet_cells_reader(name).map_err(invalid)?;
-        let worth = (sheet.cells.as_ref()).is_some_and(|(span, _)| span.len() >= WORTH);
-        let table = worth.then(|| {
+        let usual = sheet.cells.as_ref();
+        let usual = usual.filter(|usual| usual.span.len() >= WORTH);
+        let own = usual.and_then(|usual| {
             let table = || Table::new(self, calamine.styles());
-            self.table.get_or_init(table).as_ref()
+            let table = self.table.get_or_init(table).as_ref()?;
+            let texts = !sheet.uses_strings || table.strings.is_some();
+            texts.then(|| table.cells(&sheet.part, usual)).flatten()
         });
-        let own = table.flatten().and_then(|table| table.cells(sheet));
-        Ok(Source { calamine, own })
+        Ok(Source {
+            calamine,
+            own,
+            gave_up: self.gave_up,
+        })
     }
 }
 
@@ -91,44 +110,101 @@ impl<'a> Sheets<'a> {
 pub(super) struct Source<'a, 'b> {
     calamine: XlsxCellReader<'a, Cursor<&'b [u8]>>,
     own: Option<Cells<'a>>,
+    gave_up: &'a cell::Cell<bool>,
 }
 
-impl<'a> Source<'a, '_> {
+/// Gives the cells one after the other.
+pub(super) type Next<'n, T> = dyn FnMut() -> Result<Option<T>> + 'n;
+
+impl<'a, 'b> Source<'a, 'b> {
     pub fn styles(&self) -> &[Style] {
         self.calamine.styles()
     }
 
-    pub fn next_cell_with_formula_metadata(
-        &mut self,
-    ) -> Result<Option<XlsxCellFormulaMetadataRecord<'a>>> {
-        let Some(own) = &mut self.own else {
-            let cell = self.calamine.next_cell_with_formula_metadata();
-            return cell.map_err(invalid);
-        };
-        own.next(|cell, table, at| {
-            let formula = match &cell.formula {
-                Some(formula) => Some(metadata(&formula.group, formula.text)?),
-                None => None,
-            };
-            Some(XlsxCellFormulaMetadataRecord {
-                pos: at,
-                value: table.value(cell)?,
-                formula,
-            })
-        })
+    /// Lets `read` ask for the values and formulas.
+    pub fn formulas<R>(
+        self,
+        read: impl FnOnce(&mut Next<'_, XlsxCellFormulaMetadataRecord<'a>>) -> R,
+    ) -> R {
+        self.each(
+            XlsxCellReader::next_cell_with_formula_metadata,
+            |cell, table, at| {
+                let formula = match &cell.formula {
+                    Some(formula) => Some(metadata(&formula.group, formula.text)?),
+                    None => None,
+                };
+                Some(XlsxCellFormulaMetadataRecord {
+                    pos: at,
+                    value: table.value(cell)?,
+                    formula,
+                })
+            },
+            read,
+        )
     }
 
-    pub fn next_cell_with_style_id(
-        &mut self,
-    ) -> Result<Option<(calamine::Cell<DataRef<'a>>, usize)>> {
-        let Some(own) = &mut self.own else {
-            let cell = self.calamine.next_cell_with_style_id();
-            return cell.map_err(invalid);
+    /// Lets `read` ask for the values, each with the number of its style.
+    pub fn styled<R>(
+        self,
+        read: impl FnOnce(&mut Next<'_, (calamine::Cell<DataRef<'a>>, usize)>) -> R,
+    ) -> R {
+        self.each(
+            XlsxCellReader::next_cell_with_style_id,
+            |cell, table, at| {
+                let value = calamine::Cell::new(at, table.value(cell)?);
+                Some((value, cell.style.unwrap_or(0) as usize))
+            },
+            read,
+        )
+    }
+
+    fn each<T: Send, R>(
+        mut self,
+        other: impl Fn(
+            &mut XlsxCellReader<'a, Cursor<&'b [u8]>>,
+        ) -> std::result::Result<Option<T>, XlsxError>,
+        take: impl Fn(&Cell<'_>, &'a Table<'a>, (u32, u32)) -> Option<T> + Sync,
+        read: impl FnOnce(&mut Next<'_, T>) -> R,
+    ) -> R {
+        let gives_up = || {
+            self.gave_up.set(true);
+            invalid("a cell of another form")
         };
-        own.next(|cell, table, at| {
-            let value = calamine::Cell::new(at, table.value(cell)?);
-            Some((value, cell.style.unwrap_or(0) as usize))
-        })
+        match self.own {
+            None => read(&mut || other(&mut self.calamine).map_err(invalid)),
+            Some(own) if own.many && threads::free(OTHERS) > 0 => {
+                let (table, prefix) = (own.table, own.prefix);
+                let mut pieces = Pieces::new(own.input, own.size, prefix, PIECE);
+                let work =
+                    |piece: &mut Vec<u8>| lexed(piece, prefix, |cell, at| take(cell, table, at));
+                threads::flow(
+                    OTHERS,
+                    |piece| pieces.next(piece),
+                    work,
+                    |next| {
+                        let (mut cells, mut whole) = (Vec::new().into_iter(), false);
+                        read(&mut || {
+                            loop {
+                                if let Some(cell) = cells.next() {
+                                    return Ok(Some(cell));
+                                }
+                                match next() {
+                                    Some(Some((found, end))) => {
+                                        (cells, whole) = (found.into_iter(), end)
+                                    }
+                                    None if whole => return Ok(None),
+                                    _ => return Err(gives_up()),
+                                }
+                            }
+                        })
+                    },
+                )
+            }
+            Some(own) => {
+                let mut cells = own.one_by_one();
+                read(&mut || cells.next(&take).map_err(|Other| gives_up()))
+            }
+        }
     }
 }
 
@@ -136,11 +212,11 @@ impl<'a> Source<'a, '_> {
 struct Table<'a> {
     bytes: &'a [u8],
     package: ZipArchive<Cursor<&'a [u8]>>,
-    strings: Strings,
+    /// The shared texts, if a sheet needs them and they are not too long.
+    strings: Option<Strings>,
     /// For each style whether its numbers are dates or lengths of time.
     clocks: Vec<Option<ExcelDateTimeType>>,
     is_1904: bool,
-    gave_up: &'a cell::Cell<bool>,
 }
 
 impl<'a> Table<'a> {
@@ -171,24 +247,27 @@ impl<'a> Table<'a> {
         let mut table = Self {
             bytes: sheets.bytes,
             package,
-            strings: Strings::default(),
+            strings: None,
             clocks: Vec::new(),
             is_1904: sheets.is_1904,
-            gave_up: sheets.gave_up,
         };
         table.clocks = table.clocks(styles)?;
-        if sheets.needed {
+        if sheets.needed > 0 {
             let part = sheets.shared.as_deref()?;
             if !part.eq_ignore_ascii_case(STRINGS) {
                 return None;
             }
-            table.strings = Strings::read(table.part(part)?)?;
+            let size = table.package.clone().by_name(part).ok()?.size();
+            if size <= TEXTS.min(TIMES * sheets.needed) {
+                // One that is longer than it says ends too early, and then nothing comes of it.
+                table.strings = Some(Strings::read(table.part(part)?.take(size))?);
+            }
         }
         Some(table)
     }
 
     /// A part as it is unpacked. Its checksum was compared when the workbook was looked at first.
-    fn part(&self, name: &str) -> Option<Box<dyn Read + 'a>> {
+    fn part(&self, name: &str) -> Option<Box<dyn Read + Send + 'a>> {
         let mut package = self.package.clone();
         let file = package.by_name(name).ok()?;
         let start = usize::try_from(file.data_start()?).ok()?;
@@ -203,24 +282,16 @@ impl<'a> Table<'a> {
         }
     }
 
-    fn cells<'t>(&'t self, sheet: &'t Hidden) -> Option<Cells<'t>> {
-        let (span, prefix) = sheet.cells.as_ref()?;
-        let mut input = Window::new(self.part(&sheet.part)?);
-        let mut before = span.start;
-        while before > 0 {
-            let size = input.fill_buf().ok()?.len().min(before);
-            if size == 0 {
-                return None;
-            }
-            input.consume(size);
-            before -= size;
-        }
-        Some(Cells {
+    fn cells<'t>(&'t self, part: &str, cells: &'t Usual) -> Option<Cells<'t>> {
+        let mut input = self.part(part)?;
+        let before = cells.span.start as u64;
+        let read = io::copy(&mut (&mut input).take(before), &mut io::sink()).ok()?;
+        (read == before).then(|| Cells {
             input,
-            prefix: prefix.as_bytes(),
+            size: cells.span.len(),
+            many: cells.placed && cells.span.len() >= MANY,
+            prefix: cells.prefix.as_bytes(),
             table: self,
-            at: (0, 0),
-            over: false,
         })
     }
 
@@ -238,7 +309,7 @@ impl<'a> Table<'a> {
             }
             (_, Some("")) => DataRef::Empty,
             (Kind::Shared, Some(text)) => {
-                DataRef::SharedString(self.strings.get(text.parse().ok()?)?)
+                DataRef::SharedString(self.strings.as_ref()?.get(text.parse().ok()?)?)
             }
             (Kind::Truth, Some(text)) => DataRef::Bool(text == "1"),
             (Kind::Number, Some(text)) => {
@@ -258,48 +329,89 @@ impl<'a> Table<'a> {
 
     /// For each style whether its numbers are dates or lengths of time.
     fn clocks(&self, styles: &[Style]) -> Option<Vec<Option<ExcelDateTimeType>>> {
-        let mut own = None;
-        let clock = |style: &Style| {
-            let format = style.number_format.as_ref()?;
+        let own = OnceCell::new();
+        let own = || own.get_or_init(|| self.formats()).as_ref();
+        let clock = |(at, style): (usize, &Style)| {
+            let Some(format) = style.number_format.as_ref() else {
+                // A style that names no format shows a number as it is. Where the name of the format is
+                // no number, calamine has not told which one it takes.
+                let (_, named) = own()?;
+                return (!named.get(at)?).then_some(None);
+            };
             // These have a code of their own in each country, and calamine takes all of them for
             // dates, unless the workbook sets a code. It tells the code `General` for them, which is
             // also one that a workbook can set.
             if let Some(id @ (27..=36 | 50..=58)) = format.format_id
                 && format.format_code == "General"
             {
-                let own = own.get_or_insert_with(|| self.formats()).as_ref()?;
-                let date = !own.contains(&id.to_string());
+                let (formats, _) = own()?;
+                let date = !formats.contains(&id.to_string());
                 return Some(date.then_some(ExcelDateTimeType::DateTime));
             }
             Some(dated(&format.format_code))
         };
-        styles.iter().map(clock).collect()
+        styles.iter().enumerate().map(clock).collect()
     }
 
-    /// The numbers of the formats that the workbook sets.
-    fn formats(&self) -> Option<HashSet<String>> {
+    /// The numbers of the formats that the workbook sets, and for each style of its cells whether it
+    /// names a format.
+    fn formats(&self) -> Option<(HashSet<String>, Vec<bool>)> {
         let part = self.part("xl/styles.xml")?;
         let mut xml = Reader::from_reader(BufReader::new(part));
-        let (mut buf, mut formats) = (Vec::new(), HashSet::new());
+        let (mut buf, mut formats, mut named) = (Vec::new(), HashSet::new(), Vec::new());
+        let mut inside = false;
         loop {
             buf.clear();
             match xml.read_event_into(&mut buf).ok()? {
-                Event::Start(tag) | Event::Empty(tag) if local(tag.name().as_ref()) == "numFmt" => {
-                    let id = tag.try_get_attribute("numFmtId").ok()?;
-                    formats.extend(id.map(|id| id.value.into_owned()));
+                Event::Start(tag) | Event::Empty(tag) => match local(tag.name().as_ref()) {
+                    "numFmt" if !inside => {
+                        let id = tag.try_get_attribute("numFmtId").ok()?;
+                        formats.extend(id.map(|id| id.value.into_owned()));
+                    }
+                    "cellXfs" => inside = true,
+                    "xf" if inside => {
+                        named.push(tag.try_get_attribute("numFmtId").ok()?.is_some());
+                    }
+                    _ => (),
+                },
+                Event::End(tag) if local(tag.name().as_ref()) == "cellXfs" => {
+                    return Some((formats, named));
                 }
-                Event::Start(tag) if local(tag.name().as_ref()) == "cellXfs" => {
-                    return Some(formats);
-                }
-                Event::Eof => return Some(formats),
+                Event::Eof => return Some((formats, named)),
                 _ => (),
             }
         }
     }
 }
 
+/// The cells of a sheet that nobody has read yet.
 struct Cells<'a> {
-    input: Window<Box<dyn Read + 'a>>,
+    /// The part from its first cell on, and what the cells take of it.
+    input: Box<dyn Read + Send + 'a>,
+    size: usize,
+    /// Whether they are worth several threads. For that, each has to say where it stands.
+    many: bool,
+    prefix: &'a [u8],
+    table: &'a Table<'a>,
+}
+
+impl<'a> Cells<'a> {
+    fn one_by_one(self) -> OneByOne<'a> {
+        OneByOne {
+            input: Window::new(self.input),
+            prefix: self.prefix,
+            table: self.table,
+            at: (0, 0),
+            over: false,
+        }
+    }
+}
+
+/// A cell has another form than the scan has found.
+struct Other;
+
+struct OneByOne<'a> {
+    input: Window<Box<dyn Read + Send + 'a>>,
     prefix: &'a [u8],
     table: &'a Table<'a>,
     /// Where a cell stands that does not say it.
@@ -307,13 +419,13 @@ struct Cells<'a> {
     over: bool,
 }
 
-impl<'a> Cells<'a> {
+impl<'a> OneByOne<'a> {
     /// What `take` makes of the next cell and its place.
     #[inline]
     fn next<T>(
         &mut self,
         take: impl Fn(&Cell<'_>, &'a Table<'a>, (u32, u32)) -> Option<T>,
-    ) -> Result<Option<T>> {
+    ) -> std::result::Result<Option<T>, Other> {
         let (table, prefix) = (self.table, self.prefix);
         while !self.over {
             let next = self.at;
@@ -329,10 +441,7 @@ impl<'a> Cells<'a> {
                 return Ok(Some(found));
             }
             let tag = self.input.look(|seen| usual::between(seen, prefix));
-            let Some((tag, size)) = tag else {
-                table.gave_up.set(true);
-                return Err(invalid("a cell of another form"));
-            };
+            let (tag, size) = tag.ok_or(Other)?;
             self.input.consume(size);
             match tag {
                 Tag::Row(row, empty) => {
@@ -346,6 +455,77 @@ impl<'a> Cells<'a> {
             }
         }
         Ok(None)
+    }
+}
+
+/// The text of the cells in pieces. Each ends where a cell or a row begins.
+struct Pieces<R> {
+    input: R,
+    /// The bytes that are still to be read, and the size of a piece.
+    left: usize,
+    size: usize,
+    /// What stood behind the end of the last piece.
+    kept: Vec<u8>,
+    /// How the tag of a cell begins, and that of a row.
+    marks: [Vec<u8>; 2],
+}
+
+impl<R: Read> Pieces<R> {
+    fn new(input: R, left: usize, prefix: &[u8], size: usize) -> Self {
+        Self {
+            input,
+            left,
+            size,
+            kept: Vec::new(),
+            marks: ["c", "row"].map(|name| [b"<", prefix, name.as_bytes()].concat()),
+        }
+    }
+
+    /// Puts the next piece in the place of another one. Whether there was one. Where the part ends
+    /// too early, the piece with the end of the cells is missing.
+    fn next(&mut self, piece: &mut Vec<u8>) -> bool {
+        piece.clear();
+        piece.append(&mut self.kept);
+        let (from, more) = (piece.len(), self.left.min(self.size));
+        piece.resize(from + more, 0);
+        if self.input.read_exact(&mut piece[from..]).is_err() {
+            self.left = 0;
+            return false;
+        }
+        self.left -= more;
+        if self.left > 0 {
+            // A piece without such a tag has no usual end. Then nobody can read it.
+            let mut ends = self.marks.iter();
+            if let Some(end) = ends.find_map(|mark| memchr::memmem::rfind(piece, mark)) {
+                self.kept.extend_from_slice(&piece[end..]);
+                piece.truncate(end);
+            }
+        }
+        !piece.is_empty()
+    }
+}
+
+/// What `take` makes of the cells of a piece, and whether their end is in it. Nothing if it has
+/// something else in it.
+fn lexed<T>(
+    mut piece: &[u8],
+    prefix: &[u8],
+    take: impl Fn(&Cell<'_>, (u32, u32)) -> Option<T>,
+) -> Option<(Vec<T>, bool)> {
+    let mut found = Vec::with_capacity(piece.len() / 32);
+    loop {
+        if let Ok(cell) = usual::cell(piece, prefix) {
+            found.push(take(&cell, cell.place?)?);
+            piece = &piece[cell.size..];
+        } else if let Ok((tag, size)) = usual::between(piece, prefix) {
+            if tag == Tag::End {
+                return Some((found, true));
+            }
+            piece = &piece[size..];
+        } else {
+            let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+            return piece.iter().all(blank).then_some((found, false));
+        }
     }
 }
 
@@ -623,6 +803,9 @@ mod tests {
         package.finish().unwrap().into_inner()
     }
 
+    /// Stands for a style that names no format.
+    const NONE: u32 = u32::MAX;
+
     /// Styles for the formats with these numbers, of which some have a code.
     fn styles(numbers: &[u32], codes: &[(u32, &str)]) -> String {
         let code = |(number, code): &(u32, &str)| {
@@ -630,9 +813,16 @@ mod tests {
             format!(r#"<numFmt numFmtId="{number}" formatCode="{code}"/>"#)
         };
         let codes: String = codes.iter().map(code).collect();
-        let style = |number| format!(r#"<xf numFmtId="{number}"/>"#);
+        let style = |&number: &u32| match number {
+            NONE => "<xf/>".to_owned(),
+            number => format!(r#"<xf numFmtId="{number}"/>"#),
+        };
         let styles: String = numbers.iter().map(style).collect();
-        format!("<styleSheet><numFmts>{codes}</numFmts><cellXfs>{styles}</cellXfs></styleSheet>")
+        // Others have styles of the same name before those of the cells.
+        let others = r#"<cellStyleXfs><xf numFmtId="9"/></cellStyleXfs>"#;
+        format!(
+            "<styleSheet><numFmts>{codes}</numFmts>{others}<cellXfs>{styles}</cellXfs></styleSheet>"
+        )
     }
 
     /// Reads the sheet with both readers and compares each cell. How many there are.
@@ -645,25 +835,34 @@ mod tests {
         let gave_up = Default::default();
         let sheets = Sheets::new(bytes, index.shared_part, &index.sheets, &book, &gave_up);
         let mut count = 0;
-        let mut calamine = other.worksheet_cells_reader("S").unwrap();
-        let mut own = sheets.cells(&mut book, "S", sheet).unwrap();
-        assert!(own.own.is_some(), "{case}");
-        while let Some(expected) = calamine.next_cell_with_formula_metadata().unwrap() {
-            let found = own.next_cell_with_formula_metadata().unwrap();
-            assert_eq!(found, Some(expected), "{case}, cell {count}");
-            count += 1;
+        // One after the other, and in pieces if each cell says where it stands.
+        let placed = sheet.cells.as_ref().is_some_and(|cells| cells.placed);
+        for many in [false, true] {
+            count = 0;
+            let mut calamine = other.worksheet_cells_reader("S").unwrap();
+            let mut own = sheets.cells(&mut book, "S", sheet).unwrap();
+            own.own.as_mut().unwrap().many = many && placed;
+            own.formulas(|next| {
+                while let Some(expected) = calamine.next_cell_with_formula_metadata().unwrap() {
+                    assert_eq!(next().unwrap(), Some(expected), "{case}, cell {count}");
+                    count += 1;
+                }
+                assert_eq!(next().unwrap(), None, "{case}");
+            });
+            drop(calamine);
+            let mut calamine = other.worksheet_cells_reader("S").unwrap();
+            let mut own = sheets.cells(&mut book, "S", sheet).unwrap();
+            own.own.as_mut().unwrap().many = many && placed;
+            own.styled(|next| {
+                while let Some((expected, style)) = calamine.next_cell_with_style_id().unwrap() {
+                    let (found, own) = next().unwrap().unwrap();
+                    assert_eq!(found.get_position(), expected.get_position(), "{case}");
+                    assert_eq!(found.get_value(), expected.get_value(), "{case}");
+                    assert_eq!(own, style, "{case}");
+                }
+                assert!(next().unwrap().is_none(), "{case}");
+            });
         }
-        assert_eq!(own.next_cell_with_formula_metadata().unwrap(), None);
-        drop((own, calamine));
-        let mut calamine = other.worksheet_cells_reader("S").unwrap();
-        let mut own = sheets.cells(&mut book, "S", sheet).unwrap();
-        while let Some((expected, style)) = calamine.next_cell_with_style_id().unwrap() {
-            let (found, own) = own.next_cell_with_style_id().unwrap().unwrap();
-            assert_eq!(found.get_position(), expected.get_position(), "{case}");
-            assert_eq!(found.get_value(), expected.get_value(), "{case}");
-            assert_eq!(own, style, "{case}");
-        }
-        assert!(own.next_cell_with_style_id().unwrap().is_none());
         assert!(!gave_up.get());
         count
     }
@@ -700,7 +899,7 @@ mod tests {
     }
 
     /// `@` is the place of the cell, `#` a style and `$` a shared text.
-    const CELLS: [&str; 34] = [
+    const CELLS: [&str; 37] = [
         r##"<c r="@"/>"##,
         r##"<c r="@" s="#"/>"##,
         r##"<c r="@" s="#"></c>"##,
@@ -713,6 +912,9 @@ mod tests {
         r##"<c r="@" s="#"><v>123456789012345678901234567890.12345678901234567890e-12</v></c>"##,
         r##"<c r="@" s="99999"><v>3</v></c>"##,
         r##"<c r="@"><v></v></c>"##,
+        r##"<c r="@" s="#"><v/></c>"##,
+        r##"<c r="@" t="str"><f ca="1"/><v /></c>"##,
+        r##"<c r="@" t="str"><v xml:space="preserve"> a </v></c>"##,
         r##"<c r="@" t="s"><v>$</v></c>"##,
         r##"<c r="@" s="#" t="s"><v>$</v></c>"##,
         r##"<c r="@" s="#" t="s"><v>$</v></c>"##,
@@ -754,7 +956,7 @@ mod tests {
             long.as_str(),
         ];
         let count = texts.len() + 3;
-        let numbers: Vec<_> = (0..60).chain(164..168).collect();
+        let numbers: Vec<_> = (0..60).chain(164..168).chain([NONE]).collect();
         let codes = [
             (28, "General"),
             (52, "0.0"),
@@ -864,9 +1066,96 @@ mod tests {
         let mut book: Book<'_> = Xlsx::new(Cursor::new(&bytes[..])).unwrap();
         let gave_up = Default::default();
         let sheets = Sheets::new(&bytes, index.shared_part, &index.sheets, &book, &gave_up);
-        let mut cells = sheets.cells(&mut book, "S", &index.sheets["S"]).unwrap();
-        while let Ok(Some(_)) = cells.next_cell_with_style_id() {}
-        (cells.own.is_some(), gave_up.get())
+        let cells = sheets.cells(&mut book, "S", &index.sheets["S"]).unwrap();
+        let own = cells.own.is_some();
+        cells.styled(|next| while let Ok(Some(_)) = next() {});
+        (own, gave_up.get())
+    }
+
+    #[test]
+    fn the_cells_of_a_sheet_are_the_same_in_pieces_of_any_size() {
+        let mut chance = chance(11);
+        for prefix in ["", "x:"] {
+            let mut text = String::new();
+            for row in 1..60 {
+                let blank = ["", "\r\n  "][chance(2)];
+                text += &format!("{blank}<{prefix}row r=\"{row}\" spans=\"1:9\"");
+                if chance(5) == 0 {
+                    text += "/>";
+                    continue;
+                }
+                text += ">";
+                for column in 0..chance(9) {
+                    let place = crate::spreadsheet::address(row - 1, column as u32);
+                    text += &match chance(4) {
+                        0 => format!("{blank}<{prefix}c r=\"{place}\" s=\"3\"/>"),
+                        1 => format!(
+                            "<{prefix}c r=\"{place}\" t=\"str\"><{prefix}f>row({row})</{prefix}f><{prefix}v>&lt;c</{prefix}v></{prefix}c>"
+                        ),
+                        _ => format!(
+                            "{blank}<{prefix}c r=\"{place}\"><{prefix}v>{row}</{prefix}v></{prefix}c>"
+                        ),
+                    };
+                }
+                text += &format!("{blank}</{prefix}row>");
+            }
+            text += &format!("</{prefix}sheetData>");
+            let take = |cell: &Cell<'_>, at| Some((at, cell.style, cell.value.map(str::to_owned)));
+            let read = |size: usize, bytes: &[u8]| {
+                let behind = [bytes, b"<c r=\"A1\"/> behind the end"].concat();
+                let mut pieces = Pieces::new(&behind[..], bytes.len(), prefix.as_bytes(), size);
+                let (mut piece, mut all, mut whole) = (Vec::new(), Vec::new(), false);
+                while pieces.next(&mut piece) {
+                    assert!(piece.len() <= size.max(120) * 2, "{size}: {}", piece.len());
+                    let (found, end) = lexed(&piece, prefix.as_bytes(), take)?;
+                    all.extend(found);
+                    whole = end;
+                }
+                whole.then_some(all)
+            };
+            let all = read(1 << 20, text.as_bytes()).unwrap();
+            assert!(all.len() > 100, "{}", all.len());
+            for size in [120, 121, 150, 200, 333, 500, 1000, 4000] {
+                assert_eq!(read(size, text.as_bytes()).as_ref(), Some(&all), "{size}");
+            }
+            // Without its end it does not count, wherever it breaks off.
+            for _ in 0..200 {
+                let bytes = &text.as_bytes()[..chance(text.len())];
+                assert_eq!(read(200, bytes), None, "{}", bytes.len());
+            }
+            let mut early = Pieces::new(&text.as_bytes()[..500], text.len(), b"", 400);
+            let mut piece = Vec::new();
+            assert!(early.next(&mut piece) && !early.next(&mut piece) && !early.next(&mut piece));
+        }
+    }
+
+    #[test]
+    fn a_large_sheet_with_another_cell_at_its_end_is_given_up() {
+        let cells = |count: u32| -> String {
+            let cell = |at| {
+                let place = crate::spreadsheet::address(at / 50, at % 50);
+                format!("<c r=\"{place}\" t=\"s\"><v>{}</v></c>", at % 2)
+            };
+            (0..count).map(cell).collect()
+        };
+        let strings = "<sst><si><t>a</t></si><si><t>b</t></si></sst>";
+        let whole = package(&sheet(&cells(40_000)), strings, &styles(&[0], &[]));
+        assert_eq!(same(&whole, "large"), 40_000);
+        // The last cell asks for a text that the table does not have.
+        let last = "<c r=\"A1000\" t=\"s\"><v>2</v></c>";
+        let bytes = package(&sheet(&(cells(40_000) + last)), strings, &styles(&[0], &[]));
+        let index = worksheets(&bytes).unwrap();
+        let mut book: Book<'_> = Xlsx::new(Cursor::new(&bytes[..])).unwrap();
+        let gave_up = Default::default();
+        let sheets = Sheets::new(&bytes, index.shared_part, &index.sheets, &book, &gave_up);
+        let cells = sheets.cells(&mut book, "S", &index.sheets["S"]).unwrap();
+        assert!(cells.own.as_ref().unwrap().many);
+        let count = cells.styled(|next| {
+            let count = std::iter::from_fn(|| next().ok().flatten()).count();
+            assert!(next().is_err() && gave_up.get());
+            count
+        });
+        assert!((30_000..=40_000).contains(&count), "{count}");
     }
 
     #[test]
@@ -880,6 +1169,10 @@ mod tests {
         // A cell of another form
         let other = "<c t='s'><v>1</v></c>";
         assert_eq!(tried(other, strings, same), (false, false));
+        // A table that is much longer than the cells is not kept twice, and other sheets do without it.
+        let long = format!("<sst>{}</sst>", "<si><t>a</t></si>".repeat(30_000));
+        assert_eq!(tried(text, &long, same), (false, false));
+        assert_eq!(tried("<c><v>1.25</v></c>", &long, same), (true, false));
         // Another part with the same name for calamine, and another place of the workbook
         let twin = |name: &'static str| {
             move |bytes| {
