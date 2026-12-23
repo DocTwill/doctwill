@@ -346,7 +346,8 @@ pub(super) struct Look {
 #[derive(Clone, Copy)]
 pub(super) struct Title {
     pub at: usize,
-    /// Where the first paragraph of its text begins, and the first one that is not the title any more.
+    /// Where the first paragraph of its text begins, and the first line that is not the title any more: a
+    /// paragraph, or a break within one.
     pub cut: Option<(usize, usize)>,
 }
 
@@ -666,8 +667,9 @@ impl<'a> Scene<'a> {
         [width, height]: [f64; 2],
     ) -> Option<(usize, usize)> {
         let markup = &xml[shape.span.clone()];
-        // Most titles are one paragraph.
-        memchr::memmem::find_iter(markup.as_bytes(), "</a:p>").nth(1)?;
+        // Most titles are one line.
+        let ends = memchr::memmem::find_iter(markup.as_bytes(), "</a:p>").nth(1);
+        ends.or_else(|| memchr::memmem::find(markup.as_bytes(), b"<a:br"))?;
         let mut said = Said::default();
         let usual = self.usual(package, shape);
         letters::read(markup, &usual, [0.0, 0.0, width, height], Some(&mut said));
