@@ -667,7 +667,7 @@ impl<'a> Reader<'a, '_> {
         };
         // Whether the columns below a name that is divided beside the label go on under the label, without
         // one text over all of them again and again. The label itself and a name that reaches down as far
-        // can stand above values that take the same columns.
+        // can stand above values that take the same columns. A merged cell without a text says nothing.
         let goes_on = |at: usize, to: usize| {
             lines[at].cells.iter().all(|name| {
                 let right = across(name.row, name.column);
@@ -683,7 +683,10 @@ impl<'a> Reader<'a, '_> {
                     let below = line.cells[from..]
                         .first()
                         .filter(|cell| cell.column <= right);
-                    let same = across(line.row, name.column).is_some_and(|other| other >= right);
+                    let same = below.is_some_and(|cell| {
+                        let over = across(cell.row, cell.column);
+                        cell.column == name.column && over.is_some_and(|other| other >= right)
+                    });
                     whole += usize::from(same && line.cells.len() > 1);
                     parts += usize::from(below.is_some());
                 }

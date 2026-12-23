@@ -769,6 +769,27 @@ def test_names_over_several_columns_that_reach_down_are_no_group(tmp_path, days)
     ]
 
 
+def test_an_empty_merged_cell_below_names_is_no_text_over_them(tmp_path):
+    """A roster that nobody has filled in yet, with a line of totals that has nothing to say about the single days."""
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        sheet.merge_range(0, 0, 1, 0, "Yard")
+        sheet.merge_range(0, 1, 0, 4, "Boats in week")
+        sheet.merge_range(0, 5, 1, 5, "Boats in all")
+        sheet.write_row(1, 1, [1, 2, 3, 4])
+        for row, yard in enumerate(["North", "South", "East", "West"], 2):
+            sheet.write(row, 0, yard)
+            sheet.write(row, 5, 0)
+        sheet.write(6, 0, "All yards")
+        sheet.merge_range(6, 1, 6, 4, "")
+        sheet.write(6, 5, 0)
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    names = " | ".join(["Yard", *(f"Boats in week {n}" for n in range(1, 5)), "Boats in all"])
+    assert packet["text"].splitlines()[1:3] == [names, "Yard: North | Boats in all: 0"]
+
+
 @pytest.mark.parametrize("corner", ["down", "below", "first"])
 @pytest.mark.parametrize("parts", [["0.5", "1", "2.5"], ["5%", "10%", "20%"]])
 def test_numbers_stored_as_texts_name_columns_of_amounts(tmp_path, parts, corner):
