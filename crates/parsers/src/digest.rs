@@ -1,8 +1,9 @@
 //! The digest of a file, for those who ask for it.
 //!
 //! It takes as long as the file is large, while a file full of pictures may give its text at once. Who
-//! wants no more than the text does not wait for it: a file is kept until somebody asks, and a large
-//! one with a dear reader gets its digest on a thread of its own beside that reader.
+//! wants no more than the text does not wait for it: a file is kept until somebody asks. A very large
+//! one with a dear reader gets its digest on a thread of its own beside that reader, and so does a large
+//! one whose caller is going to ask.
 use crate::pdf_ahead::Helpers;
 use bytes::Bytes;
 use doctwill_core::{sha256, sha256_from};
@@ -75,9 +76,13 @@ enum Way {
 }
 
 impl Digest {
-    /// With `beside` a thread makes that of a large file, unless enough are at work already. Nothing for a
-    /// very large file without one, nor while many files wait: the caller makes it at once.
-    pub(crate) fn begin(file: &Bytes, beside: bool) -> Option<Self> {
+    /// With `beside` a thread makes that of a large file, unless enough are at work already. Where perhaps
+    /// nobody asks, not `surely` somebody, that thread is only for a file that is too large to wait. Nothing
+    /// for a very large file without one, nor while many files wait: the caller makes it at once.
+    pub(crate) fn begin(file: &Bytes, beside: bool, surely: bool) -> Option<Self> {
+        if !surely && let Some(file) = Kept::keep(file) {
+            return Some(Self(Way::Asked(file)));
+        }
         let begun = (beside && file.len() >= ALONE).then(|| Begun::begin(file));
         let way = match begun.flatten() {
             Some(begun) => Way::Beside(begun),
@@ -198,11 +203,17 @@ mod tests {
 
     #[test]
     fn a_file_waits_until_somebody_asks() {
-        for (size, beside) in [(ALONE - 1, true), (ALONE - 1, false), (KEPT, false)] {
+        for (size, beside, surely) in [
+            (ALONE - 1, true, true),
+            (ALONE - 1, false, true),
+            (KEPT, false, true),
+            (KEPT, true, false),
+            (KEPT, false, false),
+        ] {
             let file = Bytes::from(vec![7; size]);
             // Other tests of this process may keep files for a moment.
             let digest = loop {
-                match Digest::begin(&file, beside) {
+                match Digest::begin(&file, beside, surely) {
                     Some(digest) => break digest,
                     None => std::thread::yield_now(),
                 }
@@ -212,7 +223,18 @@ mod tests {
             assert!(file.is_unique());
         }
         let file = Bytes::from(vec![7; KEPT + 1]);
-        assert!(Digest::begin(&file, false).is_none() && file.is_unique());
+        assert!(Digest::begin(&file, false, true).is_none() && file.is_unique());
+        // One thread at a time makes a digest, and other tests may have it.
+        for (size, surely) in [(ALONE, true), (KEPT + 1, true), (KEPT + 1, false)] {
+            let file = Bytes::from(vec![7; size]);
+            let begun = loop {
+                match Digest::begin(&file, true, surely) {
+                    Some(Digest(Way::Beside(begun))) => break begun,
+                    _ => std::thread::yield_now(),
+                }
+            };
+            assert_eq!(begun.finish(), sha256(&file));
+        }
     }
 
     #[test]
@@ -265,7 +287,7 @@ mod tests {
     fn a_document_comes_before_its_digest() {
         let services = Services::default();
         let begin = |name: &str, file: &[u8]| {
-            let begun = services.begin(Path::new(name), file.to_vec(), Options::default());
+            let begun = services.begin(Path::new(name), file.to_vec(), Options::default(), true);
             begun.unwrap()
         };
         let package = package();
@@ -308,7 +330,8 @@ mod tests {
             ..Services::default()
         };
         let name = Path::new("a.txt");
-        let (doc, digest) = (cached.begin(name, b"Words".to_vec(), Options::default())).unwrap();
+        let begun = cached.begin(name, b"Words".to_vec(), Options::default(), false);
+        let (doc, digest) = begun.unwrap();
         assert!(digest.is_none() && doc.metadata.sha256 == sha256(b"Words"));
     }
 
