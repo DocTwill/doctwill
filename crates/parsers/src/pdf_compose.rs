@@ -298,6 +298,59 @@ fn noted(r: &Row) -> bool {
     all == notes && 3 * all <= r.cells.len()
 }
 
+/// The letters of a first view outside of its programs, line by line. None if it has no program, and if
+/// most letters of the page are as wide as each other, which says nothing of its lines then.
+fn beside_code(view: &str, pieces: &[Piece]) -> Option<String> {
+    if !view.contains("```") {
+        return None;
+    }
+    /// Letters of the view that are looked through for all lines of a page together.
+    const MAX_LOOKS: usize = 100_000_000;
+    let bits = || pieces.iter().flat_map(|p| &p.bits);
+    let (all, typed) = bits().fold((0, 0), |(all, typed), b| {
+        let n = b.text.len();
+        (all + n, typed + if b.span.is_monospace { n } else { 0 })
+    });
+    let lines = bits().filter(|b| b.span.is_monospace).count();
+    if 4 * typed > 3 * all || lines.saturating_mul(view.len()) > MAX_LOOKS {
+        return None;
+    }
+    let mut code = false;
+    let mut out = String::from("\n");
+    for line in view.lines() {
+        let fence = line.trim_start().starts_with("```");
+        code ^= fence;
+        if !code && !fence {
+            out.push_str(&clean_key(line));
+            out.push('\n');
+        }
+    }
+    Some(out)
+}
+
+/// The lines of a program as they are printed, each with the blanks before it and between its parts.
+fn program(lines: &[Line]) -> String {
+    let left = lines.iter().map(|line| line.x0).fold(f32::MAX, f32::min);
+    let bits = || lines.iter().flat_map(|l| &l.pieces).flat_map(|p| &p.bits);
+    let (wide, signs) = bits().fold((0., 0), |(wide, signs), b| {
+        (wide + b.x1 - b.x0, signs + b.text.chars().count())
+    });
+    let step = (wide / signs.max(1) as f32).max(1.);
+    let mut out = String::from("```\n");
+    for line in lines {
+        let mut end = left;
+        for (i, piece) in line.pieces.iter().enumerate() {
+            let least = usize::from(i > 0);
+            let blanks = ((piece.x0 - end) / step).round().clamp(0., 200.) as usize;
+            out.extend(std::iter::repeat_n(' ', blanks.max(least)));
+            out.push_str(piece.text().trim_end());
+            end = piece.x1;
+        }
+        out.push('\n');
+    }
+    out + "```"
+}
+
 /// Whether the numbers before these rows count the printed lines, as at the margin of a court paper,
 /// and not items: sentences go on from one of them to the next.
 fn numbered_lines(rows: &[Row]) -> bool {
@@ -789,6 +842,8 @@ struct Composer<'c> {
     looks: HashMap<usize, (Look, String)>,
     /// Numbered lines that only their type makes headings, as the paragraphs that they are in a list.
     numbered: Vec<(usize, String)>,
+    /// The letters of what the first view shows outside of its programs, if it has some.
+    prose: Option<String>,
     evidence: Evidence,
 }
 
@@ -1037,6 +1092,18 @@ impl Composer<'_> {
         let mut at = 0;
         let mut close = false;
         while at < lines.len() {
+            let code = lines[at..]
+                .iter()
+                .take_while(|line| self.code(line))
+                .count();
+            if code > 0 {
+                for i in at..at + code {
+                    self.joints(&lines, i, false);
+                }
+                self.program(&lines[at..at + code]);
+                (at, close) = (at + code, false);
+                continue;
+            }
             let em = lines[at].em;
             let pitch = drops
                 .get(drops.len() / 3)
@@ -1084,6 +1151,35 @@ impl Composer<'_> {
             }
             self.emit(&lines[at..end]);
             at = end;
+        }
+    }
+
+    /// Whether a line belongs to a program: all its letters have one width, and the first view does not
+    /// show it among its text.
+    fn code(&self, line: &Line) -> bool {
+        let Some(prose) = &self.prose else {
+            return false;
+        };
+        let mut bits = line.pieces.iter().flat_map(|p| &p.bits);
+        // The sign that would end the program is none of its own.
+        if !bits.all(|b| b.span.is_monospace && !b.text.contains("```")) {
+            return false;
+        }
+        let text: String = line.pieces.iter().map(|p| p.text()).collect();
+        let key = clean_key(&text);
+        let shown = match key.len() {
+            0 => false,
+            1..25 => prose.contains(&format!("\n{key}\n")),
+            _ => prose.contains(&key),
+        };
+        !shown
+    }
+
+    fn program(&mut self, lines: &[Line]) {
+        let bits = lines.iter().flat_map(|l| &l.pieces).flat_map(|p| &p.bits);
+        if let Some(rect) = paint::bounds(bits) {
+            let body = Body::Text(program(lines));
+            self.parts.push(Part { rect, body });
         }
     }
 
@@ -1646,6 +1742,7 @@ fn compose<'a>(
         parts: Vec::new(),
         looks: HashMap::new(),
         numbered: Vec::new(),
+        prose: ctx.view.and_then(|view| beside_code(view, &pieces)),
         evidence: Evidence::default(),
     };
     let level = pieces.iter().filter(|p| p.level());
@@ -4018,6 +4115,44 @@ pub(super) mod tests {
         let view = "The first boats of the town at the The pilots of the northern lakes at old pier \
                     (photograph 27) their summer meeting (photograph 28)";
         assert_eq!(reading(&painted(&captions, 5.), view), Some(2));
+    }
+
+    #[test]
+    fn a_program_keeps_its_lines_and_its_blanks() {
+        let mut spans = painted(
+            &[
+                (
+                    "The example opens the door of the harbour with one call:",
+                    72.,
+                    700.,
+                ),
+                ("def open(door):", 72., 670.),
+                ("if door.shut:", 96., 658.),
+                ("door.turn(90)", 120., 646.),
+                ("The door stays open until the last boat is in.", 72., 616.),
+            ],
+            6.,
+        );
+        spans[1..4].iter_mut().for_each(|s| s.is_monospace = true);
+        let view = "The example opens the door of the harbour with one call:
+
+```
+def open(door): if door.shut: door.turn(90)
+```
+
+The door stays open until the last boat is in.";
+        let program = "```\ndef open(door):\n    if door.shut:\n        door.turn(90)\n```";
+        assert_eq!(
+            beside(&spans, Some(view)),
+            [
+                "The example opens the door of the harbour with one call:",
+                program,
+                "The door stays open until the last boat is in."
+            ]
+        );
+        // Words in that type that the view shows in a sentence are part of it.
+        let said = view.replace("```\n", "");
+        assert!(!beside(&spans, Some(&said)).concat().contains("```"));
     }
 
     #[test]
