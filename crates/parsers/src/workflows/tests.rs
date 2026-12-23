@@ -1911,6 +1911,23 @@ End Sub"#,
 }
 
 #[test]
+fn a_long_folder_with_a_number_hides_no_name_of_a_file() {
+    let p = read(
+        r#"Sub Opens()
+Workbooks.Open "C:\Users\maria\Documents\Reports2026\prices2026.xlsx"
+MsgBox "4f2a9c1b7e3d5a8f0c6b2e9d4a7f1c3b5e8d0a6f"
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    assert!(text.contains(r"[folder]\prices2026.xlsx"), "{text}");
+    assert!(
+        !text.contains("4f2a9c1b") && !text.contains("maria"),
+        "{text}"
+    );
+}
+
+#[test]
 fn numbers_before_statements_change_nothing_but_the_places_of_jumps() {
     let numbered = r#"Sub Check()
 10

@@ -185,7 +185,8 @@ pub(super) fn clean(s: &str) -> bool {
         .filter(|&c| !(alone && c == '@'))
         .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\'' | &GAP | &OWN))
         .collect();
-    let mut words = s.split(|c: char| c.is_whitespace() || matches!(c, GAP | OWN));
+    // A key or a token has no backslash, but a long path has some.
+    let mut words = s.split(|c: char| c.is_whitespace() || matches!(c, GAP | OWN | '\\'));
     !s.contains(odd)
         && !speaks(s, &compact)
         && !words.any(|word| {
