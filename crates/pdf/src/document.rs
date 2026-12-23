@@ -2040,6 +2040,9 @@ impl PdfDocument {
             program = crate::fonts::font_dict::wrap_cff_in_opentype(&program);
         }
         crate::fonts::font_dict::sort_tables(&mut program);
+        if !crate::fonts::font_dict::lists_few_tables(&program) {
+            program.clear();
+        }
         let program = Arc::new(program);
         programs().insert((id, compact), Arc::downgrade(&program));
         Ok(program)

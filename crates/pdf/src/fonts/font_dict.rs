@@ -2744,23 +2744,50 @@ impl FontInfo {
     }
 }
 
+/// Whether these are the first bytes of a TrueType or OpenType program.
+fn is_sfnt(program: &[u8]) -> bool {
+    let starts: [&[u8]; 3] = [&[0, 1, 0, 0], b"true", b"OTTO"];
+    starts.iter().any(|start| program.starts_with(start))
+}
+
 /// Put the list of the tables of a TrueType or OpenType program in the order of
 /// their names. The format asks for this order (OpenType 1.9, "Table Directory"),
 /// and a reader that looks for a table by halving the list finds none without it.
 /// Some writers leave the tables as they come.
 pub(crate) fn sort_tables(program: &mut [u8]) {
-    let is_font = |start: &[u8]| matches!(start, [0, 1, 0, 0] | b"true" | b"OTTO");
     let Some((start, rest)) = program.split_at_mut_checked(12) else {
         return;
     };
     let count = usize::from(u16::from_be_bytes([start[4], start[5]]));
-    let Some(list) = rest.get_mut(..16 * count).filter(|_| is_font(&start[..4])) else {
+    let Some(list) = rest.get_mut(..16 * count).filter(|_| is_sfnt(start)) else {
         return;
     };
     let (records, _) = list.as_chunks_mut::<16>();
     if !records.is_sorted_by_key(|record| [record[0], record[1], record[2], record[3]]) {
         records.sort_by_key(|record| [record[0], record[1], record[2], record[3]]);
     }
+}
+
+/// The most tables of a font program, and the most lists of codes in its `cmap`. Of the
+/// 40,000 programs in 10,000 files none has more than 25 and 10.
+const MOST_TABLES: u16 = 64;
+
+/// Whether a font program has no more tables than fonts need. They are looked through
+/// for each glyph of each font that shares the program, and it can list 65,535.
+pub(crate) fn lists_few_tables(program: &[u8]) -> bool {
+    let is_few = |at: usize| {
+        let count = program.get(at..).and_then(|rest| rest.first_chunk());
+        count.is_none_or(|count| u16::from_be_bytes(*count) <= MOST_TABLES)
+    };
+    let Ok(face) = ttf_parser::RawFace::parse(program, 0) else {
+        // The list can also be longer than the program.
+        return !is_sfnt(program) || is_few(4);
+    };
+    let tables = face.table_records;
+    let codes = ttf_parser::Tag::from_bytes(b"cmap");
+    let mut codes = tables.into_iter().filter(|table| table.tag == codes);
+    tables.len() <= MOST_TABLES
+        && codes.all(|table| is_few((table.offset as usize).saturating_add(2)))
 }
 
 /// Wrap raw CFF font data in a minimal OpenType container so ttf-parser can parse it.
