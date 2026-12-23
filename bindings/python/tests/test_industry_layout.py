@@ -44,7 +44,8 @@ def test_nested_tables_and_presentation_wrappers(tmp_path):
     p = tmp_path / "notice.htm"
     p.write_text("""<table role="presentation"><tr><td>Memo
     <table><tr><td>quoted &amp; billed<table><tr><td colspan=2>SKU|14</td></tr>
-    <tr><td>A<br>B</td><td>4 &lt; 5</td></tr></table></td><td hidden>skip</td><td>paid</td></tr></table>
+    <tr><td>A<br>B</td><td>4 &lt; 5</td></tr><tr><td>C</td><td>6</td></tr></table></td><td hidden>skip</td>
+    <td>paid</td></tr></table>
     </td></tr></table>""")
     d = doctwill.load(p, include_table_cells=True)
     assert len(d.tables) == 2

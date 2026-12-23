@@ -10,7 +10,7 @@ use super::pdf_update::Update;
 use doctwill_pdf::{
     PdfDocument,
     content::{Matrix, Operator, Saved, TextElement, parse_and_execute_text_only},
-    extractors::forms::TURNED,
+    extractors::{forms::TURNED, text::form_place},
     layout::TextSpan,
     object::{Object, ObjectRef},
 };
@@ -31,6 +31,9 @@ const MAX_RUNS: usize = 1 << 26;
 const MAX_PLAIN: usize = 1 << 18;
 /// Forms, by the place where they are drawn, whose text the library keeps.
 const KEPT_FORMS: usize = 1 << 10;
+
+/// A form and the place where it is drawn, as the library knows its text again.
+type Placed = (ObjectRef, [i64; 6]);
 
 /// The direction in which a line of text runs.
 #[derive(Clone, Copy, PartialEq)]
@@ -441,6 +444,9 @@ struct Scan<'a> {
     work: usize,
     /// How often a form is drawn whose text the library keeps.
     kept: usize,
+    /// These forms by their places, while they are told apart.
+    places: HashSet<Placed>,
+    apart: bool,
 }
 
 fn number(value: &Object) -> Option<f32> {
@@ -580,6 +586,9 @@ impl Scan<'_> {
             return;
         };
         self.kept += usize::from(form.kept);
+        if self.apart && form.kept {
+            self.places.insert((id, form_place(&matrix)));
+        }
         let before = self.sizes;
         self.around.push(id);
         self.read(page, &form.content, form.matrix.multiply(&matrix));
@@ -661,16 +670,38 @@ impl Scan<'_> {
         }
     }
 
+    fn content(&mut self, page: usize) -> Option<Content> {
+        let pdf = self.update.pdf;
+        let entries = pdf.get_page_for_debug(page).ok()?;
+        Some(Content {
+            data: pdf.get_page_content_data(page).ok()?,
+            names: self.names(&entries).unwrap_or_default().0,
+        })
+    }
+
+    /// Whether the library keeps the text of all forms though they are drawn
+    /// more often than that. A stamp or a letterhead at the same place of each
+    /// page is one of them, however many pages there are.
+    fn keeps_all(&mut self, pages: usize) -> bool {
+        (self.apart, self.work) = (true, 0);
+        for page in 0..pages {
+            let Some(content) = self.content(page) else {
+                continue;
+            };
+            self.read(page, &content, Matrix::identity());
+            if self.places.len() > KEPT_FORMS || self.work > MAX_WORK {
+                return false;
+            }
+        }
+        true
+    }
+
     /// How to turn a page so that its text is upright.
     fn page(&mut self, page: usize) -> Option<Turn> {
         let pdf = self.update.pdf;
         self.sizes = [0; 4];
         self.lines.clear();
-        let entries = pdf.get_page_for_debug(page).ok()?;
-        let content = Content {
-            data: pdf.get_page_content_data(page).ok()?,
-            names: self.names(&entries).unwrap_or_default().0,
-        };
+        let content = self.content(page)?;
         if let Some(flat) = self.flat(&content, 0) {
             self.work = self.work.saturating_add(flat.work);
             self.kept = self.kept.saturating_add(flat.kept);
@@ -954,11 +985,14 @@ pub(super) fn open(pdf: PdfDocument, pages: usize) -> Upright {
             stamps: Vec::new(),
             work: 0,
             kept: 0,
+            places: HashSet::new(),
+            apart: false,
         };
         turns.extend((0..pages).filter_map(|page| Some((page, scan.page(page)?))));
+        let stamps = std::mem::take(&mut scan.stamps);
         let whole = scan.work.max(scan.searched) <= MAX_WORK;
-        steady = scan.kept <= KEPT_FORMS && whole;
-        let stamps = scan.stamps;
+        // A page that is turned draws its forms at other places.
+        steady = whole && (scan.kept <= KEPT_FORMS || turns.is_empty() && scan.keeps_all(pages));
         if !turns.is_empty() {
             let ids = page_ids(&pdf, pages).unwrap_or_default();
             turns.retain(|&page, turn| {
@@ -1146,25 +1180,45 @@ mod tests {
         assert!(level > 5_000, "{level}");
     }
 
-    /// The library keeps 1,024 forms, and reads 500 for one page.
+    /// The library keeps 1,024 forms, each at one place.
     #[test]
     fn forms_that_the_library_forgets_need_the_order_of_pages() {
         let form = stream("/Subtype/Form/Resources<</Font<<>>>>", "");
         let plain = stream("/Subtype/Form/Resources<<>>", "");
-        let objects = [form, plain];
+        let around = "/Subtype/Form/Resources<</XObject<</X 3 0 R>>>>";
+        let objects = [form, plain, stream(around, "/X Do")];
         // The second content is not read by its matrices alone.
         for before in ["", "BT 0 1 -1 0 9 9 Tm ET "] {
-            let steady = |name: &str, draws: usize, count: usize| {
-                let names = "/Resources<</XObject<</X 3 0 R/Y 4 0 R>>>>".to_owned();
-                let content = format!("{before}{}", format!("/{name} Do ").repeat(draws));
-                let all = vec![(names, content); count];
+            let steady = |name: &str, draws: usize, count: usize, step: &str| {
+                let names = "/Resources<</XObject<</X 3 0 R/Y 4 0 R/Z 5 0 R>>>>".to_owned();
+                // A page begins where the one before it ends.
+                let page = |page: usize| {
+                    let first = format!("{step} ").repeat(page * draws);
+                    let draw = format!("{step} /{name} Do ").repeat(draws);
+                    (names.clone(), format!("{before}{first}{draw}"))
+                };
+                let all: Vec<_> = (0..count).map(page).collect();
                 open(pages(&all, &objects), count).steady
             };
-            assert!(steady("X", 512, 2));
-            assert!(steady("X", 1024, 1));
-            assert!(!steady("X", 1025, 1));
-            assert!(!steady("X", 400, 3));
-            assert!(steady("Y", 800, 3));
+            let aside = "1 0 0 1 .01 0 cm";
+            assert!(steady("X", 512, 2, aside));
+            assert!(steady("X", 1024, 1, aside));
+            assert!(!steady("X", 1025, 1, aside));
+            assert!(!steady("X", 400, 3, aside));
+            assert!(steady("Y", 800, 3, aside));
+            assert!(!steady("Z", 600, 1, aside));
+            // The same form at the same place is kept once.
+            for name in ["X", "Y", "Z"] {
+                assert!(steady(name, 2, 1200, ""));
+            }
+        }
+        // Turned pages draw it at other places.
+        let lines = "BT 0 1 -1 0 9 9 Tm (a) Tj 9 9 Td (b) Tj 9 9 Td (c) Tj ET";
+        for (count, steady) in [(1000, true), (1200, false)] {
+            let names = "/Resources<</XObject<</X 3 0 R>>>>".to_owned();
+            let all = vec![(names, format!("/X Do {lines}")); count];
+            let result = open(pages(&all, &objects), count);
+            assert_eq!((result.turns.len(), result.steady), (count, steady));
         }
     }
 

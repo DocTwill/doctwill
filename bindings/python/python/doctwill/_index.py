@@ -37,6 +37,7 @@ _LINK = re.compile(r"!?\[([^\[\]\n]*)\]" + _TARGET)
 _AFTER = re.compile(r"(?<=\])" + _TARGET)
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _SIGNS = re.compile(r"#{1,6} ")
+_EMPTY = re.compile(r"\n{2,}")
 
 
 def heading_text(line: str) -> str:
@@ -110,9 +111,12 @@ def project(packet: dict, text: str) -> str:
     if kind is None or kind in LITERAL:
         return text
     text = unlinked(text)
+    place = shared(packet)
+    if place is not None:
+        # The empty lines between a table and its text have no word.
+        text = _EMPTY.sub("\n", text)
     if kind not in _TABLE:
         return prose(text)
-    place = shared(packet)
     if place is None:
         return _tabular(packet, text, rows)
     # Text beside a table is no row of it, also where it holds a bar, such as `Report 2024 | page 7`.

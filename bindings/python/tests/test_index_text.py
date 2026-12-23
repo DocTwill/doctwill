@@ -52,7 +52,7 @@ def test_evidence_is_unchanged_and_layers_start_with_the_index_view(tmp_path):
     doc = ingest(f)
     first, *rest = doc.chunks
     assert first["text"] == (
-        "# Plan **2024**\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |\nSee **note** and `a | b`."
+        "# Plan **2024**\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |\n\nSee **note** and `a | b`."
     )
     assert first["index_text"] == "Plan 2024\nItem  EUR\nPump\nA | B\nSee note and `a | b`."
     assert {p["kind"] for p in rest} == {"code"}

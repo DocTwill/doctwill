@@ -5,6 +5,7 @@
 //! becomes "8.45 0.05" and "SVA ≥ 40 mm" becomes "SVA 40 mm". Put such signs
 //! back between the words they stand between on the page.
 use super::pdf_evidence::right_to_left;
+use doctwill_core::letters::Letter;
 use doctwill_pdf::extractors::forms::{EMPTY, TICKED};
 use doctwill_pdf::layout::TextSpan;
 use std::collections::{HashMap, HashSet};
@@ -62,7 +63,7 @@ fn right(span: &TextSpan) -> f32 {
 /// A run that the conversion skips.
 fn alone(span: &TextSpan) -> bool {
     let text = span.text.trim();
-    text.chars().count() <= 2 && !text.chars().any(char::is_alphanumeric)
+    text.chars().count() <= 2 && !text.chars().any(char::is_letter_or_digit)
 }
 
 /// List markers have a form of their own in Markdown.
@@ -217,14 +218,15 @@ impl Page {
             let money = digit && span.text.trim().starts_with(['$', '€', '£', '¥']);
             let left = last.is_some() && wide <= far && !money;
             let apart = wide > em && far > em;
-            if last.is_some() && wide > em * 2. && self.letters.ends_with(char::is_alphanumeric) {
+            if last.is_some() && wide > em * 2. && self.letters.ends_with(char::is_letter_or_digit)
+            {
                 self.cuts.push(self.letters.len());
             }
-            let first = span.text.find(char::is_alphanumeric);
+            let first = span.text.find(char::is_letter_or_digit);
             for (at, c) in span.text.char_indices() {
                 if c.is_whitespace() {
                     space = true;
-                } else if c.is_alphanumeric() {
+                } else if c.is_letter_or_digit() {
                     gap.space = space;
                     if !gap.signs.is_empty() {
                         self.gaps
@@ -287,7 +289,7 @@ impl Text {
         };
         let hidden = targets(text);
         let mut hidden = hidden.iter().peekable();
-        for (at, c) in text.char_indices().filter(|(_, c)| c.is_alphanumeric()) {
+        for (at, c) in text.char_indices().filter(|(_, c)| c.is_letter_or_digit()) {
             while hidden.next_if(|range| range.end <= at).is_some() {}
             if hidden.peek().is_some_and(|range| range.contains(&at)) {
                 continue;

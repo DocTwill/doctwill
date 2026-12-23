@@ -32,11 +32,11 @@ pub(crate) use model::Book;
 pub use packet::{CellView, Packet, Unit};
 pub(crate) use words::plain;
 
-use crate::spreadsheet::address;
+use crate::{spreadsheet::address, threads::Crew};
 use doctwill_core::{Document, Result, callback};
 use packet::{Maker, node};
 use serde_json::json;
-use std::{borrow::Cow, collections::HashMap, rc::Rc};
+use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Mutex};
 
 /// How many units of a limit a text takes, such as tokens.
 pub type Count<'m> = dyn Fn(&str) -> usize + 'm;
@@ -155,24 +155,57 @@ pub(crate) fn describe(
     size: usize,
     measure: Measure<'_>,
 ) -> Result<Workbook> {
-    let mut maker = Maker::new(size, measure);
-    maker.tagged = book.tagged;
     let mut structured = structured::Tables::default();
     let marks = marks::read(&book, bytes, &mut structured);
     let sheets = book.sheets.iter().zip(&marks);
     let tables: Vec<_> = sheets
         .map(|(sheet, marks)| layout::tables(&book, sheet, marks))
         .collect();
+    let told: Vec<_> = tables.iter().map(|_| Mutex::default()).collect();
+    let (packets, lost) = packet::crew(size, measure, |crew| {
+        let mut maker = Maker::new(size, measure);
+        maker.tagged = book.tagged;
+        let lost = tell(
+            &mut maker,
+            crew,
+            &mut document,
+            &book,
+            bytes,
+            &tables,
+            &told,
+            &structured,
+        );
+        (maker.packets, lost)
+    });
+    Ok(Workbook {
+        packets,
+        document,
+        lost,
+        book,
+    })
+}
+
+/// Fills in the passages, and says what they lack.
+#[allow(clippy::too_many_arguments)]
+fn tell<'a, 'm>(
+    maker: &mut Maker<'m>,
+    crew: &Crew<'_, 'a, Maker<'m>>,
+    document: &mut Document,
+    book: &'a Book,
+    bytes: &[u8],
+    tables: &'a [Vec<layout::Table<'a>>],
+    told: &'a [Mutex<rows::Told>],
+    structured: &structured::Tables,
+) -> Vec<String> {
     let mut ids = HashMap::new();
     for (index, sheet) in book.sheets.iter().enumerate() {
         let id = maker.id();
         let first = maker.packets.len();
-        let told = Default::default();
         for table in &tables[index] {
-            rows::passages(&mut maker, &book, index, &id, table, &told);
+            rows::passages(maker, crew, book, index, &id, table, &told[index]);
         }
         maker.join(first);
-        drawn::texts(&mut maker, sheet, &id);
+        drawn::texts(maker, sheet, &id);
         if maker.packets.len() == first && sheet.drawn.is_empty() {
             // The name is all that the sheet says.
             maker.packets.push(Packet {
@@ -193,10 +226,10 @@ pub(crate) fn describe(
         }
         ids.insert(sheet.name.as_str(), id);
     }
-    drawn::passages(&mut maker, &document, &ids);
+    drawn::passages(maker, document, &ids);
     let mut package = package::Package::open(bytes);
     let parts = package.as_mut().map(parts::read).unwrap_or_default();
-    let labels = labels::Labels::new(&book, &tables);
+    let labels = labels::Labels::new(book, tables);
     crate::workflows::name(&mut document.metadata.fields, Some(&labels));
     let dxfs = if book.sheets.iter().any(|s| {
         book.hidden
@@ -213,32 +246,32 @@ pub(crate) fn describe(
     for (index, sheet) in book.sheets.iter().enumerate() {
         let id = &ids[sheet.name.as_str()];
         if let Some(package) = &mut package {
-            notes::passages(&mut maker, &labels, package, index, id);
+            notes::passages(maker, &labels, package, index, id);
         }
-        drawn::controls(&mut maker, &labels, &parts, index, id);
-        rules::passages(&mut maker, &labels, &parts, &structured, index, id);
-        formatting::passages(&mut maker, &labels, &parts, &structured, &dxfs, index, id);
+        drawn::controls(maker, &labels, &parts, index, id);
+        rules::passages(maker, &labels, &parts, structured, index, id);
+        formatting::passages(maker, &labels, &parts, structured, &dxfs, index, id);
     }
     let mut untold = 0;
     let mut bytes = book.description_limit;
     if book.sheets.iter().any(|sheet| !sheet.formulas.is_empty()) {
-        let calculations = calculations::Calculations::new(&labels, &parts, &structured);
+        let calculations = calculations::Calculations::new(&labels, &parts, structured);
         crate::workflows::used(&mut document.metadata.fields, |functions| {
             calculations.callers(functions)
         });
         let mut room = calculations::MOST;
         for (index, sheet) in book.sheets.iter().enumerate() {
             let id = &ids[sheet.name.as_str()];
-            untold += calculations.passages(&mut maker, index, id, &mut room, &mut bytes);
+            untold += calculations.passages(maker, index, id, &mut room, &mut bytes);
         }
     }
     let mut query_lost = Vec::new();
     let queries = match &mut package {
         Some(package) => queries::passages(
-            &mut maker,
+            maker,
             &labels,
             &parts,
-            &structured,
+            structured,
             package,
             &ids,
             &mut query_lost,
@@ -246,15 +279,9 @@ pub(crate) fn describe(
         None => Vec::new(),
     };
     overview::passage(
-        &mut maker,
-        &labels,
-        &parts,
-        &document,
-        &tables,
-        &structured,
-        &queries,
+        maker, &labels, &parts, document, tables, structured, &queries,
     );
-    maker.finish();
+    maker.finish(crew);
     let fields = &document.metadata.fields;
     if ["package_recovered", "incomplete"]
         .iter()
@@ -264,7 +291,7 @@ pub(crate) fn describe(
             packet.limitations.push("partial document".into());
         }
     }
-    let mut lost = lost(&document, &book);
+    let mut lost = lost(document, book);
     let unread = package.into_iter().flat_map(|package| package.lost);
     lost.extend(unread.map(|part| format!("{part} cannot be read.")));
     lost.extend(query_lost);
@@ -281,12 +308,7 @@ pub(crate) fn describe(
             "{untold} formula groups lack descriptions because this workbook reached the limit of {reason}. See the source rows."
         ));
     }
-    Ok(Workbook {
-        packets: maker.packets,
-        document,
-        lost,
-        book,
-    })
+    lost
 }
 
 /// What the passages lack of the things that Excel would show.

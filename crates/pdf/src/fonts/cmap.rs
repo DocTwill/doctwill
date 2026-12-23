@@ -177,6 +177,17 @@ impl CMap {
         listed.chain(runs)
     }
 
+    /// The codes that stand for this character alone.
+    pub(crate) fn codes(&self, character: char) -> impl Iterator<Item = u32> + '_ {
+        let chars = self.chars.iter();
+        let chars = chars.filter(move |(_, text)| text.chars().eq([character]));
+        let ranged = self.ranges.iter();
+        let ranged = ranged.filter_map(move |range| range.code(character));
+        chars
+            .map(|(code, _)| *code)
+            .chain(ranged.filter(|code| !self.chars.contains_key(code)))
+    }
+
     pub(crate) fn mixed_widths(&self) -> bool {
         self.short.is_some()
     }

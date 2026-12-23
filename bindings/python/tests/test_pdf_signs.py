@@ -140,6 +140,36 @@ def test_a_share_in_a_drawing_leaves_the_paragraphs_whole(tmp_path: Path):
     assert " ".join(lines) in text and "17%" in text
 
 
+@pytest.mark.parametrize("small", [b"", b"24"], ids=["alone", "above small print"])
+@pytest.mark.parametrize("price", ["1€*", "5€", "$20", "£3"])
+def test_a_price_that_stands_alone_keeps_its_sign(tmp_path: Path, price, small):
+    """No word is on its line, and no other amount above or below it, as in an advertisement."""
+    signs = "$€£*"
+    large = [
+        b"/S 30 Tf <%02X> Tj" % (signs.index(c) + 1) if c in signs else b"/F 30 Tf (%s) Tj" % c.encode()
+        for c in price
+    ]
+    lines = [
+        b"BT /F 11 Tf 72 720 Td (%s) Tj ET" % BEFORE.encode(),
+        b"BT 72 640 Td %s ET" % b" ".join(large),
+        b"BT /F 6 Tf 80 625 Td (%s) Tj ET" % small,
+        b"BT /F 11 Tf 72 560 Td (%s) Tj ET" % AFTER.encode(),
+    ]
+    text = doctwill.load(page(tmp_path / "a.pdf", b"\n".join(lines), signs)).content
+    assert price.strip("*") in text.replace("*", "").replace("\\", "")
+
+
+@pytest.mark.parametrize("sign", ["$", "€"])
+def test_the_amounts_of_a_table_stay_in_its_rows(tmp_path: Path, sign):
+    names = ["Rent", "Heating", "Cleaning", "", "Sum"]
+    amounts = ["1,200.00", "300.00", "95.00", "", "1,595.00"]
+    lines = [f"{name:<{60 - len(name)}}{sign * bool(name)}{n}" for name, n in zip(names, amounts)]
+    text = doctwill.load(document(tmp_path / "a.pdf", [BEFORE, "", *lines, "", AFTER], signs="$€")).content
+    rows = [line for line in text.replace("|", " ").split("\n") if line.strip()]
+    for name, amount in zip(names, amounts):
+        assert any(name in row and amount in row for row in rows), text
+
+
 BRACKETS = "{}()[]<>=*|—"
 
 
