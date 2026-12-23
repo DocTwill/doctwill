@@ -171,10 +171,11 @@ def _relations(refs):
         yield text, ref.get("id")
 
 
-def _lists(text, span, lists):
-    """Whether the last words of a stretch stand in one of the lists. A heading above them can stand outside of it."""
-    end = span[0] + len(text[slice(*span)].rstrip())
-    return any(a < end <= b for a, b in lists)
+def _lists(text, span, lists, others):
+    """Whether a stretch is one of the lists, with nothing but headings above it. `others` are the places of all other
+    texts."""
+    start, end = span[0], span[0] + len(text[slice(*span)].rstrip())
+    return any(a < end <= b and not any(x < a and start < y for x, y in others) for a, b in lists)
 
 
 def embedding_layers(packet: dict) -> list[EmbeddingLayer]:
@@ -284,8 +285,10 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     for text, start, end, cited, names in pieces:
         add("detail", text, cited, [start, end], names)
     if lists := packet.get("contents"):
+        places = [entry["span"] for entry in packet.get("evidence", ()) if "span" in entry]
+        others = [(x, y) for x, y in places if not any(a <= x and y <= b for a, b in lists)]
         for layer in layers[0 if len(pieces) < 2 else 1 :]:
-            if "span" in layer and _lists(packet["text"], layer["span"], lists):
+            if "span" in layer and _lists(packet["text"], layer["span"], lists, others):
                 layer["contents"] = True
     # Each relation is explicitly grounded in this already-filtered packet.
     # Do not infer targets from prose or reread an entire related sheet.

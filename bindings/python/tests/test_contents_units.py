@@ -1,4 +1,5 @@
-"""Tables of contents, lists of figures and indexes are search units of their own, and each of them says so."""
+"""A passage tells where tables of contents, lists of figures and indexes stand in it. Long ones are search units of their
+own, and each of them says so."""
 
 import json
 import textwrap
@@ -37,48 +38,89 @@ def sections(titles=TITLES):
     return "\n\n".join(f"# {title}\n\n{TEXT} {title} come with every order." for title in titles)
 
 
+def long(parts):
+    """The titles and pages of a list with eight entries for each part of a manual, 384 tokens from the sixth part on."""
+    titles = [f"{title} of mill {part + 1}" for part in range(parts) for title in TITLES]
+    return titles, [page + 60 * part for part in range(parts) for page in PAGES]
+
+
 def stretch(packet, unit):
     return packet["text"][slice(*unit["span"])]
 
 
-def test_contents_are_a_unit_apart_from_the_text_around_them(tmp_path):
-    text = f"# Manual\n\nSecond edition\n\n# Contents\n\n{rows(TITLES, PAGES)}\n\n{sections()}\n"
+def places(packet):
+    return [packet["text"][a:b] for a, b in packet.get("contents", ())]
+
+
+def test_contents_are_units_apart_from_the_text_around_them(tmp_path):
+    titles, pages = long(8)
+    text = f"# Manual\n\nSecond edition\n\n# Contents\n\n{rows(titles, pages)}\n\n{sections()}\n"
     (packet,) = read(tmp_path, "a.md", text)
-    entries = rows(TITLES, PAGES).replace("\n\n", "\n")
+    entries = rows(titles, pages).replace("\n\n", "\n")
     # The passage stays whole and says where the list stands in it.
-    assert [packet["text"][a:b] for a, b in packet["contents"]] == [entries]
+    assert places(packet) == [entries]
     lists = [unit for unit in packet.units if unit.get("contents")]
-    assert [stretch(packet, unit) for unit in lists] == [f"# Contents\n{entries}"]
+    assert "\n".join(stretch(packet, unit) for unit in lists) == f"# Contents\n{entries}"
     others = [unit for unit in packet.units if "contents" not in unit]
     assert not any("\t" in unit["text"] for unit in others)
     assert all(any(f"{title} come with" in unit["text"] for unit in others) for title in TITLES)
     assert "\n".join(stretch(packet, unit) for unit in packet.units) == packet["text"]
 
 
-def test_a_stored_packet_and_convert_give_the_same_units(tmp_path):
-    text = f"# Contents\n\n{rows(TITLES, PAGES)}\n\n{sections()}\n"
+def test_short_contents_stay_with_the_text_around_them(tmp_path):
+    entries = rows(TITLES, PAGES)
+    text = f"# Manual\n\nSecond edition\n\n# Contents\n\n{entries}\n\n{sections()}\n"
     (packet,) = read(tmp_path, "a.md", text)
+    assert places(packet) == [entries.replace("\n\n", "\n")]
+    first = packet.units[0]
+    assert "Second edition" in first["text"] and f"{TEXT} Introduction" in first["text"]
+    assert not any("contents" in unit for unit in packet.units)
+    # Alone in a passage they are the unit of that passage.
+    (packet,) = read(tmp_path, "b.md", f"# Contents\n\n{entries}\n")
+    assert [unit["contents"] for unit in packet.units] == [True]
+
+
+def test_the_last_few_entries_stay_with_the_text_below_them(tmp_path):
+    for parts in range(6, 14):
+        titles, pages = long(parts)
+        (packet,) = read(tmp_path, "a.md", f"# Contents\n\n{rows(titles, pages)}\n\n{sections()}\n")
+        *lists, last = [unit for unit in packet.units if "\t" in stretch(packet, unit)]
+        assert lists and all(unit["contents"] for unit in lists)
+        few = [line for line in stretch(packet, last).split("\n") if "\t" in line]
+        assert (TEXT in last["text"]) == ("contents" not in last)
+        assert len(few) < 13 if TEXT in last["text"] else len(few) > 9, (parts, len(few))
+
+
+def test_a_stored_packet_and_convert_give_the_same_units(tmp_path):
+    (tmp_path / "a.md").write_text(f"# Contents\n\n{rows(*long(8))}\n\n{sections()}\n", encoding="utf-8")
+    (document,) = doctwill.ingest(tmp_path / "a.md")
+    (packet,) = document.chunks
     assert ChunkPacket(json.loads(json.dumps(packet))).units == packet.units
     (chunk,) = doctwill.convert(tmp_path / "a.md", to="chunks")
     said = [unit.get("contents", False) for unit in packet.units]
-    assert [unit.get("contents", False) for unit in chunk["embed"]] == said == [True, False, False]
+    assert [unit.get("contents", False) for unit in chunk["embed"]] == said
+    assert said[0] and not said[-1]
     (chunk,) = doctwill.convert(tmp_path / "a.md", to="chunks", layers=("content", "detail"))
     assert [unit.get("contents", False) for unit in chunk["embed"]] == [False, *said]
 
 
 def test_contents_longer_than_a_passage_say_so_in_each(tmp_path):
-    titles = [
-        f"{title} of the {place} mill" for place in ("upper", "lower", "old", "new") for title in TITLES
-    ]
-    pages = [page + 60 * part for part in range(4) for page in PAGES]
-    text = f"Contents\n\n{rows(titles, pages)}\n\n{TEXT}\n"
-    packets = read(tmp_path, "a.txt", text, chunk_size=100)
-    assert len(packets) > 3
-    for packet in packets[:-1]:
-        assert packet["contents"] == [[0, len(packet["text"])]]
-        assert all(unit["contents"] for unit in packet.units)
-    # The last entries share a passage with the text below them, and no unit.
-    assert [stretch(packets[-1], unit) for unit in packets[-1].units if "contents" not in unit] == [TEXT]
+    shared = 0
+    for parts in range(3, 7):
+        titles, pages = long(parts)
+        text = f"Contents\n\n{rows(titles, pages)}\n\n{TEXT}\n"
+        *lists, last = read(tmp_path, "a.txt", text, chunk_size=100)
+        assert lists
+        for packet in lists:
+            assert packet["contents"] == [[0, len(packet["text"])]]
+            assert all(unit["contents"] for unit in packet.units)
+        # The last entries can share a passage with the text below them.
+        assert not any("contents" in unit for unit in last.units)
+        if last["text"] != TEXT:
+            shared += 1
+            ((start, end),) = last["contents"]
+            assert (start, last["text"][end:]) == (0, f"\n{TEXT}")
+    assert shared
 
 
 @pytest.mark.parametrize(
@@ -102,9 +144,7 @@ def test_other_lists_with_numbers_are_no_contents(tmp_path, titles, numbers, bet
 
 def test_titles_that_stand_again_make_contents_without_a_name(tmp_path):
     (packet,) = read(tmp_path, "a.md", f"# Manual\n\n{rows(TITLES, PAGES)}\n\n{sections()}\n")
-    assert [stretch(packet, unit) for unit in packet.units if unit.get("contents")] == [
-        "# Manual\n" + rows(TITLES, PAGES).replace("\n\n", "\n")
-    ]
+    assert places(packet) == [rows(TITLES, PAGES).replace("\n\n", "\n")]
     # In another order they are a list of something else.
     (packet,) = read(tmp_path, "b.md", f"# Manual\n\n{rows(TITLES[::-1], PAGES)}\n\n{sections()}\n")
     assert "contents" not in packet
@@ -114,18 +154,24 @@ WORDS = ["Barn", "Cart", "Dam", "Flax", "Gate", "Hay", "Inn", "Jug", "Mill", "Ov
 
 
 @pytest.mark.parametrize("name", ["Index", "Sachregister", "索引"])
-def test_an_index_is_a_unit_apart(tmp_path, name):
-    lines = "\n\n".join(f"{word}, {7 * n + 3}, {7 * n + 40}–{7 * n + 42}" for n, word in enumerate(WORDS))
+def test_an_index_is_told_by_the_order_of_its_words(tmp_path, name):
+    def index(words):
+        return "\n\n".join(f"{word}, {3 * n + 3}, {3 * n + 40}–{3 * n + 42}" for n, word in enumerate(words))
+
+    lines = index(WORDS)
     (packet,) = read(tmp_path, "a.md", f"# The mill\n\n{TEXT}\n\n# {name}\n\n{lines}\n")
-    assert [stretch(packet, unit) for unit in packet.units if unit.get("contents")] == [
-        f"# {name}\n" + lines.replace("\n\n", "\n")
-    ]
-    assert [stretch(packet, unit) for unit in packet.units if "contents" not in unit] == [
-        f"# The mill\n{TEXT}"
-    ]
+    assert places(packet) == [lines.replace("\n\n", "\n")]
+    assert not any("contents" in unit for unit in packet.units)
+    # A long one is found apart from the text.
+    lines = index(f"{word}{part}" for word in WORDS for part in ("", " doors", " keys", " walls"))
+    (packet,) = read(tmp_path, "b.md", f"# The mill\n\n{TEXT}\n\n# {name}\n\n{lines}\n")
+    text, *lists = packet.units
+    assert stretch(packet, text) == f"# The mill\n{TEXT}" and "contents" not in text
+    assert "\n".join(stretch(packet, unit) for unit in lists) == f"# {name}\n" + lines.replace("\n\n", "\n")
+    assert lists and all(unit["contents"] for unit in lists)
 
 
-def test_the_contents_of_a_pdf_are_a_unit_apart(tmp_path):
+def test_the_contents_of_a_pdf_are_told(tmp_path):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     canvas.setFont("Times-Bold", 18)
     canvas.drawString(LEFT, 790, "Contents")
@@ -139,6 +185,4 @@ def test_the_contents_of_a_pdf_are_a_unit_apart(tmp_path):
     canvas.save()
     (document,) = doctwill.ingest(tmp_path / "a.pdf")
     (packet,) = document.chunks
-    lists, text = packet.units
-    assert lists["contents"] and lists["text"].endswith(rows(TITLES, PAGES).replace("\n\n", "\n"))
-    assert "contents" not in text and stretch(packet, text) == TEXT
+    assert places(packet) == [rows(TITLES, PAGES).replace("\n\n", "\n")]
