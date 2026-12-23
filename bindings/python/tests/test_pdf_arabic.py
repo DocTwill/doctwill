@@ -42,7 +42,7 @@ def test_letters_of_two_words_are_not_neighbours(tmp_path):
     assert simple(tmp_path, b"[(AB) -700 (AJ) -700 (FA)] TJ") == ["دي", "دي", "ثد"]
 
 
-@pytest.mark.parametrize("switch", [b"/Ink 9 Tf", b"/Plain 14 Tf", b"2 Tr"])
+@pytest.mark.parametrize("switch", [b"/Ink 9 Tf", b"/Plain 14 Tf", b"2 Tr 0.1 w"])
 def test_style_variants_in_separate_shows_are_not_joining_evidence(tmp_path, switch):
     assert simple(tmp_path, b"(CABA) Tj 0 -45 Td " + switch + b" (IFJEH) Tj") == ["جديد", "وثيقة"]
 

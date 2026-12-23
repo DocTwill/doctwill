@@ -74,6 +74,16 @@ def test_titles_with_the_tag_of_a_heading_stay(tmp_path):
     assert headings(path) == ["GENERAL CONDITIONS", "Definitions", *(title for [title] in titles)]
 
 
+@pytest.mark.parametrize(
+    "title",
+    ["\\(1a\\)Fees and prices", "FEES AND PRICES -HARBOUR-"],
+)
+def test_a_title_between_clauses_stays(tmp_path, title):
+    clauses = numbered(".{} ")
+    path = contract(tmp_path / "contract.pdf", "H2", [*clauses[:3], [title], *clauses[3:]])
+    assert headings(path) == ["GENERAL CONDITIONS", "Definitions", title.replace("\\", "")]
+
+
 def test_a_few_sentences_with_the_tag_of_a_heading_stay(tmp_path):
     path = contract(tmp_path / "questions.pdf", "H2", TERMS[:2])
     assert headings(path) == ["GENERAL CONDITIONS", "Definitions", *(" ".join(lines) for lines in TERMS[:2])]

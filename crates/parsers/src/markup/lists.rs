@@ -2,7 +2,7 @@
 //! shows as lists all the same.
 use super::{
     Node, Words,
-    elements::{indented, line},
+    elements::{block, indented, line},
     numeral,
 };
 use htmd::{
@@ -97,13 +97,20 @@ pub(super) fn list(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResul
     let children = el.node.children();
     let level = docs_level(el.node);
     let valued = |n: Dom| marks.ordered && n.tag_name() == Some("li") && n.attr("value").is_some();
+    // Right below its last entry, the text of the entry around it would go on with that one.
+    let inside = el.node.parent().is_some_and(|p| p.tag_name() == Some("li"));
+    let followed = inside && words_follow(el.node);
     if level.is_none()
         && marks.style.is_empty()
         && marks.step > 0
         && marks.next > 0
         && !children.iter().any(|n| is_list(&n) || valued(n))
     {
-        return handlers.fallback(el);
+        let mut result = handlers.fallback(el)?;
+        if followed {
+            result.content.push('\n');
+        }
+        return Some(result);
     }
     // Markdown has no labels but numbers: each such entry is a paragraph.
     let lettered = !marks.style.is_empty();
@@ -184,13 +191,30 @@ pub(super) fn list(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResul
         Some(Node::Html(other)) => level.is_some() && docs_level(&other).is_some(),
         _ => false,
     };
-    let inside = el.node.parent().is_some_and(|p| p.tag_name() == Some("li"));
     let gap = if inside && !lettered { "\n" } else { "\n\n" };
     let start = if near(true) { "\n" } else { gap };
-    let end = if near(false) { "" } else { gap };
+    let end = match near(false) {
+        true => "",
+        false if followed => "\n\n",
+        false => gap,
+    };
     let margin = 4 * level.unwrap_or(0);
     let text = indented(&text, margin);
     Some(format!("{start}{}{text}{end}", " ".repeat(margin)).into())
+}
+
+/// Whether words that are no paragraph of their own stand behind an element.
+fn words_follow(node: &Dom) -> bool {
+    let mut behind = std::iter::successors(node.next_sibling(), Dom::next_sibling);
+    let first = behind.find_map(|node| match node.tag_name() {
+        None => {
+            let text = node.text()?;
+            (!text.trim().is_empty()).then_some(true)
+        }
+        Some("br") => None,
+        Some(tag) => Some(!matches!(tag, "p" | "div") && !block(tag) && !is_list(&node)),
+    });
+    first.unwrap_or(false)
 }
 
 /// An entry without content would leave a lone bullet.

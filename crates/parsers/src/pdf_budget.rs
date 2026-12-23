@@ -349,6 +349,8 @@ struct Page<'a> {
     exact: bool,
     /// Leave out the forms that the reader of the text passes over.
     text: bool,
+    /// A stream of a form is damaged. What the reader can get of it counts, be it nothing.
+    broken: bool,
 }
 
 // ISO 32000-1, 8.8: Do takes one name immediately before it. A plain
@@ -495,14 +497,21 @@ impl Page<'_> {
 
     /// The content of a form. Many pages can draw the same one, and all later
     /// passes read it as well.
-    fn unpacked(&self, form: &Object, id: ObjectRef) -> Checked<Arc<Vec<u8>>> {
+    fn unpacked(&mut self, form: &Object, id: ObjectRef) -> Checked<Arc<Vec<u8>>> {
         let pdf = self.update.pdf;
         let left = self.left.min(CONTENT);
         let plain = plain(form) && !pdf.is_encrypted();
         if let Some(known) = pdf.known_form(id).filter(|_| plain) {
             return (known.len() <= left).then_some(known).ok_or(LARGE);
         }
-        let data = Arc::new(decode(self.update, form, Some(id), left)?);
+        let data = match decode(self.update, form, Some(id), left) {
+            Err(BROKEN) => {
+                self.broken = true;
+                let data = self.update.stream(id).unwrap_or_default();
+                return (data.len() <= left).then(|| data.into()).ok_or(LARGE);
+            }
+            data => Arc::new(data?),
+        };
         if plain {
             pdf.keep_form(id, &data);
         }
@@ -511,7 +520,8 @@ impl Page<'_> {
 }
 
 /// Only a proven excess changes a page. An undecodable stream is still
-/// for the reader to recover, including by OCR.
+/// for the reader to recover, including by OCR, but the forms beside it count:
+/// it would draw them all.
 enum Action {
     /// Whether the page uses ActualText, and its bytes of instructions, those of
     /// a form for each time that it is painted.
@@ -546,8 +556,12 @@ fn walk(
         actual: false,
         exact,
         text,
+        broken: false,
     };
     let cost = walk.cost((data, own), page, None, &Names::default(), 0)?;
+    if walk.broken && cost.work() <= budget(update.pdf.source_bytes.len()) {
+        return Err(BROKEN);
+    }
     Ok((cost, walk.actual))
 }
 
@@ -629,7 +643,10 @@ fn check(
 ) -> Checked<(Action, usize)> {
     let pdf = update.pdf;
     let page = pdf.page(index).map_err(|_| BROKEN)?;
-    let data = content(update, &page, index)?;
+    let (data, is_broken) = match content(update, &page, index) {
+        Err(BROKEN) => (pdf.cached_page_content(index).map_err(|_| BROKEN)?, true),
+        data => (data?, false),
+    };
     let allowed = budget(pdf.source_bytes.len());
     let base = Cost::stream(&data);
     if base.work() > allowed {
@@ -653,6 +670,9 @@ fn check(
     if let Ok((cost, actual)) = measure(update, &page, (&data, base), false)
         && cost.work() <= allowed
     {
+        if is_broken {
+            return Err(BROKEN);
+        }
         let forms = reading(update, &page, &data, cost, false);
         if cost.depth > 10
             && let Some(resources) = reduce::chain(update, &page, &data)
@@ -662,6 +682,7 @@ fn check(
         return Ok((Action::Read(actual, cost.bytes), forms));
     }
     let reason = match measure(update, &page, (&data, base), true) {
+        Ok((cost, _)) if is_broken && cost.work() <= allowed => return Err(BROKEN),
         Ok((cost, actual)) if cost.work() <= allowed => {
             let forms = reading(update, &page, &data, cost, true);
             return Ok((Action::Read(actual, cost.bytes), forms));
@@ -895,7 +916,8 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
         let mut lists = Lists::default();
         for &(index, _) in &partial {
             let checked = check(&checked, index, 0, &mut lists);
-            if !matches!(checked, Ok((Action::Read(..), _))) {
+            // A page with a damaged stream was counted as well.
+            if !matches!(checked, Ok((Action::Read(..), _)) | Err(BROKEN)) {
                 return Err(failed());
             }
         }

@@ -1,4 +1,7 @@
-use crate::services::{Scope, Session, reading::Place};
+use crate::services::{
+    Scope, Session,
+    reading::{Look, Place},
+};
 use crate::{
     picture,
     pictures::{self, Page, png},
@@ -217,7 +220,7 @@ fn present(out: &mut Builder, session: &mut Session, page: Page, mut place: Plac
         place.skip =
             Some("it is narrower than 48 pixels, lower than 20 or smaller than 4,096 in all");
     }
-    session.read(out, &image, place)?;
+    session.read(out, Look::Pixels(&image), place)?;
     Ok(())
 }
 

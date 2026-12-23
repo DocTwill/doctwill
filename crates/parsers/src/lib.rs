@@ -18,6 +18,7 @@ mod frames;
 mod item_numbers;
 mod legacy_cad;
 mod long_sheets;
+mod mac_pages;
 mod odf;
 mod ods;
 mod office;
@@ -127,6 +128,7 @@ pub mod route;
 mod ruled;
 mod salvage;
 mod services;
+mod sheet_links;
 mod sheet_media;
 mod sheet_shapes;
 mod slide_feet;
@@ -153,7 +155,7 @@ pub mod workbook;
 mod xml_salvage;
 use doctwill_core::{Builder, Error, Format, Result, invalid};
 pub use route::Route;
-pub use services::{Answer, Recognizer, Services, Tesseract};
+pub use services::{Answer, PictureRequest, Recognizer, Services, Tesseract};
 pub use to_png::to_png;
 
 /// Reads a workbook that the shared reader does not know, or not well, by way of the package that it
