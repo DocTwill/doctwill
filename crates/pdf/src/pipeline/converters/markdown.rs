@@ -1536,6 +1536,7 @@ impl MarkdownOutputConverter {
         // monospace (a fixed-pitch / code font). A plain paragraph that is all
         // monospace is a code line; consecutive ones are fused into a fenced
         // block by `fence_monospace_blocks` after rendering.
+        // Modified by DocTwill: and part of a program, as `programs` tells it.
         let mut current_line_all_mono = true;
         // Modified by DocTwill: whether it is a running head, a running foot
         // or a page number, by a tag of the file or by the guess of the
@@ -1599,6 +1600,8 @@ impl MarkdownOutputConverter {
                 || footnote_plan.definition_spans.contains(&i)
         };
         let places = paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
+        let programs = super::programs::programs(&sorted, &places);
+        let of_program = |idx: usize| programs.get(idx).is_some_and(|program| *program);
         let loose = super::tagged::loose_blanks(&sorted, |at| marks.at(&sorted, at).is_some());
         let mut turn = Turn::Open;
         let mut alike = false;
@@ -2337,7 +2340,9 @@ impl MarkdownOutputConverter {
                     && !is_bullet
                     && !span_is_ordered
                     && levels.beside(&sorted, idx);
-                let parts = soft_break || list_item_changed || section || entry;
+                // Modified by DocTwill: a program ends its lines where they are printed.
+                let coded = !same_line && current_line_all_mono && of_program(idx);
+                let parts = soft_break || list_item_changed || section || entry || coded;
                 // The lines of a title are one, also where a blank stands between them.
                 let ends = column_gap || parts && !(within && current_heading_level == title);
                 if waits {
@@ -2347,6 +2352,10 @@ impl MarkdownOutputConverter {
                     if !current_line.is_empty() {
                         if let Some(level) = current_heading_level {
                             push_title(&mut result, &current_line, level);
+                            // Modified by DocTwill: only what stands on its line can be a value of a title.
+                            if same_line && result.ends_with("\n\n") {
+                                result.insert(result.len() - 2, super::BESIDE_SENTINEL);
+                            }
                         } else {
                             push_plain_paragraph(
                                 &mut result,
@@ -2750,7 +2759,8 @@ impl MarkdownOutputConverter {
                 current_line_aside = true;
             }
             if span.span.text.chars().any(|c| !c.is_whitespace()) {
-                current_line_all_mono &= span.span.is_monospace;
+                // Modified by DocTwill: a text can be set in typewriter letters, too.
+                current_line_all_mono &= of_program(idx);
                 current_line_aside &= matches!(
                     span.span.artifact_type,
                     Some(crate::extractors::text::ArtifactType::Pagination(_))
@@ -2883,6 +2893,9 @@ impl MarkdownOutputConverter {
         final_result = super::merge_key_value_pairs(&final_result);
         if final_result.contains(super::ASIDE_SENTINEL) {
             final_result = final_result.replace(super::ASIDE_SENTINEL, "");
+        }
+        if final_result.contains(super::BESIDE_SENTINEL) {
+            final_result = final_result.replace(super::BESIDE_SENTINEL, "");
         }
         if final_result.contains(super::STAR_SENTINEL) {
             final_result = final_result.replace(super::STAR_SENTINEL, "*");
