@@ -4,10 +4,20 @@ and the passages have the first."""
 import struct
 
 import doctwill
-from test_hidden_pictures import ppt_record
+import pytest
+from test_hidden_pictures import ppt_holder, ppt_record
 from test_office_text import deck, group, read, replaced, shape
 from test_opendocument import package
-from test_ppt_hidden_shapes import build_deck, text_shape
+from test_ppt_hidden_shapes import (
+    FHIDDEN,
+    FLAGS,
+    build_deck,
+    chars,
+    fopt,
+    group_shape,
+    text_header,
+    text_shape,
+)
 
 
 def furniture(doc):
@@ -143,6 +153,23 @@ def margins(flags, *texts):
     )
 
 
+DATE, FOOT = 7, 9
+
+
+def held(kind, props=()):
+    """The place that a master has for the date or the foot of its slides."""
+    form = ppt_record(0xF00A, struct.pack("<II", 1024, 0), instance=1, version=2)
+    holder = ppt_holder(0xF011, ppt_record(0x0BC3, struct.pack("<iBBH", -1, kind, 0, 0)))
+    return ppt_holder(0xF004, form, *([fopt(props)] if props else ()), holder)
+
+
+def sign(kind):
+    """A text box with the sign for which the words of the date or the foot come."""
+    form = ppt_record(0xF00A, struct.pack("<II", 1024, 0), instance=1, version=2)
+    words = text_header(4), chars("*"), ppt_record(kind, struct.pack("<i", 0))
+    return ppt_holder(0xF004, form, ppt_holder(0xF00D, *words))
+
+
 def test_the_foot_that_a_binary_deck_sets_comes_once_in_passages(tmp_path):
     texts = ["Pumps", "Valves", "Pipes"]
     path = tmp_path / "a.ppt"
@@ -150,6 +177,7 @@ def test_the_foot_that_a_binary_deck_sets_comes_once_in_passages(tmp_path):
         build_deck(
             slide_shapes=[text_shape(texts[0])],
             more_slides=tuple([text_shape(text)] for text in texts[1:]),
+            master_shapes=[held(DATE), held(FOOT)],
             margins=margins(0x25, (0, "June 2004"), (2, "Annual meeting")),
         )
     )
@@ -160,9 +188,38 @@ def test_the_foot_that_a_binary_deck_sets_comes_once_in_passages(tmp_path):
     # Words of a slide that are those of its foot stay where they are.
     same = build_deck(
         slide_shapes=[text_shape("Annual meeting"), text_shape("Pumps")],
+        master_shapes=[held(FOOT)],
         margins=margins(0x20, (0, "LEAK"), (2, "Annual meeting")),
     )
     assert by_slide(doctwill.load_bytes("a.ppt", same)) == {1: ["Annual meeting", "Pumps", "Annual meeting"]}
+
+
+@pytest.mark.parametrize(
+    ("places", "more", "seen"),
+    [
+        ([held(DATE), held(FOOT)], {}, ["SEEN foot", "SEEN date"]),
+        ([held(FOOT)], {}, ["SEEN foot"]),
+        ([group_shape(held(DATE))], {}, ["SEEN date"]),
+        # A sign in a text of the master stands for the words as well.
+        ([sign(0x0FFA), sign(0x0FF8)], {}, ["SEEN foot", "SEEN date"]),
+        ([], {}, []),
+        ([held(FOOT, [(FLAGS, FHIDDEN)]), group_shape(held(DATE), props=[(FLAGS, FHIDDEN)])], {}, []),
+        ([held(DATE), held(FOOT)], {"follows_master": False}, []),
+        # A deck can leave them off its title slides, and this is one.
+        ([held(DATE), held(FOOT)], {"bare_titles": True}, []),
+    ],
+)
+def test_a_foot_that_no_place_of_the_master_shows_is_left_out(places, more, seen):
+    data = build_deck(
+        slide_shapes=[text_shape("Pumps")],
+        master_shapes=places,
+        margins=margins(0x25, (0, "SEEN date"), (2, "SEEN foot")),
+        **more,
+    )
+    doc = doctwill.load_bytes("a.ppt", data)
+    assert by_slide(doc) == {1: ["Pumps", *seen]}
+    left = 2 - len(seen)
+    assert doc.metadata.get("hidden_content", {}) == ({"text": left} if left else {})
 
 
 def test_the_frames_of_an_opendocument_foot_follow_the_text(tmp_path):

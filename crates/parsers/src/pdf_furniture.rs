@@ -27,7 +27,7 @@ use super::{
 use doctwill_core::{Builder, Kind, Result, Source};
 use doctwill_pdf::{
     BandRuns,
-    extractors::forms::is_field,
+    extractors::forms::{is_field, is_note},
     extractors::text::{ArtifactType, PaginationSubtype},
     geometry::Rect,
     layout::TextSpan,
@@ -863,7 +863,7 @@ fn spell(out: &mut String, text: &str) {
             space(out);
         }
         if c.is_alphanumeric() {
-            out.extend(c.to_lowercase());
+            super::pdf_evidence::lower(out, c);
         }
         if sign {
             space(out);
@@ -1132,7 +1132,8 @@ fn repeated<'a>(
 }
 
 /// The runs that can be furniture. What somebody wrote into a field, or signed, is content, unless a
-/// page close by says the same in its place, as the fields for a page number do.
+/// page close by says the same in its place, as the fields for a page number do. Words typed onto the
+/// page are a line of it: what stands below a number that was stamped at the top is no running head.
 fn candidates<'a>(
     spans: &'a [TextSpan],
     page: usize,
@@ -1142,7 +1143,7 @@ fn candidates<'a>(
     let margins = margins.filter(|_| spans.iter().any(is_field));
     let again = margins.map_or_else(Vec::new, |m| repeated(m, page, &[], middle, PLACE));
     let runs = spans.iter().filter(|s| {
-        !is_field(s) || {
+        !is_field(s) || is_note(s) || {
             let (key, x) = (squeeze(&s.text), s.bbox.x);
             again.iter().any(|Copy { mark: m, .. }| {
                 m.key.contains(&key)
@@ -2046,6 +2047,11 @@ impl Desk {
                 self.page.titles.remove(&key);
             }
         }
+    }
+
+    /// Where the lines stand that leave the text of the page, and whether that is above it.
+    pub fn lines(&self) -> impl Iterator<Item = (Rect, bool)> + '_ {
+        self.page.lines.iter().map(|l| (l.rect, l.header))
     }
 
     pub fn title_box(&self, text: &str, at: Option<Rect>) -> Option<Rect> {

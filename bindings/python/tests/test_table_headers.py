@@ -1,5 +1,7 @@
 """Which rows of a table name its columns: titles above them, several rows, and tables without."""
 
+import time
+
 import doctwill
 import pytest
 
@@ -206,6 +208,94 @@ def test_rows_that_are_no_header(tmp_path, rows, header):
     assert "|".join(filter(None, names)) == "|".join(filter(None, rows[(header or [1])[0] - 1].split("|")))
 
 
+WORDS = [
+    "harbour",
+    "orchard",
+    "lantern",
+    "ladder",
+    "kettle",
+    "meadow",
+    "canyon",
+    "ribbon",
+    "saddle",
+    "falcon",
+    "garnet",
+    "island",
+    "juniper",
+    "marble",
+]
+ASKED = [f"Is the {a} of the {b} dry" for a in WORDS[:6] for b in WORDS[6:11]]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # A link or a button says the same in every row, and so does the name of its column.
+        ["Area|Question|State|More info"]
+        + [
+            f"{('Net', 'Disk', 'Door')[n % 3]}|{asked}?|{'open' if n % 4 else 'shut'}|More info"
+            for n, asked in enumerate(ASKED)
+        ],
+        ["No.|Name of the seller|Company|Edit|Delete"]
+        + [
+            f"{n + 100}|{a.title()} {n}|The {asked[7:]} company|Edit|Delete"
+            for n, (a, asked) in enumerate(zip(WORDS * 3, ASKED))
+        ],
+        ["Rule|2012|2013|2014|Source"]
+        + [
+            f"{asked}|{'Yes' if n % 2 else 'No'}|{'Yes' if n % 3 else 'No'}|Yes|Source"
+            for n, asked in enumerate(ASKED)
+        ],
+        # One of the two values of a column is its name too.
+        ["Task|Owner|Done"]
+        + [
+            f"{asked}|{('Ann', 'Bob', 'Cem')[n % 3]}|{'Done' if n % 2 else 'Open'}"
+            for n, asked in enumerate(ASKED)
+        ],
+    ],
+)
+def test_a_column_that_says_its_name_in_its_rows_leaves_the_names_alone(tmp_path, rows):
+    assert read(tmp_path, rows) == (rows[0].split("|"), [1])
+
+
+def test_a_first_row_that_comes_again_as_all_others_do_is_no_row_of_names(tmp_path):
+    people = [f"{name.title()} one|Town {place}|Choir" for name, place in zip(WORDS, WORDS[3:8])]
+    assert read(tmp_path, people * 8)[1] == []
+    # The names stand on each page of a report, and only they come again.
+    names, place = "Area|State|Owner|More info", lambda n: ("Net", "Disk", "Door", "Lamp")[n % 4]
+    states, owners = ("open", "shut", "late"), ("Ann", "Bertil", "Cem", "Dora", "Emilie")
+    rows = [f"{place(n)}|{states[n % 3]}|{owners[n % 5]}|More info" for n in range(40)]
+    pages = [line for n in range(0, 40, 10) for line in (names, *rows[n : n + 10])]
+    assert read(tmp_path, pages)[1] == [1]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # No text of the first row differs from those below it.
+        [f"{asked}|{WORDS[n % 9]}|dry" for n, asked in enumerate(ASKED)],
+        # The shortest text of a column is still one of its values: one such column is no row of names.
+        ["Alt F4|Exit", *(f"Alt F{n + 5}|{asked}" for n, asked in enumerate(ASKED))],
+        # A short table has too few rows to tell.
+        [
+            "Sun|Leave|dry",
+            "Thursday|Paint the shed|dry",
+            "Saturday|Count the ropes|dry",
+            "Wednesday|Mend the nets|dry",
+        ],
+        # Texts above numbers that come again among them are values too.
+        [
+            f"Quay {n}|by barge|ca. {n}30|ca. {n}41|ca. {n}55"
+            if n % 3 == 1
+            else f"Quay {n}||{n}12|{n}27|{n}48"
+            for n in range(1, 31)
+        ],
+    ],
+)
+def test_a_row_of_data_that_differs_by_chance_is_no_row_of_names(tmp_path, rows):
+    assert read(tmp_path, rows)[1] == []
+
+
 def test_merged_names(tmp_path):
     writer = pytest.importorskip("xlsxwriter")
     path = tmp_path / "t.xlsx"
@@ -233,6 +323,152 @@ def test_merged_names(tmp_path):
         "Staff / Men",
         "Staff / Women",
     ]
+
+
+@pytest.mark.parametrize(
+    ("labels", "rows", "header"),
+    [
+        # Each label at the left reaches down over the rows of its group, so the first row holds data.
+        (
+            {"A1:A3": "Harbour", "A4:A5": "Quay"},
+            [
+                "|Paint the sheds|Anna",
+                "|Count the ropes|Bela",
+                "|Mend the nets|Carl",
+                "|Sweep it|Dora",
+                "|Wash it|Emil",
+            ],
+            [],
+        ),
+        # No name reaches as deep as this.
+        (
+            {"A1:A9": "Harbour"},
+            [
+                "|Paint the sheds|Anna",
+                *(f"|Mend net {'abcdefgh'[n]}|Bela" for n in range(8)),
+                "Quay|Sweep it|Dora",
+            ],
+            [],
+        ),
+        # Names above such groups.
+        (
+            {"A2:A3": "Harbour", "A4:A5": "Quay"},
+            [
+                "Place|Work|Who",
+                "|Paint the sheds|Anna",
+                "|Count the ropes|Bela",
+                "|Sweep it|Carl",
+                "|Wash it|Dora",
+            ],
+            [1],
+        ),
+        # A name that reaches down stands above single labels.
+        (
+            {"A1:A2": "Crew", "B1:C1": "Shift"},
+            ["||", "|Morning|Evening", "Anna|yes|no", "Bela|no|yes", "Carl|yes|yes"],
+            [1, 2],
+        ),
+        # Questions over the columns of their answers, each beside a number that reaches down over both.
+        (
+            {"A1:A3": "1.", "A4:A6": "2.", "B1:C1": "Why paint the sheds?", "B4:C4": "Who counts the ropes?"},
+            ["||", "|a|When they are dry", "|b|Before the frost", "||", "|a|Anna", "|b|Bela"],
+            [],
+        ),
+        # Names above the values beside a label. No name beside it is divided below it.
+        (
+            {"A1:A4": "Ramp-up"},
+            ["|Minutes|Share", "|30|10%", "|20|20%", "|10|30%", "All pulses|59|15"],
+            [1],
+        ),
+    ],
+)
+def test_a_label_merged_down_over_a_group_is_no_name(tmp_path, labels, rows, header):
+    writer = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "t.xlsx"
+    with writer.Workbook(path) as book:
+        sheet = book.add_worksheet("Work")
+        for r, row in enumerate(rows):
+            for c, text in enumerate(row.split("|")):
+                if text:
+                    sheet.write(r, c, text)
+        for place, text in labels.items():
+            sheet.merge_range(place, text)
+    (table,) = doctwill.load(path).tables
+    assert table["header_rows"] == header, table
+
+
+@pytest.mark.parametrize("below", ["Loss", "Loss and delay"])
+def test_names_are_as_deep_as_the_label_at_their_left(tmp_path, below):
+    writer = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "t.xlsx"
+    with writer.Workbook(path) as book:
+        sheet = book.add_worksheet("Cables")
+        for place, text in {
+            "A1:A3": "Property",
+            "B1:B3": "Unit",
+            "C1:E1": "Limit",
+            "C2:E2": "Category",
+        }.items():
+            sheet.merge_range(place, text)
+        # Numbers name columns here, as the label beside them shows.
+        sheet.write_row("C3", [5, 6, 7])
+        sheet.write_row("A4", ["Loss", "dB", 0.1, 0.2, 0.3])
+        sheet.write_row("A5", ["Delay", "ns", 25, 26, 27])
+        if below == "Loss and delay":
+            sheet.merge_range("A4:A5", below)
+        sheet.write_row("A6", ["Strength", "kN", 8, 9, 10])
+    (table,) = doctwill.load(path).tables
+    names = ["Property", "Unit", *(f"Limit / Category / {n}" for n in (5, 6, 7))]
+    assert (table["headers"], table["header_rows"]) == (names, [1, 2, 3])
+    (doc,) = doctwill.ingest(path)
+    fields = {c["cell"]: c.get("field") for p in doc.chunks for c in (p.get("data") or {}).get("cells", ())}
+    assert fields["D5"] == "Limit Category 6"
+
+
+MEASURE = ["Measure", "Overall", "Small firms", "New firms"]
+
+
+@pytest.mark.parametrize(
+    ("beside", "header"),
+    [
+        # Numbers below words are data, also where the label at the left goes on beside them.
+        ([MEASURE, ["Bidders", 41, 17, 9], ["Winners", 12, 5, 3], ["Visitors", 230, 88, 61]], [1, 2]),
+        ([MEASURE, ["Bidders", 41, 17, 9]], [1, 2]),
+        ([[None, *MEASURE[1:]], ["Bidders", 41, 17, 9], ["Winners", 12, 5, 3]], [1, 2]),
+        # One more row says the units, the years or a part of a name.
+        ([MEASURE, [None, "number", "percent", "percent"]], [1, 2, 3]),
+        ([MEASURE, [None, "number", "percent", "percent"], ["Bidders", 41, 17, 9]], [1, 2, 3]),
+        ([MEASURE, ["name", 2023, 2024, 2025]], [1, 2, 3]),
+        ([MEASURE, [None, None, "of these in towns"]], [1, 2, 3]),
+        # The names are numbers themselves.
+        ([["Months", 12, 24, 36], ["Miles x 1,000", 10, 20, 30], ["Km x 1,000", 15, 30, 45]], [1, 2, 3, 4]),
+    ],
+)
+@pytest.mark.parametrize("kind", ["xlsx", "html"])
+def test_a_label_beside_names_and_data_makes_no_names_of_data(tmp_path, beside, header, kind):
+    path = tmp_path / f"t.{kind}"
+    title, below = "Who took part in the tenders?", [["Spend", 900, 300, 80], ["Loans", 70, 40, 20]]
+    if kind == "xlsx":
+        writer = pytest.importorskip("xlsxwriter")
+        with writer.Workbook(path) as book:
+            sheet = book.add_worksheet()
+            sheet.merge_range(0, 0, len(beside), 0, "Goals 1 and 2")
+            sheet.merge_range("B1:E1", title)
+            for r, row in enumerate(beside, 1):
+                sheet.write_row(r, 1, row)
+            for r, row in enumerate(below, len(beside) + 1):
+                sheet.write_row(r, 0, ["Goal 3", *row])
+    else:
+        lines = [f'<td rowspan="{len(beside) + 1}">Goals 1 and 2</td><td colspan="4">{title}</td>']
+        lines += ["".join(f"<td>{'' if text is None else text}</td>" for text in row) for row in beside]
+        lines += ["".join(f"<td>{text}</td>" for text in ["Goal 3", *row]) for row in below]
+        path.write_text("<table>" + "".join(f"<tr>{line}</tr>" for line in lines) + "</table>")
+    (table,) = doctwill.load(path).tables
+    assert table["header_rows"] == header
+    if kind == "xlsx":
+        (doc,) = doctwill.ingest(path)
+        (packet,) = [p for p in doc.chunks if p["evidence"][0].get("header_rows")]
+        assert packet["evidence"][0]["header_rows"] == header
 
 
 def test_notes_merged_over_the_whole_table_hide_no_names(tmp_path):
@@ -394,3 +630,104 @@ def test_the_answers_in_a_form_name_no_columns(tmp_path):
     # One row alone proves nothing.
     rows = [[("<b>Place</b>", 2, 1), ("<b>Time</b>", 2, 1)], ["Hall", ("open from 8 to 9", 2, 1), "noon"]]
     assert of_merged(tmp_path, rows)[1] == [1]
+
+
+def bold(*cells):
+    cells = [cell if isinstance(cell, tuple) else (cell, 1, 1) for cell in cells]
+    return [(f"<b>{text}</b>" if text else "", wide, high) for text, wide, high in cells]
+
+
+def pairs(*texts):
+    """Cells over two columns."""
+    return [(text, 2, 1) for text in texts]
+
+
+MEMBERS = ["Ada Berg", "Ben Dale", "Cleo Fox", "Dan Holm", "Eva Lund", "Finn Moe"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "header"),
+    [
+        # The rows of a vote begin one column beside their names, and most fields are empty.
+        (
+            [bold("No.", *pairs("Member", "For", "Against", "Remark"), "")]
+            + [pairs(f"{n}.", name, "yes" if n % 3 else "", "", "") for n, name in enumerate(MEMBERS, 1)],
+            [1],
+        ),
+        # A checklist, where one name stands above the number and the text, and nobody has filled it in.
+        (
+            [bold("Part", ("Item", 2, 1), "What to look for", "Found on page")]
+            + [["", f"{n}a", (f"What {name} says of the yard", 2, 1), ""] for n, name in enumerate(MEMBERS)],
+            [1],
+        ),
+        # One name for the code and the label, and amounts that begin one column beside their name.
+        (
+            [bold(("Class", 4, 1), *pairs("Paid in 2023", "Budget for 2024", "Plan for 2025"))]
+            + [["6", ("Income", 3, 1), *pairs("2,371", "2,063", "3,418")]]
+            + [["", f"{n}1", (name, 3, 1), f"{n}8", "", f"{n}4", "", "75"] for n, name in enumerate(MEMBERS)],
+            [1],
+        ),
+        # Another part of the table has other columns.
+        (
+            [bold("No.", ("Programme", 2, 1), "General", "Special", "Total")]
+            + [["1", ("Roads", 2, 1), "30", "42", "72"], ["2", ("Quay", 2, 1), "11", "24", "35"]]
+            + [[("Results of the year", 6, 1)]]
+            + [[(f"{n}", 2, 1), (f"Places in {name}", 3, 1), "piece"] for n, name in enumerate(MEMBERS, 1)],
+            [1],
+        ),
+        # The values follow in the next table.
+        (
+            [bold(("Month", 1, 2), ("All", 1, 2), ("Change in %", 2, 1), "Flats", ("Change in %", 2, 1))]
+            + [["Year", "Month", "Year", "Month"]],
+            [1],
+        ),
+        (
+            [bold(("Reference", 2, 1), ("Amount", 4, 1))]
+            + [bold(("Date", 1, 3), ("Text", 1, 3), ("Due", 1, 2), ("Paid", 1, 2), ("Rest", 2, 1))]
+            + [bold("not yet due", "due"), ["(a)", "(b)", "(a-b)", "(b-c)"]],
+            [1, 2, 3],
+        ),
+        # Words in brackets below the names explain them.
+        (
+            [bold(("What was counted", 1, 2), "North", "South"), ["[register A]", "[register B]"]]
+            + [
+                row
+                for n, name in enumerate(MEMBERS)
+                for row in ([(name, 1, 2), f"{n} of 9 [A]", f"{n} of 8 [B]"], ["not yet all", "all"])
+            ],
+            [1],
+        ),
+        # A unit, or where to sign and write a name, explains no names.
+        ([[("5.", 1, 2), ("What the money is spent on:", 3, 1)], ["(in euros)", "", ""]], []),
+        ([[("Head of the yard", 1, 2), "________", "A. Berg"], ["(signature)", "(name)"]], []),
+        # The answers of a form name nothing, also where they are numbers.
+        (
+            [
+                bold(("Family name", 3, 1), ("Lindqvist", 9, 1)),
+                pairs("Age", "36", "Rooms", "3", "Rent", "500"),
+                [("Children", 4, 1), ("2", 3, 1), ("Telephone", 2, 1), ("555", 3, 1)],
+                [("Street", 2, 1), ("Harbour Road", 3, 1), ("Number", 4, 1), ("5", 3, 1)],
+                [("Reason", 2, 1), ("The course before had no free place", 10, 1)],
+                [("Place and day", 5, 1), ("Aldermouth, 2 April 2026", 7, 1)],
+            ],
+            [],
+        ),
+    ],
+)
+def test_names_stay_above_cells_that_are_cut_in_other_places(tmp_path, rows, header):
+    assert of_merged(tmp_path, rows)[1] == header
+
+
+def test_long_texts_below_the_names_cost_their_length(tmp_path):
+    writer = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "t.xlsx"
+    long = "a few words " * 2600
+    with writer.Workbook(path) as book:
+        sheet = book.add_worksheet()
+        for r, text in enumerate(["", "so", f"{long}more", *[long] * 61]):
+            sheet.write_row(r, 0, ["Yard", *(text or f"Name {c}" for c in range(12))])
+    start = time.process_time()
+    (table,) = doctwill.load(path).tables
+    # Each text of a column against each other one took three seconds.
+    assert time.process_time() - start < 1
+    assert table["header_rows"] == [1]

@@ -51,6 +51,7 @@ const PICTURES: [u16; 8] = [
 pub(crate) const FSP: u16 = 0xF00A;
 pub(crate) const CHILD_ANCHOR: u16 = 0xF00F;
 pub(crate) const CLIENT_ANCHOR: u16 = 0xF010;
+pub(crate) const GROUP_SPACE: u16 = 0xF009;
 pub(crate) const DRAWING: u16 = 0x040C;
 pub(crate) const DG_CONTAINER: u16 = 0xF002;
 const MAX_EDIT_CHAIN: usize = 4096;
@@ -80,7 +81,7 @@ pub(crate) const PATRIARCH: u8 = 0x04;
 /// `OfficeArtFSP.fBackground`, in its second byte: the shape is the background of its slide.
 const BACKGROUND: u8 = 0x04;
 /// What a slide shows of its master ([MS-PPT] 2.5.10 `slideFlags`): its shapes, its background.
-const MASTER_OBJECTS: u16 = 0x0001;
+pub(crate) const MASTER_OBJECTS: u16 = 0x0001;
 const MASTER_BACKGROUND: u16 = 0x0004;
 /// The type of a shape that shows a picture in a rectangle ([MS-ODRAW] `msosptPictureFrame`).
 const PICTURE_FRAME: u16 = 75;
@@ -133,11 +134,15 @@ pub(crate) struct Shapes {
 
 /// What holds the place of the picture of a shape among the elements of its slide until it is known
 /// whether the picture shows: a picture without a file that has its place among those of the slide for
-/// its width. `object` is the name of the embedded object that the picture stands for.
-pub(crate) fn mark(place: usize, object: Option<Element>) -> Element {
+/// its width. `object` is the name of the embedded object that the picture stands for, which then has a
+/// height too, and `words` is what somebody wrote about the picture.
+pub(crate) fn mark(place: usize, object: Option<Element>, words: Option<String>) -> Element {
+    let named = object.is_some();
     let mut own = object.unwrap_or_else(|| Element::Image(Image::default()));
     if let Element::Image(image) = &mut own {
         image.pixel_width = u32::try_from(place).ok();
+        image.pixel_height = named.then_some(0);
+        image.alt_text = image.alt_text.take().or(words);
     }
     own
 }
@@ -175,7 +180,7 @@ impl Placed<'_> {
             {
                 let found = own[..named].binary_search_by_key(&Some(marked), |own| own.0);
                 let found = found.ok().filter(|&at| std::mem::take(&mut left[at]));
-                if apart && image.alt_text.is_some() {
+                if image.pixel_height.take().is_some() && apart && image.alt_text.is_some() {
                     places.push(None);
                     elements.push(Element::Image(std::mem::take(image)));
                 }
@@ -639,6 +644,28 @@ pub(crate) fn pib(body: &[u8]) -> Option<usize> {
     (value as usize).checked_sub(1)
 }
 
+/// What somebody wrote about a shape ([MS-ODRAW] 2.3.4.17, `wzDescription`).
+pub(crate) fn description(body: &[u8]) -> Option<String> {
+    const DESCRIPTION: u16 = 0x0381;
+    let mut tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    tables.find_map(|(version, count, kind, data)| {
+        // What a complex property holds stands behind all entries of its table, in their order.
+        let mut held = data.get(6 * usize::from(count)..)?;
+        let entries = properties(std::iter::once((version, count, kind, data)));
+        for (id, _, length) in entries.filter(|own| own.1) {
+            let (own, rest) = held.split_at_checked(length as usize)?;
+            if id == DESCRIPTION {
+                let units = own.as_chunks::<2>().0.iter();
+                let units: Vec<u16> = units.map(|unit| u16::from_le_bytes(*unit)).collect();
+                let words = String::from_utf16_lossy(&units);
+                return Some(words.trim_end_matches('\0').to_owned());
+            }
+            held = rest;
+        }
+        None
+    })
+}
+
 /// The picture that fills a shape, counted from one, and whether the shape is the background of its
 /// slide. Patterns are none.
 pub(crate) fn fill(body: &[u8]) -> Option<(usize, bool)> {
@@ -716,6 +743,42 @@ fn cut_off(pictures: &mut HashMap<usize, Option<Crop>>, picture: usize, crop: Op
     (pictures.entry(picture).and_modify(|c| *c = both(*c, crop))).or_insert(crop);
 }
 
+/// The sides of a shape on its slide from its anchor: left, top, right and bottom. The short form holds
+/// 16 bits for each. LibreOffice writes it for every group and cuts what is larger, as for a table that
+/// is higher than seven slides. Then the `space` in which the members of the group count tells its size.
+pub(crate) fn sides_on_slide(anchor: &[u8], space: Option<&[u8]>) -> Option<[i32; 4]> {
+    let long = |data: &[u8], at: usize| {
+        let four = data.get(4 * at..4 * at + 4)?;
+        Some(i32::from_le_bytes(four.try_into().ok()?))
+    };
+    if anchor.len() >= 16 {
+        return Some([
+            long(anchor, 1)?,
+            long(anchor, 0)?,
+            long(anchor, 2)?,
+            long(anchor, 3)?,
+        ]);
+    }
+    let short = |at: usize| {
+        let two = anchor.get(2 * at..2 * at + 2)?;
+        Some(i16::from_le_bytes(two.try_into().ok()?))
+    };
+    let end = |from: i16, to: i16, axis: usize| {
+        let own = space.and_then(|space| long(space, axis + 2)?.checked_sub(long(space, axis)?));
+        // The two differ by a unit or so: 8 of them are a point.
+        let off = |own: i32| (own as i16).wrapping_sub(to.wrapping_sub(from));
+        let own = own.filter(|&own| own > i16::MAX.into() && off(own).unsigned_abs() <= 8);
+        own.map_or(to.into(), |own| i32::from(from).saturating_add(own))
+    };
+    let [top, left, right, bottom] = [short(0)?, short(1)?, short(2)?, short(3)?];
+    Some([
+        left.into(),
+        top.into(),
+        end(left, right, 0),
+        end(top, bottom, 1),
+    ])
+}
+
 /// Whether a non-patriarch shape's anchor has zero, negative, or sub-point (< 1 pt = 8 master units) width or height.
 pub(crate) fn shape_zero_size(body: &[u8]) -> bool {
     let patriarch = records(body)
@@ -736,21 +799,12 @@ pub(crate) fn shape_zero_size(body: &[u8]) -> bool {
                     return true;
                 }
             }
-            CLIENT_ANCHOR if data.len() == 8 => {
-                let top = i16::from_le_bytes([data[0], data[1]]);
-                let left = i16::from_le_bytes([data[2], data[3]]);
-                let right = i16::from_le_bytes([data[4], data[5]]);
-                let bottom = i16::from_le_bytes([data[6], data[7]]);
-                if right.saturating_sub(left) < 8 || bottom.saturating_sub(top) < 8 {
-                    return true;
-                }
-            }
-            CLIENT_ANCHOR if data.len() == 16 => {
-                let top = i32::from_le_bytes(data[0..4].try_into().unwrap());
-                let left = i32::from_le_bytes(data[4..8].try_into().unwrap());
-                let right = i32::from_le_bytes(data[8..12].try_into().unwrap());
-                let bottom = i32::from_le_bytes(data[12..16].try_into().unwrap());
-                if right.saturating_sub(left) < 8 || bottom.saturating_sub(top) < 8 {
+            CLIENT_ANCHOR if matches!(data.len(), 8 | 16) => {
+                let space = records(body).find(|record| record.2 == GROUP_SPACE);
+                let sides = sides_on_slide(data, space.map(|record| record.3));
+                if let Some([left, top, right, bottom]) = sides
+                    && (right.saturating_sub(left) < 8 || bottom.saturating_sub(top) < 8)
+                {
                     return true;
                 }
             }
@@ -774,7 +828,7 @@ fn group_zero_size(body: &[u8]) -> bool {
 
 /// `masterIdRef` that a slide or title master follows for `what`: its shapes or its background.
 /// `[MS-PPT] §2.5.2`: `geom`(4)@0, `rgPlaceholderTypes`(8)@4, `masterIdRef`(4)@12, `notesIdRef`(4)@16, `slideFlags`(2)@20.
-fn slide_master_ref(body: &[u8], what: u16) -> Option<u32> {
+pub(crate) fn slide_master_ref(body: &[u8], what: u16) -> Option<u32> {
     let (_, _, _, data) = records(body).find(|r| r.2 == SLIDE_ATOM)?;
     if data.len() < 22 {
         return None;

@@ -25,7 +25,7 @@ pub(crate) mod held;
 #[path = "office_joined.rs"]
 pub(crate) mod joined;
 #[path = "office_letters.rs"]
-mod letters;
+pub(crate) mod letters;
 #[path = "office_links.rs"]
 mod links;
 #[path = "office_main.rs"]
@@ -671,6 +671,11 @@ fn read(
     let doc_bytes = (kind == Office::Doc).then(|| package.file.clone());
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| package.file.clone());
+    let plotted = records.as_ref().is_some_and(|records| {
+        let mut sheets = 0..records.sheets.len();
+        sheets.any(|index| records.plotted(index).next().is_some())
+    });
+    let plotted = plotted.then(|| package.file.clone());
     let mut fixed = names::Fixed::default();
     let name = out.doc.metadata.filename.clone();
     let name = name.as_str();
@@ -728,7 +733,8 @@ fn read(
         None => Vec::new(),
     };
     if let Some(streams) = streams {
-        pages = crate::ppt_tables::apply(&streams, document.one().as_ppt(), &mut ir, &mut spoken);
+        let deck = document.one().as_ppt();
+        pages = crate::ppt_tables::apply(out, &streams, deck, &mut ir, &mut spoken);
         // The cells of tables are told by their text, so its signs are drawn after them.
         for section in &mut ir.sections {
             crate::symbol_fonts::draw(&mut section.elements);
@@ -811,7 +817,9 @@ fn read(
     };
     let mut sheets = records
         .zip((document.as_ref()).and_then(|document| document.one().as_xls()))
-        .map(|(records, book)| crate::xls::Sheets::new(out, records, book, &mut ir.sections));
+        .map(|(records, book)| {
+            crate::xls::Sheets::new(out, records, book, plotted, &mut ir.sections)
+        });
     // The shared reader reports damage it read around only in its metadata.
     for warning in &ir.metadata.warnings {
         out.warn(warning.clone());
@@ -1006,6 +1014,7 @@ fn read(
         }
         if let Some(sheets) = &mut sheets {
             sheets.shapes(out, index)?;
+            sheets.charts(out, index)?;
             sheets.notes(out, index, session.notes.as_mut());
         }
         margins.end(out, session, &mut writer)?;
@@ -1384,6 +1393,12 @@ fn render_table(
             values.resize_with(end, String::new);
         }
         grid.push(values);
+    }
+    // On a slide a table without a word is a drawing or an empty form.
+    let more = !(nested.is_empty() && charts.is_empty() && alt_chunks.is_empty());
+    let says = more || grid.iter().flatten().any(|cell| !cell.is_empty());
+    if !says && matches!(source, Source::Slide { .. }) {
+        return Ok(());
     }
     let table_index = out.doc.tables.len();
     let mut looks = |row: usize| std::mem::take(&mut looks[row]);

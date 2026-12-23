@@ -8,14 +8,21 @@ use super::covers::{self, Edges};
 use super::grow;
 use super::heads::{self, Rules};
 use super::paint::{Cell, Group, Piece, Row, cell_text};
+use super::{ranks, several};
 use doctwill_core::{Merge, Shown, is_currency};
-use std::{collections::HashSet, ops::Range};
+use std::{collections::HashSet, ops::Range, sync::LazyLock};
 
 // How far the last row may stand from the place where a field which covers
 // several rows expects it.
 const NEAR: f32 = 0.55;
 /// How far the signs of one column can stand from each other, in ems.
 const EVEN: f32 = 0.3;
+
+/// The number of a formula at the end of its line: "(12)", "(2.8a)" or "(A.3)".
+static NUMBER: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"\((?:[A-Z]{1,2}[.-]?)?[0-9]{1,3}(?:[.–-][0-9]{1,3}){0,2}[a-z]?\)[.,;]?$")
+        .unwrap()
+});
 
 /// The area of some rows.
 pub(super) struct Band {
@@ -227,16 +234,64 @@ fn joined(rows: &[Row], cols: Vec<Column>) -> Vec<Column> {
     out
 }
 
-/// The columns of some rows.
-fn layout(rows: &[Row]) -> Option<Vec<Column>> {
+/// The columns between the corridors of some rows.
+fn corridors(rows: &[Row]) -> Option<Vec<Column>> {
     columns(rows).map(|cols| joined(rows, sparse(rows, cols)))
+}
+
+/// Whether corridors part the fields of nearly all of the rows.
+pub(super) fn shared(rows: &[Row]) -> bool {
+    corridors(rows).is_some_and(|cols| fits(rows, 0, &cols))
+}
+
+/// The columns of some rows. If the corridors between them leave no place for the fields of too many
+/// rows, those of a table of values go by the place of each field in its row.
+fn layout(rows: &[Row]) -> Option<Vec<Column>> {
+    let cols = corridors(rows);
+    match cols.as_ref().is_some_and(|cols| fits(rows, 0, cols)) {
+        true => cols,
+        false => ranked(rows).or(cols),
+    }
+}
+
+/// The columns of a table of values by the place of each field in its row.
+fn ranked(rows: &[Row]) -> Option<Vec<Column>> {
+    if !wide(rows) || !grow::values(rows) {
+        return None;
+    }
+    let mut ranks = ranks::columns(rows).into_iter();
+    ranks.find(|cols| fits(rows, 0, cols))
+}
+
+/// Whether half of the rows, three at least, have three fields or more.
+fn wide(rows: &[Row]) -> bool {
+    let wide = rows.iter().filter(|r| r.cells.len() >= 3).count();
+    wide >= 3 && wide * 2 >= rows.len()
+}
+
+/// Whether nearly every row has a column for each of its fields, and hardly a field below the head
+/// stands over two.
+fn fits(rows: &[Row], head: usize, cols: &[Column]) -> bool {
+    let (mut clashes, mut spans) = (0, 0);
+    for (n, r) in rows.iter().enumerate() {
+        let mut last = None;
+        let mut clash = false;
+        for c in &r.cells {
+            let (at, to) = place(c, cols);
+            spans += usize::from(to > at && r.cells.len() > 1 && n >= head);
+            clash |= last.is_some_and(|l| at <= l);
+            last = Some(to.max(last.unwrap_or(0)));
+        }
+        clashes += usize::from(clash);
+    }
+    clashes * 12 <= rows.len() && spans * 4 <= rows.len().max(8)
 }
 
 fn overlap(c: &Cell, k: &Column) -> f32 {
     c.x1.min(k.x1) - c.x0.max(k.x0)
 }
 
-fn place(c: &Cell, cols: &[Column]) -> (usize, usize) {
+pub(super) fn place(c: &Cell, cols: &[Column]) -> (usize, usize) {
     let hit = |k: &Column| {
         let w = (c.x1 - c.x0).min(k.x1 - k.x0).max(0.1);
         overlap(c, k) > 0.3 * w
@@ -314,9 +369,19 @@ pub(super) fn parted(words: &[(&str, Option<usize>)]) -> Option<Vec<(usize, Rang
     (values >= 2 && values * 3 >= parts.len() * 2).then_some(parts)
 }
 
+/// The rows with each value of a field over several columns in a field of its own, if there is such
+/// a field.
+pub(super) fn divided<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
+    let runs = runs(rows);
+    let rows = runs.as_deref().unwrap_or(rows);
+    let cols = (!shared(rows)).then(|| ranked(rows)).flatten();
+    let touching = cols.and_then(|cols| ranks::divided(rows, &cols));
+    touching.or(runs)
+}
+
 /// The rows with each value of a run over several columns in a field of its own, if there is such
 /// a run. The other rows show where the columns are.
-pub(super) fn divided<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
+fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
     let run = |c: &Cell| matches!(&c.lines[..], [line] if line.counts());
     if !rows.iter().flat_map(|r| &r.cells).any(run) {
         return None;
@@ -390,15 +455,20 @@ pub(super) fn grid(
     text: impl Fn(&Cell) -> String,
 ) -> Option<Grid> {
     let body = &rows[head..];
-    if listing(body) || equation(body) {
+    if listing(body) || sums(body) {
         return None;
     }
     let cols = layout(body);
-    if let Some((fields, merges)) = cols.and_then(|cols| assign(rows, head, &cols, edges, &text)) {
+    // The names above the first values can each stand over a group of columns.
+    let names = head + several::values(body).unwrap_or(0);
+    if let Some((fields, merges)) = cols.and_then(|cols| assign(rows, names, &cols, edges, &text)) {
+        // The page is still read by its rows, each of them a line of the formula.
+        if equation(body) {
+            return Some(Grid::Lines);
+        }
         return Some(Grid::Table(Body::Table(fields, merges)));
     }
-    let wide = body.iter().filter(|r| r.cells.len() >= 3).count();
-    (wide >= 3 && wide * 2 >= body.len()).then_some(Grid::Lines)
+    wide(body).then_some(Grid::Lines)
 }
 
 /// How many of the rows above a table, the last ones, are its head. `limit` is the baseline of the
@@ -449,23 +519,20 @@ fn assign(
     edges: &Edges,
     text: impl Fn(&Cell) -> String,
 ) -> Option<(Vec<Vec<String>>, Vec<Merge>)> {
+    if !fits(rows, head, cols) {
+        return None;
+    }
     let mut fields: Vec<Vec<String>> = Vec::with_capacity(rows.len());
     let mut tall = Vec::new();
     let mut texts: Vec<Vec<covers::Text>> = Vec::with_capacity(rows.len());
     let mut filled = vec![0; cols.len()];
-    let (mut clashes, mut spans) = (0, 0);
     for (n, r) in rows.iter().enumerate() {
         let mut line = vec![String::new(); cols.len()];
-        let mut last = None;
-        let mut clash = false;
         let mut places = Vec::with_capacity(r.cells.len());
         for c in &r.cells {
             let place = placed(c, cols);
             let (at, to) = (place.first, place.last);
             places.push(place);
-            spans += usize::from(to > at && r.cells.len() > 1 && n >= head);
-            clash |= last.is_some_and(|l| at <= l);
-            last = Some(to.max(last.unwrap_or(0)));
             let field = &mut line[at];
             if !field.is_empty() {
                 field.push(' ');
@@ -480,15 +547,11 @@ fn assign(
                 tall.push((n, at, foot, NEAR * c.em()));
             }
         }
-        clashes += usize::from(clash);
         for (column, rows) in filled.iter_mut().enumerate() {
             *rows += usize::from(places.iter().any(|c| c.first == column));
         }
         fields.push(line);
         texts.push(places);
-    }
-    if clashes * 12 > rows.len() || spans * 4 > rows.len().max(8) {
-        return None;
     }
     // The fields of a table stand below each other. Lines of text with wide spaces share no column, or by chance one.
     if filled.iter().filter(|rows| **rows >= 2).count() < 2 {
@@ -566,13 +629,18 @@ pub(super) fn headed(groups: Vec<Group>) -> Vec<Group> {
     for g in groups {
         let head = out.last().filter(|head| checks > 0 && above(head, &g));
         // Values of one run are not under one name.
-        let parted = head.and_then(|_| divided(&g.rows));
+        let parted = head.and_then(|_| runs(&g.rows));
         let body = parted.as_deref().unwrap_or(&g.rows);
         if let Some(head) = head.filter(|head| names(&head.rows[head.rows.len() - 1], body)) {
             checks -= 1;
-            let rows: Vec<Row> = head.rows.iter().chain(body).cloned().collect();
+            // Of several tables in one group, the header is that of the first.
+            let first = several::tables(body)[0].end;
+            let mut rows: Vec<Row> = head.rows.iter().chain(&body[..first]).cloned().collect();
             // The rows are a table without the header, and still one with it.
-            if table(body).is_some() && table(&rows).is_some_and(|at| at < head.rows.len()) {
+            if table(&body[..first]).is_some()
+                && table(&rows).is_some_and(|at| at < head.rows.len())
+            {
+                rows.extend_from_slice(&body[first..]);
                 out.pop();
                 out.push(Group::of(g.axis, rows));
                 continue;
@@ -591,10 +659,22 @@ fn table(rows: &[Row]) -> Option<usize> {
     (whole && holds(&rows[from..to])).then_some(from)
 }
 
-/// Whether some rows are a table.
+/// Whether some rows are a table with empty space between its columns, where hardly a field stands over
+/// two of them, not even in the head.
 pub(super) fn holds(rows: &[Row]) -> bool {
-    let grid = grid(rows, 0, &Edges::of(&[], 0), |_| String::new());
-    matches!(grid, Some(Grid::Table(_)))
+    let table = |cols: Vec<Column>| {
+        let edges = Edges::of(&[], 0);
+        assign(rows, 0, &cols, &edges, |_| String::new()).is_some()
+    };
+    !listing(rows) && corridors(rows).is_some_and(table)
+}
+
+/// How many columns some rows have, if they are a table.
+pub(super) fn count(rows: &[Row]) -> Option<usize> {
+    match grid(rows, 0, &Edges::of(&[], 0), |_| String::new()) {
+        Some(Grid::Table(Body::Table(fields, _))) => fields.first().map(Vec::len),
+        _ => None,
+    }
 }
 
 /// Whether the last row of a group has several fields and stands just above the group painted next.
@@ -644,17 +724,64 @@ fn listing(rows: &[Row]) -> bool {
     marked(rows) || pairs(rows).is_some_and(|r| r.iter().filter(long).count() * 2 >= r.len())
 }
 
+fn relation(c: char) -> bool {
+    "=≠≤≥≪≫≡≈∼≃≅∝∈⊂⊆→↦⇒⇔".contains(c)
+}
+
+/// Whether a row is a line of a formula: its number stands at the end, "x = y (2.1)", or an accent has
+/// a field of its own. A row with another amount is none: "x ≥ 5 | 1.2 | (0.3)".
+fn formula(row: &Row) -> bool {
+    let texts: Vec<String> = row.cells.iter().map(cell_text).collect();
+    let Some((last, others)) = texts.split_last().filter(|(_, others)| !others.is_empty()) else {
+        return false;
+    };
+    let numbered = NUMBER.find(last).is_some_and(|m| {
+        let before = last[..m.start()].trim_end();
+        let amount = |t: &String| matches!(Shown::of(t), Shown::Number | Shown::Year);
+        (before.contains(relation) || others.iter().any(|t| t.contains(relation)))
+            && !before.ends_with(|c: char| c.is_numeric() || c == '%')
+            && !others.iter().any(amount)
+    });
+    let accent = |t: &String| !t.is_empty() && t.chars().all(|c| "ˆ˜¯ˇ˙¨".contains(c));
+    numbered || texts.iter().any(accent)
+}
+
+/// Whether a field ends with the sign of an integral, as "= ∫" and "(∫∫" do. What is integrated follows
+/// the sign always, so the text goes on in the next field. The sign alone, or behind a word, can be the
+/// name of a column.
+fn open_integral(c: &Cell) -> bool {
+    let last = c.lines.last().and_then(|l| l.bits.last());
+    last.is_some_and(|b| b.text.trim_end().ends_with('∫')) && {
+        let text = cell_text(c);
+        let before = text.trim_end_matches(|c: char| c == '∫' || c.is_whitespace());
+        before.ends_with(|c: char| !c.is_alphabetic())
+    }
+}
+
 /// Whether the rows are the lines of an equation, whose signs stand below each other as columns do: a
-/// sum, a product or an integral follows an "=". The sign alone can name a column of sums.
-fn equation(rows: &[Row]) -> bool {
+/// sum, a product or an integral follows an "=", or an integral ends a field that is not the last one.
+/// The sign alone can name a column of sums.
+fn sums(rows: &[Row]) -> bool {
+    let open = |r: &Row| {
+        let before = r.cells.split_last().map(|(_, before)| before);
+        before.is_some_and(|before| before.iter().any(open_integral))
+    };
     rows.iter().any(|r| {
         let bits = r.cells.iter().flat_map(|c| &c.lines).flat_map(|l| &l.bits);
         let mut equals = false;
-        bits.flat_map(|b| b.text.chars()).any(|c| {
+        let named = bits.flat_map(|b| b.text.chars()).any(|c| {
             equals |= matches!(c, '=' | '≤' | '≥' | '≈' | '≡');
             equals && matches!(c, '∑' | '∏' | '∫')
-        })
+        });
+        named || open(r)
     })
+}
+
+/// Whether every row has a sign of relation and one the number of a formula.
+fn equation(rows: &[Row]) -> bool {
+    let related = |r: &Row| r.cells.iter().any(|c| cell_text(c).contains(relation));
+    let mut lines = rows.iter().filter(|r| r.cells.len() >= 2);
+    lines.all(related) && rows.iter().any(formula)
 }
 
 /// The items of a list among rows that are no table for it. Each has its sign or number in a field of
@@ -708,7 +835,9 @@ pub(super) fn band(rows: &[Row]) -> Option<(usize, usize)> {
         let (mut end, mut count) = (start, 1);
         for (j, row) in rows.iter().enumerate().skip(start + 1) {
             let solid = solid(row);
-            if j - end > 4 || !solid && (row.cells[0].length() > 90 || caption(j)) || apart(j) {
+            // A line below a formula with its number is the text that goes on.
+            let text = || row.cells[0].length() > 90 || caption(j) || formula(&rows[end]);
+            if j - end > 4 || !solid && text() || apart(j) {
                 break;
             }
             if solid {
@@ -1151,6 +1280,22 @@ mod tests {
             &[("2017", 72.), ("1,318", 190.), ("13.4", 300.)],
         ]);
         assert_eq!(sums[0], "Year|∑|Mean");
+    }
+
+    #[test]
+    fn a_field_that_ends_with_an_integral_is_a_piece_of_a_formula() {
+        let page = |sign: &'static str| {
+            table(&[
+                &[("T", 72.), (sign, 200.), ("p(x) dx", 300.)],
+                &[("U", 72.), ("1", 200.), ("2", 300.)],
+                &[("V", 72.), ("3", 200.), ("4", 300.)],
+            ])
+        };
+        assert!(page("(∫∫").is_empty());
+        assert!(page("2 ∫").is_empty());
+        // The sign names a column of what was measured too, alone or behind a word.
+        assert_eq!(page("∫").len(), 3);
+        assert_eq!(page("Integral ∫").len(), 3);
     }
 
     #[test]

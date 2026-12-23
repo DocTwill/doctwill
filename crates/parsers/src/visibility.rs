@@ -59,6 +59,7 @@ pub(crate) struct Hidden {
     /// Rows and columns that show and are thinner than `bands::LINE`, in points.
     low: HashMap<u32, f32>,
     narrow: HashMap<u32, f32>,
+    pub frames: crate::frames::Frames,
     /// Rows that the file leaves out of a sheet whose other rows are hidden unless it has them, as
     /// stretches in ascending order, each with the row behind it. They are empty.
     absent: Vec<(u32, u32)>,
@@ -95,10 +96,20 @@ pub(crate) struct Hidden {
     /// The first of the rows that this copy of the sheet lacks, because the whole one is too long.
     /// Nothing tells whether they show.
     pub end: Option<u32>,
-    /// Where the cells stand in the part, and the prefix of all names. Only if all of them have the
-    /// [`usual`] form.
-    pub cells: Option<(std::ops::Range<usize>, String)>,
+    /// Only if all cells have the [`usual`] form.
+    pub cells: Option<Usual>,
 }
+
+/// The cells of a sheet that all have the usual form.
+pub(crate) struct Usual {
+    /// Where they stand in the part.
+    pub span: std::ops::Range<usize>,
+    /// The prefix of all names.
+    pub prefix: String,
+    /// Whether each cell says where it stands.
+    pub placed: bool,
+}
+
 impl Hidden {
     /// Takes in what a cell of the usual form says. `row` is the number of the row that it stands in,
     /// `closed` says whether that is hidden, and `before` are the letters of the cell before it.
@@ -115,6 +126,10 @@ impl Hidden {
             // A hidden row hides its cells, also one that says it stands in another row.
             if closed && own + 1 != row {
                 self.rows.insert(own);
+            }
+            if !closed {
+                let filled = cell.value.is_some_and(|text| !text.is_empty());
+                self.frames.cell((own, column), cell.style, filled);
             }
             if row > 0
                 && let Some(id) = cell.rich.and_then(|id| id.parse().ok())
@@ -236,6 +251,9 @@ impl super::bands::Hiding for Hidden {
     }
     fn narrow(&self, column: u32) -> Option<f32> {
         self.narrow.get(&column).copied()
+    }
+    fn lines(&self, row: u32, columns: &[u32]) -> usize {
+        self.frames.lines(row, columns)
     }
 }
 
@@ -813,12 +831,15 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
     let mut inside = false;
     let mut folded = false;
     let mut value = Value::default();
+    // The cell that has begun, unless its row is hidden: its place and its style.
+    let mut begun = None;
     let mut rich = RichText::new("is");
     let mut sheet_data = false;
     // Where the cells begin, with the prefix of all names.
     let mut cells: Option<(usize, String)> = None;
     // Whether everything behind that has the usual form, which is so up to `known`.
     let (mut usual, mut known) = (true, 0);
+    let mut placed = true;
     let mut behind_tag = false;
     loop {
         // Between two tags stands no cell that has begun.
@@ -831,6 +852,7 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
             let mut next = |seen: &[u8]| -> std::result::Result<usize, Miss> {
                 let cell = usual::cell(seen, prefix)?;
                 hidden.cell(&cell, row, inside, &mut before);
+                placed &= cell.place.is_some();
                 value = Value::behind(&cell);
                 Ok(cell.size)
             };
@@ -862,8 +884,15 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 break;
             }
             Event::End(tag) => {
+                let name = tag.name();
+                let kind = local(name.as_ref());
                 if rich.in_item {
-                    rich.end(local(tag.name().as_ref()), start);
+                    rich.end(kind, start);
+                }
+                if kind == "c"
+                    && let Some((place, style)) = begun.take()
+                {
+                    hidden.frames.cell(place, style, value.done);
                 }
                 continue;
             }
@@ -913,12 +942,18 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                     hidden.disordered |= column <= before;
                     before = column;
                 }
+                let place = marks.place.and_then(position);
                 // A hidden row hides its cells, also one that says it stands in another row.
                 if inside
-                    && let Some((own, _)) = marks.place.and_then(position)
+                    && let Some((own, _)) = place
                     && own + 1 != row
                 {
                     hidden.rows.insert(own);
+                }
+                let style = marks.style.and_then(|style| style.parse().ok());
+                begun = place.filter(|_| !inside).map(|place| (place, style));
+                if empty && let Some((place, style)) = begun.take() {
+                    hidden.frames.cell(place, style, false);
                 }
                 if let Some(id) = marks.rich.and_then(|id| id.parse().ok())
                     && let Some(reference) = marks.place
@@ -1029,8 +1064,13 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
             }
         }
     }
+    hidden.frames.end_row();
     let end = xml.buffer_position() as usize + mark;
-    hidden.cells = cells.map(|(begin, prefix)| (begin..end, prefix));
+    hidden.cells = cells.map(|(begin, prefix)| Usual {
+        span: begin..end,
+        prefix,
+        placed,
+    });
     hidden.cells.take_if(|_| !(usual && sheet_data));
     hidden.odd |= hidden.vague;
     hidden.rich_text = rich.found;

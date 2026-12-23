@@ -49,12 +49,6 @@ const IS_TABLE: u16 = 0x039F;
 const GTEXT_UNICODE: u16 = 0x00C0;
 const GTEXT_FLAGS: u16 = 0x00FF;
 const MSOSPT_LINE: u16 = 20;
-/// Headers and footers of a deck or of a slide, their flags, and the strings beside them.
-const HEADERS_FOOTERS: u16 = 0x0FD9;
-const HEADERS_FOOTERS_ATOM: u16 = 0x0FDA;
-const STRING: u16 = 0x0FBA;
-/// Those for slides. Pages of notes have others.
-const OF_SLIDES: u16 = 3;
 const MAX_EDITS: usize = 1024;
 const MAX_GRID_CELLS: usize = 100_000;
 
@@ -77,6 +71,7 @@ struct TableSpec {
 /// on each slide of `ir` from the raw `.ppt`/`.pps` bytes, after the lists of its texts and of its
 /// notes, if `spoken` has them. Gives the pictures of the shapes of each slide, if the slides are known.
 pub(crate) fn apply(
+    out: &mut doctwill_core::Builder,
     streams: &DeckStreams,
     deck: Option<&PptDocument>,
     ir: &mut DocumentIR,
@@ -93,7 +88,7 @@ pub(crate) fn apply(
     let mut pictures = Vec::new();
     if let (Some(live), Some(deck)) = (&live, deck) {
         pictures = crate::ppt_lists::apply(live, deck, ir, spoken, has_wordart);
-        feet(live, ir);
+        crate::ppt_feet::apply(out, live, ir);
         // It has come to its place.
         has_wordart = false;
     }
@@ -126,57 +121,6 @@ pub(crate) fn apply(
         }
     }
     pictures
-}
-
-/// The date and the foot that a deck or a slide sets for the edge of the slide, with their roles, if
-/// it sets any ([MS-PPT] 2.4.15.2).
-fn margins(body: &[u8]) -> Option<Vec<(String, &'static str)>> {
-    let own = records(body)
-        .find(|record| record.2 == HEADERS_FOOTERS && record.1 == OF_SLIDES)?
-        .3;
-    let mut flags = 0;
-    let (mut date, mut foot) = (None, None);
-    for (_, place, kind, body) in records(own) {
-        match (kind, place) {
-            (HEADERS_FOOTERS_ATOM, _) => flags = read_u16(body, 2).unwrap_or(0),
-            (STRING, 0) => date = Some(body),
-            (STRING, 2) => foot = Some(body),
-            _ => {}
-        }
-    }
-    let foot = foot.filter(|_| flags & 0x20 != 0).map(|text| (text, "ftr"));
-    let date = date.filter(|_| flags & 5 == 5).map(|text| (text, "dt"));
-    let shown = [foot, date].into_iter().flatten();
-    Some(
-        shown
-            .map(|(text, role)| (crate::ppt_hidden::decode(TEXT_CHARS, text), role))
-            .collect(),
-    )
-}
-
-/// Name the lines that stand at the foot of a slide without a shape. The shared reader puts them behind
-/// the texts of the slide, as if they were its own.
-fn feet(live: &Live, ir: &mut DocumentIR) {
-    let common = margins(live.document);
-    for (slide, section) in live.slides().into_iter().zip(&mut ir.sections) {
-        let own = margins(slide.body);
-        let mut lines = section
-            .elements
-            .iter_mut()
-            .rev()
-            .filter_map(|element| match element {
-                Element::Paragraph(p) => Some(p),
-                _ => None,
-            });
-        for (text, role) in own.iter().chain(&common).next().into_iter().flatten().rev() {
-            let same = |line: &&mut Paragraph| matches!(line.content.as_slice(), [InlineContent::Text(own)] if own.text.trim() == text.trim());
-            if !text.trim().is_empty()
-                && let Some(line) = lines.find(same)
-            {
-                line.placeholder_role = Some((*role).to_owned());
-            }
-        }
-    }
 }
 
 pub(crate) fn read_u16(b: &[u8], at: usize) -> Option<u16> {
@@ -440,13 +384,25 @@ fn parse_cell_shape(body: &[u8]) -> Option<CellSpec> {
     })
 }
 
-fn cluster_edges(mut values: Vec<i32>) -> Vec<i32> {
+/// The edges of cells that begin and end at `sides`. Edges that lie a little apart are one: up to a
+/// hundredth of the table, or, if it has `thin` cells, up to a third of the thinnest.
+fn cluster_edges(sides: impl Iterator<Item = (i32, i32)> + Clone, thin: bool) -> Vec<i32> {
+    let least = sides
+        .clone()
+        .map(|(from, to)| i64::from(to) - i64::from(from));
+    let least = least.min().unwrap_or(0);
+    let mut values: Vec<i32> = sides.flat_map(|(from, to)| [from, to]).collect();
     if values.is_empty() {
         return Vec::new();
     }
     values.sort_unstable();
     let span = i64::from(*values.last().unwrap()) - i64::from(values[0]);
-    let tol = (span / 100).max(1);
+    let tol = if thin {
+        (span / 100).min(least / 3)
+    } else {
+        span / 100
+    };
+    let tol = tol.max(1);
     let mut clusters: Vec<Vec<i32>> = vec![vec![values[0]]];
     for &v in &values[1..] {
         let last = clusters.last_mut().unwrap();
@@ -465,13 +421,14 @@ fn cluster_edges(mut values: Vec<i32>) -> Vec<i32> {
         .collect()
 }
 
+/// The place of the edge that lies nearest to `v`, the first of two.
 fn nearest_edge(edges: &[i32], v: i32) -> usize {
-    edges
-        .iter()
-        .enumerate()
-        .min_by_key(|&(_, &e)| (i64::from(e) - i64::from(v)).abs())
-        .map(|(i, _)| i)
-        .unwrap_or(0)
+    let after = edges.partition_point(|&edge| edge < v);
+    let far = |at: usize| (edges.get(at)).map(|&edge| (i64::from(edge) - i64::from(v)).abs());
+    match after.checked_sub(1) {
+        Some(before) if far(after).is_none_or(|far_after| far(before) <= Some(far_after)) => before,
+        _ => after,
+    }
 }
 
 fn build_table_spec(cells: Vec<CellSpec>) -> Option<TableSpec> {
@@ -481,8 +438,23 @@ fn build_table_spec(cells: Vec<CellSpec>) -> Option<TableSpec> {
     if cells.iter().all(|c| c.norm.is_empty()) {
         return None;
     }
-    let xs = cluster_edges(cells.iter().flat_map(|c| [c.left, c.right]).collect());
-    let ys = cluster_edges(cells.iter().flat_map(|c| [c.top, c.bottom]).collect());
+    // In a table of more than a hundred rows each one is as thin as the usual distance.
+    let (rows, cols, places) = grid_of(&cells, false).or_else(|| grid_of(&cells, true))?;
+    let cells = (cells.into_iter().zip(places))
+        .map(|(cell, (r0, c0, r1, c1))| (cell.norm, r0, c0, r1, c1))
+        .collect();
+    Some(TableSpec { rows, cols, cells })
+}
+
+/// How many rows and columns the cells of a table make, and where each of them begins and ends.
+/// Nothing if a cell takes no room in the grid or two take the same.
+#[allow(clippy::type_complexity)]
+fn grid_of(
+    cells: &[CellSpec],
+    thin: bool,
+) -> Option<(usize, usize, Vec<(usize, usize, usize, usize)>)> {
+    let xs = cluster_edges(cells.iter().map(|cell| (cell.left, cell.right)), thin);
+    let ys = cluster_edges(cells.iter().map(|cell| (cell.top, cell.bottom)), thin);
     let cols = xs.len().checked_sub(1)?;
     let rows = ys.len().checked_sub(1)?;
     if cols == 0 || rows == 0 || rows.checked_mul(cols)? < 2 || rows * cols > MAX_GRID_CELLS {
@@ -507,13 +479,9 @@ fn build_table_spec(cells: Vec<CellSpec>) -> Option<TableSpec> {
                 occupied[slot] = true;
             }
         }
-        placed.push((cell.norm, r0, c0, r1, c1));
+        placed.push((r0, c0, r1, c1));
     }
-    Some(TableSpec {
-        rows,
-        cols,
-        cells: placed,
-    })
+    Some((rows, cols, placed))
 }
 
 /// Extract visible `[MS-ODRAW]` `gtextUNICODE` (`0x00C0`) WordArt text from a shape,
