@@ -337,12 +337,10 @@ impl<'a> Row<'a> {
             said,
             apart,
         };
+        let exercise = numbered && self.bare() && exercise(text, self.size, wide, page);
         // Alone at an edge, a number like 2019 is the year of an entry of a
         // list or of the head, unless it is the number of its page.
-        let year = text.parse::<usize>();
-        let year = year.is_ok_and(|n| (1900..2100).contains(&n) && n != page + 1);
-        let exercise = numbered && self.bare() && exercise(text, self.size, wide, page);
-        if cue.said || alone(text) && !(year && !cue.counts) && !exercise {
+        if cue.said || alone(text) && !(year(text, page) && !cue.counts) && !exercise {
             // A number that stays the same from page to page stands at an
             // axis or over a column. A page number counts on.
             cue.again = cue.said || cue.counts;
@@ -375,6 +373,10 @@ impl<'a> Row<'a> {
     /// page stays there: a number that the file tags, or that counts one page.
     fn shared(&self, margins: &Margins, page: usize, only: bool) -> Leaves {
         let text = self.text.trim();
+        // The last line of a title can be a year.
+        if year(text, page) && !margins.goes_on(self, page) {
+            return Leaves::Never;
+        }
         if alone(text) || brief(text) {
             let number = value(text);
             let named = letters(text) > 1 && number.is_some();
@@ -843,6 +845,12 @@ fn brief(text: &str) -> bool {
     letters(text) == 0 && numbers.by_ref().take(2).all(short) && numbers.next().is_none()
 }
 
+/// A line with nothing but a year, unless that is the number of its page.
+fn year(text: &str, page: usize) -> bool {
+    let year = text.trim().parse::<usize>();
+    year.is_ok_and(|n| (1900..2100).contains(&n) && n != page + 1)
+}
+
 /// The letters of a key, or its numbers when it has no letter.
 fn named(key: String) -> String {
     let letters: String = key.chars().filter(|c| !c.is_numeric()).collect();
@@ -940,6 +948,24 @@ impl Margins {
     fn page(&self, page: usize) -> Option<&[Mark]> {
         let marks = self.marks.get(page)?;
         Some(marks.get_or_init(|| self.runs.get(page).map_or_else(Vec::new, |r| marks_of(r))))
+    }
+
+    /// Whether a page close by has this lone number in its place, or one that
+    /// counts on from it.
+    fn goes_on(&self, row: &Row, page: usize) -> bool {
+        let Ok(number) = row.text.trim().parse::<usize>() else {
+            return false;
+        };
+        let mut around = page.saturating_sub(AROUND)..=page + AROUND;
+        around.any(|j| {
+            let next = |m: &Mark| {
+                let steps = m.key.parse().map(|n: usize| n.abs_diff(number));
+                steps.is_ok_and(|n| n == 0 || n == page.abs_diff(j))
+            };
+            let there = |m: &&Mark| m.under(row) && (m.x0 - row.rect.x).abs() <= PLACE;
+            let marks = self.page(j).filter(|_| j != page).unwrap_or_default();
+            marks.iter().filter(there).any(next)
+        })
     }
 
     /// The pages on which this line stands in its place, or with other

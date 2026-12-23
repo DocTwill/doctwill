@@ -675,6 +675,36 @@ def test_a_tagged_head_that_one_page_has_stays(tmp_path):
     ]
 
 
+def test_a_year_that_ends_the_title_of_one_page_stays(tmp_path):
+    path = tmp_path / "report.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        if n == 4:
+            page.setFont("Helvetica-Bold", 20)
+            page.drawString(72, 745, "Financial Summary")
+            marked(page, "Header", lambda: page.drawString(72, 721, "2020"))
+        text(page, n, top=690)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert re.search(r"Financial Summary\W+2020", doc.content)
+    assert furniture(doc) == []
+
+
+def test_the_year_at_the_head_of_every_page_leaves(tmp_path):
+    path = tmp_path / "minutes.pdf"
+    page = canvas(path)
+    for n in range(1, 3):
+        page.setFont("Helvetica", 9)
+        marked(page, "Header", lambda: page.drawString(300, 760, "2021"))
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert [(p, words) for p, _, words in furniture(doc)] == [(1, "2021"), (2, "2021")]
+    assert "2021" not in doc.content
+
+
 def test_a_tagged_foot_set_by_hand_leaves(tmp_path):
     # It moves from slide to slide, and its name is larger than the words
     # beside it. The first slide keeps it.
