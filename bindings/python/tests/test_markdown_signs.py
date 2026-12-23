@@ -189,6 +189,22 @@ def test_a_single_backtick_before_quotes_of_two_opens_no_code():
     assert content.strip().endswith(r"He said \`yes', then \`\`no'' and \`\`maybe''.")
 
 
+@pytest.mark.parametrize(
+    "line", ["```bash echo `date`", "```npm install```", "```", "```bash", "~~~", "~~~ a `b`"]
+)
+@pytest.mark.parametrize("to", ["text", "html", "xml"])
+def test_a_row_of_backticks_that_somebody_typed_begins_no_code(line, to):
+    lines = ["first words", line, "words behind it, 5 * 3", "last *words* here"]
+    for name, data in {
+        "typed.docx": word("".join(paragraph(run(e(text))) for text in lines)),
+        "typed.rtf": ("{\\rtf1\\ansi " + "\\par ".join(lines) + "\\par}").encode(),
+    }.items():
+        shown = doctwill.convert(named(name, data), to=to)
+        assert "<pre" not in shown and "last *words* here" in shown
+        shown = html.unescape(re.sub(r"<[^>]*>", "", shown))
+        assert all(word in shown for word in re.findall(r"\w+", line))
+
+
 def test_a_merged_table_has_the_signs_of_the_file_in_every_way_out():
     """Its rows are HTML, where no reader of Markdown looks for marks."""
     texts = [

@@ -4,7 +4,8 @@
 use crate::definitions::Definitions;
 use crate::inline::{self, Marks, Span};
 use doctwill_core::{
-    Document, Format, Kind, Result, Source, Table, comments::Comments, plain::described, scripts,
+    Block, Document, Format, Kind, Result, Source, Table, comments::Comments, plain::described,
+    scripts,
 };
 use serde_json::Value;
 use std::borrow::Cow;
@@ -223,8 +224,8 @@ struct Walker<'a> {
     pipes: Vec<(usize, usize, Option<usize>)>,
     pipes_are_table: bool,
     code: Option<(usize, usize)>,
-    /// A row of backticks in a text began code that has not ended.
-    fenced: bool,
+    /// The page on which a row of backticks began code that has not ended.
+    fenced: Option<usize>,
     /// The end of the last line read, to tell a continued paragraph from a new one.
     last: usize,
     /// The comments of a Markdown file, and the addresses that stand apart from their links.
@@ -275,7 +276,7 @@ impl<'a> Walker<'a> {
             pipes: Vec::new(),
             pipes_are_table: false,
             code: None,
-            fenced: false,
+            fenced: None,
             last: usize::MAX,
             comments: file.map(Comments::new),
             definitions: file.and_then(Definitions::of),
@@ -388,17 +389,22 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Whether a text is code. The reader of PDFs gives code as text between two rows of backticks, which
-    /// can stand in two blocks. A row that somebody typed has backslashes.
-    fn coded(&mut self, kind: Kind, text: &str) -> bool {
-        let ends = |least: usize| text.len() >= least && text.ends_with("```");
-        let text_of_ours = kind == Kind::Text && self.marks == Marks::Markdown;
-        let (coded, open) = match self.fenced {
-            true => (text_of_ours, !ends(3)),
-            false => (text_of_ours && text.starts_with("```"), !ends(7)),
+    /// Whether a text is code. The reader of PDFs gives code as text between two rows of three backticks,
+    /// which can stand in two blocks of a page. Such a row that somebody typed has backslashes.
+    fn coded(&mut self, block: &Block, text: &str) -> bool {
+        let open = self.fenced.take();
+        let Source::Page { page } = block.source else {
+            return false;
         };
-        self.fenced = coded && open;
-        coded
+        let open = open == Some(page);
+        let row = |line: Option<&str>| line == Some("```");
+        let ours = block.kind == Kind::Text && self.marks == Marks::Markdown;
+        if !ours || (!open && !row(text.split('\n').next())) {
+            return false;
+        }
+        let ends = row(text.rsplit('\n').next()) && (open || text.len() > 3);
+        self.fenced = (!ends).then_some(page);
+        true
     }
 
     fn block(&mut self, index: usize, emit: &mut impl FnMut(Part<'a>) -> Result<()>) -> Result<()> {
@@ -418,7 +424,7 @@ impl<'a> Walker<'a> {
             self.close();
             self.marks = marks;
         }
-        let kind = match self.coded(block.kind, text) {
+        let kind = match self.coded(block, text) {
             true => Kind::Code,
             false => block.kind,
         };
