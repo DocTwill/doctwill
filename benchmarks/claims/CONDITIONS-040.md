@@ -80,10 +80,6 @@ nothing of 0.4.0 is scored before that.
    by rule 13.
 8. **Rented machines.** As before: they get public files only, and the answering servers the requests, one question with the
    passages found for it. Nothing of set F leaves our own machines before the tag.
-   *Added on 23 December, 19:25, before anything was copied:* the rest of this measurement may run on one more rented
-   machine, on Google Cloud, on demand. It gets the benchmark's own files and the question sets, set F only after the
-   tag, and no key on its disk. It is deleted with its disk when the numbers are published. The answers still come from
-   the servers named above, and nothing else in these rules changes.
 9. **Left for later** is what was left for later with 0.3.2.
 10. **"Blind"** stands only for set F.
 11. **What the public texts take from the older rules** holds for set F as for the sets C, D and E: the runner with a second
