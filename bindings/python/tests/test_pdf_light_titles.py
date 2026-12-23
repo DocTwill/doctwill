@@ -149,3 +149,23 @@ def test_a_line_to_write_on_is_no_heading(tmp_path):
     ]
     path = page_of(tmp_path / "form.pdf", [*titled(names, "Helvetica-Bold", 11), *form, TEXT])
     assert headings(path) == names
+
+
+def test_larger_titles_in_the_font_of_the_text_are_headings_where_two_look_alike(tmp_path):
+    path = page_of(tmp_path / "larger.pdf", [TEXT, *titled(NAMES, "Helvetica", 12.5)])
+    assert headings(path) == NAMES
+    path = page_of(tmp_path / "one.pdf", [TEXT, *titled(NAMES[:1], "Helvetica", 12.5)])
+    assert headings(path) == []
+    path = page_of(tmp_path / "hardly.pdf", [TEXT, *titled(NAMES, "Helvetica", 11.5)])
+    assert headings(path) == []
+
+
+def test_the_name_of_an_author_above_an_address_is_no_title(tmp_path):
+    places = [
+        "Office of the Harbour and the Letters of the Town",
+        "University of the Islands, Department of Boats and Nets",
+        "office@harbour.example",
+    ]
+    names = ["Jane Doe", "John Roe", "Ada Poe"]
+    parts = [[(name, "Helvetica", 12.5), *((line, "Helvetica", 11) for line in places)] for name in names]
+    assert headings(page_of(tmp_path / "authors.pdf", [*parts, TEXT, TEXT])) == []

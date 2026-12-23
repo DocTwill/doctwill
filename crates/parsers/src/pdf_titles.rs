@@ -69,6 +69,8 @@ const LOW: f32 = 0.03;
 const LARGER: f32 = 0.4;
 /// How many times its size a line in light type is at most below the name that it goes with.
 const TIGHT: f32 = 1.5;
+/// How many times as large as the text below them the letters of a title in the same font are.
+const STEP: f32 = 1.1;
 /// A line to write on.
 const BLANK: &str = "____";
 /// The most parts of a title below its first line, and the letters of that line.
@@ -734,6 +736,7 @@ impl Parts<'_> {
             }
         }
         let own = || below.face != print.face && self.face() != print.face;
+        let step = print.size >= STEP * below.size;
         let below = line_below(lines, place, print).unwrap_or_default();
         // The next paragraph with a number is no text of this one.
         let text = || {
@@ -742,7 +745,8 @@ impl Parts<'_> {
                 && running_below(lines, (words, place, print))
         };
         match parts {
-            PLAIN if !own() || formula(words) || !text() => None,
+            PLAIN if !(own() || step && !mailbox(lines, place, print)) => None,
+            PLAIN if formula(words) || !text() => None,
             // The label of a drawing can stand above its caption.
             PLAIN => Some((false, titles::title(&below).is_none())),
             1 => (own() && text()).then_some((true, true)),
@@ -1583,6 +1587,15 @@ fn line_below(lines: &[Line], title: Place, print: &Print) -> Option<String> {
         at -= 1;
     }
     Some(joined(&line.cells[at..]))
+}
+
+/// Whether a line in the paragraphs right below another one holds an address for mail and hardly more, as
+/// below the name of an author.
+fn mailbox(lines: &[Line], title: Place, print: &Print) -> bool {
+    let over = |c: &&Cell| c.x0 < title.x1 && c.x1 > title.x0;
+    let below = lines[print.lines.end..].iter().take(BELOW);
+    let mut words = below.filter_map(|line| line.cells.iter().take(CELLS).find(over));
+    words.any(|cell| cell.text.contains('@') && cell.text.split_whitespace().count() <= 3)
 }
 
 /// How many numbers the first word of a line has: two in "11.3. Noise".
