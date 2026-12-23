@@ -524,6 +524,21 @@ impl<'a> Parser<'a, '_> {
                     at += 2;
                     plain_from = at;
                 }
+                b'\n' if !self.cell => {
+                    // Two blanks or a backslash before the end of a line break it.
+                    let line = &text[plain_from..at];
+                    let words = match line.strip_suffix('\\') {
+                        Some(words) => Some(words),
+                        None if line.ends_with("  ") => Some(line.trim_end_matches(' ')),
+                        None => None,
+                    };
+                    at += 1;
+                    if let Some(words) = words {
+                        flush(&mut out, plain_from, plain_from + words.len());
+                        add(&mut out, Span::Break);
+                        plain_from = at;
+                    }
+                }
                 b'`' => {
                     let size = row(&bytes[at..]);
                     let closer = self.index().code(at, size);

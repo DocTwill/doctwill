@@ -664,7 +664,7 @@ def test_conversions_of_a_workbook_with_raised_text(tmp_path):
     assert "m<sup>2</sup> *a*\t10³ <br> &lt;" in doctwill.convert(path, to="text")
     text = doctwill.convert(path, to="html")
     assert ">m&lt;sup&gt;2&lt;/sup&gt; *a*</td>" in text
-    assert ">10<sup>3</sup> &lt;br&gt;<br>&amp;lt;</td>" in text
+    assert ">10<sup>3</sup> &lt;br&gt;<br>\n&amp;lt;</td>" in text
 
 
 def test_raised_text_in_a_workbook_with_a_long_list_of_texts():
