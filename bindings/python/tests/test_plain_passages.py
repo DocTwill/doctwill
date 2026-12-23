@@ -3,6 +3,7 @@
 import csv
 import html
 import io
+import re
 import warnings
 from email.message import EmailMessage
 from html.parser import HTMLParser
@@ -200,6 +201,48 @@ def test_a_table_has_references_only_for_signs_that_would_be_markup(merged):
     (chunk,) = passages("page.html", data, 4096)
     for sign in SIGNS + MARKUP:
         assert f"| {sign} | end |" in chunk["text"]
+
+
+LINES = {
+    "numbers": "\n".join(map(str, range(900))),
+    "no blanks": "\n".join("合計排出量" * (n % 7) for n in range(500)),
+    "a sentence each": "\n".join(f"Pump {n} runs. It is dry." for n in range(200)),
+    "empty": "Sum" + "\n" * 900 + "End",
+}
+
+
+def workbook(rows):
+    out = io.BytesIO()
+    with pytest.importorskip("xlsxwriter").Workbook(out) as book:
+        sheet = book.add_worksheet("Notes")
+        for n, row in enumerate(rows):
+            sheet.write_row(n, 0, row)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("lines", LINES)
+@pytest.mark.parametrize("name", ["page.html", "memo.docx", "book.xlsx"])
+def test_the_line_break_of_a_cell_is_not_cut_in_two(name, lines, tmp_path):
+    """A passage writes it as `<br>`. No text begins or ends inside of it."""
+    rows = [["Name", "Note"], ["North", LINES[lines]], ["South", "short"]]
+    if name == "book.xlsx":
+        data = workbook(rows)
+    elif name == "memo.docx":
+        broken = [[cell.replace("\n", "</w:t><w:br/><w:t>") for cell in row] for row in rows]
+        data = word(table(*[[paragraph(run(cell)) for cell in row] for row in broken]))
+    else:
+        broken = "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in rows).replace("\n", "<br>")
+        data = f"<meta charset=utf-8><table>{broken}</table>".encode()
+    chunks = passages(name, data, 4096)
+    units = [unit for chunk in chunks for unit in chunk["embed"]]
+    path = tmp_path / name
+    path.write_bytes(data)
+    texts = [chunk["text"] for chunk in [*chunks, *doctwill.read_agent(path).chunks()]]
+    texts += [part["text"] for size in (150, 151, 152, 153, 2000) for part in doctwill.load(path).passages(size)]
+    excerpts = [unit["excerpt"] for unit in units]
+    assert len(texts) > 5 and excerpts
+    for text in (*texts, *excerpts, *(unit["text"] for unit in units)):
+        assert not re.search(r"<(?:b(?:r/?)?)?$|^(?:b?r/?)?>", text)
 
 
 def test_only_the_markdown_has_escapes():

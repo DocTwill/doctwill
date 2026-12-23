@@ -733,11 +733,15 @@ _LONGEST_SCRIPT = 256
 
 
 def _boundary(text, end):
-    """Where to cut `text` so that at most `end` characters stand before the cut: behind the last word there,
-    but before a link and not inside it. The cut stays in the second half, so a longer link is cut. An exponent
-    stays with its number: `10<sup>1` says neither 10 nor 10¹²."""
+    """Where to cut `text` so that at most `end` characters stand before the cut: behind the last word or line of a
+    cell there, but before a link and not inside it. The cut stays in the second half, so a longer link is cut. An
+    exponent stays with its number: `10<sup>1` says neither 10 nor 10¹²."""
     half = end // 2
     space = max(text.rfind(c, half, end) for c in (" ", "\n", "。"))
+    line = text.rfind("<br>", half, end + 3)
+    if line > 0:
+        # The mark behind the last line can reach over the end.
+        space = max(space, line + 3 if line + 4 <= end else line - 1)
     end = space + 1 if space >= 0 else end
     if text.find("](", half, end + _LONGEST_LINK) >= 0:
         for link in _LINK.finditer(text, half, end + _LONGEST_LINK):
