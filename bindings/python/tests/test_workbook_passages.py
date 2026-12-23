@@ -549,6 +549,37 @@ def test_answers_stand_below_their_own_question_where_a_topic_has_several(tmp_pa
     assert seen > 500
 
 
+@pytest.mark.parametrize("form", ["merged", "alone", "first"])
+def test_an_excerpt_shows_no_row_of_a_sheet_below_the_label_of_another_group(tmp_path, form):
+    """Labels over all columns, labels alone in their row, and labels beside an amount above rows without one."""
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Boats")
+        bold = book.add_format({"bold": True})
+        left = int(form == "first")
+        sheet.write_row(0, 0, ["Shed", "Boat", "Length", "Price", "Year"][1 - left :], bold)
+        for g in range(60):
+            top = 10 * g + 1
+            if form == "merged":
+                sheet.merge_range(top, 0, top, 3, f"Shed {g}")
+            else:
+                sheet.write_row(top, 0, [f"Shed {g}", None, 7000 + g][: 1 + 2 * left], bold)
+            for k in range(9):
+                sheet.write_row(top + k + 1, left, [f"boat {g}-{k} of oak", 9 + k, 100 * g + k, 1990 + k])
+    seen = 0
+    for size in (800, 1500, 3000):
+        (doc,) = doctwill.ingest(f, chunk_size=size)
+        for unit in (unit for packet in rows(doc) for unit in packet.units):
+            shed = None
+            for line in unit["excerpt"].splitlines():
+                if label := re.search(r"Shed (\d+)", line):
+                    shed = label[1]
+                elif boat := re.search(r"boat (\d+)-", line):
+                    assert shed == boat[1], unit["excerpt"]
+                    seen += 1
+    assert seen > 1500
+
+
 def test_a_record_says_nothing_about_the_ones_below_it(tmp_path):
     """Also where these lack their first value, and have another one that it lacks."""
     f = tmp_path / "t.xlsx"

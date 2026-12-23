@@ -228,8 +228,8 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         if span is not None:
             layer["span"] = span
             if excerpts:
-                tall = getattr(packet, "_tall", False)
-                start, end, names = widen(packet["text"], span[0], span[1], names, measure=measure, tall=tall)
+                of = {"tall": getattr(packet, "_tall", False), "sheet": packet.get("kind") == "row"}
+                start, end, names = widen(packet["text"], span[0], span[1], names, measure=measure, **of)
                 stretch = packet["text"][start:end]
                 layer["excerpt"] = f"{names}\n{stretch}" if names else stretch
                 layer["lead"] = len(names) + 1 if names else 0
