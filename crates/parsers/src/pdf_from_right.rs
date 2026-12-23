@@ -49,10 +49,12 @@ pub(super) fn tables(spans: &[TextSpan], ctx: &Context) -> Vec<Part> {
         x1: width - b.x0,
         ..*b
     });
-    // The runs have the blanks between their words, and a table has no links.
+    // The runs have the blanks between their words, and a table has no links. They stand in rows, so that
+    // no column is painted by itself.
     let seen = Context {
         blanks: &[],
         links: &Links::default(),
+        paired: false,
         ..*ctx
     };
     let mirrored = Context {

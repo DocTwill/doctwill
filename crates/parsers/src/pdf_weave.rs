@@ -7,7 +7,7 @@
 //! their columns.
 use super::columns::{self, Band, NEAR, amount, covers};
 use super::grow::value;
-use super::paint::{Cell, Group, Row, cell_text};
+use super::paint::{Cell, Group, Joint, Row, cell_text};
 use std::ops::Range;
 
 /// The most rows below one that are looked at for whether its fields cover them, and the most of these
@@ -195,6 +195,12 @@ fn isolate(groups: Vec<Group>) -> Vec<Group> {
     out
 }
 
+/// Whether figures that were painted by themselves went behind the name of a row.
+fn whole(row: &Row) -> bool {
+    let mut lines = row.cells.iter().flat_map(|cell| &cell.lines);
+    lines.any(|line| line.joint == Joint::Behind)
+}
+
 /// Merge runs of blocks into tables, and leave all others as they are. Fields that cover rows of the
 /// next block join it with their own if `join` is set. Also whether some did.
 pub(super) fn rows(groups: Vec<Group>, join: bool) -> (Vec<Group>, bool) {
@@ -226,11 +232,13 @@ pub(super) fn rows(groups: Vec<Group>, join: bool) -> (Vec<Group>, bool) {
             // A row holds at most 400 fields, as in a group, so that work
             // stays linear.
             let aside = n > 0 && rows[rows.len() - 1].cells.len() <= 400 && b.right_of(&a);
+            // A row whose figures went behind its name has all of its own.
+            let whole = n > 0 && whole(&rows[rows.len() - 1]) && b.top < a.low - 0.9 * a.em;
             let mut cells = None;
             if let Some(first) = label.take() {
                 cells = Some(first);
                 weight += 2;
-            } else if aside && covers(&a, &b, ahead()) {
+            } else if aside && !whole && covers(&a, &b, ahead()) {
                 cells = Some(fold(rows.split_off(rows.len() - n)));
                 weight += 2;
             } else if aside && a.level(&b) {
@@ -279,4 +287,78 @@ pub(super) fn rows(groups: Vec<Group>, join: bool) -> (Vec<Group>, bool) {
         (at, stop) = (end, groups.len());
     }
     (out, joined)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::paint::{pieces_over, tests::run};
+    use super::*;
+
+    /// A block that stands as far below a row as above a later one covers the rows between them, and is a
+    /// field of the first one. A row whose figures went behind its name has all of its own: those below it
+    /// belong to another group of the table.
+    #[test]
+    fn a_row_with_its_figures_takes_none_from_below() {
+        let mut spans = Vec::new();
+        for (n, name) in ["Ants", "Bees", "Flies", "Moths", "Wasps"]
+            .iter()
+            .enumerate()
+        {
+            let y = 450. - 10. * n as f32;
+            for (x, text) in [
+                (70., *name),
+                (168., "29"),
+                (228., "18"),
+                (258., "42"),
+                (282., "19%"),
+            ] {
+                spans.push(run(text, x, y, 3.5, spans.len()));
+            }
+        }
+        for (x, y, text) in [
+            (70., 392., "Total events"),
+            (168., 392., "90"),
+            (228., 392., "54"),
+            (258., 345., "22"),
+            (258., 336., "24"),
+            (282., 345., "11%"),
+            (282., 336., "12%"),
+            (70., 288., "Total"),
+            (168., 288., "103"),
+            (228., 288., "66"),
+        ] {
+            spans.push(run(text, x, y, 3.5, spans.len()));
+        }
+        let pieces = pieces_over(&spans, &[], false).unwrap();
+        assert_eq!(pieces.len(), 35);
+        let read = |joint: Joint| -> Vec<Vec<String>> {
+            let cell = |range: Range<usize>| {
+                let mut lines = pieces[range].to_vec();
+                lines.iter_mut().for_each(|line| line.joint = joint);
+                Cell::of(lines)
+            };
+            let row = |cells: &[Range<usize>]| Row {
+                cells: cells.iter().cloned().map(cell).collect(),
+            };
+            let one = |at: usize| at..at + 1;
+            let studies = (0..5).map(|n| row(&[0, 1, 2, 3, 4].map(|at| one(5 * n + at))));
+            let mut table: Vec<Row> = studies.collect();
+            table.push(row(&[25, 26, 27].map(one)));
+            let blocks = [
+                table,
+                vec![row(&[28..30, 30..32])],
+                vec![row(&[32, 33, 34].map(one))],
+            ];
+            let groups = blocks.map(|rows| Group::of(0, rows)).into();
+            let rows = rows(groups, false).0.into_iter().flat_map(|g| g.rows);
+            rows.map(|r| r.cells.iter().map(cell_text).collect())
+                .collect()
+        };
+        let own = ["Total events", "90", "54"];
+        assert_eq!(read(Joint::Behind)[5], own);
+        assert_eq!(
+            read(Joint::Painted)[5],
+            ["Total events", "90", "54", "22 24", "11% 12%"]
+        );
+    }
 }
