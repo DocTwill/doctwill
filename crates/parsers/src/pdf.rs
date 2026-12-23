@@ -88,6 +88,8 @@ mod ranks;
 pub(super) mod several;
 #[path = "pdf_side_by_side.rs"]
 mod side_by_side;
+#[path = "pdf_stacks.rs"]
+mod stacks;
 #[path = "pdf_titled.rs"]
 mod titled;
 #[path = "pdf_turned.rs"]
@@ -1221,6 +1223,7 @@ impl Composed {
             boxes: sheet.map_or(&[], Sheet::boxes),
             pages: &|| pages,
             contents: false,
+            paired: true,
         };
         let laid = compose::ruled(&runs, &ctx, &first);
         Self {
