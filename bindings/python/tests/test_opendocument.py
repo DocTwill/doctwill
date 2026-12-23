@@ -407,18 +407,27 @@ def test_what_is_said_about_a_text_box_stays_out(fmt):
     assert content.count("The new pump") == 1
 
 
+@pytest.mark.parametrize("times", [0, -3])
 @pytest.mark.parametrize("fmt", ["odt", "ods"])
-def test_a_span_or_a_repetition_of_nought_counts_as_one(fmt):
+def test_a_span_or_a_repetition_of_nought_or_less_counts_as_one(fmt, times):
     """LibreOffice reads it so. The whole file was refused."""
     first = row(
-        cell("Pier", number_columns_spanned=0, number_rows_spanned=0),
-        cell("Boats", number_columns_repeated=0),
+        cell("Pier", number_columns_spanned=times, number_rows_spanned=times),
+        cell("Boats", number_columns_repeated=times),
     )
-    rows = first + row("North", "4", number_rows_repeated=0)
-    column = tag("table-column", number_columns_repeated=0) * 2
+    rows = first + row("North", "4", number_rows_repeated=times)
+    column = tag("table-column", number_columns_repeated=times) * 2
     doc = load(fmt, table(column, rows), include_table_cells=True)
     cells = [(c["row"], c["column"], c["rowspan"], c["colspan"], c["text"]) for c in doc.tables[0]["cells"]]
     assert cells == [(1, 1, 1, 1, "Pier"), (1, 2, 1, 1, "Boats"), (2, 1, 1, 1, "North"), (2, 2, 1, 1, "4")]
+
+
+@pytest.mark.parametrize("times", [2**40, 10**20 - 1])
+def test_a_row_that_is_said_to_come_back_without_end_is_shown_once(times):
+    rows = row("Pier", number_rows_repeated=times) + row("Boats")
+    doc = load("ods", table(rows) + table(row("Crew"), name="Last"))
+    assert [doc.content.count(word) for word in ("Pier", "Boats", "Crew")] == [1, 1, 1]
+    assert any("beyond the supported grid" in warning for warning in doc.warnings)
 
 
 def test_descriptions_in_a_table_and_title_fields_have_distinct_roles():

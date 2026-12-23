@@ -10,7 +10,7 @@
 //! and gives rows back when something behind it needs them.
 use crate::{
     long_sheets::{END, ROW, SEARCHED, Steps, end as marked},
-    odf::Element,
+    odf::{Element, times},
     office::encoding::needs_conversion,
     room::{End, Limit},
     tree::{self, MAX_NODES},
@@ -383,11 +383,6 @@ impl Copy {
     }
 }
 
-/// How many rows or cells an element stands for.
-fn count(text: &str) -> Option<usize> {
-    text.parse::<usize>().ok().map(|count| count.max(1))
-}
-
 /// The row before a cell that may hold nothing.
 struct Before {
     bytes: usize,
@@ -420,7 +415,7 @@ impl Line {
     /// False if the row does not say how many it stands for.
     fn begin(&mut self, tag: &BytesStart<'_>) -> bool {
         let equal = Raw::of(tag).find(|(name, _)| local(name) == "number-rows-repeated");
-        let Some(equal) = equal.map_or(Some(1), |(_, value)| count(value)) else {
+        let Some(equal) = equal.map_or(Some(1), |(_, value)| times(value)) else {
             return false;
         };
         self.at = self.next;
@@ -446,7 +441,7 @@ impl Line {
         let (mut equal, mut blank) = (1, true);
         for (name, value) in Raw::of(tag) {
             match local(name) {
-                "number-columns-repeated" => match count(value) {
+                "number-columns-repeated" => match times(value) {
                     Some(n) => equal = n,
                     None => return Ok(false),
                 },
@@ -882,7 +877,7 @@ mod tests {
         for bad in [
             good.replace(
                 "<t:table-row>",
-                "<t:table-row t:number-rows-repeated=\"-1\">",
+                "<t:table-row t:number-rows-repeated=\"many\">",
             ),
             good.replace(
                 "<t:table-cell>",
