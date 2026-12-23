@@ -10,7 +10,7 @@
 //! Places count from the side where one begins to read. Where that is the right one, they come as in a
 //! mirror.
 use crate::pdf_evidence::right_to_left;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::char::is_combining_mark;
 
 /// How many things may be looked at for a slide: twice the most that one of 45,816 slides needs.
@@ -183,6 +183,27 @@ pub(crate) fn order(
         (read.into_iter()).for_each(|at| members.append(&mut runs[at + 1]));
     }
     Some(order)
+}
+
+/// The order in which the shapes are listed, but with one of them in front, and with it the groups that it
+/// stands in.
+pub(crate) fn leading(nodes: &[Node], first: usize) -> Order {
+    let mut path = BTreeSet::new();
+    let mut around = Some(first);
+    while let Some(at) = around.filter(|&at| path.insert(at)) {
+        around = nodes[at].owner;
+    }
+    let mut order = Order::new();
+    for (at, node) in nodes.iter().enumerate() {
+        if node.owner.is_none_or(|owner| path.contains(&owner)) {
+            let members = order.entry(node.owner).or_default();
+            members.push(at);
+            if path.contains(&at) {
+                members.rotate_right(1);
+            }
+        }
+    }
+    order
 }
 
 /// The things that shapes are on their slide, a group with all in it as one.

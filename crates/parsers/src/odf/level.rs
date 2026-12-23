@@ -23,7 +23,7 @@ impl<'a> Layout<'a> {
         }
         let merged: HashSet<[usize; 2]> = self.spans.iter().map(|s| [s[0], s[1]]).collect();
         for (r, (row, sides)) in self.rows.iter().zip(&mut sides).enumerate() {
-            for &(start, end, _) in &row.cells {
+            for &(start, end, ..) in &row.cells {
                 if !merged.contains(&[r, start]) {
                     sides.extend(start..=end);
                 }
@@ -39,7 +39,7 @@ impl<'a> Layout<'a> {
         crate::edges::join(&mut ends, rows);
         let place = |column: usize| ends.partition_point(|&end| end <= places[column.min(width)]);
         for (r, row) in self.rows.iter_mut().enumerate() {
-            for (start, end, _) in &mut row.cells {
+            for (start, end, ..) in &mut row.cells {
                 // The range of a merged cell says how wide it is.
                 let merged = merged.contains(&[r, *start]);
                 *start = place(*start);

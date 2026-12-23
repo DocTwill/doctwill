@@ -21,7 +21,7 @@ use super::pdf_update::Update;
 use doctwill_core::quietly;
 use doctwill_pdf::{
     PdfDocument,
-    content::{inline_data, name_text},
+    content::{Saved, inline_data, name_text},
     extractors::TextExtractor,
     object::{Object, ObjectRef},
 };
@@ -377,7 +377,7 @@ enum Drawn<'a> {
 struct State<'a> {
     mode: i64,
     font: Option<Font<'a>>,
-    saved: Vec<(i64, Option<Font<'a>>)>,
+    saved: Saved<(i64, Option<Font<'a>>)>,
 }
 
 impl<'a> State<'a> {
@@ -390,8 +390,10 @@ impl<'a> State<'a> {
         piece: &'a [u8],
     ) -> Option<Drawn<'a>> {
         match op {
-            b"q" => self.saved.push((self.mode, self.font)),
-            b"Q" => (self.mode, self.font) = self.saved.pop().unwrap_or((self.mode, self.font)),
+            b"q" => self.saved.save(&(self.mode, self.font)),
+            b"Q" => {
+                (self.mode, self.font) = self.saved.restore().unwrap_or((self.mode, self.font));
+            }
             b"Tr" => self.mode = number.unwrap_or(self.mode),
             b"Tf" => self.font = name.zip(number),
             // Modes 3 and 7 paint nothing.
