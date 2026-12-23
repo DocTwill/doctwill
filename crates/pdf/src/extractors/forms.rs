@@ -507,7 +507,10 @@ impl PdfDocument {
                 named.for_each(|(square, word)| square.named = word.is_some());
             }
             printed::see(&mut squares, pictures);
-            printed::boxes(squares, spans, paths)
+            let (round, squares) = squares.into_iter().partition(|square| square.round);
+            let mut boxes = printed::boxes(squares, spans, paths);
+            boxes.extend(printed::boxes(round, spans, paths));
+            boxes
         };
         let boxes = self.with_paths(page, |paths| {
             let boxes = find(paths, &[]);

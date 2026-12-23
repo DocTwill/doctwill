@@ -56,6 +56,8 @@ pub(super) struct Square {
     bare: bool,
     /// Whether each of its sides is a line of its own, as in every drawing.
     apart: bool,
+    /// Whether it is a circle. Of such buttons one is chosen, so a form has two or more.
+    pub round: bool,
     /// How much is drawn into it, and how much of that is a colour without a line around it.
     things: u8,
     shapes: u8,
@@ -229,6 +231,44 @@ fn goes_around(path: &PathContent) -> bool {
         last = Some(next);
     }
     (3..=5).contains(&sides)
+}
+
+/// Whether a path is a circle with the size of a button to choose.
+fn is_circle(path: &PathContent) -> bool {
+    use PathOperation::{ClosePath, CurveTo, LineTo, MoveTo};
+    let size = path.bbox.width.max(path.bbox.height);
+    let is_even = path.bbox.width.min(path.bbox.height) >= 0.95 * size;
+    if !(LEAST..=MOST).contains(&size) || !is_even || path.operations.len() > 18 {
+        return false;
+    }
+    let middle = path.bbox.center();
+    let on = |(x, y): (f32, f32)| {
+        let far = (x - middle.x).hypot(y - middle.y) / (0.5 * size);
+        (far - 1.0).abs() < 0.06
+    };
+    let (mut last, mut bows) = (None::<(f32, f32)>, 0);
+    for step in &path.operations {
+        let next = match (*step, last) {
+            (MoveTo(x, y), None) => (x, y),
+            (LineTo(x, y), Some(last)) if (x - last.0).hypot(y - last.1) < 0.05 * size => (x, y),
+            (CurveTo(a, b, c, d, x, y), Some(last)) => {
+                // A curve goes through this point half way.
+                let half = |from: f32, a: f32, b: f32, to: f32| (from + 3.0 * (a + b) + to) / 8.0;
+                if !on((half(last.0, a, c, x), half(last.1, b, d, y))) {
+                    return false;
+                }
+                bows += 1;
+                (x, y)
+            }
+            (ClosePath, _) => continue,
+            _ => return false,
+        };
+        if !on(next) {
+            return false;
+        }
+        last = Some(next);
+    }
+    bows >= 4
 }
 
 /// Whether a path is a frame that a colour fills: a square with a square hole, as far from it as a line is broad.
@@ -716,6 +756,9 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
     if found.len() > MAX_SQUARES {
         return Vec::new();
     }
+    let circles = paths.iter().enumerate();
+    let circles = circles.filter(|(_, path)| thin(path) && !path.unseen && is_circle(path));
+    let circles: Vec<usize> = circles.map(|(i, _)| i).take(MAX_SQUARES + 1).collect();
     let grounds = find(&ground, 0);
     let white: Vec<usize> = grounds.iter().map(|(i, ..)| *i).collect();
     // A white square without a line can be seen where it lies on a colour.
@@ -736,13 +779,15 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
         .enumerate()
         .filter(|(_, path)| !path.unseen && is_ring(path));
     let rings: Vec<usize> = rings.map(|(i, _)| i).take(MAX_SQUARES + 1).collect();
+    let whole = |found: &[usize]| {
+        let places = found.iter().map(|i| (*i, paths[*i].bbox, ALL_SIDES));
+        places.collect::<Vec<_>>()
+    };
     let (drawn, apart, ways) = (paths.len(), paths.len() + 1, ways(paths));
     let mut more = [
         grounds,
-        rings
-            .iter()
-            .map(|i| (*i, paths[*i].bbox, ALL_SIDES))
-            .collect(),
+        whole(&rings),
+        whole(&circles),
         ways.iter()
             .flat_map(of_ways)
             .map(|place| (apart, place, ALL_SIDES))
@@ -773,6 +818,7 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
             printed: i == drawn,
             bare: bare.binary_search(&i).is_ok(),
             apart: false,
+            round: circles.binary_search(&i).is_ok(),
             things: 0,
             shapes: 0,
             named: false,
@@ -842,7 +888,10 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
             };
             square.sides |= edges;
             let (stroked, filled) = (dark(&path.stroke_color, 0.8), dark(&ground, 0.85));
-            if n != i && edges > 0
+            // The edges of a raised button are bows.
+            let is_bow = |step: &PathOperation| !matches!(step, PathOperation::LineTo(..));
+            let is_edge = square.round && !filled && path.operations.iter().all(is_bow);
+            if n != i && (edges > 0 || is_edge)
                 || !stroked && !filled
                 || !inside(&square.place, middle.0, middle.1)
             {
@@ -863,7 +912,7 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
                 square.full = true;
                 return;
             }
-            if b.width.min(b.height) > 0.85 * side && outline(path) {
+            if b.width.min(b.height) > 0.85 * side && (outline(path) || is_circle(path)) {
                 // The ground of the square, or a second line around it. A light colour under its
                 // lines is that of the field.
                 square.full |= dark(&ground, if n < i { 0.4 } else { 0.8 });
@@ -1106,15 +1155,19 @@ pub(super) fn boxes(
                 {
                     return false;
                 }
-                square.marked |= signs.any(|c| !is_box(c));
+                square.marked |= signs.any(|c| !is_box(c) && !matches!(c, '○' | '◯'));
                 match rest {
                     Some(rest) => (gap, far) = rest,
                     None => continue,
                 }
             }
             let words = run.text.chars().any(char::is_alphabetic) || is_sum(&run.text);
-            // A white square that is smaller than the letters is the point of an item.
-            let least = if square.bare { 0.7 } else { 0.5 };
+            // A white square or a circle that is smaller than the letters is the point of an item.
+            let least = if square.bare || square.round {
+                0.7
+            } else {
+                0.5
+            };
             let fits = (least * size..=2.0 * size).contains(&place.height);
             let after = run.bbox.x > middle_x;
             if off.abs() > 0.5 * size {
@@ -1169,8 +1222,9 @@ pub(super) fn boxes(
     let in_line = |square: &Square, other: &Square| (other.place.y - square.place.y).abs() < NEAR;
     let in_column = |square: &Square, other: &Square| (other.place.x - square.place.x).abs() < NEAR;
     let like = |a: &Square, b: &Square| {
-        (a.place.width - b.place.width).abs() < 1.0
-            && (a.place.height - b.place.height).abs() < 1.0
+        let most = if a.round { 0.3 } else { 1.0 };
+        (a.place.width - b.place.width).abs() < most
+            && (a.place.height - b.place.height).abs() < most
             && a.place != b.place
     };
     let equal = |square: &Square| {
@@ -1187,7 +1241,9 @@ pub(super) fn boxes(
     let heads: Vec<Option<usize>> = places.iter().map(|s| head(&runs, &s.place)).collect();
     // The words behind squares that are no box by themselves, and those of their likes.
     let key = |square: &Square| (square.place.x.to_bits(), square.place.y.to_bits());
-    let asks = places.iter().any(|square| square.apart || square.bare);
+    let asks = places
+        .iter()
+        .any(|square| square.apart || square.bare || square.round);
     let words = places.iter().filter(|_| asks);
     let words = words.filter_map(|s| Some((key(s), word_behind(&runs, &s.place)?)));
     let words: HashMap<(u32, u32), (f32, &str)> = words.collect();
@@ -1252,7 +1308,7 @@ pub(super) fn boxes(
                 // The keys of a device have the same word each.
                 && line.filter(again).nth(2).is_none()
         };
-        let is_drawn = !square.apart && !square.bare;
+        let is_drawn = !square.apart && !square.bare && !square.round;
         !square.full
             && beside
             && (is_drawn || is_choice())
@@ -1273,6 +1329,13 @@ pub(super) fn boxes(
         let mut seen = paths.iter().filter(|path| !path.unseen);
         square.marked || left == 0 || !seen.any(|path| leaves(path, &square.place))
     });
+    // A circle can be anything: the end of a wire, the point of a map, a sign for the care of cloth. Buttons are told by a choice
+    // that was made: of those in one line, or below each other, exactly one has a point.
+    if squares.iter().any(|square| square.round) {
+        let made = squares.iter().find(|square| is_made(square, &squares));
+        let size = made.map(|square| square.place.width);
+        squares.retain(|square| size.is_some_and(|size| (square.place.width - size).abs() < 0.3));
+    }
     // So can a picture, the end of a wire, the button of a field or the ornament beside a page number.
     // One square of a page can be anything, and more of the same are there for a reason.
     if matches!(&squares[..], [only] if only.drawing || beside(only)) {
@@ -1280,6 +1343,24 @@ pub(super) fn boxes(
     }
     squares.extend(printed);
     squares
+}
+
+/// Whether a round button is the chosen one of several in its line, or of those below each other in its column.
+fn is_made(button: &Square, all: &[Square]) -> bool {
+    let near = |a: f32, b: f32| (a - b).abs() < NEAR;
+    let own = &button.place;
+    let line = || all.iter().filter(|other| near(other.place.y, own.y));
+    let column = || {
+        let beside = |other: &&Square| {
+            near(other.place.x, own.x) && (other.place.y - own.y).abs() < 2.5 * own.height
+        };
+        all.iter().filter(beside)
+    };
+    let one_of = |count: usize, chosen: usize| count > 1 && chosen == 1;
+    let chosen = |square: &&Square| square.marked;
+    button.marked
+        && (one_of(line().count(), line().filter(chosen).count())
+            || one_of(column().count(), column().filter(chosen).count()))
 }
 
 /// The first word behind a square in its line and where it begins, if one stands near it.
