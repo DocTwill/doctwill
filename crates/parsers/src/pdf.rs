@@ -1246,6 +1246,7 @@ impl Composed {
             pages: &|| pages,
             contents: false,
             paired: true,
+            parted: false,
         };
         let laid = compose::ruled(&runs, &ctx, &first);
         Self {

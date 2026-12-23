@@ -950,6 +950,48 @@ fn items(text: &str) -> (usize, usize) {
     (items.len(), next.count())
 }
 
+/// Whether the page as it was painted has fewer labels right before the text beside them than its view: a
+/// scan can hold all numbers of the articles of a law first, and then their texts. A label is a short line,
+/// and running text begins at its height, on its right.
+pub(super) fn parts_labels(parts: &[Part], view: &str, body: f32) -> bool {
+    /// Letters of a label, and the least of a running text.
+    const LETTERS: usize = 40;
+    let texts: Vec<String> = parts.iter().map(text).collect();
+    let count = |i: usize| texts[i].chars().count();
+    let top = |i: usize| parts[i].rect.y + parts[i].rect.height;
+    let mut rows: Vec<usize> = (0..parts.len()).collect();
+    rows.sort_by(|a, b| top(*b).total_cmp(&top(*a)));
+    let beside = |at: usize| {
+        let label = rows[at];
+        let rect = &parts[label].rect;
+        let level = |i: &&usize| (top(**i) - top(label)).abs() <= 0.6 * body;
+        let before = rows[..at].iter().rev().take(LOWEST).take_while(level);
+        let behind = rows[at + 1..].iter().take(LOWEST).take_while(level);
+        let right = before
+            .chain(behind)
+            .filter(|i| parts[**i].rect.x >= rect.x + rect.width);
+        right.min_by(|a, b| parts[**a].rect.x.total_cmp(&parts[**b].rect.x))
+    };
+    let labels = (0..rows.len()).filter(|at| {
+        let i = rows[*at];
+        parts[i].rect.height <= 1.6 * body && (1..=LETTERS).contains(&count(i))
+    });
+    // Each label with the text beside it.
+    let pairs = labels.filter_map(|at| Some((rows[at], *beside(at)?)));
+    let pairs: Vec<(usize, usize)> = pairs.filter(|(_, text)| count(*text) >= LETTERS).collect();
+    let joined = |reading: &str| {
+        let all: Vec<char> = reading.chars().filter(|c| c.is_letter_or_digit()).collect();
+        let places = places_in(reading, &texts, End::First);
+        let joined = pairs.iter().filter(|(label, text)| {
+            let from = places[*text].map(|at| (at + 1).saturating_sub(paint::WINDOW));
+            let before = from.and_then(|from| all.get(from.checked_sub(count(*label))?..from));
+            before.is_some_and(|before| before.iter().copied().eq(texts[*label].chars()))
+        });
+        joined.count()
+    };
+    !pairs.is_empty() && joined(&text_of(parts)) < joined(view)
+}
+
 /// Whether another reading of a page has the items of its view, but fewer of them behind the one before:
 /// it goes from one side to the other between two texts that count alike, as those in two languages do.
 pub(super) fn tears_items(view: &str, other: &str) -> bool {
@@ -1476,6 +1518,42 @@ mod tests {
         assert!(!course("## "));
         // Where the days are no larger than the courses, the page is read as it was painted.
         assert!(course("### "));
+    }
+
+    #[test]
+    fn labels_stay_before_the_running_text_beside_them() {
+        // The text layer of a scan has the numbers of the articles first.
+        let article = |n: usize| match n {
+            0 => "The office keeps the papers of the houses for ten years and shows them to all",
+            1 => "Whoever builds a house tells the office of it by letter before the first stone",
+            _ => "The council can ask for the papers of a house at any time and without a reason",
+        };
+        let texts = [article(0), article(1), article(2)];
+        let numbers = ["Art. 3", "Art. 4", "Art. 5"];
+        let place = |n: usize, x: f32, right: f32, high: f32| {
+            let top = 700. - 90. * n as f32;
+            [x, right, top - high, top]
+        };
+        let page = |texts: [&'static str; 3]| {
+            let first = (0..3).map(|n| (numbers[n], place(n, 72., 100., 10.)));
+            let second = (0..3).map(|n| (texts[n], place(n, 146., 540., 24.)));
+            painted(&first.chain(second).collect::<Vec<_>>())
+        };
+        let view = |texts: [&str; 3]| {
+            let rows: Vec<String> = (0..3)
+                .map(|n| format!("{} {}", numbers[n], texts[n]))
+                .collect();
+            rows.join("\n\n")
+        };
+        assert!(parts_labels(&page(texts), &view(texts), 10.));
+        // Not if the view has them no better, and names beside names say nothing.
+        assert!(!parts_labels(&page(texts), &text_of(&page(texts)), 10.));
+        let names = [
+            "The mill at the river",
+            "The road to the north",
+            "The bridge at the inn",
+        ];
+        assert!(!parts_labels(&page(names), &view(names), 10.));
     }
 
     #[test]

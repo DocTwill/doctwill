@@ -8,7 +8,7 @@ mod floats;
 
 use super::contents::{leaders, values};
 use super::marks::is_note;
-use super::{is_cjk_char, register};
+use super::{is_cjk_char, register, sections};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use crate::text::ideographs;
@@ -163,6 +163,9 @@ struct Line {
     /// its height on the page.
     number: Option<(char, u32)>,
     lone: Option<(u32, f32)>,
+    /// The number of the clause that begins with it, and whether small letters follow it.
+    clause: Vec<u16>,
+    small_clause: Option<bool>,
     /// Whether that number has a stop, as the one of a day has, and a word behind it.
     day: bool,
     /// Whether it begins as only the middle of a sentence does, and whether it ends so.
@@ -400,6 +403,13 @@ fn lone(text: &str) -> Option<u32> {
     digits.then(|| text.parse().ok())?
 }
 
+/// Whether the first letter of a text is a small one, if it has a letter.
+fn small_letter(text: &str) -> Option<bool> {
+    text.chars()
+        .find(|c| c.is_alphabetic())
+        .map(char::is_lowercase)
+}
+
 /// Whether a text begins with a number, a stop and a word: "14. May", "2. (second)".
 fn day(text: &str) -> bool {
     let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
@@ -483,6 +493,8 @@ impl Line {
         };
         let said = Said::of(text);
         let (rows, before) = rows(text);
+        let head = text.split(char::is_whitespace).next().unwrap_or(text);
+        let clause = sections::clause(head);
         Self {
             first,
             x0: run.x0,
@@ -516,6 +528,8 @@ impl Line {
             words: register::Words::of(text),
             number: numbered(text),
             lone: lone(text).map(|number| (number, run.y + run.rise)),
+            clause: clause.unwrap_or_default(),
+            small_clause: small_letter(&text[head.len()..]),
             day: day(text),
             inner: (within(text), unfinished(text, false)),
             small_words: small_words(text),
@@ -574,6 +588,7 @@ impl Line {
         if self.top - self.y <= 0.35 * self.em {
             self.top = self.y;
         }
+        self.small_clause = self.small_clause.or_else(|| small_letter(run.text));
         let (rows, before) = rows(run.text);
         self.sign |= before.is_some_and(|letters| self.count + letters <= SIGN);
         self.count += next.count;
@@ -800,6 +815,24 @@ impl<'a> Column<'a> {
             || sign == '^' && next().is_some_and(|next| next.1 == number + 1)
     }
 
+    /// Whether a line begins the next clause: its number counts on from the last one above it. A
+    /// sentence can name a clause at the beginning of a line as well. It goes on in small letters then,
+    /// and the number of an item far above it says nothing.
+    fn next_clause(&self, i: usize) -> bool {
+        let (above, line) = (&self.lines[i - 1], &self.lines[i]);
+        if line.clause.is_empty() || line.small_clause == Some(true) && !above.ended {
+            return false;
+        }
+        let mut before = self.lines[i.saturating_sub(REACH)..i].iter().rev();
+        let Some(last) = before.find(|l| !l.clause.is_empty()) else {
+            return false;
+        };
+        let (a, b) = (&last.clause, &line.clause);
+        let known =
+            above.ended || a.len() > 1 && b.len() > 1 || std::ptr::eq(above, last) && b.len() > 1;
+        known && a.len() + b.len() > 2 && sections::counts_on(a, b)
+    }
+
     /// Whether the number of a line counts nothing: no other number stands at its place in the lines
     /// around it, and the next one below is not one more.
     fn alone(&self, i: usize) -> bool {
@@ -965,7 +998,7 @@ impl<'a> Column<'a> {
         if step > pitch.map_or_else(|| text().max(1.5 * em), |pitch| most * pitch) {
             return Turn::Far;
         }
-        if self.counts(i) {
+        if self.counts(i) || self.next_clause(i) {
             return Turn::Next;
         }
         if sure {
