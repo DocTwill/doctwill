@@ -975,6 +975,8 @@ struct Placed {
     cell: usize,
     /// Its field has several lines.
     tall: bool,
+    /// Its field has several lines, and each of them is a label with a colon at its end.
+    labels: bool,
     /// Where the field begins and ends that holds the piece, and in the head of a table the
     /// narrowest gap between two fields of its row.
     field: (f32, f32),
@@ -1068,7 +1070,9 @@ fn printed(
             // Fields of one row of a table, or a name in the head of a table and a text painted on
             // its own beside it: the page sets them apart by the same gap.
             let fields = if a.unit == b.unit {
-                (ua.lines >= 2 || a.tall && b.tall) && a.row == b.row && a.cell != b.cell
+                // The lines of a field of labels go on in the values behind them.
+                let tall = ua.lines >= 2 || !a.labels && a.tall && b.tall;
+                tall && a.row == b.row && a.cell != b.cell
             } else {
                 ua.lines >= 2 && a.apart(b) || ub.lines >= 2 && b.apart(a)
             };
@@ -1989,6 +1993,8 @@ fn compose<'a>(
                         && p.bits[0].text.trim() == "o"
                         && text().is_some_and(|text| circle(&p.bits[0], text))
                 };
+                let named = |p: &Piece| p.text().trim_end().ends_with([':', '：']);
+                let labels = cell.lines.len() > 1 && cell.lines.iter().all(named);
                 for p in (cell.lines.iter()).filter(|p| p.level() && !circled(p)) {
                     lines.push(Placed {
                         field: (cell.x0, cell.x1),
@@ -2001,6 +2007,7 @@ fn compose<'a>(
                         row: r,
                         cell: c,
                         tall: cell.lines.len() > 1,
+                        labels,
                         text: displayed(&p.text()),
                     });
                 }
@@ -3856,6 +3863,7 @@ pub(super) mod tests {
                     row: 0,
                     cell: 0,
                     tall: false,
+                    labels: false,
                     field: (x0, x1),
                     gap,
                     text: text.into(),
@@ -4353,6 +4361,51 @@ pub(super) mod tests {
         let view = "The first boats of the town at the The pilots of the northern lakes at old pier \
                     (photograph 27) their summer meeting (photograph 28)";
         assert_eq!(reading(&painted(&captions, 5.), view), Some(2));
+    }
+
+    #[test]
+    fn the_labels_of_a_form_stand_before_their_values() {
+        // Below a ruled table one field is painted whole before the other one, which stands beside it.
+        // The first view reads across both.
+        let across = |left: [&str; 2], right: [&str; 2], x: f32| {
+            let first = [0, 1].map(|i| format!("{} {}", left[i], right[i]));
+            let (view, links) = (first.join("\n\n"), Links::default());
+            let ctx = Context {
+                regions: &[],
+                links: &links,
+                view: Some(&view),
+                listed: &Listed::of(&view),
+                marks: None,
+                height: 792.,
+                blanks: &[],
+                boxes: &[],
+                pages: &|| 0,
+                contents: false,
+            };
+            let lines = [
+                (left[0], 72., 700.),
+                (left[1], 72., 679.),
+                (right[0], x, 700.),
+                (right[1], x, 679.),
+            ];
+            let spans = painted(&lines, 5.);
+            let parts = ruled(&spans, &ctx, &first).expect("a reading");
+            let texts: Vec<_> = parts.iter().filter_map(Part::text).collect();
+            first.iter().all(|line| texts.contains(&line.as_str()))
+        };
+        let values = ["Duty Officer", "Central Flood Control Room"];
+        for x in [153., 300.] {
+            assert!(across(["Name:", "Designation:"], values, x));
+            assert!(across(["姓名：", "所属部門："], values, x));
+        }
+        // Near misses: a caption of which one line ends in a colon, and labels behind another text.
+        let lakes = ["The pilots of the lakes", "at the summer meeting"];
+        assert!(!across(
+            ["The boats of the town:", "the old pier in winter"],
+            lakes,
+            300.
+        ));
+        assert!(!across(lakes, ["Утвърждавам:", "Approved by:"], 300.));
     }
 
     #[test]
