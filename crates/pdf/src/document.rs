@@ -11733,6 +11733,7 @@ impl PdfDocument {
         if !spans.iter().any(|s| s.text.contains('\u{fffd}')) {
             return;
         }
+        crate::fonts::torn_text::leave_out(spans, fonts);
         // Only test visibility for the warning. Running the page crop early
         // would change how unrelated runs on this page are grouped.
         let visible = self.on_page(page_index);

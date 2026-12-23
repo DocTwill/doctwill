@@ -2628,7 +2628,7 @@ impl TjBuffer {
             _ => FontWeight::Normal,
         };
         let is_italic = cached_font.as_ref().map(|f| f.is_italic()).unwrap_or(false);
-        // Invisible text (Tr 3/7, ISO 32000-1 §9.3.6) is never real visible
+        // Invisible text (Tr 3, ISO 32000-1 §9.3.6) is never real visible
         // monospace content — it's an OCR text-sandwich layer sitting under
         // a scanned page image, or deliberately hidden text. Such layers
         // commonly use a synthetic font (conventionally named
@@ -2639,9 +2639,8 @@ impl TjBuffer {
         // uses `is_monospace` to fence a line/paragraph as a code block; an
         // OCR'd scanned novel's dialogue tripping this on FixedPitch alone
         // fences narrative prose as code (#1024).
-        let is_invisible_or_glyphless = state.render_mode == 3
-            || state.render_mode == 7
-            || cached_font.as_ref().is_some_and(|f| f.named_glyphs().none);
+        let is_invisible_or_glyphless =
+            state.render_mode == 3 || cached_font.as_ref().is_some_and(|f| f.named_glyphs().none);
         let is_monospace = !is_invisible_or_glyphless
             && cached_font.as_ref().is_some_and(|f| {
                 f.flags.is_some_and(|flags| flags & 1 != 0) || f.named_glyphs().monospace
@@ -2746,7 +2745,7 @@ impl TjBuffer {
             || self.wmode != 0
             || self.mirrored
             || self.replacement
-            || matches!(self.render_mode, 3 | 7)
+            || self.render_mode == 3
             || self.user_h_scale <= 0.
             || !self.clusters.is_empty()
             || self.char_widths.len() != self.unicode.chars().count()
@@ -2818,7 +2817,7 @@ impl TjBuffer {
             if numeric_or_mark
                 && !text.contains(other)
                 && self.accumulated_width > 0.0
-                && !matches!(self.render_mode, 3 | 7)
+                && self.render_mode != 3
             {
                 return (
                     crate::text::bidi::reverse_rtl_keep_numbers(&text),
@@ -2843,7 +2842,7 @@ impl TjBuffer {
         let plain = self.clusters.is_empty() && crate::text::bidi::plain_hebrew(&text);
         // One joined form and blanks show their order by their places alone.
         if (!resolved && !plain && !self.shaped)
-            || matches!(self.render_mode, 3 | 7)
+            || self.render_mode == 3
             || self.wmode != 0
             || self.mirrored
             || self.replacement
@@ -2855,7 +2854,7 @@ impl TjBuffer {
             // without setting `keep_order = true`, which would lock the entire
             // enclosing `/ReversedChars` line backwards.
             if in_reversed_chars
-                && !matches!(self.render_mode, 3 | 7)
+                && self.render_mode != 3
                 && self.wmode == 0
                 && !self.mirrored
                 && (!resolved || self.replacement)
@@ -2863,7 +2862,7 @@ impl TjBuffer {
                 self.keep_order = false;
                 return (text, resolved, true);
             }
-            if !self.mirrored && self.wmode == 0 && !matches!(self.render_mode, 3 | 7) {
+            if !self.mirrored && self.wmode == 0 && self.render_mode != 3 {
                 if self.replacement {
                     // The file says what these glyphs mean, often a lam-alef alone. That
                     // is in reading order, and stands as one word at the place of the glyphs.
@@ -10735,7 +10734,7 @@ impl<'doc> TextExtractor<'doc> {
                 && buffer.wmode == 0
                 && !buffer.replacement
                 && !buffer.mirrored
-                && !matches!(buffer.render_mode, 3 | 7)
+                && buffer.render_mode != 3
                 && immediate_rtl
                 && buffer.unicode.chars().any(crate::text::bidi::rtl_letter);
             if defer_rtl {
@@ -10998,7 +10997,7 @@ impl<'doc> TextExtractor<'doc> {
             .nth(1)
             .is_some();
         if rtl_draw_logical
-            && !matches!(state.render_mode, 3 | 7)
+            && state.render_mode != 3
             && unicode_text.chars().any(|c| {
                 crate::text::rtl_detector::is_hebrew_letter(c as u32)
                     || crate::text::bidi::presentation(c)
@@ -11073,14 +11072,14 @@ impl<'doc> TextExtractor<'doc> {
                 0.0
             },
             rtl_draw_logical,
-            rtl_keep_order: rtl_draw_logical && matches!(state.render_mode, 3 | 7),
+            rtl_keep_order: rtl_draw_logical && state.render_mode == 3,
             rtl_painted: None,
             rtl_place: None,
             rtl_glyphs: None,
             blank_before: None,
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
-            is_invisible: matches!(state.render_mode, 3 | 7)
+            is_invisible: state.render_mode == 3
                 || state
                     .font
                     .as_ref()
@@ -11336,7 +11335,10 @@ impl<'doc> TextExtractor<'doc> {
     fn can_paint(&self, bounds: Rect) -> bool {
         let state = self.state_stack.current();
         let paints = match state.render_mode {
-            3 | 7 => false,
+            3 => false,
+            // Letters that only clip are a window for the picture behind them.
+            // [`crate::unseen`] has taken out those with nothing behind them.
+            7 => true,
             1 | 5 => state.stroke_alpha != 0.,
             2 | 6 => state.fill_alpha != 0. || state.stroke_alpha != 0.,
             _ => state.fill_alpha != 0.,
@@ -11751,7 +11753,7 @@ impl<'doc> TextExtractor<'doc> {
             blank_before: None,
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
-            is_invisible: matches!(state.render_mode, 3 | 7),
+            is_invisible: state.render_mode == 3,
         };
         log::trace!(
             "PUSH space span with offset_semantic={}",
