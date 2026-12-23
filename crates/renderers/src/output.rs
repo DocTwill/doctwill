@@ -405,7 +405,7 @@ fn xml_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
     });
     for entry in entries {
         w.raw("<item");
-        if let Some((number, _)) = entry.number {
+        if let Some((number, ..)) = entry.number {
             w.number("number", number);
         }
         w.raw(">");
@@ -697,7 +697,7 @@ fn html_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
     w.raw(">\n");
     for entry in entries {
         w.raw("<li");
-        if let Some((number, _)) = entry.number {
+        if let Some((number, ..)) = entry.number {
             w.number("value", number);
         }
         w.raw(">");
@@ -805,7 +805,11 @@ fn text_item(w: &mut Writer, item: &Item<'_>, depth: usize) {
         Item::List { entries, .. } => {
             for entry in entries {
                 w.raw(&"  ".repeat(depth));
-                w.raw(entry.number.map_or("-", |(_, written)| written));
+                let (digits, sign) = entry
+                    .number
+                    .map_or(("-", ""), |(_, digits, sign)| (digits, sign));
+                w.raw(digits);
+                w.raw(sign);
                 w.raw(" ");
                 let body = plain(&entry.spans);
                 let indent = format!("\n{}", "  ".repeat(depth + 1));

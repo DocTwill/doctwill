@@ -59,7 +59,7 @@ Aliases such as `.jpg`, `.tif`, `.heif`, `.ndjson`, `.markdown` and `.xhtml` sha
 | `"json"` | `str` | The document model of `Document.to_dict()` with its `schema_version`: content, blocks with their sources, tables, metadata, warnings. |
 | `"chunks"` or `"chunk"` | `list[dict]` | Passages of at most `size` tokens, below. |
 
-In Markdown a sign of the file that a reader would take for a mark has a backslash: `(12)\*(13)\*(14)`, `\# 5`, `\<draft>`. Every other sign stays as it is, as in `5 * 3`, `snake_case`, `R&D` and `p < 0.05`.
+In Markdown a sign of the file that a reader would take for a mark has a backslash: `(12)\*(13)\*(14)`, `\# 5`, `\<draft>`. Every other sign stays as it is, as in `5 * 3`, `snake_case`, `R&D` and `p < 0.05`. A viewer counts the items of a list by itself, so it would show the item `5.` behind `2.` as 3. Such a number has a backslash too, `5\. five`, and stands in a paragraph of its own.
 
 Raised and lowered text has tags in Markdown, HTML and XML and in passages: `10<sup>3</sup>`, `H<sub>2</sub>O`. Plain text has the signs of Unicode, `10³` and `H₂O`, or `x^(ab)` and `y_(max)` where there are none. The search text of a passage has `10^3` and `H2O`.
 

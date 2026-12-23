@@ -222,7 +222,13 @@ fn the_same_template_continues_until_an_override_restarts_it() {
     assert_eq!(
         lines(&doc),
         [
-            "6. 一", "7. 二", "11. 三", "12. 四", "(a) 五", "(b) 六", "III) 七"
+            "6. 一",
+            "7. 二",
+            "11\\. 三",
+            "12. 四",
+            "(a) 五",
+            "(b) 六",
+            "III) 七"
         ]
     );
 }

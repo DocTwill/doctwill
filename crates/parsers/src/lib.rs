@@ -14,6 +14,7 @@ mod edges;
 mod effort;
 mod folders;
 mod frames;
+mod item_numbers;
 mod legacy_cad;
 mod long_sheets;
 mod odf;
@@ -347,6 +348,7 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
         }
     }
     captions::mark(&mut out.doc);
+    item_numbers::mark(&mut out.doc, out.limits.max_output_bytes);
     without_text::file(out);
     Ok(())
 }

@@ -109,8 +109,8 @@ pub enum Item<'a> {
     },
 }
 
-/// The number of an entry, also as the file writes it: `12)`.
-type Number<'a> = (u64, &'a str);
+/// The number of an entry, also as the file writes it: `12` and `)`.
+type Number<'a> = (u64, &'a str, &'a str);
 
 #[derive(Debug)]
 pub struct Entry<'a> {
@@ -532,7 +532,8 @@ impl<'a> Walker<'a> {
         }
         self.close_pipes();
         if object.is_none()
-            && let Some((number, offset)) = list_marker(trimmed, markdown)
+            && let Some((number, offset)) =
+                list_marker(trimmed, markdown).or_else(|| self.held_number(trimmed))
         {
             self.close_paragraph();
             self.entry(indent, number, start + indent + offset, end);
@@ -578,6 +579,22 @@ impl<'a> Walker<'a> {
                 });
             }
         }
+    }
+
+    /// The number of an item behind which our Markdown has a backslash, `5\\. five`, because a viewer
+    /// would count it otherwise. A year and a date have one too, and are no items.
+    fn held_number(&self, line: &'a str) -> Option<(Option<Number<'a>>, usize)> {
+        let count = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+        let digits = count(line);
+        let rest = line[digits..].strip_prefix('\\')?;
+        let text = rest.strip_prefix(['.', ')'])?;
+        let body = text.trim_start();
+        let begins = body.trim_start_matches(|c: char| c.is_ascii_digit());
+        let date = begins.len() < body.len() && begins.starts_with(['.', ')']);
+        let item = (1..=3).contains(&digits) && body.len() < text.len() && !body.is_empty();
+        (item && !date && self.doc.metadata.format != Format::Md).then_some(())?;
+        let number = (line[..digits].parse().ok()?, &line[..digits], &rest[..1]);
+        Some((Some(number), line.len() - body.len()))
     }
 
     fn entry(&mut self, indent: usize, number: Option<Number<'a>>, start: usize, end: usize) {
@@ -913,7 +930,8 @@ fn list_marker(line: &str, markdown: bool) -> Option<(Option<Number<'_>>, usize)
     let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
     if (1..=9).contains(&digits) && matches!(bytes.get(digits), Some(b'.' | b')')) {
         let at = gap(digits + 1)?;
-        let number = (line[..digits].parse().ok()?, &line[..=digits]);
+        let written = (&line[..digits], &line[digits..=digits]);
+        let number = (line[..digits].parse().ok()?, written.0, written.1);
         return Some((Some(number), at));
     }
     None
@@ -1240,7 +1258,10 @@ mod tests {
         assert_eq!(heading_text("## Costs ##"), "Costs");
         assert_eq!(heading_text("# C#"), "C#");
         assert_eq!(list_marker("- item", true), Some((None, 2)));
-        assert_eq!(list_marker("12) item", true), Some((Some((12, "12)")), 4)));
+        assert_eq!(
+            list_marker("12) item", true),
+            Some((Some((12, "12", ")")), 4))
+        );
         assert_eq!(list_marker("---", true), None);
         assert_eq!(list_marker("-5 degrees", true), None);
         assert_eq!(pipe_fields(r"| a \| b | c\\ |"), vec![r"a \| b", r"c\\"]);

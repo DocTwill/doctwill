@@ -703,13 +703,14 @@ fn html_numbers_that_count_nothing_keep_their_backslash() {
 
 #[test]
 fn html_lists_keep_their_labels_and_nesting() {
+    // A viewer would show 2 and 3 for the numbers with a backslash.
     assert_eq!(
         html("<ol><li>one<ol type=a><li>x<li value=27>y</ol><li value=5>five<li><li>seven</ol>"),
-        "1.  one\n\n    a. x\n\n    aa. y\n\n5.  five\n6.\n7.  seven"
+        "1.  one\n\n    a. x\n\n    aa. y\n\n5\\.  five\n\n6.\n7.  seven"
     );
     assert_eq!(
         html("<ol type=I start=4><li>a<li>b</ol><ol reversed><li>c<li>d</ol><ul><li><li>e</ul>"),
-        "IV. a\n\nV. b\n\n2.  c\n1.  d\n\n*   e"
+        "IV. a\n\nV. b\n\n2.  c\n\n1\\.  d\n\n*   e"
     );
     // A table ends the list around it, so the text below moves to the edge.
     let table = "<table><tr><td>1<td>2</table>";
