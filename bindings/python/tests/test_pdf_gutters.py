@@ -164,6 +164,21 @@ def test_wide_spaces_that_stand_below_each_other_are_no_gutter(tmp_path):
     assert order(lines) in text
 
 
+def test_wide_spaces_below_each_other_in_one_of_two_columns_are_no_gutter(tmp_path):
+    """Some lines set to both edges have wider spaces than the ones beside them, as few words fit into them."""
+    left, right = prose(2, 28, 36)
+    right[24:30] = [
+        "council south road closed report spring",
+        "second from winter rose council budget",
+        "budget behind year report wrote spring",
+        "spring closed road bridge built budget",
+        "before small south council budget opened",
+        "spring plan before before council found",
+    ]
+    text = key(doctwill.load(page(tmp_path / "a.pdf", by_rows([left, right], 28))).content)
+    assert order(left, right) in text
+
+
 def test_a_vertical_line_in_the_margin_leaves_the_columns(tmp_path):
     pool = iter(signs("zh", 3 * 24 * 14 + 12, 5))
     texts = [["".join(next(pool) for _ in range(14)) for _ in range(24)] for _ in range(3)]
