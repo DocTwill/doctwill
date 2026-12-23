@@ -5108,7 +5108,7 @@ impl<'doc> TextExtractor<'doc> {
         let state = self.state_stack.current();
         let plain = state.char_space == 0.0 && state.word_space == 0.0 && state.text_wmode == 0;
         let columns = self.columns.as_ref().filter(|_| plain)?;
-        columns.parted(array, state.font.as_deref()?, state.font_size)
+        columns.parted(array, state.font.as_deref()?, state.font_size.abs())
     }
 
     fn run_operators(&mut self, content_stream: &[u8]) -> Result<()> {
@@ -7992,6 +7992,53 @@ impl<'doc> TextExtractor<'doc> {
         cells
     }
 
+    /// Modified by DocTwill: whether the character spacing stands for the blanks of an array.
+    ///
+    /// Where most gaps of a few words are alike, some producers set them once as the character
+    /// spacing, and a move takes it back between two letters of one word. Where nearly every
+    /// letter keeps the spacing, or a blank is written too, the letters are only set apart.
+    fn writes_blanks_as_spacing(&self, array: &[TextElement]) -> bool {
+        /// The narrowest blank between two words, and how exactly it is taken back, in em.
+        const NARROW: f32 = 0.15;
+        const EXACT: f32 = 0.02;
+        /// So many blanks can stand for one gap between two letters of a word.
+        const MOST: usize = 3;
+        let state = self.state_stack.current();
+        let apart = state.char_space / state.font_size;
+        let is_back = |offset: f32| (offset / 1000.0 - apart).abs() <= EXACT;
+        let could_be = |element: &TextElement| matches!(element, TextElement::Offset(offset) if is_back(*offset));
+        if !(NARROW..1.0).contains(&apart) || state.text_wmode != 0 || !array.iter().any(could_be) {
+            return false;
+        }
+        let Some(font) = state.font.as_deref() else {
+            return false;
+        };
+        let (mut blanks, mut joints) = (0, 0);
+        let mut moved = None;
+        for element in array {
+            let string = match element {
+                TextElement::String(string) => string,
+                TextElement::Offset(offset) => {
+                    moved = moved.map(|sum: f32| sum + offset);
+                    continue;
+                }
+            };
+            for (code, bytes) in TextCharIter::new(string, Some(font)) {
+                let text = font.text_for_width(code.into(), bytes);
+                if text.is_some_and(|text| text.starts_with(char::is_whitespace)) {
+                    return false;
+                }
+                match moved {
+                    Some(offset) if is_back(offset) => joints += 1,
+                    Some(offset) if apart - offset / 1000.0 >= NARROW => blanks += 1,
+                    _ => {}
+                }
+                moved = Some(0.0);
+            }
+        }
+        blanks > 0 && blanks <= MOST * joints
+    }
+
     /// Show strings whose character spacing sets columns.
     ///
     /// Some producers write a row of a table like this: a spacing of several
@@ -8049,7 +8096,45 @@ impl<'doc> TextExtractor<'doc> {
         }
     }
 
+    /// Modified by DocTwill: some programs turn the page upside down and set the letters
+    /// upright again by a negative size and a negative scale. While a text operator works,
+    /// both are positive here and the lines of text space count the other way, which paints
+    /// the same letters at the same places (ISO 32000-1, 9.4.4): every rule that measures by
+    /// the size of the letters needs the one that they have on the page.
     fn execute_operator(&mut self, op: Operator) -> Result<()> {
+        let state = self.state_stack.current();
+        if state.font_size >= 0.0 || state.horizontal_scaling >= 0.0 {
+            return self.carry_out(op);
+        }
+        let op = match op {
+            Operator::Tm { a, b, c, d, e, f } => {
+                let (c, d) = (-c, -d);
+                Operator::Tm { a, b, c, d, e, f }
+            }
+            Operator::Td { tx, ty } => Operator::Td { tx, ty: -ty },
+            Operator::TD { tx, ty } => Operator::TD { tx, ty: -ty },
+            Operator::DoubleQuote {
+                word_space,
+                char_space,
+                text,
+            } => Operator::DoubleQuote {
+                word_space: -word_space,
+                char_space: -char_space,
+                text,
+            },
+            Operator::TStar
+            | Operator::Tj { .. }
+            | Operator::TJ { .. }
+            | Operator::Quote { .. } => op,
+            _ => return self.carry_out(op),
+        };
+        self.state_stack.current_mut().turn_text_space();
+        let done = self.carry_out(op);
+        self.state_stack.current_mut().turn_text_space();
+        done
+    }
+
+    fn carry_out(&mut self, op: Operator) -> Result<()> {
         match op {
             // Text state operators
             Operator::Tf { font, size } => {
@@ -8064,6 +8149,8 @@ impl<'doc> TextExtractor<'doc> {
                         .rev()
                         .find_map(|outer| outer.get(&font))
                 });
+                // Modified by DocTwill: the size that the letters have.
+                let size = size * selected.map_or(1.0, |font| font.letter_scale());
                 let same_font = match (&state.font, selected) {
                     (Some(old), Some(new)) => old.is(new),
                     (None, None) => true,
@@ -8488,7 +8575,17 @@ impl<'doc> TextExtractor<'doc> {
                     }
                 }
             }
-            Operator::TJ { array } => {
+            Operator::TJ { mut array } => {
+                // Modified by DocTwill: a move is a thousandth of the size that Tf sets.
+                let font = self.state_stack.current().font.as_deref();
+                let scale = font.map_or(1.0, |font| font.letter_scale());
+                if scale != 1.0 {
+                    for element in &mut array {
+                        if let TextElement::Offset(offset) = element {
+                            *offset /= scale;
+                        }
+                    }
+                }
                 // Note: We do NOT skip /Artifact content here.
                 // Many PDFs incorrectly mark page content as artifacts.
                 // For tagged PDFs, the structure tree already excludes artifacts
@@ -8619,10 +8716,12 @@ impl<'doc> TextExtractor<'doc> {
                             self.show_replacement(&actual_text, draw)?;
                         }
                     }
-                } else if self.sets_columns(array.iter().filter_map(|e| match e {
-                    TextElement::String(s) => Some(s),
-                    TextElement::Offset(_) => None,
-                })) {
+                } else if self.writes_blanks_as_spacing(&array)
+                    || self.sets_columns(array.iter().filter_map(|e| match e {
+                        TextElement::String(s) => Some(s),
+                        TextElement::Offset(_) => None,
+                    }))
+                {
                     self.show_columns(&array)?;
                 } else {
                     // No ActualText - use standard TJ array processing
@@ -11225,7 +11324,7 @@ impl<'doc> TextExtractor<'doc> {
         // Type3 with identity FontMatrix: font_matrix_a = 1.0 (no /1000 division).
         // Assumes FontMatrix[1] = 0 (no glyph-axis rotation), which holds for all
         // standard fonts and virtually all Type3 fonts encountered in practice.
-        let font_matrix_a = font.map(|f| f.font_matrix_a).unwrap_or(0.001);
+        let font_matrix_a = font.map(|f| f.letter_unit()).unwrap_or(0.001);
         let fs_factor = font_size * font_matrix_a;
         let hs_factor = horizontal_scaling / 100.0;
         let cs_hs = char_space * hs_factor;
@@ -11428,7 +11527,7 @@ impl<'doc> TextExtractor<'doc> {
         // Type3 with identity FontMatrix: font_matrix_a = 1.0 (no /1000 division).
         // Assumes FontMatrix[1] = 0 (no glyph-axis rotation), which holds for all
         // standard fonts and virtually all Type3 fonts encountered in practice.
-        let font_matrix_a = font.map(|f| f.font_matrix_a).unwrap_or(0.001);
+        let font_matrix_a = font.map(|f| f.letter_unit()).unwrap_or(0.001);
         let fs_factor = font_size * font_matrix_a;
         let hs_factor = horizontal_scaling / 100.0;
         let cs_hs = char_space * hs_factor;
@@ -11540,7 +11639,7 @@ impl<'doc> TextExtractor<'doc> {
         // Type3 with identity FontMatrix: font_matrix_a = 1.0 (no /1000 division).
         // Assumes FontMatrix[1] = 0 (no glyph-axis rotation), which holds for all
         // standard fonts and virtually all Type3 fonts encountered in practice.
-        let font_matrix_a = font.map(|f| f.font_matrix_a).unwrap_or(0.001);
+        let font_matrix_a = font.map(|f| f.letter_unit()).unwrap_or(0.001);
         let fs_factor = font_size * font_matrix_a;
         let hs_factor = horizontal_scaling / 100.0;
         let cs_hs = char_space * hs_factor;
@@ -12335,7 +12434,7 @@ impl<'doc> TextExtractor<'doc> {
             // Type3 with identity FontMatrix: font_matrix_a = 1.0 (no /1000 division).
             // Assumes FontMatrix[1] = 0 (no glyph-axis rotation), which holds for all
             // standard fonts and virtually all Type3 fonts encountered in practice.
-            let font_matrix_a = font.map(|f| f.font_matrix_a).unwrap_or(0.001);
+            let font_matrix_a = font.map(|f| f.letter_unit()).unwrap_or(0.001);
             let fs_factor = font_size * font_matrix_a;
             let hs_factor = horizontal_scaling / 100.0;
             let glyph_width_user_space = glyph_width_font_units * fs_factor * hs_factor;
