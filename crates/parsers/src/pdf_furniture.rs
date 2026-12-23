@@ -2433,8 +2433,11 @@ impl Furniture {
         // The title of a form stands right over what is written there, that of
         // a table over its cells, a head over a full line of the text. A line
         // of a longer note that each page repeats does not leave without it.
-        // The line of a printer is one run with blanks between its columns.
-        let piece = |r: &Row| r.whole() && r.cells(true).nth(1).is_none();
+        // The line of a printer is one run with blanks between its columns, and so is one of the next two. A
+        // running head can have such blanks too.
+        let blanks = |r: &Row| r.whole() && r.cells(true).nth(1).is_some();
+        let parted = |next: &Row| blanks(next) || after(next).is_some_and(blanks);
+        let piece = |r: &Row| r.whole() && !(blanks(r) && after(r).is_some_and(parted));
         let full = |r: &Row| {
             let wide = 2. * r.rect.width >= visible.width;
             wide && (r.size - body).abs() <= 0.15 * body && piece(r) && text(r)
