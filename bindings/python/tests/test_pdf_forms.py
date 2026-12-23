@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import doctwill
 import pytest
 from test_pdf_characters import stream, write
@@ -1676,3 +1678,49 @@ def test_a_sentence_over_columns_of_boxes_does_not_name_them(tmp_path):
         "Please tick one of the three boxes in each line and give the form to the person at the desk" in read
     )
     assert all(question in read for question, _ in STAY)
+
+
+def shared_by_many(path, shared, many):
+    """A form with many buttons of a group, states of a button, entries to choose from or layers."""
+    draw, fields, more = "", [], {}
+    if shared == "group":
+        more[60] = f"<</FT/Btn/T(a)/V/Yes/Kids[{' '.join(f'{100_000 + n} 0 R' for n in range(many))}]>>"
+        fields = [box(72 + n % 400, 400 + n // 400, "/AS/Yes/Parent 60 0 R", kind="") for n in range(many)]
+    elif shared == "states":
+        more[60] = f"<<{''.join(f'/S{n} 7 0 R' for n in range(2 * many))}>>"
+        button = "<</Type/Annot/Subtype/Widget/FT/Btn/F 4/Rect[{} 700 {} 710]/AP<</N 60 0 R>>/AS/S{}>>"
+        fields = [button.format(72 + n / 10, 82 + n / 10, n) for n in range(many // 5)]
+    elif shared == "choices":
+        more[60] = f"[{''.join(f'[(c{n})(Town {n})]' for n in range(4 * many))}]"
+        for n in range(1, many // 8):
+            field = text(72, 700 - n / 10, 90, f"c{4 * many - n}", "/Opt 60 0 R")
+            fields.append(field.replace("/FT/Tx", "/FT/Ch"))
+    else:
+        more[60] = f"<<{''.join(f'/L{n} 61 0 R' for n in range(many))}>>"
+        more[61] = "<</Type/OCG/Name(Plan)>>"
+        draw = "".join(f"/OC /L{n} BDC 9 9 m 9 {9 + n % 700} l S EMC\n" for n in range(many))
+        more[4] = stream((word(72, 740, "Application") + draw).encode())
+    form(path, [HEAD], fields, more=more)
+    if shared == "layers":
+        own = b"/Resources<</Font<</F 5 0 R/Z 6 0 R>>"
+        path.write_bytes(path.read_bytes().replace(own, own + b"/Properties 60 0 R"))
+    return path
+
+
+@pytest.mark.parametrize("shared", ["group", "states", "choices", "layers"])
+def test_a_list_that_thousands_share_is_looked_at_where_it_stands(tmp_path, shared):
+    """The buttons of a group, their states, the entries to choose from and the layers of a drawing were
+    copied for each field or line that looked up one of them. Four times as many took 16 times as long."""
+
+    def seconds(many):
+        path = shared_by_many(tmp_path / f"{many}.pdf", shared, many)
+        times = []
+        for _ in range(3):
+            start = time.process_time()
+            found = doctwill.load(path).content
+            times.append(time.process_time() - start)
+        assert "Application" in found
+        assert f"Town {4 * many - 1}" in found or shared != "choices"
+        return min(times)
+
+    assert seconds(20_000) < 9 * seconds(5_000)

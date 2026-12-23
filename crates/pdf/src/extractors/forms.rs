@@ -810,7 +810,8 @@ impl PdfDocument {
         matches!(need, Some(Object::Boolean(true)))
     }
 
-    /// What a field shows. `looks` is what is left to read of the appearances of the page.
+    /// What a field shows. `looks` is what is left to read of the appearances, the long texts and the
+    /// lists of choices of the page.
     fn shows(
         &self,
         page: usize,
@@ -834,9 +835,17 @@ impl PdfDocument {
                 let look = self.resolve_object(widget.get("MK")?).ok()?;
                 Self::name_or_text(&self.resolve_object(look.as_dict()?.get("CA")?).ok()?)
             })(),
-            Some("Ch") => self.extract_choice_display_text(widget),
+            Some("Ch") => self.extract_choice_display_text(widget, looks),
             Some("Sig") => None,
-            _ => entry("V").and_then(|value| Self::name_or_text(&value)),
+            _ => {
+                // Thousands of fields can share one long text.
+                let text = |value: &Object| {
+                    let length = value.as_string().map_or(0, <[u8]>::len);
+                    *looks = looks.checked_sub(length)?;
+                    Self::name_or_text(value)
+                };
+                self.at_field_entry(widget, "V", text).flatten()
+            }
         };
         let value = value.filter(|value| !value.trim().is_empty());
         let mut lines = self.painted_lines(page, widget, place, looks);
@@ -885,9 +894,16 @@ impl PdfDocument {
 
     /// Whether a button has a look for each state. One look for all of them shows none.
     fn has_states(&self, button: &Dict) -> bool {
-        let entry = |dict: &Dict, key: &str| self.resolve_object(dict.get(key)?).ok();
-        let looks = entry(button, "AP").and_then(|looks| entry(looks.as_dict()?, "N"));
-        !matches!(looks, Some(Object::Stream { .. }))
+        let one = |looks: &Object| matches!(looks, Object::Stream { .. });
+        !self.at_looks(button, one).unwrap_or(false)
+    }
+
+    /// Look at the normal appearances of a field (ISO 32000-1, 12.5.5), of which it can have one for each
+    /// of many states.
+    fn at_looks<T>(&self, field: &Dict, look: impl FnOnce(&Object) -> T) -> Option<T> {
+        let looks = self.held(field.get("AP")?).ok()?;
+        let normal = self.held(looks.as_dict()?.get("N")?).ok()?;
+        Some(look(&normal))
     }
 
     /// Whether a viewer shows this check box or radio button as chosen.
@@ -908,25 +924,25 @@ impl PdfDocument {
         if state.is_empty() || state.eq_ignore_ascii_case("off") {
             return false;
         }
-        let looks = || read(read(button.get("AP")?)?.as_dict()?.get("N")?);
-        match looks() {
-            // Of a state without an appearance nothing is painted.
-            Some(Object::Dictionary(looks)) => looks
-                .get(&state)
-                .and_then(read)
-                .is_some_and(|look| matches!(look, Object::Stream { .. })),
-            _ => alone,
-        }
+        // Of a state without an appearance nothing is painted.
+        let painted = |looks: &Object| {
+            let own = matches!(looks, Object::Dictionary(_)).then(|| looks.as_dict()?.get(&state));
+            own.map(|look| {
+                look.and_then(|look| self.held(look).ok())
+                    .is_some_and(|look| matches!(*look, Object::Stream { .. }))
+            })
+        };
+        self.at_looks(button, painted).flatten().unwrap_or(alone)
     }
 
     /// Whether no other button belongs to the field of this one.
     fn has_one_widget(&self, button: &Dict) -> bool {
-        let field = button
-            .get("Parent")
-            .and_then(|field| self.resolve_object(field).ok());
-        let field = field.as_ref().and_then(Object::as_dict);
-        let kids = field.and_then(|field| self.resolve_object(field.get("Kids")?).ok());
-        kids.is_none_or(|kids| kids.as_array().is_none_or(|kids| kids.len() < 2))
+        let kids = || {
+            let field = self.held(button.get("Parent")?).ok()?;
+            let kids = self.held(field.as_dict()?.get("Kids")?).ok()?;
+            kids.as_array().map(Vec::len)
+        };
+        kids().is_none_or(|kids| kids < 2)
     }
 }
 

@@ -38,14 +38,16 @@ const NOTE: usize = 1 << 23;
 impl PdfDocument {
     /// The normal appearance of an annotation, or that of its state (12.5.5).
     pub(crate) fn look_of(&self, note: &Dict) -> Option<(ObjectRef, Object)> {
-        let looks = self.resolve_object(note.get("AP")?).ok()?;
+        // Thousands of notes can share one list of thousands of states.
+        let looks = self.held(note.get("AP")?).ok()?;
         let look = looks.as_dict()?.get("N")?;
-        match self.resolve_object(look).ok()? {
+        let found = self.held(look).ok()?;
+        match &*found {
             Object::Dictionary(states) => {
                 let id = states.get(note.get("AS")?.as_name()?)?.as_reference()?;
                 Some((id, self.load_object(id).ok()?))
             }
-            found => Some((look.as_reference()?, found)),
+            one => Some((look.as_reference()?, one.clone())),
         }
     }
 

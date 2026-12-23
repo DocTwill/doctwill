@@ -58,9 +58,9 @@ impl PdfDocument {
     /// The colour space with a name in some resources (ISO 32000-1, 8.6).
     pub(crate) fn space_of(&self, resources: Option<&Object>, name: &str) -> Space {
         let family = |object: &Object| {
-            let object = self.resolve_object(object).ok()?;
+            let object = self.held(object).ok()?;
             let first = object.as_array().and_then(|parts| parts.first());
-            first.unwrap_or(&object).as_name().map(str::to_owned)
+            first.unwrap_or(&*object).as_name().map(str::to_owned)
         };
         let known = |family: &str| match family {
             "DeviceGray" | "CalGray" | "DeviceRGB" | "CalRGB" | "DeviceCMYK" | "ICCBased" => {
@@ -71,11 +71,10 @@ impl PdfDocument {
             "Pattern" | "Indexed" => Some(Space::Unknown),
             _ => None,
         };
+        // The list can hold thousands of names, so it is looked at where it stands.
         let named = || {
-            let resources = self.resolve_object(resources?).ok()?;
-            let spaces = self
-                .resolve_object(resources.as_dict()?.get("ColorSpace")?)
-                .ok()?;
+            let resources = self.held(resources?).ok()?;
+            let spaces = self.held(resources.as_dict()?.get("ColorSpace")?).ok()?;
             known(&family(spaces.as_dict()?.get(name)?)?)
         };
         known(name).or_else(named).unwrap_or(Space::Unknown)
