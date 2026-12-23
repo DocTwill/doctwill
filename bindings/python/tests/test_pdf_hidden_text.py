@@ -1138,6 +1138,10 @@ UNSEEN = {
     "a row of dashes": _behind("".join(f"{70 + 7.2 * n:.1f} 603 5 1 re f\n" for n in range(20))),
     "drawn letters in the colour of the page": _behind("1 G " + _drawn(72, 600, "LEAK_IN_A_LAYER")),
     "drawn letters under a sheet": _behind(_drawn(72, 600, "LEAK_IN_A_LAYER") + "1 g 60 590 300 30 re f\n"),
+    "drawn letters under a picture of one point": _behind(
+        _drawn(72, 600, "LEAK_IN_A_LAYER")
+        + "q 300 0 0 30 60 590 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 80> EI Q\n"
+    ),
     "drawn letters without paint": _behind(_drawn(72, 600, "LEAK_IN_A_LAYER", "n")),
     "drawn letters that are cut off": _behind(
         "q 60 640 300 30 re W n " + _drawn(72, 600, "LEAK_IN_A_LAYER") + "Q\n"

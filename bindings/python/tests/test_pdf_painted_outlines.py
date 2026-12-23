@@ -85,6 +85,8 @@ def _white(text, wide=False):
 
 
 RED = "1 0 0 RG 0.3 w\n"
+# A grey picture over the text.
+PICTURE = "q 300 0 0 24 60 590 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 80> EI Q\n"
 
 
 @pytest.mark.parametrize("name", FONTS)
@@ -124,6 +126,7 @@ NOT_SHOWN = {
     "rims of larger letters": _white(HIDDEN) + RED + draw(HIDDEN, "S", size=18),
     "rims that nobody can tell from the paper": _white(HIDDEN) + "0.98 G 0.3 w\n" + draw(HIDDEN, "S"),
     "rims under a box": _white(HIDDEN) + RED + draw(HIDDEN, "S") + "1 g 60 590 300 24 re f 0 g\n",
+    "rims under a picture": _white(HIDDEN) + RED + draw(HIDDEN, "S") + PICTURE,
     "rims that a clip cuts away": f"{_white(HIDDEN)}q 72 500 200 20 re W n\n{RED}{draw(HIDDEN, 'S')}Q\n",
     "no rims": _white(HIDDEN),
 }

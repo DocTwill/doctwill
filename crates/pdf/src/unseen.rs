@@ -2038,8 +2038,8 @@ impl<'d> Walk<'d> {
         let Source::Object(id) = picture.source else {
             return None;
         };
-        let Pixels { count, masked } = self.pixels(picture.source);
-        let [wide, high] = count.filter(|_| !masked && !picture.mixed && paint.mark.1 > 0.99)?;
+        let count = self.pixels(picture.source).count;
+        let [wide, high] = count.filter(|_| self.is_dense(paint))?;
         ((wide * high) as usize <= ROOM / 2).then_some((id, picture))
     }
 
@@ -2813,17 +2813,24 @@ impl<'d> Walk<'d> {
         *known.or_insert_with(|| new().unwrap_or_default())
     }
 
+    /// Whether nothing shows through a paint: a colour, or a picture without a mask.
+    fn is_dense(&self, paint: &Paint) -> bool {
+        let dense = |picture: &Picture| !picture.mixed && !self.pixels(picture.source).masked;
+        let picture = paint.picture.as_ref().filter(|_| paint.mark.1 > 0.99);
+        paint.opaque().is_some() || picture.is_some_and(dense)
+    }
+
     /// What a paint is over letters of a size, or nothing if what lies under it
     /// may show through.
     fn over(&self, paint: &Paint, size: f32) -> Option<Seen> {
         let Some(picture) = &paint.picture else {
             return paint.opaque().map(|_| Seen::Cover);
         };
-        let Pixels { count, masked } = self.pixels(picture.source);
+        let count = self.pixels(picture.source).count;
         let fine = |count: [f32; 2]| (0..2).all(|i| picture.sides[i] * PIXELS <= size * count[i]);
         match count.is_none_or(fine) {
             true => (paint.mark.1 > SAME).then_some(Seen::Picture),
-            false => (!masked && !picture.mixed && paint.mark.1 > 0.99).then_some(Seen::Cover),
+            false => self.is_dense(paint).then_some(Seen::Cover),
         }
     }
 

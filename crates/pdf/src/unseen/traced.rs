@@ -792,7 +792,7 @@ impl Walk<'_> {
                         break;
                     }
                     let paint = &self.paints[index];
-                    if paint.opaque().is_some() && paint.meets(&area) {
+                    if paint.meets(&area) && self.is_dense(paint) {
                         self.may(9 * (1 + paint.points()));
                         stroke.shows &= bits(&stroke.spots, |spot| !paint.holds(spot));
                     }
