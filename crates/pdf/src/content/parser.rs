@@ -3000,6 +3000,12 @@ impl LiteralRecovery {
             nom::Err::Error(e) | nom::Err::Failure(e) => e.input,
             nom::Err::Incomplete(_) => input,
         };
+        // Every try skips the blanks before the operator, zeros among them.
+        // Going on behind the first one only would read a long run of them,
+        // such as a picture has, again from each of its bytes.
+        let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0 | 12);
+        let blanks = input.iter().take_while(|b| blank(b)).count();
+        let input = &input[blanks..];
         let mut rest = input;
         let mut count = 0;
         while rest.len() > failed.len() {
