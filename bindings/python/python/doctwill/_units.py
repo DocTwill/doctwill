@@ -211,14 +211,18 @@ def units(packet, primary=None, size=UNIT, measure=None):
     borders = ()
     if spot is not None:
         top = next(i for i, (a, _) in enumerate(lines) if a >= spot[0])
-        below = next((i for i, (a, _) in enumerate(lines) if a > spot[1]), below)
+        below = next((i for i, (a, b) in enumerate(lines) if spot[1] < a < b), below)
         borders = top, below
-        named = next((i for i in reversed(range(top)) if owner[i] is None), None)
+        # The heading of the slide before, above an empty line, is not that of the table.
+        named = next(
+            (i for i in reversed(range(top)) if owner[i] is None and (slide or lines[i][0] < lines[i][1])),
+            None,
+        )
         if named is not None:
             over = text[slice(*lines[named])]
         # The line right above the table is its title.
         alone = top == 1 or owner[top - 2] != owner[top - 1]
-        if top and named != top - 1 and alone and tokens(text[slice(*lines[top - 1])]) < FEW:
+        if top and named != top - 1 and alone and 0 < tokens(text[slice(*lines[top - 1])]) < FEW:
             top -= 1
         top -= named is not None and named == top - 1
         # A few words, such as a source, stay with their table.
@@ -517,13 +521,14 @@ def units(packet, primary=None, size=UNIT, measure=None):
         return next((slide[s[3]] for s in reversed(current) if s[3] in slide), None)
 
     for i, (a, b) in enumerate(lines):
-        if a == b and slide and owner[i] is None:
-            # The empty line between two slides is part of neither.
+        if a == b and owner[i] is None and (slide or spot is not None):
+            # The empty line between two slides, or between a table and its text, is part of neither.
             continue
         n = tokens(text[a:b])
         if i and i in (top, below):
+            other = owner[i] in slide and showing() not in (None, slide[owner[i]])
             flush()
-            above = over
+            above = "" if other else over
         if current and owner[i] in slide and showing() not in (None, slide[owner[i]]):
             # A new slide starts a new unit; a heading line at the end goes with the slide below it. A
             # slide has its own title: a heading above an earlier slide is not repeated above it.
