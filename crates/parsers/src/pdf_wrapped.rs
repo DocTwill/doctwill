@@ -607,6 +607,22 @@ impl Alone {
     }
 }
 
+/// The text without the lines that stand for its pictures. What stands behind one goes on from
+/// what stands before it.
+fn without_pictures(doc: &Document) -> Cow<'_, str> {
+    let (mut text, mut from) = (String::new(), 0);
+    for picture in doc.blocks.iter().filter(|b| b.kind == Kind::Image) {
+        if let Some(part) = doc.content.get(from..picture.start) {
+            text.push_str(part);
+            from = picture.end;
+        }
+    }
+    if from == 0 {
+        return Cow::Borrowed(&doc.content);
+    }
+    Cow::Owned(text + doc.content.get(from..).unwrap_or_default())
+}
+
 /// What the file does with hyphens, for a word that it writes only once.
 ///
 /// A compound is as likely at the end of a line as anywhere else. So the
@@ -1077,8 +1093,10 @@ impl Wrapped {
             {
                 continue;
             }
-            let after = doc.blocks[i + 1..].iter().take(1 + BETWEEN);
-            let next = after.enumerate().find_map(|(n, next)| {
+            // The pictures of a page stand behind its text, and tell nothing about what goes on.
+            let after = doc.blocks[i + 1..].iter();
+            let after = after.filter(|b| b.kind != Kind::Image);
+            let next = after.take(1 + BETWEEN).enumerate().find_map(|(n, next)| {
                 let text = doc.content.get(next.start..next.end)?;
                 let body = text.trim_start().trim_start_matches(marks);
                 let begins = next.kind == Kind::Text && body.starts_with(char::is_lowercase);
@@ -1129,7 +1147,7 @@ impl Wrapped {
             alone.want(format!("{}{}", word.left, word.right));
             alone.want(word.right.clone());
         }
-        alone.count(&doc.content);
+        alone.count(&without_pictures(doc));
         let mut words: Vec<(Torn, String)> = Vec::new();
         for word in torn {
             // A note at the foot of the column can end inside a word as well.
@@ -1200,7 +1218,7 @@ impl Wrapped {
         for (_, p) in places.iter().filter(|(_, p)| !p.small()) {
             alone.exact.entry([p.left, p.right].concat()).or_default();
         }
-        alone.count(&doc.content);
+        alone.count(&without_pictures(doc));
         let habits = self.habits(&alone);
         let mut words = HashMap::new();
         let mut edits = Vec::new();

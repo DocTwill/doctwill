@@ -35,3 +35,13 @@ def test_a_number_that_is_set_wide_keeps_its_point(tmp_path, spacing, title):
     text = printout(tmp_path, title + ROWS, spacing)
     for number in ("9.52", "11.48", "7.56", "7.71", "9.07", "12.5", "15.0"):
         assert number in text and number.replace(".", " ") not in text, text
+
+
+@pytest.mark.parametrize("spacing", [0, 0.05, 0.11, 0.14, 0.2, 0.3])
+@pytest.mark.parametrize("title", [[], [TITLE, ""]], ids=["rows", "titled"])
+def test_each_row_comes_once(tmp_path, spacing, title):
+    """As a row of a table or as a line of a printout, but not as both."""
+    text = printout(tmp_path, title + ROWS, spacing)
+    for name in ("STATION ", "UPPER", "FERRY", "WEST", "BARN", "STATIONS", "11.48", "7.56"):
+        assert text.count(name) == 1, text
+    assert "```" not in text, text

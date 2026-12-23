@@ -21181,14 +21181,17 @@ fn bars_deny(
 
 /// Whether most neighbouring cells of a guessed table stand only a blank apart: then its
 /// columns are the words of lines of text, as in "Telefon: +49 40 5544" below each other.
-/// Two numbers side by side tell nothing: they are one number in groups, or two values.
+/// Two numbers side by side tell nothing: they are one number in groups, or two values. But
+/// a table is wrong that cuts most of its rows at a sign between two numbers: "512 ×", "128".
 ///
 /// Modified by DocTwill: this function is new.
 fn cuts_at_blanks(table: &crate::structure::Table) -> bool {
     let word = |span: &TextSpan| span.text.contains(char::is_alphabetic);
-    let (mut pairs, mut cut) = (0, 0);
+    let joins = |c: char| matches!(c, '×' | '±');
+    let (mut pairs, mut cut, mut halves) = (0, 0, 0);
     for row in &table.rows {
         let filled = row.cells.iter().filter(|cell| !cell.spans.is_empty());
+        let mut half = false;
         for (left, right) in filled.clone().zip(filled.skip(1)) {
             let last = left
                 .spans
@@ -21199,19 +21202,20 @@ fn cuts_at_blanks(table: &crate::structure::Table) -> bool {
                 .iter()
                 .min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
             if let (Some(last), Some(first)) = (last, first) {
-                if !word(last) && !word(first) {
-                    continue;
-                }
                 let size = last.font_size.max(first.font_size);
-                pairs += 1;
-                cut += usize::from(
-                    (last.bbox.y - first.bbox.y).abs() <= 0.3 * size
-                        && first.bbox.x - last.bbox.right() <= 0.4 * size,
-                );
+                let close = (last.bbox.y - first.bbox.y).abs() <= 0.3 * size
+                    && first.bbox.x - last.bbox.right() <= 0.4 * size;
+                let (before, after) = (last.text.trim_end(), first.text.trim_start());
+                half |= close && (before.ends_with(joins) || after.starts_with(joins));
+                if word(last) || word(first) {
+                    pairs += 1;
+                    cut += usize::from(close);
+                }
             }
         }
+        halves += usize::from(half);
     }
-    2 * cut > pairs
+    2 * cut > pairs || 2 * halves > table.rows.len()
 }
 
 /// Heuristic: does this candidate table actually look like wrapped prose
