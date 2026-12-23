@@ -617,9 +617,17 @@ fn paragraphs(
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
 ) -> Result<()> {
+    let table = |paragraph: &str| {
+        paragraph.starts_with('|')
+            && (paragraph.contains("---") || paint_rows && paragraph.contains('\n'))
+    };
     for paragraph in parted(md) {
         let mut location = positions.locate(paragraph, |key| desk.says(key));
         let mut whole = positions.extent();
+        // The cell beside the last line of another one begins further up, and in no next column.
+        if table(paragraph) {
+            location = whole;
+        }
         // Correct a match against the small copy before filtering text.
         if paragraph.starts_with('#') {
             location = desk.title_box(paragraph, location).or(location);
@@ -673,9 +681,7 @@ fn paragraphs(
         }
         let kind = if level.is_some() {
             Kind::Heading
-        } else if paragraph.starts_with('|')
-            && (paragraph.contains("---") || paint_rows && paragraph.contains('\n'))
-        {
+        } else if table(paragraph) {
             Kind::Table
         } else {
             Kind::Text

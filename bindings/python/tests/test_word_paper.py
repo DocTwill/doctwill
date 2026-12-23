@@ -162,6 +162,7 @@ LISTS = f'<w:abstractNum w:abstractNumId="0">{LEVEL}</w:abstractNum>'
 LISTS += '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
 LOW = '<w:spacing w:line="20" w:lineRule="exact"/>'
 BACK = '<w:color w:val="FFFFFF" w:themeColor="background1"/>'
+ORANGE = '<w:color w:val="F79646" w:themeColor="accent6" w:themeTint="{}"/>'
 THEME = '<a:clrScheme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Night">'
 THEME += '<a:lt1><a:srgbClr val="1F1F1F"/></a:lt1></a:clrScheme>'
 
@@ -203,6 +204,9 @@ def tables(more):
         # ... or one that is no number.
         (paragraph(PALE_RUN, fill("black")), {}),
         (paragraph(run("SEEN", WHITE + fill("black"))), {}),
+        # The tree turns the tint of a colour round: it tells white here, and the colour of the fill.
+        (paragraph(run("SEEN", ORANGE.format("FF"))), {}),
+        (paragraph(run("SEEN", ORANGE.format("99")), fill("FCD5B5")), {}),
         # Letters that are taller than their line lie on the bar before it.
         (BAR + paragraph(PALE_RUN, LOW), {}),
         (BAR + paragraph(run("SEEN", WHITE + '<w:position w:val="24"/>')), {}),
