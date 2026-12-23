@@ -5,7 +5,10 @@ a change of the font, a second column or a table. Two lines that each begin with
 a label stay in rows of their own, so that no number stands beside the wrong text.
 """
 
+import re
+
 import doctwill
+import pytest
 from test_pdf_characters import stream, write
 
 FONTS = {
@@ -222,3 +225,98 @@ def test_the_groups_of_one_table_are_the_columns_of_the_next(tmp_path):
     assert "| 2 | Vineyards |  | To the shops of the next town |" in out, out
     assert "| 3 | Greenhouses |  | Abroad |" in out, out
     assert "| Workers | 122 (31.10) | 233 (32.10) | 344 (33.10) | 455 (34.10) |" in out, out
+
+
+@pytest.mark.parametrize("bar", ["|", "  |  "])
+def test_a_bar_between_words_is_no_value_of_a_table(tmp_path, bar):
+    """Links with a line below each look like the rows of a table. One with a bar in a cell took
+    all marks from its page, and gave some lines twice."""
+    rows = [
+        (f"Coasts with pictures {bar} Coasts", ""),
+        ("Trains at night", ""),
+        ("Forests in winter", "Forests with pictures"),
+        (f"Harbours with pictures {bar} Coasts", ""),
+    ]
+    content = text(51, 740, "Growth of the river", b"F2", 18)
+    for n, (left, right) in enumerate(rows):
+        x, y = 51 + 5.6 * len(left), 700 - 15 * n
+        content += text(51, y, left, size=12) + b"51 %d %d 0.6 re f\n" % (y - 2, 5.4 * len(left))
+        if right:
+            content += text(x + 4, y, right, size=12)
+            content += b"%d %d %d 0.6 re f\n" % (x + 4, y - 2, 5.4 * len(right))
+    doc = doctwill.load(page(tmp_path / "links.pdf", content, (595, 842)))
+    assert not [w for w in doc.warnings if "without Markdown" in w], doc.warnings
+    assert doc.content.startswith("# Growth of the river\n"), doc.content
+    out = " ".join(doc.content.split())
+    for left, right in rows:
+        assert out.count(" ".join(f"{left} {right}".split())) == 1, out
+
+
+def test_a_bar_alone_in_a_column_of_times_is_a_value(tmp_path):
+    """There the bus does not stop."""
+    stops = ["Harbour", "Old mill", "Church", "Station", "Bridge", "School", "Lake", "Wood"]
+    content = text(51, 740, "Line 7 to the wood", b"F2", 18)
+    for n, stop in enumerate(stops):
+        y = 700 - 14 * n
+        content += text(51, y, stop, size=9)
+        for k in range(4):
+            time = "|" if (n, k) in {(2, 0), (5, 0), (5, 2)} else f"1{k}{n * 4:02}"
+            content += text(200 + 60 * k, y, time, size=9)
+    doc = doctwill.load(page(tmp_path / "times.pdf", content, (595, 842)))
+    assert not [w for w in doc.warnings if "without Markdown" in w], doc.warnings
+    assert r"| Church | \| | 1108 | 1208 | 1308 |" in doc.content, doc.content
+    assert r"| School | \| | 1120 | \| | 1320 |" in doc.content, doc.content
+
+
+def test_bars_that_part_the_columns_of_a_printout_stand_between_two_values(tmp_path):
+    """The headings above such a table begin elsewhere. Two columns were taken for one."""
+    lines = [
+        "Rivermouth".ljust(84) + "REPORT ON THE BUDGET",
+        "Town council of Rivermouth".ljust(69)
+        + "STATEMENT OF THE GUARANTEES AND COUNTERGUARANTEES".ljust(95)
+        + "Page 2",
+        "Consolidated".ljust(77) + "BUDGET AND SOCIAL INSURANCE",
+        " " * 78 + "third term 2020 \\(to December\\)",
+        "-" * 172,
+    ]
+    labels = [
+        "  Guarantees for loans within the country",
+        "OF THE TOWNS \\(X\\)",
+        "  Guarantees for loans abroad",
+        "  Guarantees for loans of the harbour",
+        "OF THE COMPANIES \\(XI\\)",
+        "  Guarantees for loans of the market",
+        "  Guarantees for loans of the bridge",
+        "GUARANTEES THROUGH FUNDS \\(XII\\)",
+    ]
+    rows = [(label, [f"{n},{17 * n:02}", f"1{n},50", "0,00", f"{n},75"]) for n, label in enumerate(labels)]
+    for label, values in rows:
+        lines.append(
+            label.ljust(85 + label.count("\\")) + "".join("|" + value.rjust(20) + " " for value in values)
+        )
+    content = b"".join(text(57, 520 - 10.5 * n, line, b"F4", 7) for n, line in enumerate([*lines, lines[4]]))
+    out = doctwill.load(page(tmp_path / "printout.pdf", content, (841, 595))).content
+    cells = [[c.strip(r" \|") for c in re.split(r"(?<!\\)\|", line)] for line in out.split("\n")]
+    cells = [[c for c in row if c] for row in cells]
+    for label, values in rows:
+        assert [label.replace("\\", "").strip(), *values] in cells, out
+
+
+def test_words_a_blank_apart_are_no_cells(tmp_path):
+    """The words of short lines often stand below each other."""
+    days = [
+        ("Friday 16th July:", "Ezek. 13: 1 - 16", "2 Cor. 9: 6 - end"),
+        ("Saturday 17th July:", "Ezek. 14: 1 - 11", "2 Cor. 10: 1 - 9"),
+        ("Monday 19th July:", "Ezek. 14: 12 - end", "2 Cor. 11: 1 - 15"),
+        ("Tuesday 20th July:", "Ezek. 18: 1 - 20", "2 Cor. 11: 16 - end"),
+    ]
+    content, y = text(51, 780, "Readings", b"F2", 18), 740
+    for day in days:
+        for line in day:
+            content += text(51, y, line, size=12)
+            y -= 14.4
+        y -= 12
+    out = doctwill.load(page(tmp_path / "readings.pdf", content, (595, 842))).content
+    assert "|" not in out, out
+    for day in days:
+        assert " ".join(day) in " ".join(re.sub("[#*]", "", out).split()), out

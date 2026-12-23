@@ -1,9 +1,11 @@
 """A placement tag alone does not suppress the text of a PDF."""
 
+import unicodedata
+
 import doctwill
 import pytest
 from test_pdf_characters import stream, to_unicode
-from test_pdf_mapping import page
+from test_pdf_mapping import composite, page
 from test_pdf_words import page as write_page
 from test_pdf_words import text
 
@@ -206,6 +208,97 @@ def test_a_frame_drawn_in_segments_can_clip_a_placed_label(tmp_path, outside):
     )
     doc = doctwill.load(write_page(tmp_path / "path.pdf", content))
     assert paragraphs(doc) == ["Stations", "Main station"]
+
+
+def two_colours(left, right):
+    """A picture of two pixels, side by side."""
+    entries = b"/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8"
+    return stream(bytes.fromhex(left + right), entries)
+
+
+SKY = {8: two_colours("204080", "c06030"), 9: two_colours("c06030", "204080")}
+PICTURES = b"/XObject<</Dawn 8 0 R/Dusk 9 0 R>>"
+
+
+def over(name, y=640):
+    return b"q 300 0 0 40 40 %d cm /%s Do Q\n" % (y, name)
+
+
+def window(shown):
+    """Letters with a picture that shows only through them."""
+    return b"q BT 7 Tr " + shown + b" ET " + over(b"Dawn") + b"Q\n"
+
+
+@pytest.mark.parametrize(
+    "ground,behind,shown",
+    [
+        (b"", over(b"Dawn"), True),
+        (b"", b"0.2 0.4 0.6 rg 40 640 300 40 re f", True),
+        (b"", b"1 g 40 640 300 40 re f", False),
+        (b"", over(b"Dawn", 100), False),
+        (b"", b"", False),
+        (over(b"Dusk"), over(b"Dawn"), True),
+        (b"0.2 0.4 0.6 rg 40 640 300 40 re f", over(b"Dawn"), True),
+        (over(b"Dusk"), b"0.2 0.4 0.6 rg 40 640 300 40 re f", True),
+        # The same is seen through the letters as beside them.
+        (over(b"Dawn"), over(b"Dawn"), False),
+        (over(b"Dawn"), b"0.125 0.25 0.5 rg 40 640 300 40 re f", False),
+        (b"0.125 0.25 0.5 rg 40 640 300 40 re f", over(b"Dawn"), False),
+    ],
+)
+def test_letters_that_are_a_window_for_a_picture_are_read(tmp_path, ground, behind, shown):
+    content = (
+        b"/PlacedPDF BMC\n%s\nq BT /F1 24 Tf 7 Tr 48 650 Td (Harbour) Tj ET " % ground
+        + behind
+        + b" Q EMC\n"
+        + text(48, 600, b"Opening hours")
+    )
+    path = write_page(tmp_path / "window.pdf", content, SKY, PICTURES)
+    assert ("Harbour" in doctwill.load(path).content) is shown
+
+
+# The widths of Helvetica put the last word there.
+@pytest.mark.parametrize(
+    "part", [b"48 650 Td (Opening)", b"96.7 650 Td (hours)", b"48 650 Td (Opening hours)"]
+)
+@pytest.mark.parametrize("first", [True, False])
+def test_letters_painted_and_a_window_too_are_read_once(tmp_path, part, first):
+    # The shadow of a picture falls on some letters of the line, or on all of them.
+    parts = [text(48, 650, b"Opening hours", 12), window(b"/F1 12 Tf " + part + b" Tj")]
+    content = b"/PlacedPDF BMC\n" + b"".join(parts if first else parts[::-1]) + b"EMC\n"
+    path = write_page(tmp_path / "shadow.pdf", content, SKY, PICTURES)
+    doc = doctwill.load(path)
+    assert paragraphs(doc) == ["Opening hours"]
+    assert not doc.warnings
+
+
+def test_a_window_repeated_for_each_strip_of_a_picture_is_read_once(tmp_path):
+    shown = b"/F1 24 Tf 48 650 Td (Harbour) Tj"
+    strips = b"".join(
+        b"q BT 7 Tr %s ET q 300 0 0 10 40 %d cm /Dawn Do Q Q\n" % (shown, y) for y in (645, 655, 665)
+    )
+    content = b"/PlacedPDF BMC\n" + strips + b"EMC\n"
+    path = write_page(tmp_path / "strips.pdf", content, SKY, PICTURES)
+    assert paragraphs(doctwill.load(path)) == ["# Harbour"]
+
+
+def test_arabic_letters_that_are_a_window_read_as_painted_ones_do(tmp_path):
+    # From left to right as they stand on the page.
+    drawn = "\ufe8e\ufee4\ufee8\ufef4\ufeb3"
+    pairs = b" ".join(b"<%04X> <%04X>" % (n, ord(c)) for n, c in enumerate(drawn, 1))
+    font = b"<</Type/Font" + composite(extra=b"/ToUnicode 6 0 R") + b">>"
+    objects = SKY | {
+        6: stream(to_unicode(b"%d beginbfchar\n%s\nendbfchar" % (len(drawn), pairs), width=2)),
+        7: font,
+    }
+    shown = b"/F2 24 Tf 48 650 Td " + b" ".join(b"<%04X> Tj" % n for n in range(1, len(drawn) + 1))
+    read = {}
+    for mode, content in {"painted": b"BT " + shown + b" ET\n", "window": window(shown)}.items():
+        path = tmp_path / f"{mode}.pdf"
+        write_page(path, content, objects, PICTURES, b"/F2 7 0 R")
+        read[mode] = doctwill.load(path).content.strip("# \n")
+    assert read["window"] == read["painted"]
+    assert unicodedata.normalize("NFKC", read["window"]) == "\u0633\u064a\u0646\u0645\u0627"
 
 
 def test_text_behind_a_drawing_of_a_million_commands_is_read(tmp_path):

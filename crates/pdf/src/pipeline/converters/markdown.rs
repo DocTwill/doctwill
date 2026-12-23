@@ -1988,6 +1988,7 @@ impl MarkdownOutputConverter {
             // joins a re-ordered scan offers, whose baseline "drop" is band
             // jitter rather than a line advance.
             let mut wrap_closed = false;
+            let mut word_goes_on = false;
             if let Some(prev) = prev_span {
                 let em = prev.span.font_size.max(span.span.font_size).max(6.0);
                 let drop = prev.span.bbox.y - span.span.bbox.y;
@@ -2003,14 +2004,23 @@ impl MarkdownOutputConverter {
                         && first.is_alphabetic()
                         && (last.is_uppercase() || !first.is_uppercase())
                 };
-                if seam.is_some_and(one_word)
-                    && drop >= em * 0.6
+                let wraps = drop >= em * 0.6
                     && (drop <= em * 1.6 || drop <= em * 2.6 && !line_between(&sorted, idx, prev))
-                    && seam_gap < -em
-                {
+                    && seam_gap < -em;
+                if wraps && seam.is_some_and(one_word) {
                     current_line.pop();
                     same_line = true;
                     wrap_closed = true;
+                }
+                // Modified by DocTwill: no paragraph ends inside a word that a plain hyphen
+                // divides. Whether the hyphen belongs to the word is decided for the whole file.
+                // A word has letters of one size. Below the last line of a page stand its notes.
+                let sizes = (prev.span.font_size - span.span.font_size).abs();
+                word_goes_on =
+                    wraps && sizes <= 0.05 * em && divides(&current_line, &span.span.text);
+                // A bold word at its start makes no title of a line that goes on in the next one.
+                if word_goes_on && span_heading_level.is_none() {
+                    current_heading_level = None;
                 }
             }
 
@@ -2063,6 +2073,7 @@ impl MarkdownOutputConverter {
                 // So is the rest of a word that a soft hyphen divides.
                 let column_gap = !label_to_body
                     && !wrap_closed
+                    && !word_goes_on
                     && !(same_line && dash_in_row(&sorted, idx))
                     && matches!(step, Turn::Open | Turn::Far)
                     && is_column_gap(prev, span);
@@ -2202,7 +2213,7 @@ impl MarkdownOutputConverter {
                 let section = numbered && !same_line || own_lines.contains(&idx);
                 let entry = turn == Turn::Entry && !same_line;
                 // Modified by DocTwill: a soft hyphen says that its word goes on.
-                let soft_break = soft_break && !merge_wrapped_line && !wrap_closed;
+                let soft_break = soft_break && !merge_wrapped_line && !wrap_closed && !word_goes_on;
                 // Modified by DocTwill: the sign of an item waits for the words beside it, also where
                 // a tag or a wide gap parts them.
                 let waits = lists::bare(&current_line).trim_end() == "-"
@@ -2373,8 +2384,8 @@ impl MarkdownOutputConverter {
             let mut text_str = String::new();
             crate::document::PdfDocument::push_span_text(&mut text_str, &span.span);
             // Modified by DocTwill: the star of a note is no mark of emphasis, and no more is one between two
-            // letters or digits, "45*10".
-            if span.span.text_rise.abs() >= 0.1 {
+            // letters or digits, "45*10". A heading loses the marks of emphasis alone.
+            if span.span.text_rise.abs() >= 0.1 || current_heading_level.is_some() {
                 text_str = text_str.replace('*', super::STAR_SENTINEL);
             } else if text_str.contains('*') {
                 text_str = super::inner_stars(&text_str, super::STAR_SENTINEL);
@@ -3056,11 +3067,48 @@ const SIGN_REACH: f32 = 3.0;
 /// Between a bar and a word that it belongs to lies a blank at most, also the wide
 /// one of a font whose letters are all alike.
 const BAR_REACH: f32 = 0.7;
+/// Between a number and its sign of money or of percent lies one blank at most.
+const VALUE_REACH: f32 = 0.35;
+/// The words of a sentence stand closer than this, also in a line set wide.
+const SENTENCE_REACH: f32 = 1.0;
 
 /// The size of the smaller letters. A speck that a reader of scans takes for a
 /// sign can be nine times as large as the words, and it reaches no word of theirs.
 fn small_em(a: &crate::layout::TextSpan, b: &crate::layout::TextSpan) -> f32 {
     a.font_size.min(b.font_size).max(1.0)
+}
+
+/// The room between a sign and the run beside it, in ems. A run can end or begin
+/// with blanks, which are part of that room.
+fn apart(sign: &crate::layout::TextSpan, run: &crate::layout::TextSpan, step: isize) -> f32 {
+    let gap = (sign.bbox.x - run.bbox.right()).max(run.bbox.x - sign.bbox.right());
+    let (before, after) = if step < 0 { (run, sign) } else { (sign, run) };
+    let blanks = before.text.len() - before.text.trim_end_matches(' ').len() + after.text.len()
+        - after.text.trim_start_matches(' ').len();
+    gap / small_em(sign, run) + 0.25 * blanks as f32
+}
+
+/// Whether a run stands in a line of text: a word is near it, with other runs at
+/// most between them that follow each other as the words of a sentence do.
+fn in_text(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
+    [-1, 1].into_iter().any(|step| {
+        let mut at = idx;
+        for _ in 0..MAX_SIGNS_BESIDE_WORD {
+            let Some(next) = on_line(sorted, &sorted[at].span, at, step) else {
+                return false;
+            };
+            let run = &sorted[next].span;
+            if apart(&sorted[at].span, run, step) > SENTENCE_REACH {
+                return false;
+            }
+            let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 1;
+            if run.text.split_whitespace().any(word) {
+                return true;
+            }
+            at = next;
+        }
+        false
+    })
 }
 
 /// The next run on the line of a sign that is not blank, seen from run `at`.
@@ -3267,18 +3315,30 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     if text.chars().all(|c| "=+−×÷<>()[]{}/".contains(c)) && in_formula(sorted, idx) {
         return true;
     }
-    // A soft hyphen shows at the end of a line, behind the first half of a word.
+    // A soft hyphen shows behind the first half of a word, and between two numbers.
     if text == "\u{ad}" {
         return beside(sorted, sign, idx, -1).is_some_and(|n| {
             let word = &sorted[n].span;
-            word.text.ends_with(char::is_alphabetic)
+            word.text.ends_with(char::is_alphanumeric)
                 && (sign.bbox.x - word.bbox.right()).abs() <= sign.font_size * 0.25
         });
     }
-    // Signs of money and of percent stand in the columns of tables. Their loss
-    // is what calls for the reading of the page that keeps the rows of a table.
+    // A sign of money or of percent belongs to the number right beside it. Signs of
+    // money also head a column of amounts, and stand at its sum. Their loss there is
+    // what calls for the reading of the page that keeps the rows of a table.
     if text.chars().all(|c| "$€£¥%".contains(c)) {
-        return false;
+        let number = [-1, 1].into_iter().any(|step| {
+            beside(sorted, sign, idx, step).is_some_and(|n| {
+                let run = &sorted[n].span;
+                let number = if step < 0 {
+                    run.text.trim_end().ends_with(char::is_numeric)
+                } else {
+                    run.text.trim_start().starts_with(char::is_numeric)
+                };
+                number && apart(sign, run, step) <= VALUE_REACH
+            })
+        });
+        return number && (text.starts_with('%') || in_text(sorted, idx));
     }
     let word = |step: isize| {
         let mut at = idx;
@@ -3319,11 +3379,7 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         let Some(next) = beside(sorted, sign, idx, step).map(|n| &sorted[n].span) else {
             return false;
         };
-        let gap = (sign.bbox.x - next.bbox.right()).max(next.bbox.x - sign.bbox.right());
-        let (before, after) = if step < 0 { (next, sign) } else { (sign, next) };
-        let blanks = before.text.len() - before.text.trim_end_matches(' ').len() + after.text.len()
-            - after.text.trim_start_matches(' ').len();
-        let gap = gap / small_em(sign, next) + 0.25 * blanks as f32;
+        let gap = apart(sign, next, step);
         if gap > BAR_REACH {
             return false;
         }
@@ -3982,6 +4038,18 @@ fn vertical_neighbors(a: &OrderedTextSpan, b: &OrderedTextSpan) -> bool {
         && a.mcid_scope == b.mcid_scope
         && cell(a)
         && cell(b)
+}
+
+/// A line that ends with a hyphen behind a small letter, and one that begins with
+/// a small letter: the end of the line divides a word.
+///
+/// Modified by DocTwill: this function is new.
+fn divides(line: &str, next: &str) -> bool {
+    let line = line.trim_end_matches(['*', '_']);
+    let small = |c: Option<char>| c.is_some_and(char::is_lowercase);
+    line.strip_suffix(['-', '\u{2010}'])
+        .is_some_and(|word| small(word.chars().next_back()))
+        && small(next.trim_start().chars().next())
 }
 
 pub(super) fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -> bool {

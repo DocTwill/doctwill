@@ -50,6 +50,8 @@ pub const TICKED: char = '☒';
 pub const EMPTY: char = '☐';
 /// The name of the font of what a field shows.
 pub(crate) const FIELD_FONT: &str = "FormField";
+/// The same for words that somebody typed onto a page that has no field there.
+const NOTE_FONT: &str = "TypedNote";
 /// The marked content of a field: a number above those that a file gives, and its object.
 pub(crate) const FIELD_CONTENT: u32 = 1 << 30;
 /// The degrees, counter-clockwise, by which a page that is painted turned was set upright. Its
@@ -67,7 +69,7 @@ pub(crate) const MAX_LOOKS: usize = 1 << 24;
 
 /// Whether this is a square that a page prints for someone to tick, ticked or not. It tells a reader
 /// something without any word.
-fn is_box(c: char) -> bool {
+pub(crate) fn is_box(c: char) -> bool {
     matches!(
         c,
         '☐'..='☒' | '❏'..='❒' | '□' | '▢' | '◻' | '⬜' | '⊠' | '⌧' | '🗷' | '🗹' | '⮽'
@@ -205,9 +207,40 @@ fn part_lines(marks: &mut [Mark], line_of: impl Fn(&Mark) -> Option<f32>) {
     }
 }
 
-/// Whether a run is what a field shows.
+/// Whether a run is what a field shows, or words that somebody typed onto the page.
 pub fn is_field(run: &TextSpan) -> bool {
-    run.font_name == FIELD_FONT
+    run.font_name == FIELD_FONT || is_note(run)
+}
+
+/// Whether a run is words that somebody typed onto a page that has no field there.
+pub fn is_note(run: &TextSpan) -> bool {
+    run.font_name == NOTE_FONT
+}
+
+/// Take the fields and notes out that stand above and below all words of the page itself. They are in
+/// none of its columns and say nothing about them.
+pub(crate) fn take_outside(spans: &mut Vec<TextSpan>) -> [Vec<TextSpan>; 2] {
+    if !spans.iter().any(is_field) {
+        return Default::default();
+    }
+    let level = |s: &TextSpan| s.rotation_degrees == 0.0;
+    let own = |s: &&TextSpan| {
+        !is_field(s) && level(s) && s.artifact_type.is_none() && !s.text.trim().is_empty()
+    };
+    let (low, high) = spans
+        .iter()
+        .filter(own)
+        .fold((f32::MAX, f32::MIN), |(low, high), s| {
+            (low.min(s.bbox.y), high.max(s.bbox.y + s.bbox.height))
+        });
+    if low > high {
+        return Default::default();
+    }
+    let outside = |s: &TextSpan| is_field(s) && level(s);
+    let above = spans.extract_if(.., |s| outside(s) && s.bbox.y >= high);
+    let above = above.collect();
+    let below = spans.extract_if(.., |s| outside(s) && s.bbox.y + s.bbox.height <= low);
+    [above, below.collect()]
 }
 
 /// Whether a word is a box to tick and nothing else.
@@ -223,7 +256,7 @@ pub(crate) fn is_lone_box(word: &str) -> bool {
 /// The runs that a line of a form has around its fields, a letter apart at most. A label and what
 /// is written behind it are read together, and so is a sentence with fields in it.
 pub(crate) fn with_labels(spans: &[TextSpan]) -> Vec<Vec<usize>> {
-    let is_field = |s: &TextSpan| s.font_name == FIELD_FONT && s.rotation_degrees == 0.0;
+    let is_field = |s: &TextSpan| is_field(s) && s.rotation_degrees == 0.0;
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (i, pair) in spans.windows(2).enumerate() {
         let (a, b) = (&pair[0], &pair[1]);
