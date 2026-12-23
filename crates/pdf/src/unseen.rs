@@ -24,7 +24,7 @@
 //! appearance.
 use crate::content::graphics_state::{Matrix, Saved};
 use crate::document::PdfDocument;
-use crate::extractors::images::extract_image_from_xobject_at;
+use crate::extractors::images::colours;
 use crate::extractors::text::spaced_script;
 use crate::extractors::TextExtractor;
 use crate::fonts::known_texts::GlyphText;
@@ -86,6 +86,13 @@ const PATIENCE: usize = 400_000_000;
 const GLYPH: usize = 40;
 /// How many comparisons the decoding of one pixel costs.
 const PIXEL: usize = 8;
+/// How many bytes the decoding of a picture may take for a look at it, and what is
+/// kept of all pictures of a page. A sheet of paper with 300 pixels for each inch
+/// fits, if its samples are colours as they stand.
+const ROOM: usize = 56 << 20;
+/// No more pixels are kept of a picture from side to side, so that two of them always
+/// have room.
+const SIDE: f32 = 3000.0;
 /// How far the colours of two pictures may lie apart that show the same.
 const ALIKE: f32 = 0.1;
 /// An outline with more points is first reduced to those near a text.
@@ -243,6 +250,13 @@ enum Source {
     Inline(usize, usize),
     /// Something that is painted through a soft mask, which may be a picture.
     Mask,
+}
+
+/// The pixels of a picture, if they can be told, and how many were asked for from
+/// side to side and from top to bottom.
+struct Sight {
+    image: Option<RgbImage>,
+    size: [u32; 2],
 }
 
 /// What a picture is like, whatever it shows.
@@ -1304,7 +1318,9 @@ struct Walk<'d> {
     pictured: bool,
     pixels: RefCell<HashMap<Source, Pixels>>,
     /// What the pictures show that are seen through letters or lie under them.
-    shown: RefCell<HashMap<ObjectRef, Option<Rc<RgbImage>>>>,
+    shown: RefCell<HashMap<ObjectRef, Sight>>,
+    /// The bytes that are left for more of them.
+    room: Cell<usize>,
     /// The last run, if the next string goes on where it ends.
     last: Option<usize>,
     /// Open sequences of layers that are off.
@@ -1349,6 +1365,7 @@ impl<'d> Walk<'d> {
             pictured: false,
             pixels: RefCell::default(),
             shown: RefCell::default(),
+            room: Cell::new(ROOM),
             last: None,
             off: 0,
             traced: None,
@@ -1707,34 +1724,61 @@ impl<'d> Walk<'d> {
         self.paints.push(paint);
     }
 
-    /// What a picture shows at a point of the page, if nothing shines through.
-    fn pixel(&self, paint: &Paint, point: Point) -> Option<Colour> {
+    /// The picture of a paint, if nothing shines through it and it is not too large
+    /// for a look at its pixels.
+    fn picture_of<'p>(&self, paint: &'p Paint) -> Option<(ObjectRef, &'p Picture)> {
         let picture = paint.picture.as_ref()?;
         let Source::Object(id) = picture.source else {
             return None;
         };
         let Pixels { count, masked } = self.pixels(picture.source);
-        if masked || picture.mixed || paint.mark.1 <= 0.99 {
+        let [wide, high] = count.filter(|_| !masked && !picture.mixed && paint.mark.1 > 0.99)?;
+        ((wide * high) as usize <= ROOM / 2).then_some((id, picture))
+    }
+
+    /// How many pixels of a picture are kept: two for each point of the page.
+    fn kept(picture: &Picture) -> [u32; 2] {
+        picture
+            .sides
+            .map(|side| (2.0 * side + 1.0).min(SIDE) as u32)
+    }
+
+    /// Whether a picture was looked at that is no smaller on the page.
+    fn is_shown(&self, id: ObjectRef, picture: &Picture) -> bool {
+        let [across, down] = Self::kept(picture);
+        let shown = self.shown.borrow();
+        shown.get(&id).is_some_and(|sight| {
+            sight.image.is_none() || across <= sight.size[0] && down <= sight.size[1]
+        })
+    }
+
+    /// The pixels of a picture. Those of earlier ones go when it needs their room.
+    fn look(&self, id: ObjectRef, picture: &Picture) -> Option<RgbImage> {
+        let [wide, high] = self.pixels(picture.source).count?;
+        let cost = (wide * high) as usize * PIXEL;
+        if cost > self.patience.get() / 2 || !self.may(cost) {
             return None;
         }
-        let decode = || {
-            let [wide, high] = count?;
-            let object = self.doc.load_object(id).ok()?;
-            // Without a look at its pixels a picture is one that shows.
-            let cost = (wide * high) as usize * PIXEL;
-            (cost < self.patience.get() / 2 && self.may(cost)).then_some(())?;
-            // Two pixels for each point of the page are enough.
-            let [across, down] = picture
-                .sides
-                .map(|side| (2.0 * side + 1.0).min(4096.0) as u32);
-            let size = Some((across, down));
-            let image =
-                extract_image_from_xobject_at(Some(self.doc), &object, Some(id), None, size);
-            let image = image.ok()?.to_dynamic_image().ok()?.to_rgb8();
-            (!image.is_empty()).then(|| Rc::new(image))
-        };
-        let mut shown = self.shown.borrow_mut();
-        let image = shown.entry(id).or_insert_with(decode).as_ref()?;
+        let image = colours(self.doc, id, Self::kept(picture), ROOM).ok()?;
+        let bytes = image.as_raw().len();
+        if self.room.get() < bytes {
+            let mut shown = self.shown.borrow_mut();
+            shown.retain(|_, sight| sight.image.is_none());
+            self.room.set(ROOM);
+        }
+        self.room.set(self.room.get().saturating_sub(bytes));
+        (!image.is_empty()).then_some(image)
+    }
+
+    /// What such a picture shows at a point of the page.
+    fn pixel(&self, paint: &Paint, point: Point) -> Option<Colour> {
+        let (id, picture) = self.picture_of(paint)?;
+        if !self.is_shown(id, picture) {
+            let (image, size) = (self.look(id, picture), Self::kept(picture));
+            self.shown.borrow_mut().insert(id, Sight { image, size });
+        }
+        let shown = self.shown.borrow();
+        let image = shown[&id].image.as_ref()?;
         let [x, y] = in_unit_square(&picture.place, point);
         // The first row of a picture is the upper one.
         let pick = |along: f32, count: u32| (along * count as f32).clamp(0.0, count as f32 - 1.0);
@@ -1759,17 +1803,35 @@ impl<'d> Walk<'d> {
             let near = near.as_ref().unwrap_or(paint);
             let (spots, ground) = (self.spots(index), self.ground(&run.core));
             self.may(spots.len() * 9 * near.points());
+            let work: usize = ground.paints().map(|below| 1 + below.points()).sum();
             let differ =
                 |own: Colour, under: Colour| (0..3).any(|i| (own[i] - under[i]).abs() > ALIKE);
+            let known = paint.mark.0 != Ink::Unknown;
+            let own = self.picture_of(paint);
+            // The same picture at the same place is alike without a look at it.
+            let again = |spot| {
+                let new = own.filter(|(id, own)| !self.is_shown(*id, own));
+                let below = || ground.paints().find(|below| below.holds(spot));
+                new.is_some_and(|(id, own)| {
+                    let below = below().and_then(|below| self.picture_of(below));
+                    below.is_some_and(|(other, below)| id == other && own.place == below.place)
+                })
+            };
             let shines = |spot| {
-                let under = || ground.colour_with(spot, |paint| self.pixel(paint, spot));
-                near.holds(spot)
-                    && under().is_none_or(|under| match paint.mark.0 {
-                        Ink::Unknown => {
-                            self.pixel(paint, spot).is_none_or(|own| differ(own, under))
-                        }
-                        _ => stands_out(paint.mark, under),
-                    })
+                if !near.holds(spot) {
+                    return false;
+                }
+                if !known && own.is_none() {
+                    return true;
+                }
+                if !self.may(work) || again(spot) {
+                    return false;
+                }
+                let under = ground.colour_with(spot, |paint| self.pixel(paint, spot));
+                under.is_none_or(|under| match known {
+                    true => stands_out(paint.mark, under),
+                    false => self.pixel(paint, spot).is_none_or(|own| differ(own, under)),
+                })
             };
             let shines: Vec<_> = spots.iter().map(|spots| bits(spots, shines)).collect();
             if let Some(points) = &mut self.runs[index].points {

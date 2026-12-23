@@ -2,8 +2,9 @@
 //! its original samples. A mask belongs to an occurrence on a page, and its
 //! background may differ even when several pages share the same XObject.
 use super::{
-    ccitt_bilevel, decode_ranges, extract_image_from_xobject, parse_color_space,
-    parse_filter_chain, ColorSpace, ImageData, PdfFilter, PdfImage, PdfImageHandle, PdfImageSource,
+    ccitt_bilevel, decode_ranges, devicen_ink_count, extract_image_from_xobject,
+    extract_image_from_xobject_at, parse_color_space, parse_filter_chain, ColorSpace, ImageData,
+    PdfFilter, PdfImage, PdfImageHandle, PdfImageSource,
 };
 use crate::{
     decoders::{self, StreamDecoder},
@@ -536,6 +537,105 @@ pub(crate) fn soft_mask(
         .dict
         .insert("Subtype".into(), Object::Name("Image".into()));
     plane.alpha(doc, spaces, limit).map(|(image, _)| image)
+}
+
+/// The colours of a picture without its masks, with no more pixels than asked for and
+/// at least half as many from side to side, if it has them. Decoding it takes `room`
+/// bytes at most: twice what it holds unpacked, and where a packing gives no samples,
+/// a byte for each ink of a pixel and the colours.
+pub(crate) fn colours(
+    doc: &PdfDocument,
+    id: ObjectRef,
+    most: [u32; 2],
+    room: usize,
+) -> Result<RgbImage> {
+    let limit = |pixels: usize| Budget {
+        pixels: pixels as u64,
+        bytes: room,
+    };
+    let mut plane = Plane::new(doc, doc.load_object(id)?, Some(id), limit(8 * room))?;
+    let inks = plane.space(doc, &Dict::new())?.components();
+    let named = plane.dict.get("ColorSpace").and_then(devicen_ink_count);
+    let bits = inks * usize::from(plane.depth);
+    let fits = |plane: &Plane, more: usize| {
+        let pixels = u64::from(plane.width) * u64::from(plane.height);
+        pixels * (2 * bits + 8 * more) as u64 <= 8 * room as u64
+    };
+    if !fits(&plane, 0) || named.is_some_and(|named| named != inks) {
+        return Err(invalid());
+    }
+    let few = |size: [u32; 2]| {
+        let few = |i: usize| size[i].div_ceil(size[i].div_ceil(most[i].max(1)).max(1));
+        [few(0), few(1)]
+    };
+    match plane.unpack(doc, limit(room / 4), inks)? {
+        // A pixel that is not kept needs no colour.
+        None => {
+            let size = [plane.width, plane.height];
+            let [wide, high] = few(size);
+            if size != [wide, high] {
+                plane.data = thin(&plane.data, bits, size, [wide, high]).into();
+                plane.dimensions(wide, high);
+            }
+        }
+        // The file itself says how large a picture of some kinds is.
+        Some(filter) => {
+            if !fits(&plane, inks + 3) {
+                return Err(invalid());
+            }
+            if filter == PdfFilter::JPXDecode {
+                decoders::check_jpx(&plane.data, room as u64 / 4, room as u64)?;
+            }
+            let name = Object::Name(format!("{filter:?}"));
+            plane.dict.insert("Filter".into(), name);
+        }
+    }
+    let object = Object::Stream {
+        dict: plane.dict,
+        data: plane.data,
+    };
+    let image = extract_image_from_xobject_at(Some(doc), &object, None, None, Some(most.into()))?;
+    drop(object);
+    let image = image.to_dynamic_image()?.into_rgb8();
+    let size = [image.width(), image.height()];
+    let [wide, high] = few(size);
+    if size == [wide, high] {
+        return Ok(image);
+    }
+    let kept = thin(image.as_raw(), 24, size, [wide, high]);
+    RgbImage::from_raw(wide, high, kept).ok_or_else(invalid)
+}
+
+/// The pixels in the middle of `few` equal parts of a picture, from side to side and
+/// from top to bottom. Each row of samples begins with a byte.
+fn thin(samples: &[u8], bits: usize, size: [u32; 2], few: [u32; 2]) -> Vec<u8> {
+    let places = |i: usize| -> Vec<usize> {
+        let (all, few) = (size[i] as usize, few[i] as usize);
+        (0..few).map(|n| (2 * n + 1) * all / (2 * few)).collect()
+    };
+    let row = |count: u32| (count as usize * bits).div_ceil(8);
+    let (columns, wide) = (places(0), row(size[0]));
+    let mut kept = vec![0; row(few[0]) * few[1] as usize];
+    for (y, out) in places(1)
+        .into_iter()
+        .zip(kept.chunks_exact_mut(row(few[0])))
+    {
+        let line = &samples[y * wide..][..wide];
+        if bits % 8 == 0 {
+            let pixels = out.chunks_exact_mut(bits / 8);
+            for (x, out) in columns.iter().zip(pixels) {
+                out.copy_from_slice(&line[x * bits / 8..][..bits / 8]);
+            }
+            continue;
+        }
+        for (n, x) in columns.iter().enumerate() {
+            for bit in 0..bits {
+                let (from, to) = (x * bits + bit, n * bits + bit);
+                out[to / 8] |= (line[from / 8] >> (7 - from % 8) & 1) << (7 - to % 8);
+            }
+        }
+    }
+    kept
 }
 
 enum Mask {

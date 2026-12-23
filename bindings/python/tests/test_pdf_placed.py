@@ -1,6 +1,10 @@
 """A placement tag alone does not suppress the text of a PDF."""
 
+import subprocess
+import sys
+import time
 import unicodedata
+import zlib
 
 import doctwill
 import pytest
@@ -280,6 +284,80 @@ def test_a_window_repeated_for_each_strip_of_a_picture_is_read_once(tmp_path):
     content = b"/PlacedPDF BMC\n" + strips + b"EMC\n"
     path = write_page(tmp_path / "strips.pdf", content, SKY, PICTURES)
     assert paragraphs(doctwill.load(path)) == ["# Harbour"]
+
+
+def test_a_picture_is_looked_at_again_where_it_is_larger(tmp_path):
+    """The few pixels of the small one would put the edge between its colours in another place."""
+    entries = b"/Type/XObject/Subtype/Image/Width 100/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8"
+    row = bytes.fromhex("204080") * 47 + bytes.fromhex("c06030") * 53
+    small = b"q BT 7 Tr /F1 6 Tf 100 300 Td (Icon) Tj ET q 3 0 0 6 104 299 cm /Dawn Do Q Q\n"
+    large = over(b"Dusk") + window(b"/F1 12 Tf 170 650 Td (iii) Tj")
+    objects = {8: stream(row, entries), 9: stream(row, entries)}
+    content = small + large + text(48, 600, b"Opening hours")
+    words = doctwill.load(write_page(tmp_path / "again.pdf", content, objects, PICTURES)).content
+    assert "Opening hours" in words
+    assert "i" not in words.replace("Opening", "").replace("Icon", "")
+
+
+def peak(path):
+    """The memory that it takes to read a file, in MB, and its text."""
+    program = (
+        "import resource, sys, doctwill\n"
+        "print(*doctwill.load(sys.argv[1]).content.split())\n"
+        "print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)"
+    )
+    call = [sys.executable, "-c", program, path]
+    shown, most = subprocess.run(call, capture_output=True, text=True, check=True).stdout.splitlines()
+    return int(most) * (1 if sys.platform == "darwin" else 1024) >> 20, shown
+
+
+def zeros(space, inks, depth, wide, high):
+    """A picture with all samples zero, which is small in the file."""
+    pack, rows = zlib.compressobj(), bytes(wide * inks * depth // 8 * 100)
+    data = b"".join(pack.compress(rows) for _ in range(high // 100)) + pack.flush()
+    entries = b"/Type/XObject/Subtype/Image/Width %d/Height %d/BitsPerComponent %d/ColorSpace%s"
+    return stream(data, entries % (wide, high, depth, space) + b"/Filter/FlateDecode")
+
+
+INKS = b"[/DeviceN[%s]/DeviceCMYK<</FunctionType 4/Domain[%s]/Range[0 1 0 1 0 1 0 1]/Length 0>>]"
+
+
+@pytest.mark.parametrize(
+    "picture,count",
+    [
+        ((INKS % (b"".join(b"/I%d" % i for i in range(31)), b"0 1 " * 31), 31, 16, 1500, 1500), 2),
+        ((b"/DeviceRGB", 3, 8, 1240, 1700), 24),
+        ((b"/DeviceCMYK", 4, 8, 1240, 1700), 24),
+    ],
+    ids=["many inks", "many pictures", "many of four inks"],
+)
+def test_a_look_at_the_pixels_behind_letters_takes_little_memory(tmp_path, picture, count):
+    shown = b"/F1 24 Tf 48 %d Td (Harbour) Tj ET q 300 0 0 25 40 %d cm /P%d Do Q Q\n"
+    under = b"".join(b"q 300 0 0 25 40 %d cm /P%d Do Q\n" % (30 * i, i) for i in range(count))
+    over = [shown % (30 * i + 5, 30 * i, (i + 1) % count) for i in range(count)]
+    objects = {100 + i: zeros(*picture) for i in range(count)}
+    names = b"/XObject<<%s>>" % b"".join(b"/P%d %d 0 R" % (i, 100 + i) for i in range(count))
+    took = []
+    for mode in (b"q BT 0 Tr ", b"q BT 7 Tr "):
+        content = under + b"".join(mode + line for line in over) + text(400, 760, b"Opening hours")
+        path = write_page(tmp_path / "pictures.pdf", content, objects, names)
+        most, words = peak(path)
+        took.append(most)
+        assert "Opening hours" in words
+    # Painted letters need no such look.
+    assert took[1] - took[0] < 80
+
+
+def test_many_windows_over_many_paints_take_little_time(tmp_path):
+    strips = b"".join(b"%.2f 640 1.05 30 re f\n" % (48 + 0.33 * i) for i in range(1600))
+    long = window(b"/F1 1 Tf 48 650 Td (%s) Tj" % (b"a" * 5000)) * 300
+    content = b"q /Half gs 0.2 0.4 0.6 rg " + strips + b"Q\n" + long + text(48, 600, b"Opening hours")
+    resources = PICTURES + b"/ExtGState<</Half<</ca 0.5>>>>"
+    path = write_page(tmp_path / "strips.pdf", content, SKY, resources)
+    start = time.process_time()
+    doc = doctwill.load(path)
+    assert time.process_time() - start < 3
+    assert "Opening hours" in doc.content or doc.warnings
 
 
 def test_arabic_letters_that_are_a_window_read_as_painted_ones_do(tmp_path):
