@@ -1,9 +1,11 @@
 //! One directory at a time, including damaged documents. TIFF 6.0 sections
 //! 4–6, 10–12 and 21: packed samples, palette, fax strips and YCbCr.
 mod planes;
+mod rest;
 use super::{Page, check};
 use doctwill_core::{Error, Limits, Result, invalid};
 use image::{DynamicImage, metadata::Orientation};
+pub(super) use rest::{half, lab};
 use std::{
     collections::HashSet,
     io::{BufReader, Read, Seek, SeekFrom},
@@ -150,8 +152,21 @@ impl Work {
     }
 }
 
-/// One page of a TIFF file, decoded with its own orientation.
+/// One page of a TIFF file, decoded with its own orientation. What the usual reader refuses is
+/// tried once more by the one for rare kinds.
 pub(super) fn page(bytes: &[u8], directory: u64, limits: &Limits, work: &mut Work) -> Result<Page> {
+    match usual(bytes, directory, limits, work) {
+        Err(first) if !matches!(first, Error::Limit(..)) => {
+            rest::page(bytes, directory, limits, work).map_err(|error| match error {
+                Error::Unsupported(_) => error,
+                _ => first,
+            })
+        }
+        result => result,
+    }
+}
+
+fn usual(bytes: &[u8], directory: u64, limits: &Limits, work: &mut Work) -> Result<Page> {
     if work.pixels == 0 {
         return Err(Error::Limit("max_pixels", limits.max_pixels as usize));
     }
@@ -315,6 +330,9 @@ pub(super) fn page(bytes: &[u8], directory: u64, limits: &Limits, work: &mut Wor
             ));
         }
         special = true;
+    }
+    if photo == 6 && !matches!(compression, 6 | 7) {
+        return rest::page(bytes, directory, limits, work);
     }
     if !special && palette.is_none() {
         let decoder = image::codecs::tiff::TiffDecoder::new(reader()).map_err(invalid)?;
@@ -513,7 +531,6 @@ fn fax<R: Read + Seek>(
     compression: u16,
     photo: u32,
 ) -> Result<DynamicImage> {
-    use hayro_ccitt::{DecodeSettings, DecoderContext, EncodingMode};
     let field = |d: &mut Decoder<R>, tag| d.find_tag_unsigned::<u32>(tag).map_err(invalid);
     let inverse = field(decoder, Tag::FillOrder)? == Some(2);
     let rows = field(decoder, Tag::RowsPerStrip)?.unwrap_or(h).min(h);
@@ -552,31 +569,45 @@ fn fax<R: Read + Seek>(
         } else {
             data
         };
-        let lines = (strip.len() / w as usize) as u32;
-        let mut ctx = DecoderContext::new(DecodeSettings {
-            columns: w,
-            rows: lines,
-            end_of_block: false,
-            end_of_line: compression == 3,
-            rows_are_byte_aligned: compression == 2,
-            encoding: match compression {
-                4 => EncodingMode::Group4,
-                3 if options & 1 != 0 => EncodingMode::Group3_2D { k: 4 },
-                _ => EncodingMode::Group3_1D,
-            },
-            invert_black: photo == 1,
-        });
-        let mut runs = Runs {
-            out: strip,
-            at: 0,
-            lines: 0,
-        };
-        hayro_ccitt::decode(data, &mut runs, &mut ctx).map_err(invalid)?;
-        if runs.lines != lines || runs.at != strip.len() {
-            return Err(invalid("incomplete fax strip"));
-        }
+        fax_strip(data, compression, options, photo, strip, w)?;
     }
     Ok(image.into())
+}
+
+/// The rows of one strip or tile of fax data, white as 255.
+pub(super) fn fax_strip(
+    data: &[u8],
+    compression: u16,
+    options: u32,
+    photo: u32,
+    strip: &mut [u8],
+    w: u32,
+) -> Result<()> {
+    use hayro_ccitt::{DecodeSettings, DecoderContext, EncodingMode};
+    let lines = (strip.len() / w as usize) as u32;
+    let mut ctx = DecoderContext::new(DecodeSettings {
+        columns: w,
+        rows: lines,
+        end_of_block: false,
+        end_of_line: compression == 3,
+        rows_are_byte_aligned: compression == 2,
+        encoding: match compression {
+            4 => EncodingMode::Group4,
+            3 if options & 1 != 0 => EncodingMode::Group3_2D { k: 4 },
+            _ => EncodingMode::Group3_1D,
+        },
+        invert_black: photo == 1,
+    });
+    let mut runs = Runs {
+        out: strip,
+        at: 0,
+        lines: 0,
+    };
+    hayro_ccitt::decode(data, &mut runs, &mut ctx).map_err(invalid)?;
+    if runs.lines != lines || runs.at != strip.len() {
+        return Err(invalid("incomplete fax strip"));
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {

@@ -59,7 +59,7 @@ With OCR enabled, inspect `metadata["ocr"]` for counts and `readings` for indivi
 | Object | Read with OCR | Where its text goes |
 |---|---|---|
 | [Supported image files](convert.md#what-goes-in), including the first frame of an animation | yes | the document |
-| TIFF with several pages | every page, up to `max_entries` | `page N` of the file |
+| TIFF, DCX and JBIG2 with several pages | every page, up to `max_entries` | `page N` of the file |
 | Scanned PDF page (no usable text, garbled text or a page filled by a picture) | yes, rendered at the resolution its smallest text needs | the page |
 | Figures in a PDF page | yes, unless a cheap check finds no text | the page, after its text |
 | Pictures in DOCX | yes | at the place of the picture; in a table cell, before the table |
@@ -99,7 +99,7 @@ An uncompressed SVG keeps its XML or plain text. With OCR enabled, the recognize
 
 ## Any image as PNG
 
-`doctwill.to_png(source, *, dpi=None)` returns a list of PNG byte strings without running OCR. Pass a local path, `bytes` or an open binary file. The reader detects the format by content and writes the pixels without source metadata. A binary file is read from its current position and stays open. Each PDF or TIFF page gives one PNG in page order. An icon uses the image with the largest pixel area, breaking ties by color depth and then by file order. An animation gives its first frame. An animated PNG can fall back to its default still picture when the first frame is unreadable.
+`doctwill.to_png(source, *, dpi=None)` returns a list of PNG byte strings without running OCR. Pass a local path, `bytes` or an open binary file. The reader detects the format by content and writes the pixels without source metadata. A binary file is read from its current position and stays open. Each page of a PDF, TIFF, DCX or JBIG2 file gives one PNG in page order. An icon uses the image with the largest pixel area, breaking ties by color depth and then by file order. An animation gives its first frame. An animated PNG can fall back to its default still picture when the first frame is unreadable.
 
 ~~~python
 from pathlib import Path
@@ -120,9 +120,26 @@ If a JPEG ends before all rows can be read, `to_png()` raises `DocumentError`. A
 
 For PDFs, the error names the page when an image cannot be decoded or the page reaches its drawing limit. If DocTwill had to rebuild the cross-reference table, export also requires the content streams, images and forms used to draw the visible page. Unused resources and resources in layers that are off can be absent. OCR records missing drawing content in the document warnings.
 
+## Image formats
+
+A format is told by the content of a file, never by its name, so a picture counts in every place: alone, in an Office file, on a web page or in a mail. Each is decoded by the reader itself. No other program is started, and nothing is sent as it is. A picture of another format gives a warning with its place and the name of the format, such as `OCR failed for slide 3 (a DjVu document).`
+
+- **JPEG:** baseline, progressive, arithmetic, lossless, 8 to 16 bits a sample, and JPEG-LS. Not read: hierarchical files and JPEG-LS that mixes the samples of its colors.
+- **TIFF:** samples of 1 to 64 bits, whole or floating point, in strips, tiles or planes, as gray, palette, RGB, CMYK, YCbCr or Lab. Packed as PackBits, LZW, Deflate, fax (groups 3 and 4), JPEG (both kinds), JPEG 2000, WebP, Zstandard or LZMA. Not read: LERC, JBIG, SGI log colors and the raw data of cameras.
+- **PSD and PSB:** the merged picture. Not read: several inks without a color mode.
+- **HDR, EXR and PFM** hold light, not steps between black and white. Up to white they look as in other programs. If more than one pixel in a hundred is brighter, the whole range is brought together so that both ends stay visible. Of an EXR file the first layer with colors is read. FITS files and TIFF files with measurements show the lowest value as black and the highest as white.
+- **DPX and Cineon:** codes of film density are turned into light.
+- **DICOM:** the first frame, with the window that the file names. Names and dates of patients never reach the output.
+- **DDS:** the largest level of a texture, plain or packed as BC1 to BC7.
+- **Photo CD:** the picture of 768 x 512 pixels that every file holds.
+- **IFF:** the Amiga pictures ILBM, also in the modes HAM and half-bright, and PBM.
+- **ICO, CUR, GIF, APNG, WebP, AVIF and MNG:** one picture, as described above. **DCX and JBIG2:** all pages.
+
+Files without a header, such as raw YUV data or a fax page alone, do not say how wide they are and cannot be read.
+
 ## One standard image
 
-The OCR pipeline normalizes orientation and converts to 8-bit RGB with transparency on white. It treats colors as sRGB without applying an embedded color profile. Your own recognizer on the default profile always receives PNG bytes. A provider that accepts JPEG can receive JPEG when required by its byte limit. Multi-page TIFF can supply several pictures. The reader checks dimensions against `max_pixels` and enforces additional decoder limits. For the first JPEG XL picture, the decoder rejects more than 500 supporting frames or patch work above 64 image areas plus an allowance based on the channel count.
+The OCR pipeline normalizes orientation and converts to 8-bit RGB with transparency on white. It treats colors as sRGB without applying an embedded color profile. Your own recognizer on the default profile always receives PNG bytes. A provider that accepts JPEG can receive JPEG when required by its byte limit. TIFF, DCX and JBIG2 files can supply several pictures. The reader checks dimensions against `max_pixels` and enforces additional decoder limits. For the first JPEG XL picture, the decoder rejects more than 500 supporting frames or patch work above 64 image areas plus an allowance based on the channel count.
 
 The provider profile controls scaling and tiling. The reader can split a large picture into overlapping tiles and join the answers. For local Tesseract, it enlarges lines of text below 16 pixels to that height. With language data for Chinese, Japanese or Korean, or for other scripts than Latin, Greek and Cyrillic, the height is 21 pixels, as before 0.3.1. Marks of fewer than four rows, such as the specks of a dirty scan, do not count as lines. For PDF rendering, it targets 42 pixels per line using text sizes of at least 4 points, with a target of 100–600 dpi. It also estimates scan resolution in the range 150–400 dpi, using the larger of the two targets when both are available. With neither signal the initial target is 200 dpi. The pixel budget can reduce the resolution.
 

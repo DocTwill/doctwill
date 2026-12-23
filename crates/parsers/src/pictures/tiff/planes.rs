@@ -3,7 +3,7 @@
 //! with each plane. FillOrder applies before decompressing a chunk.
 use super::{Decoder, DynamicImage, Read, Result, Seek, Tag, invalid, word};
 
-fn expand(src: &[u8], compression: u16, out: &mut [u8]) -> Result<()> {
+pub(super) fn expand(src: &[u8], compression: u16, out: &mut [u8]) -> Result<()> {
     let bad = || invalid("wrong expanded TIFF strip or tile size");
     match compression {
         1 => out.copy_from_slice(src.get(..out.len()).ok_or_else(bad)?),

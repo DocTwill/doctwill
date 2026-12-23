@@ -117,6 +117,28 @@ pub enum Format {
     Emf,
     Wmf,
     Svg,
+    Sgi,
+    Ras,
+    Xbm,
+    Xpm,
+    Xwd,
+    Wbmp,
+    Qoi,
+    Hdr,
+    Exr,
+    Dpx,
+    Cin,
+    Fits,
+    Dds,
+    Iff,
+    Gem,
+    Pix,
+    Pgx,
+    Pic,
+    Pcd,
+    Cals,
+    Jbig2,
+    Dcm,
 }
 
 impl Format {
@@ -146,6 +168,28 @@ impl Format {
                 | Emf
                 | Wmf
                 | Svg
+                | Sgi
+                | Ras
+                | Xbm
+                | Xpm
+                | Xwd
+                | Wbmp
+                | Qoi
+                | Hdr
+                | Exr
+                | Dpx
+                | Cin
+                | Fits
+                | Dds
+                | Iff
+                | Gem
+                | Pix
+                | Pgx
+                | Pic
+                | Pcd
+                | Cals
+                | Jbig2
+                | Dcm
         )
     }
 
@@ -178,20 +222,20 @@ impl Format {
             "odt" => Self::Odt,
             "odp" => Self::Odp,
             "ods" => Self::Ods,
-            "png" => Self::Png,
-            "jpeg" | "jpg" => Self::Jpeg,
+            "png" | "apng" | "mng" | "jng" => Self::Png,
+            "jpeg" | "jpg" | "jpe" | "jfif" | "mpo" | "jls" => Self::Jpeg,
             "bmp" => Self::Bmp,
             "webp" => Self::Webp,
             "tiff" | "tif" => Self::Tiff,
             "gif" => Self::Gif,
             "heic" | "heif" => Self::Heic,
             "avif" => Self::Avif,
-            "ico" => Self::Ico,
+            "ico" | "cur" => Self::Ico,
             "dib" => Self::Dib,
-            "pnm" | "ppm" | "pgm" | "pbm" | "pam" => Self::Pnm,
-            "pcx" => Self::Pcx,
+            "pnm" | "ppm" | "pgm" | "pbm" | "pam" | "pfm" | "phm" => Self::Pnm,
+            "pcx" | "dcx" => Self::Pcx,
             "tga" => Self::Tga,
-            "psd" => Self::Psd,
+            "psd" | "psb" => Self::Psd,
             "pict" | "pct" => Self::Pict,
             "jp2" | "j2k" | "j2c" | "jpf" => Self::Jp2,
             "jxr" | "wdp" | "hdp" => Self::Jxr,
@@ -200,6 +244,28 @@ impl Format {
             "wmf" | "wmz" => Self::Wmf,
             "svg" | "svgz" => Self::Svg,
             "eps" | "epsi" | "ept" => Self::Eps,
+            "sgi" => Self::Sgi,
+            "ras" => Self::Ras,
+            "xbm" => Self::Xbm,
+            "xpm" => Self::Xpm,
+            "xwd" => Self::Xwd,
+            "wbmp" => Self::Wbmp,
+            "qoi" => Self::Qoi,
+            "hdr" => Self::Hdr,
+            "exr" => Self::Exr,
+            "dpx" => Self::Dpx,
+            "cin" => Self::Cin,
+            "fits" | "fts" => Self::Fits,
+            "dds" => Self::Dds,
+            "iff" | "ilbm" | "lbm" => Self::Iff,
+            "pgx" => Self::Pgx,
+            "gem" => Self::Gem,
+            "pix" => Self::Pix,
+            "pic" => Self::Pic,
+            "pcd" => Self::Pcd,
+            "cals" => Self::Cals,
+            "jbig2" | "jb2" => Self::Jbig2,
+            "dcm" | "dicom" => Self::Dcm,
             "eml" => Self::Eml,
             "rtf" => Self::Rtf,
             "doc" | "dot" => Self::Doc,
