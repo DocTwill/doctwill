@@ -1,6 +1,7 @@
 """A table inside a cell of another table: its passages say in which row and column it stands."""
 
 import re
+import time
 import zipfile
 
 import doctwill
@@ -137,3 +138,15 @@ def test_a_row_full_of_tables_takes_no_longer_than_its_cells(tmp_path):
     # The labels next to a table count, together no more than a title.
     (title,) = re.findall(r"^(.*)\n\| a3999 \|", found, re.MULTILINE)
     assert title.endswith("› Port 3998 › Port 3999") and len(title) <= 120
+
+
+def test_the_cells_around_many_tables_are_found_without_reading_all_others(tmp_path):
+    count, path = 16_000, tmp_path / "t.html"
+    inner = "<table><tr><td>Ton<td>Day<tr><td>{0}<td>4<tr><td>{0}<td>5</table>"
+    row = f"<tr><td>Port {{0}}{inner}<td>{{0}}"
+    path.write_text(f"<table>{''.join(map(row.format, range(count)))}</table>")
+    start = time.process_time()
+    (item,) = doctwill.ingest(path)
+    inside = [c["data"] for c in item.chunks if c["data"]["parent_cell"]]
+    assert time.process_time() - start < 6
+    assert [data["parent_text"] for data in inside] == [f"Port {n}" for n in range(count)]
