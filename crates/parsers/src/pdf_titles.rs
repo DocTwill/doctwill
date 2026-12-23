@@ -362,12 +362,16 @@ impl Titles {
                 }
             }
         }
-        let lists = Lists::of(doc, &self.found);
+        let mut lists = Lists::of(doc, &self.found);
+        for title in self.found.iter().filter(|title| title.sure) {
+            let looks = (title.page, title.look, title.parts);
+            lists.titles.entry(looks).or_default().push(title.block);
+        }
         let mut titles = HashMap::new();
         for title in &self.found {
             let like = looks.get(&(title.look, title.parts));
             let like = || like.is_some_and(|n| *n >= LIKE) && !lists.hold(title);
-            let known = (title.sure || like()) && !lists.contents(title);
+            let known = (title.sure || like()) && !lists.contents(title) && !lists.field(title);
             let once = |words: &str, most: usize| {
                 let pages = places.get(&(words, title.top));
                 pages.is_none_or(|pages| pages.len() < most)
@@ -764,6 +768,8 @@ impl Bold {
 struct Row {
     above: usize,
     below: usize,
+    /// A blank line stands between each two of them.
+    wide: bool,
 }
 
 impl Row {
@@ -776,7 +782,8 @@ impl Row {
         let Some(title) = line(block) else {
             return Self::default();
         };
-        let count = |others: &mut dyn Iterator<Item = usize>, above: bool| {
+        let mut wide = true;
+        let mut count = |others: &mut dyn Iterator<Item = usize>, above: bool| {
             let (mut last, mut n) = (None, 0);
             for next in others.take(ROW).map_while(&line) {
                 let this = last.as_ref().unwrap_or(&title);
@@ -784,14 +791,15 @@ impl Row {
                 if !upper.above(lower, page) {
                     break;
                 }
+                let size = title.look.size.0 as f32 / 2.;
+                wide &= lower.place.y0 - upper.place.y1 > 0.6 * size;
                 (last, n) = (Some(next), n + 1);
             }
             n
         };
-        Self {
-            above: count(&mut (blocks.start..block).rev(), true),
-            below: count(&mut (block + 1..blocks.end), false),
-        }
+        let above = count(&mut (blocks.start..block).rev(), true);
+        let below = count(&mut (block + 1..blocks.end), false);
+        Self { above, below, wide }
     }
 }
 
@@ -800,6 +808,8 @@ struct Lists<'a> {
     doc: &'a Document,
     /// The first and the last title with the same letters and digits.
     places: HashMap<String, (usize, usize)>,
+    /// The titles that a text follows, by their page and look, in their order.
+    titles: HashMap<(usize, Look, usize), Vec<usize>>,
 }
 
 impl<'a> Lists<'a> {
@@ -811,7 +821,11 @@ impl<'a> Lists<'a> {
                 place.1 = title.block;
             }
         }
-        Self { doc, places }
+        Self {
+            doc,
+            places,
+            titles: HashMap::new(),
+        }
     }
 
     /// Where the words of a line are a title for the first and for the last time.
@@ -828,7 +842,7 @@ impl<'a> Lists<'a> {
     /// again behind it, and so are those of a line beside it. The title right behind such a list has its
     /// words in the list.
     fn contents(&self, title: &Title) -> bool {
-        let Row { above, below } = title.row;
+        let Row { above, below, .. } = title.row;
         let beside =
             || above > 0 && self.again(title.block - 1) || below > 0 && self.again(title.block + 1);
         let first = || {
@@ -838,17 +852,39 @@ impl<'a> Lists<'a> {
         above + below + 2 >= ROW && self.again(title.block) && (!title.sure || first()) && beside()
     }
 
+    /// Whether a title that no text follows is one of the fields of a form, with the next one right above it
+    /// or below it.
+    fn field(&self, title: &Title) -> bool {
+        let field = |block| line(self.doc, block).is_some_and(|words| field(&words));
+        let Row { above, below, .. } = title.row;
+        !title.sure
+            && field(title.block)
+            && (above > 0 && field(title.block - 1) || below > 0 && field(title.block + 1))
+    }
+
     /// Whether a title that no text follows is a line of another list: a name below a letter, a term with
     /// its text beside it. The first line can be the title of the list.
     fn hold(&self, title: &Title) -> bool {
-        let Row { above, below } = title.row;
+        let Row { above, below, wide } = title.row;
         let part = || {
             let words = plain(self.doc, title.block);
             words.is_some_and(|(words, _)| parts::part(&words).is_some())
         };
         // A title with a number can have its text beside it, and "Chapter 4" its name below it.
         let numbered = || title.side && title.parts != PLAIN || part();
-        (above > 0 || title.side) && above + below + 1 >= ROW && !numbered()
+        // Titles of this look over their text on the same page show that it is one as well, if blank lines
+        // part it and its neighbours.
+        let look = (title.page, title.look, title.parts);
+        let row = title.block - above..=title.block + below;
+        let others = || {
+            self.titles
+                .get(&look)
+                .into_iter()
+                .flatten()
+                .filter(|block| !row.contains(block))
+        };
+        let like = || wide && !title.side && others().take(LIKE).count() == LIKE;
+        (above > 0 || title.side) && above + below + 1 >= ROW && !numbered() && !like()
     }
 }
 
@@ -860,6 +896,13 @@ fn entry(line: &str) -> bool {
         || line
             .rsplit_once('\t')
             .is_some_and(|(_, behind)| number(behind.trim_end()))
+}
+
+/// Whether a line is a label with its value: "Contract: unlimited".
+fn field(words: &str) -> bool {
+    let value = words.split_once(COLONS);
+    let value = value.filter(|(label, value)| !label.contains('(') && !value.trim().is_empty());
+    value.is_some() && look(words).1 == PLAIN && parts::part(words).is_none()
 }
 
 /// The words of a heading or a short paragraph.

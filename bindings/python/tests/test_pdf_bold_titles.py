@@ -152,6 +152,25 @@ def test_the_lines_of_a_list_are_no_headings(tmp_path):
     assert headings(path) == [*NAMES, "Letters", "Answers"]
 
 
+def test_titles_without_text_are_headings_where_the_same_page_shows_their_look(tmp_path):
+    """The points of a meeting: some of them have a text, four in a row have none."""
+    names = ["Call to order", "Letters", "Public input", "Reports", "Closed meeting"]
+    first, *others = [[(f"{name}", True)] for name in names]
+    path = page_of(tmp_path / "points.pdf", [first, TEXT, [("Minutes", True)], TEXT, *others, TEXT])
+    assert headings(path) == ["Call to order", "Minutes", *names[1:]]
+
+
+def test_a_name_below_a_signature_and_the_fields_of_a_form_are_no_headings(tmp_path):
+    titles = [[("Study population", True)], TEXT, [("Method of work", True)], TEXT]
+    office = ["The master of the harbour", "On behalf of the town", "And of its captains"]
+    signature = [[(words, True) for words in office], [("Jane Doe", True)], [("(signed)", False)]]
+    path = page_of(tmp_path / "signature.pdf", [*titles, *signature, TEXT])
+    assert "Jane Doe" not in headings(path)
+    fields = ["Contract: unlimited", "Hours: forty", "Place: the harbour", "Begin: in May"]
+    path = page_of(tmp_path / "fields.pdf", [*titles, *[[(words, True)] for words in fields], TEXT])
+    assert not set(headings(path)) & set(fields[:3])
+
+
 @pytest.mark.parametrize("colon", ["", ":"])
 def test_a_term_with_its_text_beside_it_is_no_heading(tmp_path, colon):
     path = tmp_path / "terms.pdf"
