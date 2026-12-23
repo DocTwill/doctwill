@@ -247,7 +247,7 @@ fn signed(text: &str) -> bool {
 
 /// Whether a text has a comma or a stop behind a word. Those within a number are none.
 fn marks(text: &str) -> bool {
-    let mark = |c: char| ".,:;!?،؛؟۔".contains(c);
+    let mark = |c| matches!(c, '.' | ',' | ':' | ';' | '!' | '?' | '،' | '؛' | '؟' | '۔');
     let mut rest = text.chars().skip_while(|c| !c.is_alphabetic()).peekable();
     while let Some(c) = rest.next() {
         if mark(c) && rest.peek().is_none_or(|next| !next.is_alphanumeric()) {
@@ -257,6 +257,43 @@ fn marks(text: &str) -> bool {
     false
 }
 
+/// What each run says about its line.
+struct Said {
+    count: usize,
+    rtl: bool,
+    ended: bool,
+    hyphen: bool,
+    lettered: bool,
+    cjk: (bool, bool),
+    stops: bool,
+    /// Whether its last letter is of a script without small ones.
+    bare: bool,
+}
+
+impl Said {
+    fn of(text: &str) -> Self {
+        let cjk = (
+            text.starts_with(han) && unnumbered(text).len() == text.len(),
+            text.ends_with(|c| han(c) || matches!(c, '、' | '，')),
+        );
+        let last = text.chars().rfind(|c| c.is_alphabetic());
+        Self {
+            count: text.chars().count(),
+            rtl: crate::text::bidi::looks_rtl(text),
+            ended: ends(text),
+            hyphen: (text.strip_suffix(['-', '\u{ad}', '\u{2010}']))
+                .is_some_and(|text| text.ends_with(char::is_alphabetic)),
+            lettered: last.is_some(),
+            cjk,
+            stops: match cjk {
+                (false, false) => marks(text),
+                _ => unnumbered(text).contains(['、', '。', '，', '．']),
+            },
+            bare: last.is_some_and(caseless),
+        }
+    }
+}
+
 impl Line {
     fn of(first: usize, run: &Run) -> Self {
         let text = run.text;
@@ -264,42 +301,32 @@ impl Line {
         let opens = |c: char| c.is_whitespace() || "\"'“”„‘’‚‹›«»([{¿¡…".contains(c);
         let letter = text.trim_start_matches(opens).chars().next();
         // An address begins in small letters wherever it stands.
-        let head = text.split(char::is_whitespace).next().unwrap_or(text);
-        let address = head.contains("://") || head.contains('@') || head.starts_with("www.");
-        let words = unnumbered(text);
-        let cjk = (
-            text.starts_with(han) && words.len() == text.len(),
-            text.ends_with(|c| han(c) || matches!(c, '、' | '，')),
-        );
-        let last = text.chars().rfind(|c| c.is_alphabetic());
+        let address = || {
+            let head = text.split(char::is_whitespace).next().unwrap_or(text);
+            head.contains("://") || head.contains('@') || head.starts_with("www.")
+        };
+        let said = Said::of(text);
         Self {
             first,
             x0: run.x0,
             x1: run.x1,
             y: run.y,
             em: run.em,
-            most: text.chars().count(),
-            count: text.chars().count(),
+            most: said.count,
+            count: said.count,
             word: run.word,
             open: run.open,
             needs: ideographs::needed(text),
-            rtl: crate::text::bidi::looks_rtl(text),
-            small: letter.is_some_and(char::is_lowercase) && !address && !counted(text),
-            ended: ends(text),
+            rtl: said.rtl,
+            small: letter.is_some_and(char::is_lowercase) && !address() && !counted(text),
+            ended: said.ended,
             letter: text.starts_with(char::is_alphabetic),
-            hyphen: (text.strip_suffix(['-', '\u{ad}', '\u{2010}']))
-                .is_some_and(|text| text.ends_with(char::is_alphabetic)),
+            hyphen: said.hyphen,
             bold: (run.bold, run.bold),
-            lettered: text.contains(char::is_alphabetic),
-            cjk,
-            stops: match cjk {
-                (false, false) => marks(text),
-                _ => words.contains(['、', '。', '，', '．']),
-            },
-            bare: (
-                text.starts_with(|c| caseless(c) && !han(c)),
-                last.is_some_and(caseless),
-            ),
+            lettered: said.lettered,
+            cjk: said.cjk,
+            stops: said.stops,
+            bare: (text.starts_with(|c| caseless(c) && !han(c)), said.bare),
             leaders: leaders(text, false),
             dot: text.starts_with(DOTS),
             ring: text.starts_with(ring),
@@ -322,19 +349,19 @@ impl Line {
     }
 
     fn add(&mut self, run: &Run) {
-        let next = Self::of(0, run);
+        let next = Said::of(run.text);
         if self.open && self.gap(run) < 0.15 * self.em.max(run.em) {
-            self.word += next.word;
-            self.open = next.open;
+            self.word += run.word;
+            self.open = run.open;
         } else {
             self.open = false;
         }
-        if next.most > self.most {
-            (self.em, self.y, self.most) = (next.em, next.y, next.most);
+        if next.count > self.most {
+            (self.em, self.y, self.most) = (run.em, run.y, next.count);
         }
         self.count += next.count;
-        self.x0 = self.x0.min(next.x0);
-        self.x1 = self.x1.max(next.x1);
+        self.x0 = self.x0.min(run.x0);
+        self.x1 = self.x1.max(run.x1);
         self.rtl |= next.rtl;
         let letters = next.lettered;
         // The number of a note or a bracket behind the last sign of a sentence.
@@ -342,10 +369,10 @@ impl Line {
             self.ended = next.ended;
         }
         if letters {
-            self.bare.1 = next.bare.1;
+            self.bare.1 = next.bare;
         }
         self.hyphen = next.hyphen;
-        self.bold.1 = next.bold.1 && (self.bold.1 || !self.lettered);
+        self.bold.1 = run.bold && (self.bold.1 || !self.lettered);
         self.lettered |= letters;
         self.cjk.1 = next.cjk.1;
         self.stops |= next.stops;
