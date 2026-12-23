@@ -25,7 +25,7 @@ use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
 use crate::extractors::text::spaced_script;
 use crate::extractors::TextExtractor;
-use crate::fonts::ink::{letters, Shows, FEW};
+use crate::fonts::ink::{letters, KnownInk, Shows, FEW};
 use crate::fonts::known_texts::GlyphText;
 use crate::fonts::unicode_decode::TextCharIter;
 use crate::fonts::{FontInfo, PageFont};
@@ -778,7 +778,9 @@ impl Type {
                     for &byte in &text[..] {
                         width += widths.map_or(500.0, |widths| widths[byte as usize]);
                         spaces += usize::from(byte == b' ');
-                        found.plain &= known.is_none_or(|known| known.plain(byte));
+                        if let Some(known) = known {
+                            found.see(known, byte.into(), 1);
+                        }
                     }
                     let count = text.len();
                     width *= unit;
@@ -815,10 +817,9 @@ impl Type {
             found.wide += glyph.width.abs();
             found.count += 1;
             found.inked |= glyph.code != b" ";
-            found.plain &= font.is_none_or(|font| {
-                let known = font.known_ink.get(glyph.value, glyph.code.len());
-                known == Some(Shows::Text)
-            });
+            if let Some(font) = font {
+                found.see(&font.known_ink, glyph.value, glyph.code.len());
+            }
         });
         found
     }
@@ -917,8 +918,21 @@ struct Extent {
     count: usize,
     /// Whether there is anything but spaces.
     inked: bool,
-    /// Whether all glyphs are known to show their text.
-    plain: bool,
+    /// Whether a glyph is known to show less than its text, and the codes of
+    /// those that nobody has looked at.
+    odd: bool,
+    new: SmallVec<[(u16, u8); 8]>,
+}
+
+impl Extent {
+    #[inline]
+    fn see(&mut self, known: &KnownInk, code: u16, width: usize) {
+        match known.get(code, width) {
+            Some(Shows::Text) => {}
+            Some(_) => self.odd = true,
+            None => self.new.push((code, width as u8)),
+        }
+    }
 }
 
 impl Default for Extent {
@@ -930,7 +944,8 @@ impl Default for Extent {
             wide: 0.0,
             count: 0,
             inked: false,
-            plain: true,
+            odd: false,
+            new: SmallVec::new(),
         }
     }
 }
@@ -1891,7 +1906,7 @@ impl<'d> Walk<'d> {
             wide,
             count,
             inked,
-            plain,
+            ..
         } = extent;
         let matrix = state.text.multiply(&state.matrix);
         let (x, y) = if vertical { (0.0, end) } else { (end, 0.0) };
@@ -1937,9 +1952,10 @@ impl<'d> Walk<'d> {
         // The outlines of a text layer do not matter. Text that is painted and
         // draws nothing is one too.
         let layer = state.mode < 4 && marks.is_empty();
-        let mut bare = match plain || layer {
-            true => None,
-            false => self.bare(kind, operands),
+        let odd = !layer && (extent.odd || !extent.new.is_empty() && self.odd(kind, &extent.new));
+        let mut bare = match odd {
+            true => self.bare(kind, operands),
+            false => None,
         };
         if state.mode < 4 && bare.as_ref().is_some_and(|bare| !bare.contains(&false)) {
             marks.clear();
@@ -2002,6 +2018,24 @@ impl<'d> Walk<'d> {
         }
     }
 
+    /// What a reader sees of the text of a glyph. One that takes too long to look
+    /// at shows nothing.
+    fn look(&self, kind: &Type, font: &FontInfo, code: u16, width: usize) -> Shows {
+        match font.known_ink.get(code, width) {
+            Some(known) => known,
+            None if !self.may(LOOK) => Shows::Nothing,
+            None => font.shows(code, width, || kind.paints(self.doc, code)),
+        }
+    }
+
+    /// Whether one of these glyphs shows less than its text.
+    fn odd(&self, kind: &Type, glyphs: &[(u16, u8)]) -> bool {
+        kind.font.as_deref().is_some_and(|font| {
+            let mut glyphs = glyphs.iter();
+            glyphs.any(|&(code, width)| self.look(kind, font, code, width.into()) != Shows::Text)
+        })
+    }
+
     /// The glyphs whose text no reader sees, if there are any: they draw nothing,
     /// or are too small for what they say. Up to `FEW` letters can be one ligature,
     /// of which only the first glyph draws. No digit is in one, and no sign. Blanks
@@ -2012,12 +2046,7 @@ impl<'d> Walk<'d> {
         // How many letters the last glyph that draws stands for.
         let mut drawn: Option<usize> = None;
         kind.write(operands, |glyph| {
-            let (code, width) = (glyph.value, glyph.code.len());
-            let known = font.known_ink.get(code, width);
-            let shows = match known.is_some() || self.may(LOOK) {
-                true => font.shows(code, width, || kind.paints(self.doc, code)),
-                false => Shows::Nothing,
-            };
+            let shows = self.look(kind, font, glyph.value, glyph.code.len());
             let text = kind.text(&glyph);
             let count = text.as_ref().map_or(1, |text| letters(text));
             let digit = text.is_some_and(|text| text.contains(char::is_numeric));

@@ -8,12 +8,14 @@ use super::cff_encoding::{cff_table, parse_cff_gid_mapping};
 use super::cff_glyph::{CffPlaces, Draws};
 use super::font_dict::{standard_encoding_lookup, Encoding, FontInfo};
 use super::outline_edges::Outlines;
+use super::program_names::glyph_names;
 use super::truetype_cmap::mac_roman_to_unicode;
 use crate::replacement::is_small;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::OnceLock;
-use ttf_parser::{Face, PlatformId, RawFace, Tag};
+use ttf_parser::{cmap, Face, PlatformId, RawFace, TableRecord};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 /// The parts of a composed glyph that are looked at. An accented letter has two
@@ -50,29 +52,30 @@ pub(crate) enum Shows {
 #[derive(Debug, Default)]
 pub struct KnownInk {
     short: [AtomicU64; 8],
-    long: OnceLock<Box<[AtomicU64]>>,
-    places: OnceLock<Option<CffPlaces>>,
+    long: OnceLock<Box<[AtomicU64; 1 << 11]>>,
+    program: OnceLock<Option<Program>>,
     /// The glyphs by the encoding inside a CFF program.
     built_in: OnceLock<HashMap<u8, u16>>,
+    /// The glyphs by the names that the file gives the codes.
+    named: OnceLock<HashMap<u8, u16>>,
 }
 
 impl KnownInk {
-    fn bits(&self, code: u16, width: usize) -> (&AtomicU64, u16) {
-        let words = match width {
+    /// Where the answer for a code is, and at which bit.
+    fn place(&self, code: u16, width: usize) -> (&AtomicU64, u16) {
+        let at = usize::from(code >> 5);
+        let word = match width {
             2 => {
-                let new = || std::iter::repeat_with(AtomicU64::default).take(1 << 11);
-                &self.long.get_or_init(|| new().collect())[..]
+                let new = || Box::new([const { AtomicU64::new(0) }; 1 << 11]);
+                &self.long.get_or_init(new)[at]
             }
-            _ => &self.short[..],
+            _ => &self.short[at % 8],
         };
-        (
-            &words[usize::from(code >> 5) % words.len()],
-            (code & 31) * 2,
-        )
+        (word, (code & 31) * 2)
     }
 
     pub(crate) fn get(&self, code: u16, width: usize) -> Option<Shows> {
-        let (word, at) = self.bits(code, width);
+        let (word, at) = self.place(code, width);
         match word.load(Relaxed) >> at & 3 {
             0 => None,
             1 => Some(Shows::Text),
@@ -87,13 +90,51 @@ impl KnownInk {
             Shows::Nothing => 2,
             Shows::Less => 3,
         };
-        let (word, at) = self.bits(code, width);
+        let (word, at) = self.place(code, width);
         word.fetch_or(bits << at, Relaxed);
     }
 
-    /// Whether the glyph for a code of one byte is known to show its text.
-    pub(crate) fn plain(&self, byte: u8) -> bool {
-        self.short[usize::from(byte >> 5)].load(Relaxed) >> ((byte & 31) * 2) & 3 == 1
+    fn program(&self, data: &[u8]) -> Option<&Program> {
+        self.program.get_or_init(|| Program::new(data)).as_ref()
+    }
+}
+
+/// Where a font program has its glyphs, found once for all codes. The ranges
+/// are those of its data.
+#[derive(Debug)]
+enum Program {
+    Cff(Range<usize>, CffPlaces),
+    TrueType(TrueType),
+}
+
+impl Program {
+    /// No answer for a program that viewers do not open. They take another font
+    /// then.
+    fn new(data: &[u8]) -> Option<Self> {
+        let Some(cff) = cff_table(data) else {
+            return TrueType::new(data).map(Self::TrueType);
+        };
+        let start = cff.as_ptr() as usize - data.as_ptr() as usize;
+        Some(Self::Cff(start..start + cff.len(), CffPlaces::new(cff)?))
+    }
+
+    /// What a glyph draws. No answer for one that is missing or damaged.
+    fn draws(&self, data: &[u8], glyph: u16) -> Option<Draws> {
+        match self {
+            Self::Cff(cff, places) => {
+                let least = (TINY / places.unit).min(1e6) as i32;
+                places.draws(&data[cff.clone()], glyph, least)
+            }
+            Self::TrueType(program) => program.draws(data, glyph, &mut { PARTS }),
+        }
+    }
+
+    /// A unit of the program, against the height of the font.
+    fn unit(&self) -> f32 {
+        match self {
+            Self::Cff(_, places) => places.unit,
+            Self::TrueType(program) => 1.0 / program.em,
+        }
     }
 }
 
@@ -107,50 +148,99 @@ fn side(bytes: &[u8], at: usize) -> Option<f32> {
     Some(edge(at + 4)? - edge(at)?)
 }
 
-/// Where a TrueType program has its glyphs.
-struct Glyphs<'a> {
-    /// Numbers of four bytes or of two.
-    places: &'a [u8],
+#[derive(Debug)]
+struct TrueType {
+    /// Where each glyph begins, in numbers of four bytes or of two.
+    places: Range<usize>,
     long: bool,
-    data: &'a [u8],
+    glyphs: Range<usize>,
+    /// The table that has the glyphs for the codes.
+    codes: Range<usize>,
     em: f32,
 }
 
-impl<'a> Glyphs<'a> {
-    fn new(program: &'a [u8]) -> Option<Self> {
-        let face = RawFace::parse(program, 0).ok()?;
-        let table = |name| face.table(Tag::from_bytes(name));
-        let head = table(b"head")?;
+impl TrueType {
+    /// The tables as viewers take them: the first one of a name, and none that
+    /// is empty or goes beyond the file. They do not open a program without a
+    /// whole header and its widths.
+    fn new(data: &[u8]) -> Option<Self> {
+        let records = RawFace::parse(data, 0).ok()?.table_records;
+        let whole = |table: TableRecord| {
+            let start = usize::try_from(table.offset).ok()?;
+            let end = start.checked_add(usize::try_from(table.length).ok()?)?;
+            (start < end && end <= data.len()).then_some(start..end)
+        };
+        let names = [
+            b"cmap", b"glyf", b"head", b"hhea", b"hmtx", b"loca", b"maxp",
+        ];
+        let mut tables = [const { None }; 7];
+        for table in records {
+            let name = table.tag.to_bytes();
+            let found = names.iter().position(|other| **other == name);
+            if let Some(found) = found.filter(|found| tables[*found].is_none()) {
+                tables[found] = whole(table);
+            }
+        }
+        let [codes, glyphs, head, widths, all_widths, places, maxp] = tables;
+        let (head, ..) = (
+            data[head?].get(..54)?,
+            data[widths?].get(..36)?,
+            all_widths?,
+        );
+        // A header of a damaged stream holds anything. Viewers have nothing of it.
         let long = match number(head, 50)? {
             0 => false,
             1 => true,
+            _ if head[12..16] == [0x5f, 0x0f, 0x3c, 0xf5] => true,
             _ => return None,
         };
-        let count = usize::from(number(table(b"maxp")?, 4)?);
+        let count = usize::from(number(&data[maxp?], 4)?);
+        let mut places = match (places, &glyphs) {
+            (Some(places), _) => places,
+            // A program without outlines draws nothing.
+            (None, None) if !data.starts_with(b"OTTO") => 0..0,
+            _ => return None,
+        };
+        // Where a file says that there are fewer places than glyphs, they go on up
+        // to the next table.
+        let end = places.start + (count + 1) * if long { 4 } else { 2 };
+        if end > places.end {
+            let others = records.into_iter().map(|table| table.offset as usize);
+            let next = others.filter(|at| *at > places.start).min();
+            if end <= next.unwrap_or(data.len()).min(data.len()) {
+                places.end = end;
+            }
+        }
         Some(Self {
-            places: table(b"loca")?.get(..(count + 1) * if long { 4 } else { 2 })?,
+            places,
             long,
-            data: table(b"glyf")?,
+            glyphs: glyphs.unwrap_or_default(),
+            codes: codes.unwrap_or_default(),
             em: f32::from(number(head, 18)?).max(1.0),
         })
     }
 
-    /// The data of a glyph, which has none if it draws nothing.
-    fn get(&self, glyph: u16) -> Option<&[u8]> {
+    /// The data of a glyph, which has none if it draws nothing. Viewers mend an
+    /// end that lies before its start, and the end of the last one.
+    fn get<'a>(&self, data: &'a [u8], glyph: u16) -> Option<&'a [u8]> {
+        let places = &data[self.places.clone()];
         let place = |at: usize| match self.long {
             true => {
-                let bytes = self.places.get(at * 4..at * 4 + 4)?;
+                let bytes = places.get(at * 4..at * 4 + 4)?;
                 Some(u32::from_be_bytes(bytes.try_into().ok()?) as usize)
             }
-            false => Some(usize::from(number(self.places, at * 2)?) * 2),
+            false => Some(usize::from(number(places, at * 2)?) * 2),
         };
         let at = usize::from(glyph);
-        self.data.get(place(at)?..place(at + 1)?)
+        let glyphs = &data[self.glyphs.clone()];
+        let (start, end) = (place(at)?, place(at + 1)?);
+        let mended = end < start || end > glyphs.len() && place(at + 2).is_none();
+        glyphs.get(start..if mended { glyphs.len() } else { end })
     }
 
     /// What a glyph draws. No answer for one that is damaged.
-    fn draws(&self, glyph: u16, left: &mut usize) -> Option<Draws> {
-        let data = self.get(glyph)?;
+    fn draws(&self, program: &[u8], glyph: u16, left: &mut usize) -> Option<Draws> {
+        let data = self.get(program, glyph)?;
         let contours = match data {
             [] => 0,
             _ => number(data, 0)? as i16,
@@ -178,7 +268,7 @@ impl<'a> Glyphs<'a> {
             let turn = |i| Some(f32::from(number(data, at + 2 * i)? as i16) / 16384.0);
             let flat = |i| turn(i).is_some_and(|turn| turn.abs() < TINY);
             if turns == 0 || !(0..turns).all(flat) {
-                match self.draws(part, left) {
+                match self.draws(program, part, left) {
                     Some(Draws::Ink) => return Some(Draws::Ink),
                     Some(Draws::Little) => found = Draws::Little,
                     _ => {}
@@ -193,19 +283,18 @@ impl<'a> Glyphs<'a> {
 }
 
 impl FontInfo {
-    /// What a reader sees of the text of a code. A font that draws its glyphs
-    /// by content streams is asked whether the one for the code `paints`.
+    /// What a reader sees of the text of a code, which is known from now on. A
+    /// font that draws its glyphs by content streams is asked whether the one for
+    /// the code `paints`.
     pub(crate) fn shows(
         &self,
         code: u16,
         width: usize,
         paints: impl FnOnce() -> Option<bool>,
     ) -> Shows {
-        self.known_ink.get(code, width).unwrap_or_else(|| {
-            let found = self.find_shows(code, width, paints);
-            self.known_ink.set(code, width, found);
-            found
-        })
+        let found = self.find_shows(code, width, paints);
+        self.known_ink.set(code, width, found);
+        found
     }
 
     fn find_shows(&self, code: u16, width: usize, paints: impl FnOnce() -> Option<bool>) -> Shows {
@@ -229,37 +318,16 @@ impl FontInfo {
     /// there or that cannot be read draws nothing. Viewers find the glyph of a
     /// simple font in several ways, and any that they may take can do so.
     fn inked(&self, code: u16, width: usize) -> Option<bool> {
-        let program = self.embedded_font_data.as_deref()?;
-        let cff = cff_table(program);
-        let places = cff.and_then(|cff| {
-            let places = self.known_ink.places.get_or_init(|| CffPlaces::new(cff));
-            Some((cff, places.as_ref()?))
-        });
-        let glyphs = match cff {
-            None => Some(Glyphs::new(program)?),
-            Some(_) => None,
-        };
-        if places.is_none() && glyphs.is_none() {
-            return None;
-        }
-        let inked = |glyph: u16| {
-            let found = match (places, &glyphs) {
-                (Some((cff, places)), _) => {
-                    let least = (TINY / places.unit).min(1e6) as i32;
-                    places.draws(cff, glyph, least)
-                }
-                (_, glyphs) => glyphs.as_ref()?.draws(glyph, &mut { PARTS }),
-            };
-            match found? {
-                Draws::Nothing => Some(false),
-                Draws::Ink => Some(true),
-                Draws::Little => {
-                    let [wide, high] = self.ink_size(glyph)?;
-                    Some(wide.max(high) >= TINY)
-                }
+        let data = self.embedded_font_data.as_deref()?;
+        let program = self.known_ink.program(data)?;
+        let inked = |glyph: u16| match program.draws(data, glyph) {
+            Some(Draws::Ink) => true,
+            Some(Draws::Little) => {
+                let size = self.ink_size(glyph);
+                size.is_some_and(|[wide, high]| wide.max(high) >= TINY)
             }
+            _ => false,
         };
-        let inked = |glyph| inked(glyph).unwrap_or(false);
         match self.subtype.as_str() {
             "Type0" => self.composite_glyph(code, width).map(inked),
             _ => Some(self.simple_glyphs(u8::try_from(code).ok()?)?.any(inked)),
@@ -269,12 +337,9 @@ impl FontInfo {
     /// The width and the height of what a glyph draws, against the height of
     /// the font.
     fn ink_size(&self, glyph: u16) -> Option<[f32; 2]> {
-        let program = self.embedded_font_data.as_deref()?;
-        let size = Outlines::new(program)?.size(glyph)?;
-        let unit = match self.known_ink.places.get() {
-            Some(places) => places.as_ref()?.unit,
-            None => 1.0 / Glyphs::new(program)?.em,
-        };
+        let data = self.embedded_font_data.as_deref()?;
+        let unit = self.known_ink.program(data)?.unit();
+        let size = Outlines::new(data)?.size(glyph)?;
         Some(size.map(|side| side * unit))
     }
 
@@ -354,42 +419,70 @@ impl FontInfo {
     /// The glyphs that viewers may take for a code of a simple font (9.6.6.4). No
     /// answer where nothing tells them.
     fn simple_glyphs(&self, byte: u8) -> Option<impl Iterator<Item = u16> + '_> {
-        let program = self.embedded_font_data.as_deref()?;
+        let data = self.embedded_font_data.as_deref()?;
         let by_name = self.cff_gid_map.as_ref().map(|map| {
             // A name that the program does not have leaves its own encoding.
-            let built_in = || parse_cff_gid_mapping(program).unwrap_or_default();
+            let built_in = || parse_cff_gid_mapping(data).unwrap_or_default();
             let built_in = || self.known_ink.built_in.get_or_init(built_in).get(&byte);
             map.get(&byte).or_else(built_in).copied()
         });
-        let face = match by_name {
+        let program = match by_name {
             Some(_) => None,
-            None if self.is_truetype_font => Some(Face::parse(program, 0).ok()?),
-            None => return None,
+            None if !self.is_truetype_font => return None,
+            None => match self.known_ink.program(data)? {
+                Program::TrueType(program) => Some(program),
+                Program::Cff(..) => return None,
+            },
         };
+        let tables = program.and_then(|program| cmap::Table::parse(&data[program.codes.clone()]));
+        let tables = tables.map(|tables| tables.subtables).unwrap_or_default();
+        let count = tables.len().min(PARTS as u16);
         // By the code itself first, which finds most of them. In a table of the
         // Macintosh, the letter that the encoding names has a code of its own.
-        let tables = face.as_ref().and_then(|face| face.tables().cmap);
-        let tables = tables.into_iter().flat_map(|table| table.subtables);
         let letter = self.encoded_letter(byte);
         let codes = [0, 0xf000, 0xf100, 0xf200].map(|page| page + u32::from(byte));
-        let by_code = tables.take(PARTS).flat_map(move |table| {
-            let old = letter.filter(|_| table.platform_id == PlatformId::Macintosh);
-            let old = old.and_then(|letter| {
-                let mut codes = 128..=255;
-                codes.find(|code| mac_roman_to_unicode(*code) == letter)
-            });
-            let letter = old.map(u32::from).or(letter.map(u32::from));
+        let tables = (0..count).filter_map(move |table| tables.get(table));
+        // One kind of table is made for whole planes and has no order to search in.
+        let tables =
+            tables.filter(|table| !matches!(table.format, cmap::Format::ManyToOneRangeMappings(_)));
+        let by_code = tables.flat_map(move |table| {
+            let old = move || {
+                let old = letter.filter(|_| table.platform_id == PlatformId::Macintosh);
+                let mut codes = old.map(|_| 128..=255)?;
+                let code =
+                    codes.find(|code| mac_roman_to_unicode(*code) == letter.unwrap_or_default());
+                code.map(u32::from)
+            };
+            let letter = std::iter::once_with(move || old().or(letter.map(u32::from))).flatten();
             let codes = codes.into_iter().chain(letter);
             codes.filter_map(move |code| table.glyph_index(code))
         });
         let named = move || {
-            let name = self.diff_glyph_names.get(&byte)?;
-            face?.glyph_index_by_name(name)
+            let named = || self.named_glyphs_of(data);
+            let named = program.map(|_| self.known_ink.named.get_or_init(named));
+            named?.get(&byte).copied()
         };
         let named = std::iter::once_with(named).flatten();
-        let found = by_code.chain(named).map(|glyph| glyph.0);
+        // Without any table, the code is the number of the glyph.
+        let number = program.filter(|_| count == 0).map(|_| u16::from(byte));
+        let found = by_code.map(|glyph| glyph.0).chain(named).chain(number);
         let found = by_name.flatten().into_iter().chain(found);
         Some(found.filter(|glyph| *glyph != 0))
+    }
+
+    /// The first glyph of a TrueType program with the name of each code.
+    fn named_glyphs_of(&self, data: &[u8]) -> HashMap<u8, u16> {
+        let mut found: HashMap<&str, Option<u16>> = HashMap::new();
+        found.extend(self.diff_glyph_names.values().map(|name| (&name[..], None)));
+        if let Some(face) = Face::parse(data, 0).ok().filter(|_| !found.is_empty()) {
+            for (glyph, name) in (0..=u16::MAX).zip(glyph_names(&face)) {
+                if let Some(first) = name.and_then(|name| found.get_mut(name)) {
+                    first.get_or_insert(glyph);
+                }
+            }
+        }
+        let glyph = |(code, name): (&u8, &String)| Some((*code, (*found.get(&name[..])?)?));
+        self.diff_glyph_names.iter().filter_map(glyph).collect()
     }
 }
 

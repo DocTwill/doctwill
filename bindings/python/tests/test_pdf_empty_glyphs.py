@@ -51,7 +51,7 @@ def _outline(box):
     return head + b"\1\1\1\1" + pack(">hhhh", x0, 0, x1 - x0, 0) + pack(">hhhh", y0, y1 - y0, 0, y0 - y1)
 
 
-def _truetype(boxes, em=1000):
+def _truetype(boxes, em=1000, change=dict.items, short=0):
     codes = sorted(boxes)
     glyphs = [_outline(None), *(_outline(boxes[code]) for code in codes)]
     glyphs = [glyph + bytes(-len(glyph) % 4) for glyph in glyphs]
@@ -72,9 +72,11 @@ def _truetype(boxes, em=1000):
         b"loca": pack(f">{len(places)}I", *places),
         b"maxp": pack(">IH", 0x10000, len(glyphs)) + pack(">13H", 4, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0),
     }
+    tables = sorted(change(tables), key=lambda table: table[0])
     out, body = pack(">IHHHH", 0x10000, len(tables), 64, 2, 48), b""
-    for name, data in tables.items():
-        out += name + pack(">III", 0, 12 + 16 * len(tables) + len(body), len(data))
+    for name, data in tables:
+        size = len(data) - (short if name == b"loca" else 0)
+        out += name + pack(">III", 0, 12 + 16 * len(tables) + len(body), size)
         body += data + bytes(-len(data) % 4)
     return out + body
 
@@ -137,8 +139,8 @@ def _simple(kind, program, key, more=None, codes=()):
     }
 
 
-def truetype(more=None, em=1000, **boxes):
-    return _simple("TrueType", _truetype(_boxes(**boxes), em), "FontFile2", more)
+def truetype(more=None, em=1000, change=dict.items, short=0, **boxes):
+    return _simple("TrueType", _truetype(_boxes(**boxes), em, change, short), "FontFile2", more)
 
 
 def cff(more=None, matrix=b"", **boxes):
@@ -312,6 +314,41 @@ def test_glyphs_that_only_seem_to_draw(tmp_path, name):
     assert ["LEAK" in text or "sentence" in text for text in texts] == [False, False]
     assert ["SEEN_boxes" in text for text in texts] == [True, True]
     assert loaded.metadata["hidden_content"]
+
+
+def _with_size(tables):
+    head = tables[b"head"]
+    return (tables | {b"head": head[:50] + b"\0\2" + head[52:]}).items()
+
+
+# Places that give each letter without an outline one of the boxes.
+FALSE = pack(">192I", *[0] * 96, *range(0, 96 * 36, 36))
+# A program can say in an odd way where its outlines are. This is what viewers make of it.
+ODD = {
+    "places of a size that there is not": truetype(change=_with_size),
+    "fewer places than glyphs": truetype(short=4 * 100),
+    "a second table of places": truetype(change=lambda tables: [*tables.items(), *[(b"loca", FALSE)] * 2]),
+    "no outlines": truetype(
+        change=lambda t: [part for part in t.items() if part[0] not in (b"glyf", b"loca")]
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ODD)
+def test_letters_without_an_outline_in_an_odd_program(tmp_path, name):
+    content = show(72, 700, _drawn("SEEN_boxes")) + show(72, 600, _empty("LEAK of a sentence"))
+    texts, loaded, _ = read(tmp_path, content + _t(72, 400, "SEEN_last"), ODD[name])
+    assert ["LEAK" in text or "sentence" in text for text in texts] == [False, False]
+    assert ["SEEN_last" in text for text in texts] == [True, True]
+    assert ["SEEN_boxes" in text for text in texts] == [name != "no outlines"] * 2
+    assert loaded.metadata["hidden_content"]
+
+
+def test_a_font_that_viewers_do_not_open_is_not_judged(tmp_path):
+    # They take another font then.
+    font = truetype(change=lambda tables: [part for part in tables.items() if part[0] != b"hhea"])
+    texts, *_ = read(tmp_path, show(72, 700, _empty("SEEN by another font")), font)
+    assert ["SEEN by another font" in text for text in texts] == [True, True]
 
 
 def test_a_font_with_a_tiny_scale_shows_nothing(tmp_path):
