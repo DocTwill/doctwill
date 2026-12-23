@@ -584,10 +584,13 @@ fn idle(word: &str) -> bool {
     match first {
         b'a' => matches!(rest, b"f" | b"fs" | b"lang" | b"djustright") || has(b"sp"),
         b'b' => has(b"rdr"),
-        // `\clmrg` and `\clvmrg` merge cells.
+        // `\clmrg` and `\clvmrg` merge cells, `\clcbpat` and `\clshdng` fill them.
         b'c' => {
             let cell = |of: &u8| b"Nbcfpstw".contains(of);
-            has(b"lver") || has(b"l") && rest.get(1).is_some_and(cell) || word == "charrsid"
+            let read = matches!(rest, b"lcbpat" | b"lshdng");
+            has(b"lver")
+                || has(b"l") && rest.get(1).is_some_and(cell) && !read
+                || rest == b"harrsid"
         }
         b'f' => matches!(rest, b"cs" | b"i" | b"prq" | b"bidi" | b"aauto"),
         b'i' => rest == b"nsrsid",
@@ -2252,5 +2255,33 @@ impl Reader<'_> {
         pieces.clear();
         flow.pieces = pieces;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A word that is read somewhere stands as text in the source, and the words that are passed over
+    /// stand there as bytes.
+    #[test]
+    fn no_word_is_passed_over_that_is_read() {
+        let sources = [
+            include_str!("rtf.rs"),
+            include_str!("rtf/destinations.rs"),
+            include_str!("rtf/table.rs"),
+            include_str!("rtf/text.rs"),
+            include_str!("rtf/unstyled.rs"),
+        ];
+        let mut read = 0;
+        for line in sources.iter().flat_map(|source| source.lines()) {
+            let mut before = "";
+            for (at, piece) in line.split('"').enumerate() {
+                if at % 2 == 1 && !before.ends_with('b') {
+                    assert!(!super::idle(piece), "{piece} is read: {}", line.trim());
+                    read += 1;
+                }
+                before = piece;
+            }
+        }
+        assert!(read > 200);
     }
 }
