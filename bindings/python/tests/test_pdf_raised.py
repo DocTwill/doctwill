@@ -325,7 +325,7 @@ def test_a_font_can_have_digits_of_its_own_for_fractions(tmp_path):
         3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
         4: stream(b"BT /F1 10 Tf 72 700 Td (" + line + b") Tj ET"),
         5: b"<</Type/Font/Subtype/TrueType/BaseFont/Olive/FirstChar 32/LastChar 108/Widths[" + widths + b"]"
-        b"/FontDescriptor 6 0 R/ToUnicode 7 0 R>>",
+        b"/Encoding<</Differences[108/oneeighth]>>/FontDescriptor 6 0 R/ToUnicode 7 0 R>>",
         6: DESCRIPTOR,
         7: stream(to_unicode(b"%d beginbfchar" % len(signs) + rows + b"endbfchar")),
     }

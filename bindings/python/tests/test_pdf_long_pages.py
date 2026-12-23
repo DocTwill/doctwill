@@ -159,13 +159,13 @@ def test_a_drawing_between_a_tag_and_its_text_takes_no_tag_away(tmp_path: Path, 
 
 def test_a_text_in_other_words_behind_a_drawing_is_read_once(tmp_path: Path) -> None:
     text = (
-        "BT /F1 11 Tf 72 700 Td (The price is) Tj ET /Span <</ActualText (ten euros)>> BDC\n{draw}"
+        "BT /F1 11 Tf 72 700 Td (The price is) Tj ET /Span <</ActualText (10 EUR)>> BDC\n{draw}"
         "BT /F1 11 Tf 136 700 Td (1) Tj ET\n{draw}BT /F1 11 Tf 142 700 Td (0 E) Tj ET\n{draw}EMC\n"
         "BT /F1 11 Tf 72 680 Td (The next line has its own words.) Tj ET\n"
     )
     short = doctwill.load(page(tmp_path, "short", text.format(draw="0.9 G\n")))
     long = doctwill.load(page(tmp_path, "long", text.format(draw=DRAWING)))
-    assert long.content == short.content == "The price is ten euros\n\nThe next line has its own words."
+    assert long.content == short.content == "The price is 10 EUR\n\nThe next line has its own words."
 
 
 @pytest.mark.parametrize(

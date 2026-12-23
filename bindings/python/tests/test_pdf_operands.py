@@ -227,7 +227,7 @@ def test_a_page_with_a_hundred_thousand_different_states_ends_there(tmp_path, ch
     [
         (b"/P BMC ", ["Amid"]),
         (b"/Span<</MCID 1>>BDC ", ["Amid"]),
-        (b"/Span<</ActualText(Told)>>BDC ", ["Told"]),
+        (b"/Span<</ActualText(Amidst)>>BDC ", ["Amidst"]),
         (b"/OC/Off BDC ", []),
     ],
     ids=["plain", "numbered", "replaced", "layer"],

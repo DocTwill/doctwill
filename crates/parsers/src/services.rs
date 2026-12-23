@@ -789,8 +789,9 @@ pub(crate) struct Session<'a> {
     /// Takes the notes of a deck or an XLS workbook that is read for passages.
     pub notes: Option<Vec<(Beside, String)>>,
     /// The text that metafile pictures say themselves: the first reading of each, by the
-    /// number of its bytes and their digest. None for one whose words are not told.
-    pub(crate) drawn: HashMap<usize, HashMap<String, Option<usize>>>,
+    /// number of its bytes, their digest and whether it stands on a dark ground, which can show other
+    /// words. None for one whose words are not told there.
+    pub(crate) drawn: HashMap<usize, HashMap<(String, bool), Option<usize>>>,
     /// What those pictures left out of their text: told once for the document.
     pub(crate) drawn_left: DrawnLeft,
     /// The metafiles that the file crops or draws at no size. `None`
