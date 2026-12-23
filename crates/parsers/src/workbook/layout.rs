@@ -658,7 +658,7 @@ impl<'a> Reader<'a, '_> {
             })
         });
         let merges: Vec<_> = merges.collect();
-        let (_, rows) = header.read(&merges, 0);
+        let (_, rows) = header.read(&merges, 0, None);
         let names = first + rows.first()? - 1..first + rows.last()?;
         let mut own = table.lines[names.clone()].iter();
         if names.end == table.lines.len() || own.any(|line| self.answers(line)) {

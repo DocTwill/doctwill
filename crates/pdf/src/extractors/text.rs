@@ -10,13 +10,13 @@
 use crate::color::cmyk_to_rgb;
 
 use super::cells::{spread, Columns, Parted};
-use super::scopes::{Key, Scopes};
+use super::scopes::{Key, Names, Scopes};
 use crate::content::graphics_state::{GraphicsState, GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
-use crate::content::parser::{execute_with_recovery, operators_with_recovery};
+use crate::content::parser::{execute_with_drawings, execute_with_recovery};
 use crate::error::Result;
 use crate::fonts::unicode_decode::{DecodePolicy, TextCharIter};
-use crate::fonts::{FontInfo, PageFont};
+use crate::fonts::{FontInfo, FontSet, FontSets, PageFont};
 use crate::geometry::Rect;
 
 // Keep the marker while building spans. It fixes the glyph's advance and
@@ -1551,6 +1551,33 @@ impl RaisedClusters {
         let above_lo = self.lines.partition_point(|c| c.y < cand_y + min_sep);
         let above_hi = self.lines.partition_point(|c| c.y <= by + bfs);
         above_lo < above_hi && self.lines[above_lo..above_hi].iter().any(matches)
+    }
+}
+
+/// What is known of the letters of a line while its runs are put together. To
+/// look through the whole line for each run would take time by the square.
+#[derive(Default)]
+struct Letters {
+    count: usize,
+    are_digits: bool,
+    touch_arabic: bool,
+}
+
+impl Letters {
+    fn of(text: &str) -> Self {
+        let is_arabic = |c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{08A0}'..='\u{08FF}');
+        Self {
+            count: text.chars().count(),
+            are_digits: text.bytes().all(|b| b.is_ascii_digit()),
+            touch_arabic: !text.is_ascii() && text.chars().any(is_arabic),
+        }
+    }
+
+    /// Add the letters of the next run, behind `separators` that were put in.
+    fn join(&mut self, next: Self, separators: usize) {
+        self.count += separators + next.count;
+        self.are_digits &= next.are_digits && separators == 0;
+        self.touch_arabic |= next.touch_arabic;
     }
 }
 
@@ -3701,8 +3728,8 @@ pub const ANY_PAGE: usize = 1 << 20;
 #[derive(Debug, Default)]
 struct FormScope {
     resources: Option<Object>,
-    fonts: HashMap<String, PageFont>,
-    names: HashMap<String, Option<ObjectRef>>,
+    fonts: FontSet,
+    names: Option<Names>,
 }
 
 /// Two views through different clips can expose different parts of the
@@ -3766,13 +3793,15 @@ pub struct TextExtractor<'doc> {
     /// Graphics state stack for handling q/Q operators
     state_stack: GraphicsStateStack,
     /// Loaded fonts (name -> FontInfo). Arc-wrapped to avoid deep cloning across pages.
-    fonts: HashMap<String, PageFont>,
+    fonts: FontSet,
+    /// Modified by DocTwill: those that the forms of the page share.
+    font_sets: FontSets,
     /// Cells that the words of this content stream are spread over, once an
     /// array looks like it.
     columns: Option<Columns>,
     /// For damaged forms that select an undeclared name, try the caller's
     /// resources as before. Such placements cannot be cached across pages.
-    parent_fonts: Vec<HashMap<String, PageFont>>,
+    parent_fonts: Vec<FontSet>,
     font_fallbacks: usize,
     /// Extracted text spans (complete strings from Tj/TJ operators)
     spans: Vec<TextSpan>,
@@ -3784,9 +3813,9 @@ pub struct TextExtractor<'doc> {
     document: Option<&'doc crate::document::PdfDocument>,
     /// Each placement can use an inherited font even with local resources.
     processed_xobjects: HashSet<(ObjectRef, [i64; 6], InheritedFont, Option<DrawingState>)>,
-    /// Cached XObject name → ObjectRef mapping for current resources context.
+    /// XObject names of the current resources context, once one was asked for.
     /// Avoids expensive repeated resolution of the resources/XObject dict chain.
-    cached_xobject_refs: HashMap<String, Option<ObjectRef>>,
+    names: Option<Names>,
     /// Modified by DocTwill: the same for the forms that were drawn before,
     /// with their fonts.
     form_scopes: Scopes<FormScope>,
@@ -3977,7 +4006,8 @@ impl<'doc> TextExtractor<'doc> {
         let word_boundary_mode = config.word_boundary_mode;
         Self {
             state_stack: GraphicsStateStack::new(),
-            fonts: HashMap::new(),
+            fonts: FontSet::default(),
+            font_sets: FontSets::default(),
             columns: None,
             parent_fonts: Vec::new(),
             font_fallbacks: 0,
@@ -3986,7 +4016,7 @@ impl<'doc> TextExtractor<'doc> {
             resources: None,
             document: None,
             processed_xobjects: HashSet::new(),
-            cached_xobject_refs: HashMap::new(),
+            names: None,
             form_scopes: Scopes::default(),
             xobject_depth: 0,
             forms_drawn: 0,
@@ -4065,6 +4095,7 @@ impl<'doc> TextExtractor<'doc> {
     /// This allows the extractor to access XObjects and fonts during extraction.
     pub fn set_resources(&mut self, resources: Object) {
         self.resources = Some(resources);
+        self.names = None;
     }
 
     /// Set the document reference for loading XObjects.
@@ -4772,7 +4803,12 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Add a pre-shared font (Arc-wrapped) to the extractor. Avoids deep cloning.
     pub(crate) fn add_font_shared(&mut self, name: String, font: Arc<FontInfo>) {
-        self.fonts.insert(name, font.into());
+        Arc::make_mut(&mut self.fonts).insert(name, font.into());
+    }
+
+    /// The fonts that were loaded, by their names.
+    pub(crate) fn into_fonts(self) -> FontSet {
+        self.fonts
     }
 
     /// Return the current font set for caching purposes.
@@ -5134,25 +5170,28 @@ impl<'doc> TextExtractor<'doc> {
         // lose an enclosing placement or clip, also in a nested form.
         let drawing =
             self.inside_placed_pdf || memchr::memmem::find(content_stream, b"PlacedPDF").is_some();
-        let incomplete = if self.has_emission_filter() || drawing {
-            let (operators, incomplete) = operators_with_recovery(content_stream)?;
-            for op in operators {
+        let lost = if self.has_emission_filter() || drawing {
+            execute_with_drawings(content_stream, |op| {
                 if drawing && self.clip_points(&op) {
-                    continue;
+                    return Ok(());
                 }
                 self.look_for_columns(&op, content_stream);
-                self.execute_operator(op)?;
-            }
-            incomplete
+                self.execute_operator(op)
+            })?
         } else {
             execute_with_recovery(content_stream, |op| {
                 self.look_for_columns(&op, content_stream);
                 self.execute_operator(op)
             })?
         };
-        if incomplete {
-            if let Some(document) = self.document {
+        if let Some(document) = self.document {
+            if lost.operand {
                 document.note_incomplete_operands();
+            }
+            if let (true, Some(crate::structure::McidScope::Page(page))) =
+                (lost.rest, self.mcid_scope_stack.first())
+            {
+                document.note_unread_rest(*page as usize);
             }
         }
         Ok(())
@@ -5557,6 +5596,9 @@ impl<'doc> TextExtractor<'doc> {
         });
         let raised: std::cell::OnceCell<RaisedClusters> = std::cell::OnceCell::new();
         let mut near = Vec::new();
+        // Runs that are piled up on one spot are all near each other. The rest
+        // of such a page stays as it is, or its time would grow by the square.
+        let mut looks = 200_000_000usize;
         // The base of each script.
         let mut base_of: Vec<Option<usize>> = Vec::new();
         // The short lines that go up to the line of the word beside them, and
@@ -5600,6 +5642,10 @@ impl<'doc> TextExtractor<'doc> {
                     lo
                 };
                 near.extend_from_slice(&by_order[lo..hi]);
+            }
+            looks = looks.saturating_sub(near.len());
+            if looks == 0 {
+                break;
             }
             for &j in &near {
                 if i == j {
@@ -6830,11 +6876,15 @@ impl<'doc> TextExtractor<'doc> {
         }
         let spans = std::mem::take(&mut self.spans);
         let mut out = Vec::with_capacity(spans.len());
-        let mut current: Option<TextSpan> = None;
+        // The run so far, with the number of its letters and whether one of them
+        // is read from right to left, so that no run looks through all of it.
+        let mut current: Option<(TextSpan, usize, bool)> = None;
 
         for span in spans {
-            let Some(mut cur) = current.take() else {
-                current = Some(span);
+            let span_chars = span.text.chars().count();
+            let span_rtl = crate::text::bidi::looks_rtl(&span.text);
+            let Some((mut cur, cur_chars, cur_rtl)) = current.take() else {
+                current = Some((span, span_chars, span_rtl));
                 continue;
             };
             let same_face = match (
@@ -6870,8 +6920,8 @@ impl<'doc> TextExtractor<'doc> {
                     .next_back()
                     .is_some_and(char::is_whitespace)
                 && !span.text.chars().next().is_some_and(char::is_whitespace)
-                && !crate::text::bidi::looks_rtl(&cur.text)
-                && !crate::text::bidi::looks_rtl(&span.text);
+                && !cur_rtl
+                && !span_rtl;
             if can_merge {
                 let rad = cur.rotation_degrees.to_radians();
                 let (ux, uy) = (rad.cos(), rad.sin());
@@ -6888,8 +6938,6 @@ impl<'doc> TextExtractor<'doc> {
                     && rot_gap >= -0.25 * fs
                     && rot_gap <= 0.22 * fs
                 {
-                    let cur_chars = cur.text.chars().count();
-                    let span_chars = span.text.chars().count();
                     let pad = if fs > 0.0 { fs * 0.25 } else { 1.0 };
                     if cur.char_widths.is_empty() && cur_chars > 0 {
                         let per = (cur.bbox.width / cur_chars as f32).max(0.0);
@@ -6903,7 +6951,7 @@ impl<'doc> TextExtractor<'doc> {
                     cur.text.push_str(&span.text);
                     cur.bbox.width = (along + span.bbox.width).max(cur.bbox.width);
                     cur.bbox.height = cur.bbox.height.max(span.bbox.height);
-                    let merged_chars = cur.text.chars().count();
+                    let merged_chars = cur_chars + span_chars;
                     if span.char_widths.is_empty() && span_chars > 0 {
                         let per = (span.bbox.width / span_chars as f32).max(0.0);
                         cur.char_widths.extend(std::iter::repeat_n(per, span_chars));
@@ -6911,14 +6959,14 @@ impl<'doc> TextExtractor<'doc> {
                         cur.char_widths.extend_from_slice(&span.char_widths);
                         cur.char_widths.resize(merged_chars, pad);
                     }
-                    current = Some(cur);
+                    current = Some((cur, merged_chars, false));
                     continue;
                 }
             }
             out.push(cur);
-            current = Some(span);
+            current = Some((span, span_chars, span_rtl));
         }
-        if let Some(cur) = current {
+        if let Some((cur, ..)) = current {
             out.push(cur);
         }
         self.spans = out;
@@ -6947,7 +6995,12 @@ impl<'doc> TextExtractor<'doc> {
             .collect();
         // Each narrow gap looks at all of them. A page with more than 14,000 such
         // gaps leaves the rest as they are, or its time would grow by the square.
-        let mut ink_looks = 200_000_000usize;
+        let mut looks = 200_000_000usize;
+        let mut may_look = |count: usize| {
+            let may = looks > 0;
+            looks = looks.saturating_sub(count);
+            may
+        };
         // #847 M2: per-line bimodal word-gap thresholds, indexed to `spans`,
         // used below to rescue a narrow word gap the fixed kerning guard
         // suppressed. Computed before the fold consumes the list.
@@ -6959,6 +7012,7 @@ impl<'doc> TextExtractor<'doc> {
         // words that a run has in reading order already stay whole.
         let mut shows = rtl_line::Shows::default();
         let mut current_span: Option<TextSpan> = None;
+        let mut known = Letters::default();
         // How far vowel signs that were drawn by themselves fill the place
         // behind the current run.
         let mut filled = f32::MIN;
@@ -6981,9 +7035,11 @@ impl<'doc> TextExtractor<'doc> {
                 continue;
             }
             let filled = std::mem::replace(&mut filled, f32::MIN);
+            let letters = Letters::of(&span.text);
             if current_span.is_none() {
                 // First span — move, no clone needed
                 shows = own;
+                known = letters;
                 current_span = Some(span);
                 continue;
             }
@@ -7161,7 +7217,7 @@ impl<'doc> TextExtractor<'doc> {
                 && !crosses_cjk_boundary
                 && prev_tail_char.is_some_and(|c| c.is_alphabetic())
                 && curr_head_char.is_some_and(|c| c.is_alphabetic())
-                && (current.text.chars().count() == 1 || span.text.chars().count() == 1);
+                && (known.count == 1 || letters.count == 1);
 
             // Small-caps / drop-cap glue: same base font and same
             // weight/italic flags but different font_size, adjacent
@@ -7259,9 +7315,10 @@ impl<'doc> TextExtractor<'doc> {
                 && gap < max_decimal_gap
                 && !current.text.is_empty()
                 && !span.text.is_empty()
-                && current.text.chars().all(|c| c.is_ascii_digit())
-                && span.text.chars().all(|c| c.is_ascii_digit())
+                && known.are_digits
+                && letters.are_digits
                 && (1..=2).contains(&span.text.len())
+                && may_look(ink_boxes.len())
                 && !decimal_gap_has_ink(&ink_boxes, &current.bbox, &span.bbox);
 
             // Snapshot the pre-merge shape for the positional `char_widths`
@@ -7269,9 +7326,9 @@ impl<'doc> TextExtractor<'doc> {
             // span`, so each contribution's widths must land at the same
             // position its chars occupy. (Captured before any branch mutates
             // `current.text` / `current.bbox`.)
-            let current_chars_before = current.text.chars().count();
+            let current_chars_before = known.count;
             let bytes_before = current.text.len();
-            let span_char_count = span.text.chars().count();
+            let span_char_count = letters.count;
 
             if decimal_merge {
                 // Join integer and decimal parts with "."
@@ -7385,11 +7442,12 @@ impl<'doc> TextExtractor<'doc> {
                         LineGap::Words(least) if !space_decision.insert_space => least,
                         _ => f32::INFINITY,
                     };
-                    if gap > least && same_baseline && ink_looks > 0 {
-                        ink_looks = ink_looks.saturating_sub(ink_boxes.len());
-                        if !gap_has_intervening_glyph(&ink_boxes, &current.bbox, &span.bbox) {
-                            space_decision = SpaceDecision::insert(SpaceSource::GeometricGap, 0.9);
-                        }
+                    if gap > least
+                        && same_baseline
+                        && may_look(ink_boxes.len())
+                        && !gap_has_intervening_glyph(&ink_boxes, &current.bbox, &span.bbox)
+                    {
+                        space_decision = SpaceDecision::insert(SpaceSource::GeometricGap, 0.9);
                     }
 
                     if let LineGap::TrackBelow(limit) = line_thresholds[span_idx] {
@@ -7525,9 +7583,10 @@ impl<'doc> TextExtractor<'doc> {
                 //    separator's own position: the real geometric gap the
                 //    separator stands in for, with the legacy pad as the
                 //    fallback for overlapping/degenerate layouts.
-                let merged_char_count = current.text.chars().count();
-                let separator_count =
-                    merged_char_count.saturating_sub(current_chars_before + span_char_count);
+                // A separator is one byte.
+                let separator_count = current.text.len() - bytes_before - span.text.len();
+                known.join(letters, separator_count);
+                let merged_char_count = known.count;
                 if separator_count > 0 {
                     let sep_gap = span.bbox.x - current_end_x;
                     let sep_width = if sep_gap.is_finite() && sep_gap > 0.0 {
@@ -7567,23 +7626,12 @@ impl<'doc> TextExtractor<'doc> {
                 // stretch the advance leading into the merged-in span's LAST glyph so
                 // `to_chars()` reconstructs it at `span.bbox.x`. Gated to Arabic so
                 // Latin/CJK output stays byte-identical.
-                let touches_arabic = |t: &str| {
-                    t.chars().any(|c| {
-                        ('\u{0600}'..='\u{06FF}').contains(&c)
-                            || ('\u{0750}'..='\u{077F}').contains(&c)
-                            || ('\u{08A0}'..='\u{08FF}').contains(&c)
-                    })
-                };
                 let n = current.char_widths.len();
-                let span_chars = span.text.chars().count();
-                if n >= 2
-                    && span_chars >= 1
-                    && span_chars < n
-                    && (touches_arabic(&current.text) || touches_arabic(&span.text))
+                if n >= 2 && (1..n).contains(&span_char_count) && known.touch_arabic && may_look(n)
                 {
                     // Index of the merged-in span's FIRST glyph in the (possibly
                     // space-inserted) merged text, and its target relative x.
-                    let first_idx = n - span_chars;
+                    let first_idx = n - span_char_count;
                     let prefix: f32 = current.char_widths[..first_idx].iter().sum();
                     let want = span.bbox.x - current.bbox.x;
                     let adjust = want - prefix;
@@ -7597,15 +7645,11 @@ impl<'doc> TextExtractor<'doc> {
                 // metadata. The single-letter side was typographic
                 // decoration, not semantic emphasis, so the dominant-run
                 // style should win.
-                if cross_font_word_glue {
-                    let span_chars = span.text.chars().count();
-                    let current_chars_before = current.text.chars().count() - span_chars;
-                    if span_chars > current_chars_before {
-                        self.span_fonts[current.sequence] = self.span_fonts[span.sequence].clone();
-                        current.font_name = span.font_name.clone();
-                        current.font_weight = span.font_weight;
-                        current.is_italic = span.is_italic;
-                    }
+                if cross_font_word_glue && span_char_count > merged_char_count - span_char_count {
+                    self.span_fonts[current.sequence] = self.span_fonts[span.sequence].clone();
+                    current.font_name = span.font_name.clone();
+                    current.font_weight = span.font_weight;
+                    current.is_italic = span.is_italic;
                 }
 
                 log::trace!(
@@ -7644,6 +7688,7 @@ impl<'doc> TextExtractor<'doc> {
                     span: current,
                     shows: std::mem::replace(&mut shows, own),
                 });
+                known = letters;
                 current_span = Some(span);
             }
         }
@@ -9617,42 +9662,13 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Resolve XObject name to ObjectRef using cached mapping.
     fn resolve_xobject_ref(&mut self, name: &str) -> Result<Option<ObjectRef>> {
-        // Check cache first (O(1) lookup)
-        if let Some(cached) = self.cached_xobject_refs.get(name) {
-            return Ok(*cached);
+        if self.names.is_none() {
+            let (Some(resources), Some(doc)) = (&self.resources, self.document) else {
+                return Ok(None);
+            };
+            self.names = Some(Names::of(resources, doc)?);
         }
-
-        // Cache miss — resolve the full chain once and populate cache
-        let (Some(resources), Some(doc)) = (&self.resources, self.document) else {
-            return Ok(None);
-        };
-
-        // Resolve resources → XObject dict
-        let resources_obj = doc.held(resources)?;
-
-        let resources_dict = match resources_obj.as_dict() {
-            Some(d) => d,
-            None => return Ok(None),
-        };
-
-        let xobject_obj = match resources_dict.get("XObject") {
-            Some(xobj) => doc.held(xobj)?,
-            None => return Ok(None),
-        };
-
-        let xobject_dict = match xobject_obj.as_dict() {
-            Some(d) => d,
-            None => return Ok(None),
-        };
-
-        // Populate the entire cache for this resources context
-        for (key, val) in xobject_dict.iter() {
-            let obj_ref = val.as_reference();
-            self.cached_xobject_refs.insert(key.clone(), obj_ref);
-        }
-
-        // Return the requested name
-        Ok(self.cached_xobject_refs.get(name).copied().flatten())
+        Ok(self.names.as_ref().and_then(|names| names.get(name)))
     }
 
     /// Take the resources of a form or of what draws it, and give the others.
@@ -9660,7 +9676,7 @@ impl<'doc> TextExtractor<'doc> {
         FormScope {
             resources: std::mem::replace(&mut self.resources, scope.resources),
             fonts: std::mem::replace(&mut self.fonts, scope.fonts),
-            names: std::mem::replace(&mut self.cached_xobject_refs, scope.names),
+            names: std::mem::replace(&mut self.names, scope.names),
         }
     }
 
@@ -10000,9 +10016,14 @@ impl<'doc> TextExtractor<'doc> {
                     self.parent_fonts.push(std::mem::take(&mut caller.fonts));
                     outer = Some((key, caller));
                     if let (true, Some(resources)) = (new, self.resources.take()) {
-                        if let Err(e) = doc.load_fonts(&resources, self) {
+                        let list = FontSets::list(&resources);
+                        if let Some(fonts) = self.font_sets.get(list) {
+                            self.fonts = fonts;
+                        } else if let Err(e) = doc.load_fonts(&resources, self) {
                             loaded = false;
                             log::debug!("Failed to load fonts for Form XObject '{}': {}", name, e);
+                        } else {
+                            self.font_sets.keep(list, &self.fonts);
                         }
                         self.resources = Some(resources);
                     }

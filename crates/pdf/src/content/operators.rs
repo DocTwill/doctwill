@@ -480,6 +480,45 @@ pub enum TextElement {
 }
 
 impl Operator {
+    /// Whether this operator only draws, or sets what a drawing needs. It can
+    /// change where text stands and whether it shows, but it holds none.
+    pub(crate) fn only_draws(&self) -> bool {
+        self.is_color_setting()
+            || matches!(
+                self,
+                Operator::SaveState
+                    | Operator::RestoreState
+                    | Operator::Cm { .. }
+                    | Operator::MoveTo { .. }
+                    | Operator::LineTo { .. }
+                    | Operator::CurveTo { .. }
+                    | Operator::CurveToV { .. }
+                    | Operator::CurveToY { .. }
+                    | Operator::ClosePath
+                    | Operator::Rectangle { .. }
+                    | Operator::Stroke
+                    | Operator::Fill
+                    | Operator::FillEvenOdd
+                    | Operator::CloseAndStroke
+                    | Operator::CloseFillStroke
+                    | Operator::FillStroke
+                    | Operator::FillStrokeEvenOdd
+                    | Operator::CloseFillStrokeEvenOdd
+                    | Operator::EndPath
+                    | Operator::ClipNonZero
+                    | Operator::ClipEvenOdd
+                    | Operator::SetLineWidth { .. }
+                    | Operator::SetDash { .. }
+                    | Operator::SetLineCap { .. }
+                    | Operator::SetLineJoin { .. }
+                    | Operator::SetMiterLimit { .. }
+                    | Operator::SetRenderingIntent { .. }
+                    | Operator::SetFlatness { .. }
+                    | Operator::SetExtGState { .. }
+                    | Operator::PaintShading { .. }
+            )
+    }
+
     /// Returns `true` if this operator sets a colour or colour-space parameter.
     ///
     /// Used by the Type 3 `d1` glyph path: per ISO 32000-1:2008 §9.6.5.2, the

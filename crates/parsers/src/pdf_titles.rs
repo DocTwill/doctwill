@@ -184,8 +184,13 @@ impl Titles {
             all += n;
             heavy += if cell.bold { n } else { 0 };
         }
+        // A cell that begins with a light number does not count as bold.
+        let marked = |at: usize| {
+            let text = doc.blocks.get(at).and_then(|block| doc.block_text(block));
+            text.is_some_and(|text| text.contains("**"))
+        };
         // Where much of a page is bold, its weight tells no line from the others.
-        if heavy == 0 || heavy * 5 > all * 2 {
+        if heavy * 5 > all * 2 || heavy == 0 && !blocks.clone().any(marked) {
             return;
         }
         let drawn = Drawn::of(frame);
@@ -218,8 +223,18 @@ impl Titles {
                 continue;
             }
             let line = (words.as_str(), place, &print);
+            // Bold words behind the number of a section are a title whatever stands below them. In a
+            // list of contents another one stands right above or below.
+            let part = section(&words).filter(|_| marked && !words.ends_with(COLONS));
+            let bold = |at: usize| plain(doc, at).filter(|(_, bold)| *bold);
+            let mut near = [above, Some(block + 1)]
+                .into_iter()
+                .flatten()
+                .filter_map(bold);
+            let listed = near.any(|(words, _)| section(&words) == part);
+            let part = part.is_some() && !listed && !cut(doc, (&words, block + 1));
             // The next block can stand in another column than the lines below the title.
-            let sure = known.is_some() || running_below(&frame.lines, line);
+            let sure = known.is_some() || part || running_below(&frame.lines, line);
             let below =
                 || heads(doc, &frame.lines, line, (block + 1, next)).filter(|_| next.y0 > place.y0);
             let Some(sure) = sure.then_some(true).or_else(below) else {
@@ -455,6 +470,52 @@ fn numbered(doc: &Document, block: usize) -> Option<&str> {
     (found.level == Some((3 + parts).min(6) as u8)).then_some(words)
 }
 
+/// Whether the words of a title go on in the next block: they end in a small word, or that block begins
+/// with a small letter, is another line in bold type without a number, or is one of a list of contents.
+/// Behind a colon stands the value of a label.
+fn cut(doc: &Document, (words, next): (&str, usize)) -> bool {
+    let text = doc.blocks.get(next).and_then(|b| doc.block_text(b));
+    let text = text.unwrap_or_default();
+    let counted = |words: &str| {
+        let mut first = words.split_whitespace().take(2);
+        first.any(|word| word.contains(char::is_numeric))
+    };
+    let line = plain(doc, next).filter(|(words, bold)| *bold && title(words) && !counted(words));
+    let first = text.trim_start_matches(['*', '_', '[']);
+    small_end(words)
+        || line.is_some()
+        || first.starts_with(|c: char| c.is_lowercase() || c == ':')
+        || text.contains(".....")
+}
+
+/// What shows a line to be the title of a section, alike for those of one kind: how many numbers it has,
+/// two in "2.1 Method", or the word before its number in "Chapter 2. Method". One number alone can be
+/// that of an item.
+fn section(text: &str) -> Option<(usize, String)> {
+    let word = || text.split_whitespace().next().map(str::to_lowercase);
+    let chapter = || {
+        chapter(text)
+            .filter(|title| !title.is_empty())
+            .and_then(|_| word())
+    };
+    let parts = depth(text).filter(|parts| *parts > 1);
+    (parts.map(|parts| (parts, String::new()))).or_else(|| chapter().map(|word| (0, word)))
+}
+
+/// What stands behind the word for a part of a text and its number or letter: "Method" in "Chapter 2.
+/// Method".
+fn chapter(text: &str) -> Option<&str> {
+    let (word, rest) = text.trim_start().split_once(' ')?;
+    let rest = rest.trim();
+    let (number, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+    let number = number.trim_end_matches(['.', ':', ')']).as_bytes();
+    let digits = number.len() <= 3 && number.iter().all(u8::is_ascii_digit);
+    let roman = number.iter().all(|b| b"IVX".contains(b));
+    let letter = matches!(number, [b'A'..=b'Z']);
+    let known = names_part(word) && !number.is_empty() && (digits || roman || letter);
+    known.then_some(rest.trim_start())
+}
+
 /// A title or another short line in bold type on a page.
 struct Bold {
     place: Place,
@@ -606,21 +667,39 @@ fn plain(doc: &Document, block: usize) -> Option<(String, bool)> {
     if text.len() > 4 * SIGNS || text.starts_with(['|', '<', '!', '`']) {
         return None;
     }
+    let clean = |text: &str| {
+        let text = text.replace('*', "");
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let words = clean(text);
+    // The number before a title can have the weight of the text, and the word for a chapter as well. One
+    // without a point can be that of a page or a line.
+    let (number, bold) = text.split_at(text.find('*').unwrap_or(0));
+    let title = numbered_title(&words).or_else(|| lettered(&words));
+    let whole = title.is_some_and(|title| letters(number) == 0 && title == clean(bold));
+    let part = section(&words).is_some();
+    // "2. **Name:**" is an item with its label.
+    if whole && !part && words.ends_with(COLONS) {
+        return None;
+    }
+    let point = number.trim_end().ends_with(['.', ')']);
+    let light = whole && (part || point) || chapter(number).is_some_and(str::is_empty);
+    let text = if light { bold } else { text };
     let marked = text.contains("**") && text.split("**").step_by(2).all(|t| letters(t) == 0);
     // "**Molecular weight:** 313.4" is a value with its label.
     let behind = text.rsplit("**").next().unwrap_or_default();
     if marked && behind.contains(char::is_numeric) {
         return None;
     }
-    // A star behind the words that no star before them opens refers to a note.
+    // A star behind the words that no star before them opens refers to a note. Those that do not come in
+    // pairs are the sign of a note, or part bold words from slanted ones.
     let opening = text.len() - text.trim_start_matches('*').len();
     let closing = text.len() - text.trim_end_matches('*').len();
-    if closing > opening || text.contains("\\*") {
+    let open = text.matches("**").count() % 2 == 1;
+    if closing > opening || open || text.contains("\\*") {
         return None;
     }
-    let words = text.replace('*', "");
-    let words: Vec<_> = words.split_whitespace().collect();
-    Some((words.join(" "), marked))
+    Some((words, marked))
 }
 
 /// Whether words can be a title: no sentence, no value, no caption, no address on the net.
@@ -1113,7 +1192,8 @@ fn heads(
     if gap < 0.5 * size && !ended((words, title, size), bare, room()) {
         return None;
     }
-    let bold = plain(doc, next).filter(|(_, bold)| *bold);
+    // Bold words behind a number in the weight of the text are an item or the next title.
+    let bold = plain(doc, next).filter(|(_, bold)| *bold && text.starts_with('*'));
     let list = item(text);
     let names = words.matches([',', '，', '、']).count() > 1;
     // Words in bold type can go on in the first ones below them.
@@ -1130,10 +1210,14 @@ fn heads(
 /// Whether the words of a line that fills its column can go on in the next one: the last of them is a
 /// small one, or the script has no capitals, which would show that something else begins there.
 fn open_end(words: &str, next: &str) -> bool {
-    let last = words.split_whitespace().last().unwrap_or_default();
-    let small = last.chars().count() < 4 && last.chars().all(char::is_lowercase);
     let first = next.chars().find(|c| c.is_alphabetic());
-    small || first.is_some_and(|c| !c.is_lowercase() && !c.is_uppercase())
+    small_end(words) || first.is_some_and(|c| !c.is_lowercase() && !c.is_uppercase())
+}
+
+/// Whether the last word is a small one, as "of" and "the" are.
+fn small_end(words: &str) -> bool {
+    let last = words.split_whitespace().last().unwrap_or_default();
+    last.chars().count() < 4 && last.chars().all(char::is_lowercase)
 }
 
 /// The edges of the column of running text around a title, by the lines near it.
