@@ -100,23 +100,23 @@ fn values(labels: &[&Piece], lines: &[&Piece]) -> Option<Vec<Option<usize>>> {
         return None;
     }
     let right = lines.iter().map(|p| p.x1).fold(f32::MIN, f32::max);
-    let (mut at, mut last) = (0, None);
+    let mut at = 0;
     let mut found = Vec::with_capacity(labels.len());
     for label in labels {
-        // A sign in large type can be level with two labels. It belongs to the first of them.
         while lines
             .get(at)
-            .is_some_and(|p| last == Some(at) || p.y > label.y && !level(p, label))
+            .is_some_and(|p| p.y > label.y && !level(p, label))
         {
             at += 1;
         }
         let own = lines
             .get(at)
             .filter(|p| level(p, label) && p.x0 >= label.x1);
-        if own.is_some() && at > 0 && goes_on(lines[at - 1], lines[at], right) {
+        // A line in large type can be level with two labels, and nothing tells whose value it is.
+        let is_taken = own.is_some() && found.iter().flatten().last() == Some(&at);
+        if is_taken || own.is_some() && at > 0 && goes_on(lines[at - 1], lines[at], right) {
             return None;
         }
-        last = own.map(|_| at).or(last);
         found.push(own.map(|_| at));
     }
     let own = found.iter().flatten().count();
@@ -296,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_in_large_type_has_one_label() {
+    fn a_line_that_two_labels_claim_belongs_to_none() {
         // The type of the dash is so large that it is level with two labels.
         let labels = [("Boat:", 700.), ("Captain:", 688.), ("Pier:", 676.)];
         let labels = labels.map(|(text, y)| run(text, 72., y, 5., 0));
@@ -313,7 +313,7 @@ mod tests {
         let left = pieces(&labels).unwrap();
         let [left, right] = [&left, &right].map(|p| p.iter().collect::<Vec<_>>());
         assert!(level(left[1], right[1]) && level(left[2], right[1]));
-        assert_eq!(values(&left, &right), Some(vec![Some(0), Some(1), Some(2)]));
+        assert_eq!(values(&left, &right), None);
     }
 
     #[test]
