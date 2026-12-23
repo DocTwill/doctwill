@@ -6,11 +6,12 @@ use super::{
     boxes::Boxes,
     records::{Part, State, long, part, take, word},
 };
-use crate::ppt_pictures::{records, shape, shape_cropped, shape_zero_size};
+use crate::ppt_pictures::{fill, pib, records, shape, shape_cropped, shape_zero_size};
 use doctwill_core::Builder;
 use office_oxide::{
-    cfb::blip::BlipFormat,
+    cfb::{CfbReader, blip::BlipFormat},
     doc::{DocDocument, images::extract_images},
+    ir::{Element, Image, ImageFormat},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -27,6 +28,8 @@ pub(super) enum Anchor {
 struct Uses {
     hidden: usize,
     shown: bool,
+    /// The text places a shape with it, and nothing hides that shape.
+    placed: bool,
 }
 
 #[derive(Default)]
@@ -44,6 +47,9 @@ pub(super) struct Hidden {
     blocked: bool,
     safe_digests: HashSet<String>,
     cut_complete: bool,
+    /// The pictures of shapes beside the text that show: their places in the stream of the text,
+    /// each with its UID. The shared reader looks for pictures in another stream only.
+    floating: Vec<(Range<usize>, Vec<u8>)>,
 }
 
 impl Anchors {
@@ -434,11 +440,11 @@ fn placements(plc: &[u8], anchors: &HashMap<usize, State>) -> HashMap<u32, bool>
 }
 
 fn drawing(body: &[u8], ids: &HashMap<u32, bool>, uses: &mut HashMap<usize, Uses>) {
-    let mut stack = vec![(body, false)];
-    while let Some((group, mut hidden)) = stack.pop() {
+    let mut stack = vec![(body, false, false)];
+    while let Some((group, mut hidden, mut placed)) = stack.pop() {
         for (_, _, tag, body) in records(group) {
             match tag {
-                0xf003 => stack.push((body, hidden)),
+                0xf003 => stack.push((body, hidden, placed)),
                 0xf004 => {
                     let id = records(body)
                         .find(|r| r.2 == 0xf00a)
@@ -446,8 +452,16 @@ fn drawing(body: &[u8], ids: &HashMap<u32, bool>, uses: &mut HashMap<usize, Uses
                     let anchor = id.and_then(|id| ids.get(&id)).copied();
                     let (images, own, parent) = shape(body);
                     let concealed = hidden || own || anchor == Some(true);
+                    // The text places a group by the shape that stands for it.
+                    let stands = placed || anchor == Some(false);
                     if parent {
-                        hidden = concealed;
+                        (hidden, placed) = (concealed, stands);
+                    }
+                    if stands && !concealed {
+                        let fill = fill(body).filter(|(_, page)| !page);
+                        for index in pib(body).into_iter().chain(fill.map(|fill| fill.0)) {
+                            uses.entry(index).or_default().placed = true;
+                        }
                     }
                     for index in images {
                         let item = uses.entry(index).or_default();
@@ -459,6 +473,19 @@ fn drawing(body: &[u8], ids: &HashMap<u32, bool>, uses: &mut HashMap<usize, Uses
             }
         }
     }
+}
+
+/// Where a stream holds the picture that an entry of the store names. Its position alone proves
+/// nothing: the picture there must have the 16-byte UID of the entry.
+fn stored(stream: &[u8], entry: &[u8]) -> Option<Range<usize>> {
+    let at = long(entry, 28)? as usize;
+    let raw = stream.get(at..)?;
+    let known = matches!(word(raw, 2)?, 0xf01a..=0xf01f | 0xf029 | 0xf02a);
+    if !known || raw.get(8..24)? != entry.get(2..18)? {
+        return None;
+    }
+    let size = (long(raw, 4)? as usize).checked_add(8)?;
+    (size <= raw.len()).then(|| at..at + size)
 }
 
 fn floating(
@@ -507,25 +534,18 @@ fn floating(
         // A delay offset normally names WordDocument, which the Data
         // scanner never extracts. Only mask a BLIP in Data if both the
         // position and its 16-byte OfficeArt UID prove it is the same.
-        let Some(at) = long(entry, 28).map(|v| v as usize) else {
-            continue;
-        };
-        let Some(raw) = data.get(at..) else { continue };
-        if !matches!(word(raw, 2), Some(0xf01a..=0xf01f | 0xf029 | 0xf02a))
-            || raw.get(8..24) != entry.get(2..18)
-        {
-            continue;
-        }
-        let Some(size) = long(raw, 4)
-            .and_then(|v| (v as usize).checked_add(8))
-            .filter(|&n| n <= raw.len())
-        else {
+        let Some(place) = stored(data, entry) else {
+            if usage.placed
+                && let Some(place) = stored(doc, entry)
+            {
+                result.floating.push((place, entry[2..18].to_vec()));
+            }
             continue;
         };
         if usage.shown {
-            visible.insert(at);
+            visible.insert(place.start);
         } else {
-            hidden.insert(at, at + size);
+            hidden.insert(place.start, place.end);
         }
     }
     for (start, end) in hidden {
@@ -559,6 +579,30 @@ impl Hidden {
             }
         }
         Some(digests)
+    }
+
+    /// The pictures that stand beside the text and show, as the shared reader gives the others.
+    pub fn floating(&self, bytes: &[u8]) -> Vec<Element> {
+        if self.floating.is_empty() || self.blocked {
+            return Vec::new();
+        }
+        let file = CfbReader::new(Cursor::new(bytes)).ok();
+        let text = file.and_then(|mut file| file.open_stream("WordDocument").ok());
+        let text = text.unwrap_or_default();
+        let places = self.floating.iter().filter_map(|(place, uid)| {
+            let raw = text.get(place.clone())?;
+            (raw.get(8..24)? == uid).then_some(raw)
+        });
+        let images = places.flat_map(extract_images);
+        images
+            .map(|image| {
+                Element::Image(Image {
+                    format: ImageFormat::from_blip(&image.format),
+                    data: Some(image.data),
+                    ..Default::default()
+                })
+            })
+            .collect()
     }
 
     pub fn mask(&mut self, bytes: &mut Vec<u8>) {
@@ -624,7 +668,7 @@ mod tests {
     use doctwill_core::{Format, Limits};
     use office_oxide::{
         DocumentIR,
-        ir::{Element, Image, Paragraph, Section},
+        ir::{Paragraph, Section},
     };
 
     #[test]

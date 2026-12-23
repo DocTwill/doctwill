@@ -305,6 +305,16 @@ fn half_filled(c: char) -> bool {
     "，、。．；：！？）］｝〕〉》」』】".contains(c)
 }
 
+/// The space from the end of a text to what begins at `left`, in `em`. A run in the empty half of
+/// a square stands beside the sign and not on it.
+fn space(text: &str, right: f32, left: f32, em: f32) -> f32 {
+    let gap = (left - right) / em;
+    match gap < 0.0 && text.ends_with(half_filled) {
+        true => (gap + 0.5).min(0.0),
+        false => gap,
+    }
+}
+
 /// Whether a run is one sign in a square of its own.
 fn square(run: &Run) -> bool {
     let mut signs = run.text.chars();
@@ -716,7 +726,7 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
                 continue;
             };
             let (gap, reach) = match before {
-                false => ((group.left - word.right) / word.size, behind),
+                false => (space(word.text, word.right, group.left, word.size), behind),
                 true => {
                     let gap = (word.left - group.right) / word.size;
                     let small = group.size <= word.size * SMALLER;
@@ -759,9 +769,13 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
                 // An opening bracket or a sum bears nothing at its right. A slash
                 // bears the lower number of a fraction, which is no script.
                 false => {
+                    // Behind the square of a comma or a stop begins the next sentence, but a
+                    // bracket bears what stands behind its square as well.
+                    let inside = group.left < word.right;
                     let ends = |c: char| {
-                        let sign = sign(c) || ".,;:!?)]}\"'”’»%‰€$£…|∂∇∞‖）］".contains(c);
-                        c.is_alphanumeric() || sign
+                        let sign =
+                            sign(c) || ".,;:!?)]}\"'”’»%‰€$£…|∂∇∞‖）］｝〕〉》」』】".contains(c);
+                        c.is_alphanumeric() || sign || inside && half_filled(c)
                     };
                     let lower = word.text.ends_with(slash) && first.y < word.y;
                     word.text.ends_with(ends)
@@ -851,10 +865,7 @@ fn search(
             let run = &all[i];
             if let Some(group) = &mut last {
                 let own = &all[group.runs.start];
-                let mut gap = (run.left - group.right) / own.size;
-                if gap < 0.0 && all[i - 1].text.ends_with(half_filled) {
-                    gap = (gap + 0.5).min(0.0);
-                }
+                let gap = space(all[i - 1].text, group.right, run.left, own.size);
                 let other = (run.size - own.size).abs() / own.size;
                 let touch = between(gap, TOUCH) && other <= BESIDE;
                 // The ink of a sign can stand in the middle of its square, with a
@@ -992,7 +1003,8 @@ fn joins(runs: &[Run], group: &Group, base: usize) -> bool {
     let shared = |run: &Run| run.right.min(group.right) - run.left.max(group.left);
     let covered: f32 = above.map(|run| shared(run).max(0.0)).sum();
     let room = covered <= (group.right - group.left) * 0.5;
-    let ends = |c: char| c.is_alphanumeric() || ".,;:!?…)]}\"'”’»%‰°′″）］".contains(c);
+    let sign = |c: char| ".,;:!?…)]}\"'”’»%‰°′″".contains(c) || half_filled(c);
+    let ends = |c: char| c.is_alphanumeric() || sign(c);
     let mut letters = 0;
     let long = signs(runs, group).any(|c| {
         letters = if c.is_alphabetic() { letters + 1 } else { 0 };
@@ -1477,6 +1489,26 @@ mod tests {
         ]);
         let note = shown(&square(note, &[1, 3, 5]));
         assert_eq!(note, [(true, "［1，2］".into(), "化学[12]".into())]);
+        // And the note itself in that of a bracket or of a stop.
+        for before in ["）", "。", "」"] {
+            let note = page(&[
+                ("HS", 10., 0., 0.),
+                (before, 10., 0., 0.),
+                ("［", 5., 4., 0.),
+                ("11", 5., 4., 2.5),
+                ("］", 5., 4., 0.),
+                ("等", 10., 0., 2.5),
+            ]);
+            let note = shown(&square(note, &[1, 2, 4]));
+            assert_eq!(note, [(true, "［11］".into(), "HS[11]等".into())]);
+        }
+        // A label behind the whole square of a stop is none.
+        let label = page(&[
+            ("時間です", 10., 0., 0.),
+            ("。", 10., 0., 0.),
+            ("12", 6., 2., 7.),
+        ]);
+        assert_eq!(shown(&square(label, &[1])), []);
         // The square of the dot begins under the digit, its ink behind it.
         let water = page(&[
             ("FeCl", 10., 0., 0.),

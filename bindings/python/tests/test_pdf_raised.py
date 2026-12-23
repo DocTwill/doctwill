@@ -227,12 +227,75 @@ def test_a_raised_number_sign_begins_a_note(tmp_path):
     assert "the source. <sup>#</sup> Compared to the untreated group." in text, text
 
 
+@pytest.mark.parametrize("tab", [0, 14])
+def test_a_note_is_no_part_of_the_text_above_it(tmp_path, tab):
+    # The page ends inside a sentence. A short note looked like the value of a label.
+    words = [
+        b"The council sat until the evening and heard the miller, who had written",
+        b"to the keeper of the bridge twice, and once more in the winter, when",
+    ]
+    notes = [
+        (b"49", b" Ibid, p. 155, note 6."),
+        (b"50", b" Cf. Ibid, pp. 159-160 and 164, and the letters of the keeper."),
+        (b"51", b" Ibid, p. 167."),
+    ]
+    lines = [runs(60, 240 - 14 * at, body(line)) for at, line in enumerate(words)]
+    lines += [
+        runs(60, 180 - 12 * at, (number, 6, 3.4), (note, 9, 0, tab))
+        for at, (number, note) in enumerate(notes)
+    ]
+    found = [" ".join(part.split()) for part in load(tmp_path, *lines).content.split("\n\n")]
+    assert found[0].endswith("in the winter, when"), found
+    begins = [part.split()[0] for part in found[1:]]
+    assert begins == [f"<sup>{at}</sup>" for at in (49, 50, 51)], found
+
+
 def test_the_star_of_a_note_is_no_sign_of_an_item(tmp_path):
     page = runs(60, 700, body(b"The rule says so and the notes below give the source."))
     notes = [b"\\(Miller, Ann. The river.\\)", b"\\(Keeper, Paul. The bridge.\\)"]
     lines = [runs(60, 160 - 14 * at, (b"*", 6, 3.2), (note, 9, 0, 4.5)) for at, note in enumerate(notes)]
     text = read(tmp_path, page, *lines).replace("\\*", "*")
     assert "<sup>*</sup> (Miller, Ann." in text and "<sup>*</sup> (Keeper, Paul." in text, text
+
+
+@pytest.mark.parametrize(
+    ("words", "mark", "behind", "wanted"),
+    [
+        (
+            "提取挥发性物质的方法有顶空法）",
+            ["［11］"],
+            "、顶空固相微萃取法和蒸馏萃取法。",
+            "顶空法）<sup>［11］</sup>、顶空",
+        ),
+        # The number and the bracket behind it are two runs.
+        ("〈生物学的同等性試験〉", ["1", "）"], "", "試験〉<sup>1）</sup>"),
+    ],
+    ids=["one run", "two runs"],
+)
+def test_the_number_of_a_note_stands_in_the_empty_half_of_a_bracket(tmp_path, words, mark, behind, wanted):
+    """A bracket fills the left half of its square, and what follows it begins in the other half."""
+    pdfmetrics = pytest.importorskip("reportlab.pdfbase.pdfmetrics")
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfgen import canvas as drawing
+
+    font = "STSong-Light"
+    pdfmetrics.registerFont(UnicodeCIDFont(font))
+    page = drawing.Canvas(str(tmp_path / "half.pdf"))
+    x = 72
+    for text, size, rise, back in [
+        (words, 10, 0, 0),
+        *((part, 5, 5, 0 if at else 5) for at, part in enumerate(mark)),
+        (behind, 10, 0, 2.5),
+    ]:
+        x -= back
+        page.setFont(font, size)
+        page.drawString(x, 700 + rise, text)
+        x += pdfmetrics.stringWidth(text, font, size)
+    page.setFont(font, 10)
+    page.drawString(72, 684, "健康成人男子に絶食単回経口投与して血漿中の濃度を測定した。")
+    page.save()
+    text = doctwill.load(tmp_path / "half.pdf").content
+    assert wanted in text, text
 
 
 def test_a_small_number_beside_the_middle_of_its_line_is_no_note(tmp_path):

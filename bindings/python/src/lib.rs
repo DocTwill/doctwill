@@ -18,10 +18,11 @@ use doctwill::{
     Answer, BatchOptions, Document, Error, Loader, Recognizer, Records, Rows, Tesseract,
 };
 use loaded::Loaded;
-use pyo3::types::{PyBytes, PyList, PyString};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 use pyo3::{
     create_exception,
     exceptions::{PyOSError, PyValueError},
+    intern,
     prelude::*,
 };
 use std::{
@@ -475,13 +476,36 @@ impl PyDocument {
     fn _picture_titles(&self, py: Python<'_>) -> Vec<(usize, usize)> {
         py.detach(|| doctwill::picture_titles(&self.0))
     }
-    fn _table_cells(&self, py: Python<'_>, index: usize) -> PyResult<Py<PyAny>> {
-        let table = self
-            .0
-            .tables
-            .get(index)
+    /// The cells of one table, as `tables` gives them. A packet cites each of them, and there are many: the names
+    /// of their fields are made once for all.
+    fn _table_cells(&self, py: Python<'_>, index: usize) -> PyResult<Option<Py<PyList>>> {
+        let table = (self.0.tables.get(index))
             .ok_or_else(|| pyo3::exceptions::PyIndexError::new_err("invalid table index"))?;
-        view(py, &table.cells)
+        let Some(cells) = &table.cells else {
+            return Ok(None);
+        };
+        let given = PyList::empty(py);
+        for cell in cells {
+            let doctwill::TableCell {
+                row,
+                column,
+                rowspan,
+                colspan,
+                text,
+                value,
+            } = cell;
+            let fields = PyDict::new(py);
+            fields.set_item(intern!(py, "row"), row)?;
+            fields.set_item(intern!(py, "column"), column)?;
+            fields.set_item(intern!(py, "rowspan"), rowspan)?;
+            fields.set_item(intern!(py, "colspan"), colspan)?;
+            fields.set_item(intern!(py, "text"), text)?;
+            if let Some(value) = value {
+                fields.set_item(intern!(py, "value"), value)?;
+            }
+            given.append(fields)?;
+        }
+        Ok(Some(given.unbind()))
     }
     /// Structured drawing data, or None. The native inventory can include invisible definitions.
     #[getter]

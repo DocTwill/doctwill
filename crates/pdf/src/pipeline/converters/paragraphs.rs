@@ -43,6 +43,8 @@ const WORDS: u32 = 12;
 const MANY: u32 = 48;
 /// The letters of a sign that leaders part from what it stands for.
 const SIGN: usize = 4;
+/// The number of a note is smaller than its text by this much.
+const NOTE: f32 = 0.85;
 /// The lines before and behind one in the order of reading that can be its neighbours in print.
 const REACH: usize = 400;
 /// The lines that go on in other letters where these say nothing about the end of a title.
@@ -156,8 +158,11 @@ struct Line {
     signed: bool,
     /// What it says for an index.
     words: register::Words,
-    /// The number that it begins with as the entries of a list do.
+    /// The number that it begins with as the entries of a list do, or as a note does: that one stands
+    /// raised in smaller letters and has the sign `^` here. `lone` is a number that can be one, with
+    /// its height on the page.
     number: Option<(char, u32)>,
+    lone: Option<(u32, f32)>,
     /// Whether that number has a stop, as the one of a day has, and a word behind it.
     day: bool,
     /// Whether it begins as only the middle of a sentence does, and whether it ends so.
@@ -204,6 +209,8 @@ pub struct Run<'a> {
     x1: f32,
     y: f32,
     em: f32,
+    /// How much higher than `y` it was printed.
+    rise: f32,
     bold: bool,
     /// The width of its first word, and whether the next run can go on with that word.
     word: f32,
@@ -235,6 +242,7 @@ impl<'a> Run<'a> {
             x1: x.1 - width(count - tail, tail),
             y,
             em,
+            rise: 0.,
             bold,
             word: width(lead, word),
             open: lead + word >= count,
@@ -261,7 +269,10 @@ impl<'a> Run<'a> {
         };
         let x = (s.bbox.x, s.bbox.x + end);
         let bold = s.font_weight.is_bold();
-        Self::new(&s.text, x, s.bbox.y, s.font_size, bold, width)
+        Self {
+            rise: s.text_rise * s.font_size,
+            ..Self::new(&s.text, x, s.bbox.y, s.font_size, bold, width)
+        }
     }
 }
 
@@ -383,6 +394,12 @@ fn numbered(text: &str) -> Option<(char, u32)> {
     (whole && digits > 0).then(|| Some((sign, rest[..digits].parse().ok()?)))?
 }
 
+/// A number that is all of a text, as that of a note is.
+fn lone(text: &str) -> Option<u32> {
+    let digits = (1..=3).contains(&text.len()) && text.bytes().all(|c| c.is_ascii_digit());
+    digits.then(|| text.parse().ok())?
+}
+
 /// Whether a text begins with a number, a stop and a word: "14. May", "2. (second)".
 fn day(text: &str) -> bool {
     let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
@@ -498,6 +515,7 @@ impl Line {
             signed: signed(text),
             words: register::Words::of(text),
             number: numbered(text),
+            lone: lone(text).map(|number| (number, run.y + run.rise)),
             day: day(text),
             inner: (within(text), unfinished(text, false)),
             small_words: small_words(text),
@@ -539,6 +557,10 @@ impl Line {
             self.open = run.open;
         } else {
             self.open = false;
+        }
+        if let Some((number, y)) = self.lone.take() {
+            let raised = self.em < NOTE * run.em && y - run.y > 0.2 * run.em;
+            self.number = self.number.or(raised.then_some(('^', number)));
         }
         let (longer, alike) = (next.count > self.most, self.alike(run.em));
         if alike {
@@ -758,18 +780,24 @@ impl<'a> Column<'a> {
     }
 
     /// Whether a line begins the next entry of a list: the last one that began with a number at the
-    /// same place counts one less.
+    /// same place counts one less. Of notes the first one on a page is known by the next.
     fn counts(&self, i: usize) -> bool {
         let line = &self.lines[i];
         let Some((sign, number)) = line.number else {
             return false;
         };
+        let other = |l: &Line| {
+            let near = (l.x0 - line.x0).abs() < 1.2 * line.em;
+            l.number.filter(|other| near && other.0 == sign)
+        };
         let before = self.lines[i.saturating_sub(REACH)..i].iter().rev();
-        let last = before
-            .filter(|l| (l.x0 - line.x0).abs() < 1.2 * line.em)
-            .filter_map(|l| l.number.filter(|other| other.0 == sign))
-            .next();
+        let last = before.filter_map(other).next();
+        let next = || {
+            let below = self.lines[i + 1..].iter().take(REACH);
+            below.filter_map(other).next()
+        };
         last.is_some_and(|last| last.1 + 1 == number)
+            || sign == '^' && next().is_some_and(|next| next.1 == number + 1)
     }
 
     /// Whether the number of a line counts nothing: no other number stands at its place in the lines
@@ -1395,6 +1423,47 @@ mod tests {
         columns(&lines, Vec::new(), &mut places);
         spread(&lines, &mut places);
         places[rows[0].len() + 1].is_some_and(|place| place.on)
+    }
+
+    #[test]
+    fn notes_that_count_up_begin_a_line_each() {
+        // The runs of each line: their letters, where they begin and end, and their size.
+        type Runs = &'static [(&'static str, f32, f32, f32)];
+        let begins = |rows: [Runs; 3], rise: f32| {
+            let mut lines: Vec<Line> = Vec::new();
+            for (row, runs) in rows.into_iter().enumerate() {
+                let y = 500. - 12. * row as f32;
+                let run = |&(text, x0, x1, em)| Run {
+                    rise: if em < 10. { rise } else { 0. },
+                    ..Run::new(text, (x0, x1), y, em, false, |_, _| 0.)
+                };
+                let mut line = Line::of(row, &run(&runs[0]));
+                runs[1..].iter().for_each(|next| line.add(&run(next)));
+                lines.push(line);
+            }
+            let mut places = vec![None; lines.len()];
+            columns(&lines, Vec::new(), &mut places);
+            let next = |place: Option<Place>| place.is_some_and(|place| place.turn == Turn::Next);
+            places.into_iter().map(next).collect::<Vec<_>>()
+        };
+        const TEXT: Runs = &[("The river rose in the night, and the mill", 60., 260., 10.)];
+        const FIRST: Runs = &[
+            ("9", 60., 63., 6.),
+            ("See the letters of the miller.", 65., 200., 10.),
+        ];
+        const SECOND: Runs = &[("10", 60., 66., 6.), ("The same, page 4.", 68., 150., 10.)];
+        assert_eq!(begins([TEXT, FIRST, SECOND], 3.5), [false, true, true]);
+        // The numbers of lines in the margin stand on their lines.
+        assert_eq!(begins([TEXT, FIRST, SECOND], 0.), [false; 3]);
+        // One note alone, two that do not count up, and numbers as large as the text.
+        assert_eq!(begins([TEXT, FIRST, TEXT], 3.5), [false; 3]);
+        assert_eq!(begins([TEXT, SECOND, FIRST], 3.5), [false; 3]);
+        const LARGE: Runs = &[
+            ("9", 60., 65., 10.),
+            ("miles up the river stood a tower", 68., 260., 10.),
+        ];
+        const NEXT: Runs = &[("10", 60., 70., 10.), ("men lived in it", 73., 150., 10.)];
+        assert_eq!(begins([TEXT, LARGE, NEXT], 3.5), [false; 3]);
     }
 
     #[test]
