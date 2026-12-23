@@ -316,6 +316,11 @@ impl Shade {
         self.contrast(mark) > SAME
     }
 
+    /// The most light that it may have.
+    pub fn light(&self) -> f32 {
+        light(self.high)
+    }
+
     /// How far what is painted over it may be from it in red, green or blue.
     pub fn contrast(&self, mark: &Mark) -> f32 {
         let far = |own: Colour, under: Colour| {

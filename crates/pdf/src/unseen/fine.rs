@@ -33,7 +33,7 @@ pub(super) struct Strip {
 
 impl Strip {
     /// It as a paint, for the points of an area.
-    fn paint(&self, area: &Area) -> Paint {
+    pub(super) fn paint(&self, area: &Area) -> Paint {
         Paint {
             area: self.clip.area,
             shape: Shape::plain(self.clip.area),

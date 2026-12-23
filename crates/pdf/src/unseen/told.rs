@@ -507,7 +507,7 @@ impl Walk<'_> {
         let mut state = state.clone();
         state.fill = Ink::Colour(colour);
         // The picture's own mask takes the place of another one (11.6.5.2).
-        state.masked = false;
+        state.mask = None;
         let (frame, run) = (self.frames.len(), self.runs.len());
         self.frames.push(Frame {
             content: Arc::new(content.into_bytes()),

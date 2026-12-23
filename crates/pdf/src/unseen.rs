@@ -42,6 +42,7 @@ use crate::rendering::resolution::{LogicalColor, ResolutionContext, ResolvedColo
 use crate::replacement::Glyphs;
 use fine::Strip;
 use light::{Blend, Mark, Shade};
+use masks::{Mask, Soft};
 use memchr::memmem;
 use notes::{drawings, Note};
 use scan::{all_numbers, matrix_of, name, numbers, one, pieces, plain, Piece, Scan};
@@ -66,6 +67,7 @@ use veils::Veil;
 mod alphabet;
 mod fine;
 mod light;
+mod masks;
 mod notes;
 mod pictures;
 mod rims;
@@ -462,10 +464,24 @@ impl Ground<'_> {
         self.shade_with(point, |_| None)
     }
 
+    /// The same over another colour than that of the paper.
+    fn shade_over(&self, paper: Shade, point: Point) -> Shade {
+        self.shade_by(paper, point, |_| None)
+    }
+
     /// The same, where `known` may tell what a picture shows at the point.
     fn shade_with(&self, point: Point, known: impl Fn(&Paint) -> Option<Colour>) -> Shade {
+        self.shade_by(Shade::PAPER, point, known)
+    }
+
+    fn shade_by(
+        &self,
+        paper: Shade,
+        point: Point,
+        known: impl Fn(&Paint) -> Option<Colour>,
+    ) -> Shade {
         let mut over: SmallVec<[Mark; 4]> = SmallVec::new();
-        let (mut shade, mut light) = (Shade::PAPER, 1.0);
+        let (mut shade, mut light) = (paper, 1.0);
         for paint in self.paints().filter(|paint| paint.holds(point)) {
             let known = known(paint).map(Shade::of);
             if let Some(alone) = known.or_else(|| paint.mark.alone()) {
@@ -490,7 +506,8 @@ struct Look {
     fill: Option<f32>,
     stroke: Option<f32>,
     blend: Option<Blend>,
-    masked: Option<bool>,
+    /// Its soft mask, or that there is none any more.
+    mask: Option<Option<Rc<Soft>>>,
     width: Option<f32>,
     /// Where its font has the empty name, and the size.
     font: Option<(Rc<Scope>, f32)>,
@@ -666,7 +683,7 @@ impl Names {
             fill: value("ca").as_ref().and_then(number),
             stroke: value("CA").as_ref().and_then(number),
             blend: value("BM").as_ref().map(Blend::of),
-            masked: value("SMask").map(|mask| mask.as_name() != Some("None")),
+            mask: value("SMask").map(|mask| Soft::of(doc, &mask)),
             width: value("LW").as_ref().and_then(number),
             font: font.map(|(font, size)| {
                 let names = Rc::new(Names::of(&listed(font), doc).unwrap_or_default());
@@ -1184,8 +1201,7 @@ struct State {
     fill_alpha: f32,
     stroke_alpha: f32,
     blend: Blend,
-    /// Whether it has a soft mask.
-    masked: bool,
+    mask: Option<Rc<Mask>>,
     around: Around,
     width: f32,
     dashed: bool,
@@ -1220,7 +1236,7 @@ impl State {
             fill_alpha: 1.0,
             stroke_alpha: 1.0,
             blend: Blend::Normal,
-            masked: false,
+            mask: None,
             around: Around::default(),
             width: 1.0,
             dashed: false,
@@ -1237,11 +1253,9 @@ impl State {
     /// The marks of fills and of lines.
     fn marks(&self) -> [Mark; 2] {
         let Around {
-            clear,
-            mixed,
-            partly,
-            any,
+            clear, mixed, any, ..
         } = self.around;
+        let partly = self.mask.is_some() || !self.around.masks.is_empty();
         let mark = |ink, alpha: f32| {
             let (ink, dots) = match ink {
                 Ink::Dots(own) => (Ink::Colour(own), true),
@@ -1251,7 +1265,7 @@ impl State {
                 ink,
                 alpha: alpha * (1.0 - clear),
                 blend: if mixed { Blend::Unknown } else { self.blend },
-                partly: partly || self.masked || dots,
+                partly: partly || dots,
                 apart: any,
             }
         };
@@ -1261,6 +1275,12 @@ impl State {
         ]
     }
 
+    /// All soft masks through which it paints.
+    fn masks(&self) -> SmallVec<[Rc<Mask>; 1]> {
+        let around = self.around.masks.iter();
+        around.chain(&self.mask).cloned().collect()
+    }
+
     /// What paints a picture, a shading or a pattern.
     fn unknown(&self) -> Mark {
         self.marks()[0].unknown()
@@ -1268,13 +1288,13 @@ impl State {
 }
 
 /// The groups around what is painted, each of which is painted as a whole.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Around {
     /// How much light they let through.
     clear: f32,
-    /// Whether one of them has a blend mode, and whether one has a soft mask.
+    /// Whether one of them has a blend mode.
     mixed: bool,
-    partly: bool,
+    masks: SmallVec<[Rc<Mask>; 1]>,
     /// Whether there is any.
     any: bool,
 }
@@ -1662,6 +1682,9 @@ struct Walk<'d> {
     /// Whether there is any picture, and what those are like that text lies on.
     pictured: bool,
     pixels: RefCell<HashMap<Source, Pixels>>,
+    /// The soft masks so far, by what tells them and their matrix, and whether this follows one.
+    soft_masks: HashMap<(*const Soft, [u32; 6]), Rc<Mask>>,
+    in_mask: bool,
     /// What the pictures show that are seen through letters or lie under them.
     shown: RefCell<HashMap<ObjectRef, Sight>>,
     /// The bytes that are left for more of them.
@@ -1736,6 +1759,8 @@ impl<'d> Walk<'d> {
             absent: HashMap::new(),
             pictured: false,
             pixels: RefCell::default(),
+            soft_masks: HashMap::new(),
+            in_mask: false,
             shown: RefCell::default(),
             room: Cell::new(ROOM),
             last: None,
@@ -1868,7 +1893,9 @@ impl<'d> Walk<'d> {
                     state.fill_alpha = look.fill.unwrap_or(state.fill_alpha);
                     state.stroke_alpha = look.stroke.unwrap_or(state.stroke_alpha);
                     state.blend = look.blend.unwrap_or(state.blend);
-                    state.masked = look.masked.unwrap_or(state.masked);
+                    if let Some(mask) = look.mask {
+                        state.mask = mask.map(|soft| self.mask(&soft, &state.matrix));
+                    }
                     state.width = look.width.unwrap_or(state.width);
                     if let Some((scope, size)) = look.font {
                         state.kind.select(doc, &scope, "");
@@ -2179,7 +2206,7 @@ impl<'d> Walk<'d> {
             sides: [0.0; 2],
             mixed: true,
         };
-        self.put(shape, mark, state.masked.then_some(picture), state);
+        self.put(shape, mark, state.mask.is_some().then_some(picture), state);
     }
 
     fn put(&mut self, mut shape: Shape, mark: Mark, picture: Option<Picture>, state: &State) {
@@ -2596,8 +2623,9 @@ impl<'d> Walk<'d> {
             let clip = clip.as_deref();
             let faint =
                 !marks.is_empty() && self.faint(&marks, &core) && !run.kind.coloured(self.doc);
-            let compare = clip.is_some() || faint;
-            let found = compare.then(|| self.compare(&run, operands, clip, &marks, faint));
+            let masks = state.masks();
+            let compare = clip.is_some() || faint || !masks.is_empty();
+            let found = compare.then(|| self.compare(&run, operands, clip, &masks, &marks, faint));
             found.map_or((None, None, None), |(points, cut, pale)| {
                 (Some(points), cut, pale)
             })
@@ -2743,6 +2771,7 @@ impl<'d> Walk<'d> {
         run: &Run,
         operands: &[u8],
         clip: Option<&Clip>,
+        masks: &[Rc<Mask>],
         marks: &[Mark],
         faint: bool,
     ) -> (Vec<u16>, Option<Vec<u16>>, Option<Pale>) {
@@ -2755,15 +2784,18 @@ impl<'d> Walk<'d> {
         let mut spots = Vec::with_capacity(run.count);
         run.kind
             .write(operands, |glyph| spots.push(run.spots(&glyph)));
-        if let Some(clip) = clip {
-            let near = clip.near(&run.core);
-            if self.may(run.count * 9 * near.points) {
-                let holds = |spots| bits(spots, |spot| near.holds(spot));
-                found = spots.iter().map(holds).collect();
-                let whole = run.clips || found.iter().all(|points| *points == ALL);
-                cut = (!whole).then(|| found.clone());
-                run.complete(operands, &mut found, true);
-            }
+        let near = clip.map(|clip| clip.near(&run.core));
+        if let Some(near) = near.filter(|near| self.may(run.count * 9 * near.points)) {
+            let holds = |spots| bits(spots, |spot| near.holds(spot));
+            found = spots.iter().map(holds).collect();
+        }
+        if let Some(lit) = self.lit(masks, &run.core, &spots) {
+            let pairs = found.iter_mut().zip(lit);
+            pairs.for_each(|(points, lit)| *points &= lit);
+        }
+        if found.iter().any(|points| *points != ALL) {
+            cut = (!run.clips).then(|| found.clone());
+            run.complete(operands, &mut found, true);
         }
         if faint {
             let ground = self.ground(&run.core);
@@ -2954,20 +2986,13 @@ impl<'d> Walk<'d> {
         }
         // A group is painted as a whole, in the way set around it (11.6.6).
         if dict.contains_key("Group") {
-            let Around {
-                clear,
-                mixed,
-                partly,
-                ..
-            } = inner.around;
-            inner.around = Around {
-                clear: 1.0 - (1.0 - clear) * inner.fill_alpha,
-                mixed: mixed || inner.blend != Blend::Normal,
-                partly: partly || inner.masked,
-                any: true,
-            };
+            let around = &mut inner.around;
+            around.clear = 1.0 - (1.0 - around.clear) * inner.fill_alpha;
+            around.mixed |= inner.blend != Blend::Normal;
+            around.masks.extend(inner.mask.take());
+            around.any = true;
             (inner.fill_alpha, inner.stroke_alpha) = (1.0, 1.0);
-            (inner.blend, inner.masked) = (Blend::Normal, false);
+            inner.blend = Blend::Normal;
         }
         // A form that was drawn before has the same resources at each place.
         let known = self.scopes.get(&id).map(Rc::clone);

@@ -188,6 +188,82 @@ COVERS = {
 }
 
 
+ALL = "0 0 612 792 re f\n"
+
+
+def _through(
+    group, seen, kind="Luminosity", more="", text=None, box="0 0 612 792", resources="", objects=None
+):
+    """A text that is painted through a soft mask."""
+    head = f"/Type/XObject/Subtype/Form/BBox[{box}]/Group<</S/Transparency/CS/DeviceGray>>"
+    head += f"/Resources<</Font<</F1 5 0 R>>{resources}>>"
+    mask = f"/ExtGState<</Mask<</SMask<</S/{kind}/G 20 0 R{more}>>>>/Free<</SMask/None>>>>"
+    text = text or "/Mask gs\n" + ON_IT
+    text = "q " + text % ("SEEN" if seen else "LEAK") + "Q\n"
+    objects = {20: _stream(group.encode(), head.encode())} | (objects or {})
+    return _case(text, mask + "/XObject<</Fm 21 0 R/X1 22 0 R>>", objects)
+
+
+INVERTED = "/TR<</FunctionType 2/Domain[0 1]/N 1/C0[1]/C1[0]>>"
+SHADE = "/Shading<</S1<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Extend[true true]"
+SHADE += "/Function<</FunctionType 2/Domain[0 1]/N 1/C0[0]/C1[1]>>>>>>"
+MASKS = {
+    "black": _through("0 g " + ALL, seen=False),
+    "nearly black": _through("0.02 g " + ALL, seen=False),
+    "nothing": _through(" ", seen=False),
+    "white elsewhere": _through("1 g 0 0 20 20 re f", seen=False),
+    "white beyond its box": _through("1 g " + ALL, seen=False, box="0 0 20 20"),
+    "white that lets nothing through": _through("1 g 1 0 0 1 0 0 cm 0 0 0 0 re f", seen=False),
+    "black over white": _through("1 g " + ALL + "0 g " + ALL, seen=False),
+    "nothing, by its opacity": _through(" ", seen=False, kind="Alpha"),
+    "white": _through("1 g " + ALL, seen=True),
+    "grey": _through("0.3 g " + ALL, seen=True),
+    "white at the text": _through("1 g 50 580 400 40 re f", seen=True),
+    "white over black": _through("0 g " + ALL + "1 g " + ALL, seen=True),
+    "black, by its opacity": _through("0 g " + ALL, seen=True, kind="Alpha"),
+    "nothing on white": _through(" ", seen=True, more="/BC[1]"),
+    "black that is turned": _through("0 g " + ALL, seen=True, more=INVERTED),
+    "a shading": _through("/S1 sh", seen=True, resources=SHADE),
+    "a picture": _through(
+        "q 612 0 0 792 0 0 cm /X1 Do Q",
+        seen=True,
+        resources="/XObject<</X1 22 0 R>>",
+        objects={22: _picture(255)},
+    ),
+    "letters": _through("1 g " + _t(72, 598, "MMMMMMMMMM", 14), seen=True),
+    "lines side by side": _through("1 G " + LINES, seen=True),
+    "itself": _through(
+        "/Mask gs 1 g " + ALL, seen=True, resources="/ExtGState<</Mask<</SMask<</S/Luminosity/G 20 0 R>>>>>>"
+    ),
+    "of a kind that nobody knows": _through("0 g " + ALL, seen=True, kind="Shiny"),
+    "taken away again": _through("0 g " + ALL, seen=True, text="/Mask gs /Free gs\n" + ON_IT),
+    "around a form": _through(
+        "0 g " + ALL, seen=False, text="/Mask gs /Fm Do\n%%%s", objects={21: _form(ON_IT % "LEAK")}
+    ),
+    "around a group": _through(
+        "0 g " + ALL,
+        seen=False,
+        text="/Mask gs /Fm Do\n%%%s",
+        objects={
+            21: _stream(
+                (ON_IT % "LEAK").encode(),
+                b"/Type/XObject/Subtype/Form/BBox[0 0 612 792]/Group<</S/Transparency>>/Resources<</Font<</F1 5 0 R>>>>",
+            )
+        },
+    ),
+    "at the place where it was set": _through(
+        "1 g 0 0 60 20 re f",
+        seen=True,
+        text="q 1 0 0 1 60 590 cm 9 0 0 9 0 0 cm /Mask gs 0.111 0 0 0.111 -6.6 -65.5 cm\n" + ON_IT + "Q ",
+    ),
+    "moved away from the text": _through(
+        "1 g 50 580 400 40 re f",
+        seen=False,
+        text="q 1 0 0 1 0 -200 cm /Mask gs 1 0 0 1 0 200 cm\n" + ON_IT + "Q ",
+    ),
+}
+
+
 def _read(tmp_path, case):
     content, *others = case
     path = _page(tmp_path / "page.pdf", content, *others)
@@ -216,6 +292,20 @@ def test_a_letter_on_the_edge_of_a_box_is_read_once(tmp_path, side, edge):
 @pytest.mark.parametrize("name", COVERS)
 def test_a_cover_leaves_as_much_as_it_lets_through(tmp_path, name):
     _read(tmp_path, COVERS[name])
+
+
+@pytest.mark.parametrize("name", MASKS)
+def test_a_text_shows_where_its_soft_mask_has_light(tmp_path, name):
+    _read(tmp_path, MASKS[name])
+
+
+def test_a_soft_mask_can_show_a_part_of_a_line(tmp_path):
+    case = _through(
+        "1 g 0 0 200 792 re f",
+        seen=True,
+        text="/Mask gs\nBT /F1 12 Tf 72 598 Td (%s_text and all the other words LEAK of this line) Tj ET\n",
+    )
+    _read(tmp_path, case)
 
 
 @pytest.mark.parametrize("mode", ["Screen", "Overlay", "Lighten", "ColorDodge", "SoftLight", "Difference"])
