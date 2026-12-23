@@ -7,6 +7,7 @@ use doctwill_pdf::{
     geometry::{Point, Rect},
     layout::TextSpan,
 };
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
@@ -25,6 +26,25 @@ impl Edge {
 }
 
 type Text<'a> = (Point, &'a TextSpan);
+
+/// The runs of a page with the middle of each. Few pages with rules have a grid that asks for them.
+struct Texts<'a> {
+    runs: &'a [TextSpan],
+    placed: OnceCell<Vec<Text<'a>>>,
+}
+
+impl<'a> Texts<'a> {
+    fn of(runs: &'a [TextSpan]) -> Self {
+        let placed = OnceCell::new();
+        Self { runs, placed }
+    }
+
+    // Blank runs stay: painted between two words, they part them.
+    fn all(&self) -> &[Text<'a>] {
+        let place = |s: &'a TextSpan| (paint::centre(s), s);
+        (self.placed).get_or_init(|| self.runs.iter().map(place).collect())
+    }
+}
 
 pub struct Region {
     pub column_rules: Vec<f32>,
@@ -119,6 +139,77 @@ fn drawn(edges: &[Edge], axis: f32, position: f32) -> bool {
         .iter()
         .any(|e| (e.axis - axis).abs() < 1.5 && e.covers(position))
 }
+
+/// The places of a grid where a rule is drawn: as `drawn` says for the middle of each side of each of
+/// its cells, but every rule names the places that it covers. A drawing has thousands of both.
+struct Grid {
+    columns: usize,
+    side: Vec<bool>,
+    level: Vec<bool>,
+}
+
+impl Grid {
+    /// `xs` rise, and `ys` fall. There are two of each at least.
+    fn of(h: &[Edge], v: &[Edge], xs: &[f32], ys: &[f32]) -> Self {
+        let (rows, columns) = (ys.len() - 1, xs.len() - 1);
+        let middles =
+            |a: &[f32]| -> Vec<f32> { a.windows(2).map(|w| (w[0] + w[1]) / 2.).collect() };
+        let mut side = vec![false; rows * (columns + 1)];
+        for (c, along) in covered(v, xs, &middles(ys)) {
+            along.for_each(|r| side[r * (columns + 1) + c] = true);
+        }
+        let mut level = vec![false; (rows + 1) * columns];
+        for (r, along) in covered(h, ys, &middles(xs)) {
+            level[r * columns..][along].fill(true);
+        }
+        Self {
+            columns,
+            side,
+            level,
+        }
+    }
+
+    /// Whether a rule stands on the left of a cell. The column behind the last one is the right end.
+    fn side(&self, row: usize, column: usize) -> bool {
+        self.side[row * (self.columns + 1) + column]
+    }
+
+    /// Whether a rule lies above a cell. The row behind the last one is the lower end.
+    fn level(&self, row: usize, column: usize) -> bool {
+        self.level[row * self.columns + column]
+    }
+}
+
+/// For each rule the axes on which it lies, with the middles along them that it covers. Both lists are sorted.
+fn covered<'a>(
+    edges: &'a [Edge],
+    axes: &'a [f32],
+    middles: &'a [f32],
+) -> impl Iterator<Item = (usize, Range<usize>)> + 'a {
+    edges.iter().flat_map(|e| {
+        let near = |a: f32| (e.axis - a).abs() < 1.5;
+        let on = within(axes, |a| a < e.axis && !near(a), |a| a > e.axis && !near(a));
+        let along = within(middles, |m| m < e.lo - 1.5, |m| m > e.hi + 1.5);
+        on.map(move |i| (i, along.clone()))
+    })
+}
+
+/// The places in a sorted list that are neither below nor above. It rises or falls.
+fn within(list: &[f32], below: impl Fn(f32) -> bool, above: impl Fn(f32) -> bool) -> Range<usize> {
+    let falls = list.first() > list.last();
+    let (from, to) = match falls {
+        false => (
+            list.partition_point(|x| below(*x)),
+            list.partition_point(|x| !above(*x)),
+        ),
+        true => (
+            list.partition_point(|x| above(*x)),
+            list.partition_point(|x| !below(*x)),
+        ),
+    };
+    from..to.max(from)
+}
+
 fn root(groups: &mut [usize], mut idx: usize) -> usize {
     while groups[idx] != idx {
         groups[idx] = groups[groups[idx]];
@@ -158,8 +249,7 @@ pub fn regions(paths: &[PathContent], spans: &[TextSpan], limit: usize) -> Vec<R
             .1
             .push(e);
     }
-    // Blank runs stay: painted between two words, they part them.
-    let texts: Vec<Text> = spans.iter().map(|s| (paint::centre(s), s)).collect();
+    let texts = Texts::of(spans);
     let mut found = Vec::new();
     for (rules, v) in components.into_values() {
         match build(&rules, &v, &texts, limit, &h) {
@@ -167,7 +257,7 @@ pub fn regions(paths: &[PathContent], spans: &[TextSpan], limit: usize) -> Vec<R
             None => found.extend(side_by_side(&rules, &v, &texts, limit, &h)),
         }
     }
-    enclosing(found, spans, &texts)
+    enclosing(found, &texts)
 }
 
 /// The share of the letters between rules that may stand in none of their tables, as a note does.
@@ -176,13 +266,7 @@ const NOTE: f32 = 0.1;
 /// The tables among rules that meet, but whose outline is no rectangle: two of them side by side
 /// on one frame, of which one is longer. Nothing if more than a note stands in none of them, since
 /// the rules tell too little about the whole then.
-fn side_by_side(
-    h: &[Edge],
-    v: &[Edge],
-    texts: &[Text],
-    limit: usize,
-    page: &[Edge],
-) -> Vec<Region> {
+fn side_by_side(h: &[Edge], v: &[Edge], texts: &Texts, limit: usize, page: &[Edge]) -> Vec<Region> {
     let (xs, mut ys) = (axes(v), axes(h));
     ys.reverse();
     let (nr, nc) = (ys.len().saturating_sub(1), xs.len().saturating_sub(1));
@@ -190,7 +274,7 @@ fn side_by_side(
     {
         return vec![];
     }
-    let parts = closed(h, v, &xs, &ys);
+    let parts = closed(&Grid::of(h, v, &xs, &ys), nr, nc);
     if parts.len() < 2 {
         return vec![];
     }
@@ -217,7 +301,7 @@ fn side_by_side(
         return vec![];
     }
     let (mut all, mut loose) = (0, 0);
-    for (p, span) in texts {
+    for (p, span) in texts.all() {
         if xs[0] <= p.x && p.x <= xs[nc] && ys[nr] <= p.y && p.y <= ys[0] {
             let c = xs.partition_point(|x| *x <= p.x).saturating_sub(1);
             let r = ys.partition_point(|y| *y > p.y).saturating_sub(1);
@@ -244,17 +328,9 @@ struct Closed {
 
 /// The closed rectangles in a grid of rules: the cells side by side that cannot be reached from
 /// beyond the grid without crossing a rule, for as many rows as they are the same.
-fn closed(h: &[Edge], v: &[Edge], xs: &[f32], ys: &[f32]) -> Vec<Closed> {
-    let (nr, nc) = (ys.len() - 1, xs.len() - 1);
-    let middle = |a: &[f32], i: usize| (a[i] + a[i + 1]) / 2.;
-    let side: Vec<bool> = (0..nr * (nc + 1))
-        .map(|i| drawn(v, xs[i % (nc + 1)], middle(ys, i / (nc + 1))))
-        .collect();
-    let level: Vec<bool> = (0..(nr + 1) * nc)
-        .map(|i| drawn(h, ys[i / nc], middle(xs, i % nc)))
-        .collect();
-    let side = |r: usize, c: usize| side[r * (nc + 1) + c];
-    let level = |r: usize, c: usize| level[r * nc + c];
+fn closed(grid: &Grid, nr: usize, nc: usize) -> Vec<Closed> {
+    let side = |r: usize, c: usize| grid.side(r, c);
+    let level = |r: usize, c: usize| grid.level(r, c);
     let mut open = vec![false; nr * nc];
     let mut next = Vec::new();
     for r in 0..nr {
@@ -327,15 +403,14 @@ fn cut(edges: &[Edge], axis: (f32, f32), along: (f32, f32)) -> Vec<Edge> {
 
 // Rules around some columns of a table are no grid of it. Its rows are then
 // painted beyond them, and would lose their labels.
-fn enclosing(mut regions: Vec<Region>, spans: &[TextSpan], texts: &[Text]) -> Vec<Region> {
+fn enclosing(mut regions: Vec<Region>, texts: &Texts) -> Vec<Region> {
     let pieces = (!regions.is_empty())
-        .then(|| paint::pieces(spans))
+        .then(|| paint::pieces(texts.runs))
         .flatten();
     let Some(pieces) = pieces else {
         return regions;
     };
-    let centre: HashMap<_, _> = texts
-        .iter()
+    let centre: HashMap<_, _> = (texts.all().iter())
         .map(|(p, s)| (std::ptr::from_ref(*s), *p))
         .collect();
     let mut rows = vec![(0, 0); regions.len()];
@@ -364,7 +439,7 @@ fn enclosing(mut regions: Vec<Region>, spans: &[TextSpan], texts: &[Text]) -> Ve
 // Journals leave the outer sides of a grid open. The rules at the top and at
 // the bottom then end at the same place beyond the last vertical rule, and
 // the column between them has its own text.
-fn open_sides(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
+fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> Vec<Edge> {
     let (xs, ys) = (axes(v), axes(h));
     let (&[left, .., right], &[low, .., top]) = (&xs[..], &ys[..]) else {
         return vec![];
@@ -394,8 +469,7 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
             && outer > inner * sign + 6.
             && level(low)
             && ys[1..ys.len() - 1].iter().any(|y| level(*y))
-            && texts
-                .iter()
+            && (texts.all().iter())
                 .filter(|(p, s)| own(p) && !s.text.trim().is_empty())
                 .take(2)
                 .count()
@@ -411,7 +485,7 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
     sides
 }
 
-fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize, page: &[Edge]) -> Option<Region> {
+fn build(h: &[Edge], v: &[Edge], texts: &Texts, limit: usize, page: &[Edge]) -> Option<Region> {
     let mut v = v.to_vec();
     v.extend(open_sides(h, &v, texts));
     let v = &v[..];
@@ -431,30 +505,29 @@ fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize, page: &[Edge]) ->
         width: xs[nc] - xs[0],
         height: ys[0] - ys[nr],
     };
-    if squared_paper(v, &xs, texts, &bbox) {
+    if squared_paper(v, &xs, texts.all(), &bbox) {
         return None;
     }
+    let grid = Grid::of(h, v, &xs, &ys);
     let mut anchors: Vec<Option<(usize, usize)>> = vec![None; nr * nc];
     let mut merges = vec![];
     for r in 0..nr {
-        let y = (ys[r] + ys[r + 1]) / 2.0;
-        if !drawn(v, xs[0], y) || !drawn(v, xs[nc], y) {
+        if !grid.side(r, 0) || !grid.side(r, nc) {
             return None;
         }
         for c in 0..nc {
             if anchors[r * nc + c].is_some() {
                 continue;
             }
-            let x = (xs[c] + xs[c + 1]) / 2.;
-            if !drawn(h, ys[0], x) || !drawn(h, ys[nr], x) {
+            if !grid.level(0, c) || !grid.level(nr, c) {
                 return None;
             }
             let mut end = c + 1;
-            while end < nc && !drawn(v, xs[end], y) {
+            while end < nc && !grid.side(r, end) {
                 end += 1;
             }
             let mut bottom = r + 1;
-            while bottom < nr && !drawn(h, ys[bottom], x) {
+            while bottom < nr && !grid.level(bottom, c) {
                 bottom += 1;
             }
             for row in r..bottom {
@@ -474,7 +547,7 @@ fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize, page: &[Edge]) ->
             }
         }
     }
-    let inside = texts.iter().filter(|(p, _)| bbox.contains_point(p));
+    let inside = (texts.all().iter()).filter(|(p, _)| bbox.contains_point(p));
     let row = |y: f32| ys.partition_point(|r| *r > y).saturating_sub(1).min(nr - 1);
     let mut fields = paint::fields(inside.map(|(_, s)| *s), &xs, nr * nc, |p| {
         let c = xs.partition_point(|x| *x <= p.x).saturating_sub(1);
@@ -633,6 +706,49 @@ fn in_turn(lines: &[paint::Piece], order: &[usize], row: &impl Fn(f32) -> usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_grid_names_the_places_that_are_drawn() {
+        let mut state = 7_u64;
+        let mut below = |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        let mut drawn_places = [0; 2];
+        for _ in 0..400 {
+            let mut rules = |n: u64| {
+                let mut edges = vec![];
+                for _ in 0..n {
+                    let at = below(12) as f32 * 10. + below(8) as f32 * 0.5;
+                    let from = below(12) as f32 * 10. + below(5) as f32;
+                    edge(&mut edges, at, from, from + below(60) as f32);
+                }
+                join(edges)
+            };
+            let (h, v) = (rules(14), rules(14));
+            let (xs, mut ys) = (axes(&v), axes(&h));
+            ys.reverse();
+            if xs.len() < 2 || ys.len() < 2 {
+                continue;
+            }
+            let grid = Grid::of(&h, &v, &xs, &ys);
+            let middle = |a: &[f32], i: usize| (a[i] + a[i + 1]) / 2.;
+            for r in 0..ys.len() {
+                for c in 0..xs.len() {
+                    if r + 1 < ys.len() {
+                        let there = drawn(&v, xs[c], middle(&ys, r));
+                        assert_eq!(grid.side(r, c), there);
+                        drawn_places[usize::from(there)] += 1;
+                    }
+                    if c + 1 < xs.len() {
+                        assert_eq!(grid.level(r, c), drawn(&h, ys[r], middle(&xs, c)));
+                    }
+                }
+            }
+        }
+        assert!(drawn_places.iter().all(|n| *n > 1000), "{drawn_places:?}");
+    }
     #[test]
     fn nearby_axes_do_not_swallow_an_earlier_table() {
         let mut edges = vec![];
