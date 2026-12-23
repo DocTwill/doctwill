@@ -4,7 +4,7 @@ use super::{
     heads::{self, Rules},
     labels, level,
     listed::{Listed, Shown},
-    paint, several, turned, weave,
+    paint, several, stacks, turned, weave,
 };
 use crate::pdf_evidence::right_to_left;
 use crate::pdf_lines::Index;
@@ -127,6 +127,8 @@ pub(super) struct Context<'a> {
     pub pages: &'a dyn Fn() -> usize,
     /// Whether the page is known to have contents.
     pub contents: bool,
+    /// Whether columns that are painted by themselves go behind the names of their rows.
+    pub paired: bool,
 }
 
 struct Line<'a, 'b> {
@@ -670,6 +672,22 @@ fn one_type(a: &Line, b: &Line) -> bool {
     slanted(a) == slanted(b) && !parted
 }
 
+/// The edges of the first line of the running text that follows the rest of a title, if the title stands
+/// between them and the line is wide enough to show the margins of the column. A title has larger letters
+/// than its text, or bold ones. Names above the columns of a table can be smaller than its rows, and stand
+/// beside the first of them.
+fn column_below(lines: &[Line], body: f32) -> Option<(f32, f32)> {
+    let title = &lines[0];
+    let alike =
+        |line: &&Line| line.bold == title.bold && (line.em - title.em).abs() < 0.05 * title.em;
+    let below = lines.iter().take(TITLE_LINES).find(|line| !alike(line))?;
+    let text = !below.bold && (below.em - body).abs() < 0.05 * body;
+    let shows = title.bold || title.em > below.em;
+    let over = title.x0 > below.x0 - title.em && title.x1 < below.x1 + title.em;
+    let wide = below.x1 - below.x0 >= 14. * body;
+    (text && shows && over && wide).then_some((below.x0, below.x1))
+}
+
 /// Whether a short field ends line `a` or begins line `b`, as in the lines of an address with its
 /// telephone number or of a form. No sentence goes on from such a field, and into one only with a
 /// small letter: the boxes for the answer can stand behind the end of a question.
@@ -1064,6 +1082,9 @@ fn letters_of_text(looks: &BTreeMap<(i32, bool), usize>) -> (f32, bool) {
     })
 }
 
+/// The full stops of scripts that have one of their own. It is nothing but the end of a sentence.
+const STOPS: [char; 6] = ['。', '｡', '।', '॥', '۔', '։'];
+
 fn title(text: &str, large: bool) -> bool {
     // The number of a section is neither a value nor the end of a sentence.
     let text = numbered_title(text).unwrap_or(text);
@@ -1079,6 +1100,7 @@ fn title(text: &str, large: bool) -> bool {
         && !heads_nothing(text)
         && !text.starts_with(|c: char| c.is_ascii_digit() || "+-$€£¥%<>=".contains(c))
         && !text.ends_with(['-', ',', ';'])
+        && !(text.contains(STOPS) || pauses(text))
         && !goes_on(text)
         && !text.contains("....")
         && !(has_box(text) || is_labels(text))
@@ -1257,6 +1279,10 @@ pub(super) struct Evidence {
     body: f32,
     /// Whether the text was painted in layers, which says little about its order.
     layered: bool,
+    /// Whether the page has the index of a book whose pages stand in fields of their own.
+    index: bool,
+    /// Whether columns that are painted by themselves went behind the names of their rows.
+    paired: bool,
     /// Whether fields that cover rows of two blocks have joined them.
     covers: bool,
 }
@@ -1714,8 +1740,8 @@ impl Composer<'_> {
                     || a.last().ends_with('-');
                 // Its next word has no room there. A line in the middle of the column has it on both sides.
                 let title = || {
-                    let edge = self.edge_below(&lines[end..]);
-                    let edge = edge.map(|edge| edge.max(right) + (a.x0 - left).max(0.) + em);
+                    let edge = column_below(&lines[end..], self.body)
+                        .map(|(x0, x1)| x1.max(right) + (a.x0 - x0.min(left)).max(0.) + em);
                     edge.is_some_and(|edge| one_type(a, b) && continues(a, b, edge, pitch, item))
                 };
                 close =
@@ -1752,17 +1778,6 @@ impl Composer<'_> {
         }
         let last = lines.last().and_then(|line| line.pieces.last());
         self.before = last.map(|piece| (text, piece.text(), self.parts.len()));
-    }
-
-    /// Where the first line of the running text ends that follows the rest of a title, if it is wide enough
-    /// to show the margin of the column.
-    fn edge_below(&self, lines: &[Line]) -> Option<f32> {
-        let title = &lines[0];
-        let alike =
-            |line: &&Line| line.bold == title.bold && (line.em - title.em).abs() < 0.05 * title.em;
-        let below = lines.iter().take(TITLE_LINES).find(|line| !alike(line))?;
-        let text = !below.bold && (below.em - self.body).abs() < 0.05 * self.body;
-        (text && below.x1 - below.x0 >= 14. * self.body).then_some(below.x1)
     }
 
     /// Whether a line belongs to a program: all its letters have one width, and the first view does not
@@ -2229,7 +2244,8 @@ impl Composer<'_> {
         for entry in entries {
             let mut lines: Vec<Line> = entry.title.into_iter().map(Line::new).collect();
             if let Some(number) = entry.number {
-                let mut line = Line::new(vec![number]);
+                let numbers = std::iter::once(number).chain(entry.more);
+                let mut line = Line::new(numbers.collect());
                 line.number = true;
                 lines.push(line);
             }
@@ -2365,6 +2381,12 @@ impl Composer<'_> {
     /// Writes rows of several fields as a table, if they are one, and the `text` rows above them. The
     /// first of them are the `head` that is known. `limit` is the baseline of the text above them.
     fn band(&mut self, rows: &[Row], text: usize, head: usize, limit: f32, axis: i8) -> bool {
+        // A caption goes to the text where the rows are a table only without it.
+        let caption = match head {
+            0 => columns::captioned(&rows[text..]),
+            _ => 0,
+        };
+        let text = text + caption;
         let (above, body) = rows.split_at(text);
         if let Some(written) = self.table(above, body, head, axis) {
             return written;
@@ -2533,10 +2555,16 @@ pub(super) fn read(spans: &[TextSpan], ctx: &Context) -> Option<(Vec<Part>, Evid
 
 /// Read the page, with the lines of each band in `plain` read one after the
 /// other from the top, and the rest of their blocks as before.
-fn compose<'a>(
+fn compose(spans: &[TextSpan], ctx: &Context, plain: &Plain) -> Option<(Vec<Part>, Evidence)> {
+    compose_as(spans, ctx, plain, false)
+}
+
+/// The same for a page that is known to have the `index` of a book.
+fn compose_as<'a>(
     spans: &'a [TextSpan],
     ctx: &Context,
     plain: &Plain,
+    index: bool,
 ) -> Option<(Vec<Part>, Evidence)> {
     let pieces = paint::pieces_over(spans, ctx.blanks, plain.ordered)?;
     let mut headings = HashMap::new();
@@ -2564,8 +2592,8 @@ fn compose<'a>(
         boxes: ctx.boxes,
         rules: HashMap::new(),
         page: match ctx.contents {
-            true => page.known(),
-            false => page,
+            true => page.known(index),
+            false => page.with(index),
         },
         parts: Vec::new(),
         before: None,
@@ -2577,6 +2605,15 @@ fn compose<'a>(
         typewriter: typed_text(&pieces, body),
         prose: ctx.view.and_then(|view| beside_code(view, &pieces)),
         evidence: Evidence::default(),
+    };
+    let pieces = if ctx.paired {
+        let free = |p: &Piece| inside(p.bits[0].span, ctx.regions).is_none();
+        let pages = |texts: &[String]| gaps::numbers(texts, &composer.page);
+        let (pieces, paired) = stacks::paired(pieces, free, pages);
+        composer.evidence.paired = paired;
+        pieces
+    } else {
+        pieces
     };
     let level = pieces.iter().filter(|p| p.level());
     let mut heights: Vec<f32> = level.map(|p| p.y).collect();
@@ -2675,6 +2712,7 @@ fn compose<'a>(
                 lines: usize::MAX,
                 chars: 0,
                 item: false,
+                table: false,
             });
             slots.push((region, None));
             first += 1;
@@ -2753,10 +2791,15 @@ fn compose<'a>(
     // Where a page has contents, a few titles with numbers above them are the rest of the last page.
     if composer.page.doubt() && !composer.evidence.gaps.is_empty() {
         let contents = true;
-        return compose(spans, &Context { contents, ..*ctx }, plain);
+        return compose_as(spans, &Context { contents, ..*ctx }, plain, index);
+    }
+    // Where one column of a page is an index, the others are as well.
+    if !index && composer.page.index() == Some(false) {
+        return compose_as(spans, ctx, plain, true);
     }
     composer.numbers();
     composer.halves();
+    composer.evidence.index = composer.page.index().is_some();
     Some((composer.parts, composer.evidence))
 }
 
@@ -3134,7 +3177,64 @@ pub(super) fn recover(
         boxes: sheet.map_or(&[], |s| s.boxes()),
         pages,
         contents: false,
+        paired: !tagged,
     };
+    let mut paired = false;
+    let seen = (view, tagged, by_rows);
+    let better = weigh(spans, &ctx, seen, values, sheet, &mut paired);
+    if !paired {
+        return better;
+    }
+    // Columns went behind the names of their rows. The page has to win by it, or only its tables count.
+    let ctx = Context {
+        paired: false,
+        ..ctx
+    };
+    let plain = weigh(spans, &ctx, seen, values, sheet, &mut paired);
+    let tables = match better {
+        Some(Better::Page(parts)) => {
+            // Without it some tables can be whole, and others without their figures.
+            let wins = |plain: &Vec<Part>| {
+                let (own, fields) = (fields_of(&parts), fields_of(plain));
+                own * 10 >= fields * 9
+                    || own * 2 >= fields && nameless(&parts) + 3 <= nameless(plain)
+            };
+            // Where the page was no better without it, the paragraphs of the view stay whole and in order.
+            let kept =
+                |view: &str| !disturbs(view, &parts) && alone(&parts) <= alone_shown(view) + 3;
+            let sound = match &plain {
+                Some(Better::Page(plain)) => wins(plain),
+                Some(Better::View(Some(view), _)) => kept(view),
+                _ => kept(view),
+            };
+            if sound {
+                return Some(Better::Page(parts));
+            }
+            Better::Page(parts).tables()
+        }
+        Some(better) => better.tables(),
+        None => vec![],
+    };
+    match plain {
+        Some(Better::View(titled, others)) => {
+            let tables = tables.into_iter().chain(others);
+            Some(Better::View(titled, tables.collect()))
+        }
+        None if !tables.is_empty() => Some(Better::View(None, tables)),
+        plain => plain,
+    }
+}
+
+/// The better one of a view and the page as it was painted, and whether columns went behind the names of
+/// their rows in that one.
+fn weigh(
+    spans: &[TextSpan],
+    ctx: &Context,
+    (view, tagged, by_rows): (&str, bool, bool),
+    values: &super::pdf_numbers::Values,
+    sheet: Option<&crate::pdf_sheet::Sheet>,
+    paired: &mut bool,
+) -> Option<Better> {
     let before = displayed(view);
     let mut plain = Plain {
         first: rows_of_view(&before),
@@ -3142,17 +3242,18 @@ pub(super) fn recover(
     };
     // Blocks that break a printed line are read line by line, so that the
     // rest of the page keeps its repair.
-    let read = |plain: &Plain| {
-        let reading = Reading::of(spans, &ctx, plain)?;
+    let mut read = |plain: &Plain| {
+        let reading = Reading::of(spans, ctx, plain)?;
+        *paired = reading.evidence.paired;
         let (covers, cut) = (reading.evidence.covers, reading.kept.broken());
         let reading = match cut {
-            true => Reading::by_line(spans, &ctx, plain, &reading.kept.breaks)?,
+            true => Reading::by_line(spans, ctx, plain, &reading.kept.breaks)?,
             false => reading,
         };
         Some((reading, covers, cut))
     };
     let Some((mut reading, covers, mut cut)) = read(&plain) else {
-        let tables = from_right::tables(spans, &ctx);
+        let tables = from_right::tables(spans, ctx);
         return (!tables.is_empty()).then_some(Better::View(None, tables));
     };
     // Where a line stays broken, blocks with fields that cover rows of the next one stay apart.
@@ -3177,7 +3278,7 @@ pub(super) fn recover(
     }
     let parts = grow::add(parts, view);
     let behind = evidence.behind;
-    let whole = || {
+    let keeps_tables = || {
         let tables = parts.iter().filter_map(|p| match &p.body {
             Body::Table(rows, _) => Some(rows),
             _ => None,
@@ -3185,15 +3286,33 @@ pub(super) fn recover(
         let filled = |row: &&Vec<String>| row.iter().filter(|c| !c.trim().is_empty()).count() > 1;
         tables.clone().count() >= tables_of(view)
             && tables.flatten().filter(filled).count() * 2 >= table_rows_of(view)
+    };
+    let whole = || {
+        keeps_tables()
             && (items_of(&text_of(&parts)) + behind) * 10 >= items_of(view) * 9
             && turned::in_order(&turned::places_of(&parts))
     };
+    if *paired {
+        // Figures on a line of their own are no item, and items can stand in the rows now.
+        let rows = rows_of(&parts).join("\n");
+        let lost = worded_items(view).saturating_sub(worded_items(&rows));
+        // The rows of a view that was read by rows are whole.
+        let share = if by_rows { 10 } else { 9 };
+        let sound = keeps_tables()
+            && (lost < 2 || lost * 10 <= worded_items(view))
+            && fields_of(&parts) * 10 >= fields_shown(view) * share
+            && !level::tears(spans, &rows);
+        if !sound {
+            return tables(parts, None);
+        }
+    }
     let torn = kept.mended + evidence.text.absent(&before);
     let worse = !tagged && (torn > 0 || evidence.unlisted(view) || evidence.glued(view));
     let places = if tagged { 0 } else { evidence.against(view) };
+    let index = evidence.index;
     // Whether contents need this reading, `share` of all its parts at least.
     let mut entries = |share: usize| {
-        let known = gaps::Page::new(view, pages, ctx.boxes).placed(spans);
+        let known = gaps::Page::new(view, ctx.pages, ctx.boxes).placed(spans);
         let first = || gaps::settle(view, &known);
         let alone = evidence.listed(first, &displayed(&text_of(&parts)));
         let needs = |entries| match entries {
@@ -3208,24 +3327,31 @@ pub(super) fn recover(
         alone.is_some_and(|(alone, entries)| alone >= share && needs(entries))
     };
     if tagged {
-        if !contents::shown(view) || !entries(parts.len().div_ceil(2)) {
+        if !(index || contents::shown(view)) || !entries(parts.len().div_ceil(2)) {
             return tables(parts, None);
         }
     } else if places == 0 && !(worse && whole()) && !entries(0) {
         let page = turned::Page {
             body: evidence.body,
-            height,
+            height: ctx.height,
             sides: &|| sheet.map_or_else(Vec::new, |s| s.columns(2.)),
         };
         let better = turned::better(&parts, &before, &page);
         let text = (better.as_ref())
             .and_then(|order| turned::reordered(view, &parts, &order.places, evidence.body));
-        if let Some(text) = text.filter(|text| text != view) {
+        let text = text.filter(|text| text != view);
+        // Items that count up tell the order better than any place.
+        let against = better.is_some()
+            && match &text {
+                Some(text) => turned::tears_items(view, text),
+                None => turned::tears_items(view, &text_of(&parts)),
+            };
+        if let Some(text) = text.filter(|_| !against) {
             let titled = titles_first(&text, &parts);
             return tables(parts, titled.or(Some(text)));
         }
         // The view cannot be brought into that order: the page as it was painted has it, if nothing else is worse.
-        let painted = better.is_some_and(|order| order.painted);
+        let painted = better.is_some_and(|order| order.painted) && !against;
         if !painted || turned::shattered(&parts, &before) || !whole() {
             let titled = titles_first(view, &parts);
             return tables(parts, titled);
@@ -3257,6 +3383,104 @@ pub(super) fn recover(
     }
 }
 
+/// How many letters a row of a table has. One with a single field has none.
+fn letters(row: &[String]) -> usize {
+    let fields = row.iter().filter(|field| !field.trim().is_empty());
+    match fields.clone().count() {
+        0 | 1 => 0,
+        _ => fields.map(|field| clean_key(field).len()).sum(),
+    }
+}
+
+/// How many letters stand in the rows of the tables of a reading.
+fn fields_of(parts: &[Part]) -> usize {
+    let tables = parts.iter().filter_map(|part| match &part.body {
+        Body::Table(rows, _) => Some(rows),
+        _ => None,
+    });
+    tables.flatten().map(|row| letters(row)).sum()
+}
+
+/// Whether a reading tears paragraphs of a view, so that some letters that go on in it stand nowhere so, or
+/// gives them in another order.
+fn disturbs(view: &str, parts: &[Part]) -> bool {
+    const RUN: usize = 24;
+    const LONG: usize = 80;
+    let letters = |text: &str| {
+        let text = displayed(text);
+        let letters = text.chars().filter(|c| c.is_alphabetic());
+        letters.flat_map(char::to_lowercase).collect::<Vec<char>>()
+    };
+    let shown = letters(&text_of(parts));
+    // Where each run of letters stands, if it stands there once.
+    let mut places: HashMap<&[char], Option<usize>> = HashMap::new();
+    for (at, run) in shown.windows(RUN).enumerate() {
+        let place = places.entry(run).or_insert(Some(at));
+        place.take_if(|first| *first != at);
+    }
+    let mut last = 0;
+    view.lines().any(|line| {
+        let text = letters(line);
+        if line.starts_with(['|', '<']) || text.len() < LONG {
+            return false;
+        }
+        let place = places.get(&text[..RUN]).copied().flatten();
+        let back = place.is_some_and(|place| place < last);
+        last = place.unwrap_or(last);
+        // A line of figures can have become rows.
+        let digits = line.chars().filter(char::is_ascii_digit).count();
+        let torn = || text.windows(RUN).any(|run| !places.contains_key(run));
+        back || digits * 10 <= text.len() && torn()
+    })
+}
+
+/// How many lines and rows of a reading have figures without any word.
+fn nameless(parts: &[Part]) -> usize {
+    let count = |part: &Part| match &part.body {
+        Body::Text(text) | Body::Heading(text, _) => text.lines().filter(|line| bare(line)).count(),
+        Body::Table(rows, _) => rows.iter().filter(|row| bare(&row.join(" "))).count(),
+        Body::Region(_) => 0,
+    };
+    parts.iter().map(count).sum()
+}
+
+/// Whether a line has figures and no word.
+fn bare(line: &str) -> bool {
+    let text = displayed(line);
+    text.contains(|c: char| c.is_ascii_digit()) && !worded(&text)
+}
+
+/// How many lines outside of the tables of a reading have figures and no word.
+fn alone(parts: &[Part]) -> usize {
+    let lines = parts.iter().filter_map(|part| match &part.body {
+        Body::Text(text) | Body::Heading(text, _) => Some(text.lines()),
+        _ => None,
+    });
+    lines.flatten().filter(|line| bare(line)).count()
+}
+
+/// How many lines outside of the tables of a view have figures and no word.
+fn alone_shown(view: &str) -> usize {
+    let lines = view
+        .lines()
+        .filter(|line| !line.trim_start().starts_with(['|', '<']));
+    lines.filter(|line| bare(line)).count()
+}
+
+/// How many letters stand in the rows of the tables of a view.
+fn fields_shown(view: &str) -> usize {
+    let rows = view.lines().map(str::trim_start);
+    rows.map(|line| match line {
+        _ if line.starts_with('|') => letters(&super::merged::cells(line)),
+        _ if line.starts_with("<tr") => {
+            let fields = line.split("</t").map(displayed);
+            letters(&fields.collect::<Vec<_>>())
+        }
+        _ => 0,
+    })
+    .sum()
+}
+
 /// A page with ruled tables as it was painted.
 pub(super) struct Ruled {
     parts: Vec<Part>,
@@ -3268,6 +3492,10 @@ pub(super) struct Ruled {
     doubt: bool,
     /// Whether it tears rows of names and values that the reading by place keeps.
     rows: bool,
+    /// Whether columns that are painted by themselves went behind the names of their rows.
+    paired: bool,
+    /// The page without that, if it breaks fewer lines.
+    plain: Option<Box<Ruled>>,
     text: Joints,
 }
 
@@ -3275,7 +3503,7 @@ impl Ruled {
     /// The page, unless another reading of the text around its tables is better: one that separates fewer
     /// places than this one breaks lines, or any if this one is in doubt. Without another one the page
     /// would be read from the top, each run as a paragraph: that keeps the rows which both readings tear.
-    pub fn unless(mut self, other: impl FnOnce() -> Option<String>) -> Option<Vec<Part>> {
+    pub fn unless(mut self, other: impl Fn() -> Option<String>) -> Option<Vec<Part>> {
         if self.torn == 0 && !self.doubt && !self.rows {
             return Some(self.parts);
         }
@@ -3283,7 +3511,10 @@ impl Ruled {
             Some(other) => self.doubt || self.text.broken(&displayed(&other), false).0 < self.torn,
             None => self.rows || self.torn > 0 && self.torn >= self.joined,
         };
-        (!better).then_some(self.parts)
+        match better {
+            true => self.plain.and_then(|plain| plain.unless(other)),
+            false => Some(self.parts),
+        }
     }
 }
 
@@ -3323,11 +3554,34 @@ fn painted(spans: &[TextSpan], ctx: &Context, plain: &Plain) -> Option<(Reading,
     Some((reading, if columns { 0 } else { torn }))
 }
 
-/// The reading of a page with ruled tables. Where it breaks printed lines, blocks with fields that
-/// cover rows of the next one stay apart, if that breaks fewer.
+/// The reading of a page with ruled tables. Where columns went behind the names of their rows, the page
+/// can break more lines by that.
 pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Option<Ruled> {
+    let first: Vec<String> = first.iter().map(|r| displayed(r)).collect();
+    let mut page = laid(spans, ctx, &first)?;
+    let sound = |page: &Ruled| page.torn == 0 && !page.doubt && !page.rows;
+    if !page.paired || sound(&page) {
+        return Some(page);
+    }
+    let paired = false;
+    let plain = laid(spans, &Context { paired, ..*ctx }, &first);
+    let better = |plain: &Ruled| {
+        plain.torn < page.torn || !plain.doubt && page.doubt || !plain.rows && page.rows
+    };
+    match plain {
+        Some(plain) if better(&plain) => Some(plain),
+        plain => {
+            page.plain = plain.map(Box::new);
+            Some(page)
+        }
+    }
+}
+
+/// One reading of a page with ruled tables. Where it breaks printed lines, blocks with fields that
+/// cover rows of the next one stay apart, if that breaks fewer.
+fn laid(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Option<Ruled> {
     let mut plain = Plain {
-        first: first.iter().map(|r| displayed(r)).collect(),
+        first: first.to_vec(),
         ..Plain::default()
     };
     let (mut reading, mut torn) = painted(spans, ctx, &plain)?;
@@ -3340,6 +3594,7 @@ pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Opti
     let Reading {
         parts, evidence, ..
     } = reading;
+    let paired = evidence.paired;
     let joined = (first.len() + ctx.regions.len()).saturating_sub(parts.len());
     let around: Vec<TextSpan> = spans
         .iter()
@@ -3358,6 +3613,8 @@ pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Opti
         joined,
         doubt,
         rows: level::tears(&around, &shown),
+        paired,
+        plain: None,
         text: evidence.text,
     })
 }
@@ -3383,6 +3640,7 @@ pub(super) fn keeps_lines(
         boxes: &[],
         pages: &|| 0,
         contents: false,
+        paired: false,
     };
     let rows = |text: &str| rows_of_view(&displayed(text));
     let (before, after) = (rows(view), rows(reading));
@@ -3467,6 +3725,22 @@ pub(super) fn text_of(parts: &[Part]) -> String {
 /// The items of lists in a view and the headings with a number.
 fn items_of(view: &str) -> usize {
     view.lines().filter(|line| begins_with_sign(line)).count()
+}
+
+/// Whether a text has a word of three letters or more.
+fn worded(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphabetic())
+        .any(|word| word.chars().nth(2).is_some())
+}
+
+/// Those of them that go on with a word and have more than the number before it, as in "1." or "2)".
+fn worded_items(view: &str) -> usize {
+    let item = |line: &&str| {
+        let parts = line.trim_start_matches([' ', '#']).split_once(' ');
+        let digits = |sign: &str| sign.trim_matches('*').bytes().all(|b| b.is_ascii_digit());
+        parts.is_some_and(|(sign, text)| !digits(sign) && worded(text)) && begins_with_sign(line)
+    };
+    view.lines().filter(item).count()
 }
 
 /// Whether a line begins with a sign or a number and goes on behind it.
@@ -3622,6 +3896,33 @@ pub(super) mod tests {
     use crate::pdf_sheet::Area;
     use doctwill_pdf::layout::{FontWeight, TextChar};
     use paint::tests::run;
+
+    #[test]
+    fn a_reading_disturbs_a_view_if_it_tears_its_paragraphs_or_changes_their_order() {
+        let first = "The harbour of the northern town was built in the years after the great flood, and \
+            its walls have been repaired twice since then.";
+        let second = "Grain, timber and salt were the goods of the first ships, in 1804, 1805, 1806, 1807, \
+            1808, 1809, 1810, 1811, 1812, 1813, 1814, 1815, 1816 and 1817, as the books that the office of the harbour has kept since then tell.";
+        let third = "Nobody knows today who drew the plan of the oldest pier, for the papers of the council \
+            were lost in a fire.";
+        let part = |text: &str| Part {
+            rect: Rect::new(0., 0., 1., 1.),
+            body: Body::Text(text.into()),
+        };
+        let view = [first, second, third].join("\n\n");
+        let read = |texts: &[&str]| -> Vec<Part> { texts.iter().map(|text| part(text)).collect() };
+        assert!(!disturbs(&view, &read(&[first, "A plan", second, third])));
+        assert!(disturbs(&view, &read(&[second, first, third])));
+        assert!(disturbs(&view, &read(&[first, third, second])));
+        let (one, two) = first.split_at(first.find("great").unwrap());
+        assert!(disturbs(&view, &read(&[one, "A plan", two, second, third])));
+        // A line of figures can have become rows.
+        let (one, two) = second.split_at(second.find("1810").unwrap());
+        assert!(!disturbs(
+            &view,
+            &read(&[first, one, "7 ships", two, third])
+        ));
+    }
 
     #[test]
     fn the_blanks_of_a_typist_are_wide_but_no_columns() {
@@ -3799,6 +4100,7 @@ pub(super) mod tests {
             boxes: &[],
             pages: &|| 0,
             contents: false,
+            paired: true,
         };
         let read = |plain: &Plain| {
             let took = || {
@@ -3938,6 +4240,7 @@ pub(super) mod tests {
             boxes,
             pages: &|| 0,
             contents: false,
+            paired: true,
         };
         let spans = texts.iter().enumerate();
         let spans: Vec<_> = spans.map(|(i, (t, x, y))| run(t, *x, *y, 5., i)).collect();
@@ -3957,6 +4260,7 @@ pub(super) mod tests {
             boxes: &[],
             pages: &|| 0,
             contents: false,
+            paired: true,
         };
         let (mut tables, mut text) = (Vec::new(), Vec::new());
         for part in read(spans, &ctx).unwrap().0 {
@@ -3999,6 +4303,7 @@ pub(super) mod tests {
             boxes: &[],
             pages: &|| 0,
             contents: false,
+            paired: true,
         };
         let line = |part: Part| match part.body {
             Body::Heading(text, level) => format!("{} {text}", "#".repeat(level.into())),
@@ -4099,6 +4404,26 @@ pub(super) mod tests {
             out.len()
         };
         assert_eq!([PIECES, PIECES + 1].map(lines), [1, 2]);
+    }
+
+    #[test]
+    fn a_text_below_a_title_shows_its_column() {
+        // The left edge, the width and the size of a title above a text of 9 points from 72 to 272.
+        let shown = |x: f32, width: f32, size: f32| {
+            let mut title = run("Universities and colleges", x, 700., width / 25., 0);
+            title.font_size = size;
+            let mut text = run("In the year from the autumn on", 72., 680., 200. / 30., 1);
+            text.font_size = 9.;
+            let (title, text) = ([title], [text]);
+            let pieces = [&title, &text].map(|runs| paint::pieces(runs).unwrap());
+            let [title, text] = &pieces;
+            let lines = [title, text].map(|pieces| Line::new(pieces.iter().collect()));
+            column_below(&lines, 9.).is_some()
+        };
+        assert!(shown(72., 150., 11.));
+        // The names above a table are smaller than its rows, or stand beside the first one.
+        assert!(!shown(72., 150., 7.));
+        assert!(!shown(300., 60., 11.));
     }
 
     #[test]
@@ -4612,6 +4937,7 @@ pub(super) mod tests {
                 boxes: &[],
                 pages: &|| 0,
                 contents: false,
+                paired: true,
             };
             let parts = read(&spans, &ctx).unwrap().0;
             let title = |part: &&Part| matches!(part.body, Body::Heading(..));
@@ -4968,6 +5294,7 @@ pub(super) mod tests {
                 lines,
                 chars: 100,
                 item: false,
+                table: false,
             };
             let pieces = vec![
                 piece("Not at", 400., 0, gap),
@@ -5084,6 +5411,18 @@ pub(super) mod tests {
         assert!(!title("The bidder is not on the list;", false));
         assert!(title("Costs of item 110 a) of the account", false));
         assert!(title("Prices for measuring1)", false));
+        // The full stop of Chinese and Japanese, and that of Hindi and Punjabi, only ends a sentence.
+        for text in [
+            "監測点の位置は付図を参照する。",
+            "सावधानी बरतनी चाहिए ।",
+            "管理士会、",
+        ] {
+            assert!(!title(text, true) && !title(text, false), "{text}");
+        }
+        for text in ["監測点の位置", "सावधानी", "読者の98%がスマホ所有者"]
+        {
+            assert!(title(text, true) && title(text, false), "{text}");
+        }
     }
 
     #[test]
@@ -5597,6 +5936,7 @@ pub(super) mod tests {
             boxes: &[],
             pages: &|| 0,
             contents: false,
+            paired: true,
         };
         let page = ruled(&painted(lines, 5.), &ctx, first);
         page.expect("a reading").parts

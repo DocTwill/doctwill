@@ -3,7 +3,7 @@
 //! Columns of running text follow the paint order, which is the only witness
 //! for the next column. Without parallel columns the position decides, as on
 //! a form: from top to bottom, and from left to right where blocks share a band.
-use super::paint::{Cell, Group, Piece, Row};
+use super::paint::{Cell, Group, Joint, Piece, Row};
 use doctwill_pdf::{extractors::forms::begins_with_box, geometry::Rect};
 
 pub(super) struct Unit {
@@ -12,6 +12,8 @@ pub(super) struct Unit {
     pub chars: usize,
     /// It begins with a box to tick: the words of all its lines are one item.
     pub item: bool,
+    /// Whether it has columns that went behind the names of their rows.
+    pub table: bool,
 }
 
 impl Unit {
@@ -19,10 +21,12 @@ impl Unit {
     pub fn of(g: &Group, rect: Rect) -> Self {
         let cells = || g.rows.iter().flat_map(|r| &r.cells);
         let first = cells().next().and_then(|cell| cell.lines.first());
+        let mut lines = cells().flat_map(|cell| &cell.lines);
         Self {
             rect,
             lines: g.rows.len(),
             chars: cells().map(Cell::length).sum(),
+            table: lines.any(|line| line.joint == Joint::Behind),
             item: first.is_some_and(|line| begins_with_box(line.bits[0].text)),
         }
     }
@@ -114,7 +118,7 @@ pub(super) fn filled<'a>(groups: Vec<Group<'a>>, heights: &[f32]) -> Vec<Group<'
             at,
         });
     }
-    if parallel(&units) {
+    if parallel(&units, |u| !u.table) {
         return groups;
     }
     blocks.sort_by(|a, b| a.low.total_cmp(&b.low));
@@ -373,8 +377,9 @@ pub(super) fn spread(groups: Vec<Group>) -> Vec<Group> {
     out
 }
 
-fn parallel(units: &[Unit]) -> bool {
-    let prose: Vec<_> = units.iter().filter(|u| u.prose()).take(200).collect();
+fn parallel(units: &[Unit], of: impl Fn(&Unit) -> bool) -> bool {
+    let prose = units.iter().filter(|u| u.prose() && of(u));
+    let prose: Vec<_> = prose.take(200).collect();
     prose
         .iter()
         .enumerate()
@@ -494,13 +499,21 @@ fn placed(units: &[Unit], held: &[Vec<bool>], moved: &[usize]) -> Vec<usize> {
 /// captions, are painted later. Or one step, or two or three, bring up much of the page: then it painted the lower part
 /// before the upper one, and the places decide, or a title last. If no more than a fifth of the lines stand at a wrong
 /// place, only these go to theirs: the white of the page would cut the columns where a picture stands at one height in
-/// both. The products of a catalogue are painted one by one, in many steps, and each of them stays whole.
+/// both. The products of a catalogue are painted one by one, in many steps, and each of them stays whole. Lists that
+/// have got their figures are no columns of text: beside each other they need an order without any step up.
 fn as_painted(units: &[Unit]) -> Option<Vec<usize>> {
+    let painted = || (0..units.len()).collect();
     let back = units
         .windows(2)
         .filter(|w| w[1].top() > w[0].top() + 2. && w[1].rect.x <= w[0].right() - 2.)
         .count();
-    if (1..=3).contains(&back) && units.len() <= PAIRED {
+    if back == 0 {
+        return Some(painted());
+    }
+    if !parallel(units, |u| !u.table) {
+        return None;
+    }
+    if back <= 3 && units.len() <= PAIRED {
         let all: usize = units.iter().map(Unit::count).sum();
         let raised = raised(units);
         let much = if back == 1 {
@@ -515,8 +528,9 @@ fn as_painted(units: &[Unit]) -> Option<Vec<usize>> {
             return (5 * lines <= all).then(|| placed(units, &held, &moved));
         }
     }
-    let plausible = back <= 3 || back * 4 <= units.len();
-    plausible.then(|| (0..units.len()).collect())
+    // A table that is read line by line has many blocks of its own.
+    let blocks = units.iter().filter(|u| !u.table).count();
+    (back <= 3 || back * 4 <= blocks).then(painted)
 }
 
 // Running headers and footers stand alone in their band of the page.
@@ -611,7 +625,7 @@ fn in_bands(units: &[Unit]) -> Vec<usize> {
 
 /// Indices of the blocks, which are given in paint order.
 pub(super) fn order(units: &[Unit]) -> Vec<usize> {
-    let painted = if parallel(units) {
+    let painted = if parallel(units, |_| true) {
         as_painted(units)
     } else {
         None
@@ -640,6 +654,7 @@ mod tests {
             lines,
             chars,
             item: false,
+            table: false,
         };
         let units = [
             unit(50., 400., 240., 200., 18, 900),
@@ -663,6 +678,7 @@ mod tests {
                 lines,
                 chars: 40 * lines,
                 item: false,
+                table: false,
             };
             order(&[
                 unit(50., 550., 700., 720., 1),
@@ -685,6 +701,7 @@ mod tests {
             lines,
             chars: 40 * lines,
             item: false,
+            table: false,
         };
         // The number of the page is painted first.
         let number = || unit(50., 30., 42., 1);
@@ -716,6 +733,7 @@ mod tests {
             lines,
             chars: 40 * lines,
             item: false,
+            table: false,
         };
         let page = [
             unit(50., 500., 5),
@@ -737,6 +755,7 @@ mod tests {
                 lines,
                 chars,
                 item,
+                table: false,
             };
             order(&[
                 unit(28., 150., 476., 646., 4, 50),
@@ -749,5 +768,39 @@ mod tests {
         };
         assert_eq!(page(true), [0, 1, 2, 3, 4, 5]);
         assert_ne!(page(false), [0, 1, 2, 3, 4, 5]);
+    }
+
+    /// A page whose table was read line by line, so that each row is a block, and with four titles above it
+    /// that are painted last, from the lowest to the highest. The rows do not make these steps up few.
+    #[test]
+    fn the_rows_of_a_table_do_not_speak_for_the_order_of_the_paint() {
+        let page = |table| {
+            let unit = |x: f32, right: f32, low: f32, top: f32, lines, chars, table| Unit {
+                rect: Rect::new(x, low, right - x, top - low),
+                lines,
+                chars,
+                item: false,
+                table,
+            };
+            let mut units = vec![
+                unit(50., 290., 100., 700., 40, 1600, false),
+                unit(320., 560., 450., 600., 10, 500, false),
+            ];
+            units.extend((0..16).map(|n| {
+                let low = 290. - 12. * n as f32;
+                unit(320., 560., low, low + 8., 1, 30, table)
+            }));
+            units.extend((0..4).map(|n| {
+                let low = 320. + 30. * n as f32;
+                unit(320., 560., low, low + 10., 1, 20, false)
+            }));
+            order(&units)
+        };
+        let text_first = |order: Vec<usize>| {
+            let place = |unit| order.iter().position(|n| *n == unit);
+            place(21) < place(2)
+        };
+        assert!(text_first(page(true)));
+        assert!(!text_first(page(false)));
     }
 }

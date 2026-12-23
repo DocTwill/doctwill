@@ -72,6 +72,9 @@ const LIKE: usize = 2;
 const ROW: usize = 4;
 /// Blocks to look at below the number of a part.
 const NEXT: usize = 3;
+/// The levels of headings, and the steps that are told apart before they are brought down to these.
+const LEVELS: u8 = 6;
+const STEPS: u8 = 12;
 /// The letters of a running head are less than so many times as large as the text. The title of a page of a
 /// catalogue is larger.
 const HEAD: f32 = 1.6;
@@ -924,7 +927,12 @@ impl Parts<'_> {
             || parts == PLAIN && day(words)
             || !own && !apart(lines, place, &print)
             || print.edge && step_below(lines, place, &print) > 2.5 * print.size
-            || (print.edge || name) && !running_below(lines, (words, place, &print));
+            || (print.edge || name) && !running_below(lines, (words, place, &print))
+            || small
+                && parts == PLAIN
+                && names_or_values(words)
+                && (signed(lines, place, &print)
+                    || number <= COVER && on_title_page(lines, place, &print));
         (!barred).then(|| Title {
             block,
             page: number,
@@ -1138,9 +1146,53 @@ struct Heads {
 }
 
 impl Heads {
-    /// One level for each look: one step below the level that half of its headings stand under. A
-    /// heading with a number is one step below the one whose section its number names.
+    /// One level for each heading. A file whose headings stand on more steps than there are levels keeps the
+    /// steps that have most of them.
     fn levels(&self) -> BTreeMap<usize, u8> {
+        let most = match self.given.is_empty() {
+            true => STEPS,
+            false => LEVELS,
+        };
+        let mut levels = self.steps(most);
+        self.squeeze(&mut levels);
+        self.follow(&mut levels);
+        levels
+    }
+
+    /// Brings the steps down to six: the one with the fewest headings and the one above it become one level,
+    /// time and again. On a title page each line can be a step of its own, and all chapters would share the
+    /// last level with their sections. The title of the file stays alone.
+    fn squeeze(&self, levels: &mut BTreeMap<usize, u8>) {
+        // The last step of each level, and how many headings it has. One that stands on every page is worth
+        // no level of its own.
+        let mut steps: BTreeMap<usize, usize> = BTreeMap::new();
+        for (block, step) in levels.iter() {
+            let own = usize::from(!self.running.contains(block));
+            *steps.entry(usize::from(*step)).or_default() += own;
+        }
+        let mut groups: Vec<(usize, usize)> = steps.into_iter().collect();
+        let first = groups.first().map_or(1, |(step, _)| *step);
+        if groups
+            .last()
+            .is_none_or(|(step, _)| *step <= usize::from(LEVELS))
+        {
+            return;
+        }
+        while groups.len() > 2 && first + groups.len() > usize::from(LEVELS) + 1 {
+            let least = (1..groups.len()).min_by_key(|n| groups[*n].1).unwrap_or(1);
+            let above = (least - 1).max(1);
+            let (step, count) = groups.remove(above + 1);
+            groups[above] = (step, groups[above].1 + count);
+        }
+        for level in levels.values_mut() {
+            let group = groups.partition_point(|(last, _)| *last < usize::from(*level));
+            *level = (first + group) as u8;
+        }
+    }
+
+    /// The step of each look: one below the step that half of its headings stand under. A heading with a
+    /// number is one step below the one whose section its number names.
+    fn steps(&self, most: u8) -> BTreeMap<usize, u8> {
         let mut above = self.given.clone();
         let mut out = BTreeMap::new();
         // What belongs to a heading of this level.
@@ -1148,7 +1200,7 @@ impl Heads {
             let title = self
                 .titles
                 .get(block)
-                .map(|title| (*title, (level + 1).min(6)));
+                .map(|title| (*title, (level + 1).min(most)));
             title.or_else(|| self.numbers.get(block).map(|number| (*number, level)))
         };
         for (block, level) in &self.given {
@@ -1156,21 +1208,21 @@ impl Heads {
         }
         above.extend(&out);
         for blocks in self.looks.values() {
-            let mut under = [0usize; 7];
+            let mut under = [0usize; STEPS as usize + 1];
             for block in blocks {
                 let last = above.range(..block).next_back().map(|(_, level)| *level);
                 // The kind of an article that stands above its title is no title of the file.
                 let page = |block| self.pages.get(block);
                 let below = || (above.keys().next()).filter(|first| page(first) == page(block));
                 let level = last.or_else(|| below().map(|_| 1)).unwrap_or(0);
-                under[usize::from(level).min(6)] += 1;
+                under[usize::from(level.min(most))] += 1;
             }
             let mut sum = 0;
-            let deepest = (0..7).rev().find(|level| {
+            let deepest = (0..under.len()).rev().find(|level| {
                 sum += under[*level];
                 sum * 2 >= blocks.len()
             });
-            let level = (deepest.unwrap_or(0) + 1).min(6) as u8;
+            let level = (deepest.unwrap_or(0) as u8 + 1).min(most);
             // A look of one heading heads no other look, unless it is the title of the file.
             let known = blocks
                 .iter()
@@ -1189,14 +1241,13 @@ impl Heads {
         for (block, &parts) in self.parts.iter().filter(|(_, parts)| **parts < 8) {
             let section = chain[..parts].iter().rev().find(|level| **level > 0);
             if let Some(level) = out.get_mut(block) {
-                *level = section.map_or(*level, |section| (section + 1).min(6));
+                *level = section.map_or(*level, |section| (section + 1).min(most));
             }
             let block = self.titles.get(block).unwrap_or(block);
             let level = out.get(block).or_else(|| self.given.get(block));
             chain[parts] = level.copied().unwrap_or(0);
             chain[parts + 1..].fill(0);
         }
-        self.follow(&mut out);
         out
     }
 
@@ -1795,7 +1846,9 @@ fn plain(doc: &Document, block: usize) -> Option<(String, bool)> {
         return None;
     }
     let point = number.trim_end().ends_with(['.', ')']);
-    let light = whole && (part || point) || chapter(number).is_some_and(str::is_empty);
+    let light = whole && (part || point)
+        || chapter(number).is_some_and(str::is_empty)
+        || leads(number.trim_end()) && bold.starts_with("**");
     let text = if light { bold } else { text };
     let marked = text.contains("**") && text.split("**").step_by(2).all(|t| letters(t) == 0);
     // "**Molecular weight:** 313.4" is a value with its label.
@@ -1816,6 +1869,21 @@ fn plain(doc: &Document, block: usize) -> Option<(String, bool)> {
         return None;
     }
     Some((words, marked))
+}
+
+/// Whether signs in light type can stand before a bold title: "§", a letter or a Roman number, and one of the
+/// pictures that some fonts have for letters. A small letter can be the sign of an item.
+fn leads(signs: &str) -> bool {
+    let number = signs.trim_end_matches(['.', ')']);
+    let mut letters = number.chars();
+    let letter = letters.next().is_some_and(char::is_uppercase) && letters.next().is_none();
+    let picture = |c: char| {
+        matches!(c, '\u{2190}'..='\u{21ff}' | '\u{2300}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}')
+            || ('\u{1f000}'..='\u{1faff}').contains(&c)
+    };
+    letter || roman(number) || matches!(signs, "§" | "§§" | "※") || {
+        (1..=2).contains(&signs.chars().count()) && signs.chars().all(picture)
+    }
 }
 
 /// The words of a short title with a number without the full stop behind them: "5.3 Duties of the captain.",
@@ -2199,6 +2267,33 @@ fn mailbox(lines: &[Line], title: Place, print: &Print) -> bool {
     let below = lines[print.lines.end..].iter().take(BELOW);
     let mut words = below.filter_map(|line| line.cells.iter().take(CELLS).find(over));
     words.any(|cell| cell.text.contains('@') && cell.text.split_whitespace().count() <= 3)
+}
+
+/// Whether the lines around a name say that it is that of an author or a speaker: an address for mail right
+/// below it, or a small word alone above it, as "by" or "and".
+fn signed(lines: &[Line], title: Place, print: &Print) -> bool {
+    let mail = || cell_below(lines, title, print).is_some_and(|cell| cell.text.contains('@'));
+    let joint = |words: &str| {
+        let word = words.trim();
+        let short = (1..=4).contains(&word.chars().count());
+        short && word.chars().all(char::is_lowercase)
+            || ["By", "BY", "Von", "Par", "Por"].contains(&word)
+    };
+    mail() || line_above(lines, title, print).is_some_and(|(_, _, words)| joint(&words))
+}
+
+/// Whether two lines below a name stand in the middle of the page as it does, and something above it: on a
+/// title page the author stands below the title.
+fn on_title_page(lines: &[Line], title: Place, print: &Print) -> bool {
+    let middle = |x: (f32, f32)| (x.0 + x.1 - title.x0 - title.x1).abs() < 2. * print.size;
+    let below = lines[print.lines.end..].iter().take(AROUND);
+    let mut below = below.filter_map(|line| {
+        let cells = || line.cells.iter().filter(|c| letters(&c.text) > 0);
+        Some((cells().next()?.x0, cells().next_back()?.x1))
+    });
+    let two = below.next().zip(below.next());
+    two.is_some_and(|(a, b)| middle(a) && middle(b) && (a.0 - b.0).abs() > print.size)
+        && line_above(lines, title, print).is_some()
 }
 
 /// How many numbers the first word of a line has: two in "11.3. Noise".
@@ -2655,8 +2750,26 @@ fn clauses(doc: &Document) -> Vec<usize> {
     let levels = levels.into_values().filter(text);
     levels
         .flat_map(|(_, all)| all)
-        .filter(|block| !title(&words(*block)))
+        .filter(|block| !can_head(&words(*block)))
         .collect()
+}
+
+/// Whether words among clauses can be a title, also behind a label in brackets, "(ⅰ)範囲", or with other
+/// signs for brackets: "THE HARBOUR -1998-" and "＜方針＞".
+fn can_head(words: &str) -> bool {
+    let label = || {
+        let (label, rest) = words.strip_prefix(['(', '（'])?.split_once([')', '）'])?;
+        let short = label.chars().count() <= 4 && label.chars().all(char::is_alphanumeric);
+        short.then_some(rest.trim_start())
+    };
+    let aside = || Some(words.strip_suffix('-')?.rsplit_once(" -")?.0);
+    let inside = || {
+        words
+            .strip_prefix(['＜', '【', '［', '〈'])?
+            .strip_suffix(['＞', '】', '］', '〉'])
+    };
+    let ways = [label(), aside(), inside()];
+    title(words) || ways.into_iter().flatten().any(title)
 }
 
 /// Whether words are a whole sentence, longer than most titles.

@@ -220,7 +220,7 @@ pub(super) struct Pictures(Vec<Known>);
 impl Pictures {
     fn new(font: &FontInfo) -> Option<Self> {
         let steps = &font.glyph_steps;
-        let mut outlines = Outlines::new(font.embedded_font_data.as_deref()?, steps)?;
+        let mut outlines = Outlines::of(font)?;
         let mut known = Vec::new();
         for key in font.keys(&outlines) {
             let Some(c) = font.told_character(key).filter(|c| !c.is_whitespace()) else {
@@ -363,8 +363,8 @@ impl FontInfo {
             return None;
         }
         // The program is opened again for each glyph.
-        let program = self.embedded_font_data.as_deref()?;
-        let Some(mut outlines) = Outlines::new(program, &self.glyph_steps) else {
+        self.embedded_font_data.as_ref()?;
+        let Some(mut outlines) = Outlines::of(self) else {
             let _ = self.pictures.set(None);
             return None;
         };

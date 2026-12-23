@@ -739,6 +739,27 @@ impl Builder {
         out.doc.metadata.sha256 = sha256(bytes);
         Ok(out)
     }
+    /// The same document from its beginning, for a file that is gone through twice.
+    #[doc(hidden)]
+    pub fn blank(&self) -> Self {
+        let from = &self.doc.metadata;
+        let mut doc = Document::new(Metadata {
+            filename: from.filename.clone(),
+            format: from.format,
+            size_bytes: from.size_bytes,
+            sha256: from.sha256.clone(),
+            fields: from.fields.clone(),
+        });
+        doc.warnings.clone_from(&self.doc.warnings);
+        Self {
+            include_table_cells: self.include_table_cells,
+            pending_marker: None,
+            table_style: self.table_style,
+            doc,
+            limits: self.limits,
+            reading: None,
+        }
+    }
     /// For a caller that puts the digest of the file in later.
     #[doc(hidden)]
     pub fn undigested(path: &Path, format: Format, size: usize, limits: Limits) -> Result<Self> {

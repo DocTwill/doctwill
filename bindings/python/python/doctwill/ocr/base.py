@@ -9,15 +9,18 @@ from enum import Enum
 class OCRConfig:
     """Settings for OCRAgent and UnifiedDocumentLoader.
 
-    Structured replies are on by default. max_concurrency defaults to four and
-    context_pages to zero (maximum four on either side). For a native Loader,
-    pass context_pages directly. Passing only OCRConfig as ocr selects local
+    Structured replies are on by default. max_concurrency is the number of
+    requests under way at the same time, over all pictures and files of an
+    agent: 16 for a provider that you name, one for a chat model of your own.
+    With 1, pictures are read one after the other. context_pages defaults to
+    zero (maximum four on either side). For a native Loader, pass
+    context_pages directly. Passing only OCRConfig as ocr selects local
     Tesseract and uses its language setting.
     """
 
     structured: bool = True
     context_pages: int = 0
-    max_concurrency: int = 4
+    max_concurrency: int | None = None
     language: str | None = None
     model: str | None = None
     max_tokens: int | None = None
