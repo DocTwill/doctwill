@@ -17,9 +17,9 @@ POWER, RAISED = [("10", b""), ("3", SUPERSCRIPT), (" m", BOLD)], "10<sup>3</sup>
 MANY = 20_000
 
 
-def written(*paragraphs, times=1):
+def written(*paragraphs, times=1, styles=((0, "Normal"),), marks=()):
     """A file of these paragraphs, each of runs with their words and properties, on as many pages as it takes. A fast
-    save can use the same bytes several `times`."""
+    save can use the same bytes several `times`. `marks` has the number of the style of each paragraph."""
     runs = [run for runs in paragraphs for run in [*runs, ("\r", b"")]]
     text = "".join(words for words, _ in runs)
     head, body = bytearray(2048), text.encode("cp1252")
@@ -48,14 +48,14 @@ def written(*paragraphs, times=1):
     cuts = struct.pack(f"<{times + 1}I", *(i * len(text) for i in range(times + 1)))
     cuts += struct.pack("<HIH", 0, 2 * len(head) | 0x40000000, 0) * times
     for pair, record in [
-        (0xA2, style_sheet([(0, "Normal")])),
+        (0xA2, style_sheet(styles)),
         (0xFA, struct.pack(f"<{2 * len(pages) + 1}I", *firsts, at, *range(number, number + len(pages)))),
         (0x102, struct.pack("<III", stops[0], stops[-1], number + len(pages))),
         (0x1A2, struct.pack("<BI", 2, len(cuts)) + cuts),
     ]:
         struct.pack_into("<II", head, pair, len(table), len(record))
         table += record
-    pages.append(paragraph_page(stops, [(0, b"")] * (len(stops) - 1)))
+    pages.append(paragraph_page(stops, [(style, b"") for style in marks or [0] * (len(stops) - 1)]))
     stream = bytes(head) + body + b"".join(pages)
     return compound_file({"WordDocument": stream, "0Table": bytes(table).ljust(4096, b"\0")})
 

@@ -22,6 +22,9 @@ const SLANTED: u16 = 0x0836;
 const CAPITALS: u16 = 0x083b;
 const STYLE: u16 = 0x4a30;
 const SWITCHES: [u16; 3] = [BOLD, SLANTED, CAPITALS];
+/// `sprmPIstd` and `sprmPFInTable`
+const NAMED: u16 = 0x4600;
+const IN_TABLE: u16 = 0x2416;
 /// The colours with a number ([MS-DOC] §2.9.119), from 2 on. Number 1 is black.
 const COLORS: [[u8; 3]; 15] = [
     [0, 0, 255],
@@ -45,17 +48,28 @@ const COLORS: [[u8; 3]; 15] = [
 type Shows = [bool; 3];
 
 /// What letters say about it ([MS-DOC] §2.9.327, `ToggleOperand`).
-type Says = [Option<u8>; 3];
+pub(super) type Says = [Option<u8>; 3];
 
 /// The opposite of what the style says.
 const OPPOSITE: u8 = 0x81;
 
-fn switch(value: u8, style: bool) -> bool {
+pub(super) fn switch(value: u8, style: bool) -> bool {
     match value {
         0 => false,
         0x80 => style,
         OPPOSITE => !style,
         _ => true,
+    }
+}
+
+/// What a style says that is based on another one.
+fn based(own: Option<u8>, below: Option<u8>) -> Option<u8> {
+    match (own, below) {
+        (None | Some(0x80), below) => below,
+        (Some(OPPOSITE), None | Some(0x80)) => own,
+        (Some(OPPOSITE), Some(OPPOSITE)) => Some(0x80),
+        (Some(OPPOSITE), Some(below)) => Some(u8::from(below == 0)),
+        _ => own,
     }
 }
 
@@ -90,10 +104,34 @@ pub(super) struct Looks {
     /// The names of the styles that are for no headings, by their numbers. In the tree of the shared
     /// reader, the style that paragraphs have without a choice has none.
     pub names: HashMap<u16, String>,
+    pub weights: Weights,
     /// In the order of their places
     apart: Vec<Apart>,
     /// The stream changed.
     pub settled: bool,
+}
+
+/// What tells whether letters are bold and whether they are italic, beside what they say themselves.
+#[derive(Default)]
+pub(super) struct Weights {
+    /// In the order of their places
+    pub paragraphs: Vec<Place>,
+    /// How a paragraph with each style looks, and whether the style is for headings. One that no
+    /// paragraph has is plain here, and so is one that is not for paragraphs.
+    pub styles: Vec<([bool; 2], bool)>,
+    /// The styles for letters that say something
+    pub letters: HashMap<u16, Says>,
+}
+
+/// A paragraph in the stream.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Place {
+    pub start: u32,
+    pub end: u32,
+    /// The number of its style
+    pub style: u16,
+    /// It stands in a table.
+    pub cell: bool,
 }
 
 /// A paragraph that does not look as its style says, or whose style has such paragraphs.
@@ -135,13 +173,14 @@ impl Looks {
         let sheet = Sheet::read(sheet)?;
         let paragraphs = paragraphs(doc, table)?;
         let mut uses = vec![0usize; known.len()];
-        for (_, _, style) in &paragraphs {
+        for Place { style, .. } in &paragraphs {
             if let Some(uses) = uses.get_mut(usize::from(*style)) {
                 *uses += 1;
             }
         }
+        // The number that a paragraph has can be that of a style for letters, which is none for it.
         let used = known.iter().enumerate().map(|(id, style)| {
-            (uses[id] > 0).then(|| Own {
+            (uses[id] > 0 && sheet.kind(id) == Some(1)).then(|| Own {
                 letters: sheet.look(id),
                 centred: style.place == Some(1),
             })
@@ -187,7 +226,8 @@ impl Looks {
             .iter()
             .map(|own| own.as_ref().map(|own| shows(&own.letters)));
         let used: Vec<_> = used.collect();
-        let edits = match runs(doc, table, &sheet, &used) {
+        let letters = sheet.letterings();
+        let edits = match runs(doc, table, &letters, &used) {
             Some(runs) => looks.compare(doc, &paragraphs, &runs, &used, &plain),
             None => {
                 // What cannot be read is not known.
@@ -206,6 +246,18 @@ impl Looks {
         for at in edits {
             doc[at] = 0;
         }
+        let styles = known.iter().zip(&used).map(|(style, used)| {
+            let [bold, slanted, _] = used.unwrap_or_default();
+            (
+                [bold, slanted],
+                style.outline.is_some_and(|level| level < 9),
+            )
+        });
+        looks.weights = Weights {
+            styles: styles.collect(),
+            paragraphs,
+            letters,
+        };
         Some(looks)
     }
 
@@ -214,7 +266,7 @@ impl Looks {
     fn compare(
         &mut self,
         doc: &[u8],
-        paragraphs: &[(u32, u32, u16)],
+        paragraphs: &[Place],
         runs: &[Letters],
         used: &[Option<Shows>],
         plain: &[bool],
@@ -231,7 +283,10 @@ impl Looks {
         let mut differ = vec![false; used.len()];
         // Of each switch: whether all of its letters are the opposite of a style that shows it.
         let mut opposite = HashMap::<usize, bool>::new();
-        for &(start, end, style) in paragraphs {
+        for &Place {
+            start, end, style, ..
+        } in paragraphs
+        {
             let id = usize::from(style);
             let Some(own) = used.get(id).copied().flatten() else {
                 continue;
@@ -325,18 +380,33 @@ fn part_by_part<T: Ord>(parts: &mut Vec<T>, place: impl Fn(&mut T) -> [&mut u32;
     });
 }
 
-/// Where the paragraphs stand, with their styles.
-fn paragraphs(doc: &[u8], table: &[u8]) -> Option<Vec<(u32, u32, u16)>> {
+fn paragraphs(doc: &[u8], table: &[u8]) -> Option<Vec<Place>> {
     let mut all = Vec::new();
     let pages = pages(doc, part(doc, table, 0x102)?).take(doc.len() / 512);
+    let finders =
+        [NAMED, IN_TABLE].map(|code| memmem::Finder::new(&code.to_le_bytes()).into_owned());
     for page in pages.flatten() {
+        // What a paragraph says about itself can name another style than its record does.
+        let says = finders.iter().any(|finder| finder.find(page).is_some());
         for run in 0..usize::from(page[511]) {
-            let style = record(page, run, true).and_then(|record| word(record, 0));
-            let (start, end) = (long(page, 4 * run)?, long(page, 4 * run + 4)?);
-            all.push((start, end, style.unwrap_or_default()));
+            let record = record(page, run, true).unwrap_or_default();
+            let (mut style, mut cell) = (word(record, 0).unwrap_or_default(), false);
+            if says && let Some(own) = record.get(2..) {
+                each(own, |code, place| match code {
+                    NAMED => style = word(own, place.start).unwrap_or(style),
+                    IN_TABLE => cell = own[place.start] != 0,
+                    _ => {}
+                });
+            }
+            all.push(Place {
+                start: long(page, 4 * run)?,
+                end: long(page, 4 * run + 4)?,
+                style,
+                cell,
+            });
         }
     }
-    part_by_part(&mut all, |(start, end, _)| [start, end]);
+    part_by_part(&mut all, |place| [&mut place.start, &mut place.end]);
     Some(all)
 }
 
@@ -365,14 +435,15 @@ impl Letters {
     }
 }
 
-/// All letters that say something about what a style shows. `used` are the looks of those for paragraphs.
-/// What no style shows, the shared reader knows without this.
-fn runs(doc: &[u8], table: &[u8], sheet: &Sheet, used: &[Option<Shows>]) -> Option<Vec<Letters>> {
-    // The styles of letters that say something.
-    let styles: HashMap<u16, Says> = (0..sheet.0.len())
-        .filter_map(|id| Some((u16::try_from(id).ok()?, sheet.says(id)?)))
-        .filter(|(_, says)| *says != [None; 3])
-        .collect();
+/// All letters that say something about what a style shows. `styles` are those for letters that say
+/// something, and `used` are the looks of those for paragraphs. What no style shows, the shared reader
+/// knows without this.
+fn runs(
+    doc: &[u8],
+    table: &[u8],
+    styles: &HashMap<u16, Says>,
+    used: &[Option<Shows>],
+) -> Option<Vec<Letters>> {
     let shown = [0, 1, 2].map(|at| {
         let own = used.iter().flatten().any(|own| own[at]);
         own || styles.values().any(|says| says[at].is_some())
@@ -520,15 +591,23 @@ impl<'a> Sheet<'a> {
         look
     }
 
-    /// What a style for letters says.
-    fn says(&self, id: usize) -> Option<Says> {
-        if self.kind(id)? != 2 {
-            return None;
-        }
-        let own = self.chain(id).filter_map(|id| self.letters(id)).map(says);
-        Some(own.fold([None; 3], |all, own| {
-            [0, 1, 2].map(|at| own[at].or(all[at]))
-        }))
+    /// The styles for letters that say something, with what they say.
+    fn letterings(&self) -> HashMap<u16, Says> {
+        let own = |id| {
+            let own = self.letters(id).filter(|_| self.kind(id) == Some(2));
+            own.map(says)
+        };
+        let own: Vec<_> = (0..self.0.len()).map(own).collect();
+        let whole = |(id, says): (u16, &Option<Says>)| {
+            (*says)?;
+            let chain = self.chain(id.into());
+            let chain = chain.filter_map(|id| *own.get(id)?);
+            let says = chain.fold([None; 3], |below: Says, own| {
+                [0, 1, 2].map(|at| based(own[at], below[at]))
+            });
+            (says != [None; 3]).then_some((id, says))
+        };
+        (0..=u16::MAX).zip(&own).filter_map(whole).collect()
     }
 }
 
