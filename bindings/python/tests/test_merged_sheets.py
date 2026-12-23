@@ -387,6 +387,43 @@ def test_a_label_keeps_a_row_of_a_form_with_merged_names(tmp_path):
     assert len(lines) == 7 and all("Font" in line for line in lines)
 
 
+def test_notes_beside_a_table_stay_in_their_rows(tmp_path):
+    """Right behind the last name a column can hold notes to the rows without a name of its own, or with one
+    in another look."""
+    words = ["salary", "pension", "loan", "taxes paid", "other costs"]
+
+    def lines(rows, last=4):
+        path = tmp_path / "a.xlsx"
+        with writer.Workbook(path) as wb:
+            page = wb.add_worksheet("Yard")
+            bold = wb.add_format({"bold": True})
+            for r, row in enumerate(rows):
+                for c, value in enumerate(row):
+                    if value is not None:
+                        page.write(r, c, value, bold if row[0] == "Goods" and c < last else None)
+        return [line for _, *lines in blocks(path) for line in lines]
+
+    names = ["Goods", "Unit", "Price", "Amount"]
+    plain = [[f"Goods {n}", "box", n + 20, n + 100] for n in range(9)]
+    first = "Goods 0 | box | 20 | 100 | salary"
+    rows = [names, *(row + [words[n % 5]] for n, row in enumerate(plain))]
+    assert lines(rows)[:2] == ["Goods | Unit | Price | Amount", first]
+    # Every second row has one.
+    assert lines([names, *(row + [words[n % 5]] * (n % 2 == 0) for n, row in enumerate(plain))])[1] == first
+    # A check number behind one of them changes nothing.
+    assert lines([names, rows[1] + [7], *rows[2:]])[1:3] == [f"{first} | 7", " | ".join(map(str, rows[2]))]
+    # The names go on in another look, over two columns.
+    more = [row + [f"Buyer {n}"] for n, row in enumerate(rows[1:])]
+    assert lines([[*names, "For", "Buyer"], *more])[:2] == [
+        f"{' | '.join(names)} | For | Buyer",
+        f"{first} | Buyer 0",
+    ]
+    # A list with its own heading above that line stands beside the table, and so do two columns without names.
+    apart = "Goods 0 | box | 20 | 100"
+    assert apart in lines([["Yard 1", None, None, None, "Paid in May"], *rows])
+    assert apart in lines([names, *more])
+
+
 def test_words_below_merged_headings_are_names(tmp_path):
     rows = [
         ["Crew", None, "Days off", None, None, None],
@@ -404,6 +441,24 @@ def test_words_below_merged_headings_are_names(tmp_path):
     found = blocks(book(tmp_path / "b.xlsx", rows, ["B1:C1", "D1:E1"], heads=0), 96)
     names = "Hour | Monday Room | Monday Teacher | Tuesday Room | Tuesday Teacher"
     assert len(found) > 1 and all(block[1] == names for block in found)
+
+
+def test_a_heading_in_each_of_its_cells_names_the_columns(tmp_path):
+    """Where a workbook has no merged cells, a heading can stand in each cell that it is about."""
+    rows = [["Quay", "Open", "Price an hour", "Price an hour ", "Price a day"]]
+    rows += [[None, None, "Mon - Fri", "Sat - Sun"]]
+    rows += [[f"Quay {n}", "9 to 5", f"{n} crowns", f"{n + 1} crowns", f"{n + 5} crowns"] for n in range(20)]
+    found = blocks(book(tmp_path / "a.xlsx", rows, heads=0), 96)
+    names = "Quay | Open | Price an hour | Price an hour | Price a day"
+    assert len(found) > 1 and all(block[1] == names for block in found)
+    assert found[0][2] == " | | Mon - Fri | Sat - Sun"
+    # The first row of a list says a word twice as well, and one word in every cell is no name.
+    rows = [[f"Quay {n}", "open", "open" if n % 2 == 0 else "shut", f"Berth {n}"] for n in range(9)]
+    ((_, *lines),) = blocks(book(tmp_path / "b.xlsx", rows, heads=0))
+    assert len(lines) == 9
+    rows = [["Tool off"] * 4, *([None, f"T{n}", f"G{n}"] for n in range(5))]
+    ((_, *lines),) = blocks(book(tmp_path / "c.xlsx", rows, heads=0))
+    assert not any(":" in line for line in lines)
 
 
 def test_amounts_that_are_stored_as_texts_are_no_names(tmp_path):

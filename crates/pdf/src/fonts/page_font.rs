@@ -1,8 +1,7 @@
 // Added by DocTwill to pdf_oxide 0.3.78.
 //! The fonts of a page in the hands of the one thread that reads it.
 use super::FontInfo;
-use crate::object::{Object, ObjectRef};
-use std::{collections::HashMap, ops::Deref, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, ops::Deref, sync::Arc};
 
 /// A font as the reader of one page holds it.
 ///
@@ -42,28 +41,43 @@ impl Deref for PageFont {
     }
 }
 
-/// The fonts that resources list, by their names. Thousands of forms can share
-/// one list of thousands of fonts (ISO 32000-1, 7.8.3), so it is copied only to
-/// be changed.
-pub type FontSet = Arc<HashMap<String, PageFont>>;
+/// The fonts that resources list, by their names.
+pub type FontList = HashMap<String, Arc<FontInfo>>;
 
-/// The sets of a page, by the object that lists them.
-#[derive(Debug, Default)]
-pub(crate) struct FontSets(HashMap<ObjectRef, FontSet>);
+/// The fonts of a page or form. Thousands of them can share one list of
+/// thousands of fonts (ISO 32000-1, 7.8.3), so it is not copied, and each takes
+/// only what it uses.
+#[derive(Clone, Debug, Default)]
+pub struct FontSet {
+    list: Arc<FontList>,
+    used: RefCell<HashMap<String, PageFont>>,
+}
 
-impl FontSets {
-    /// The object in which resources list their fonts, if it is one of its own.
-    pub fn list(resources: &Object) -> Option<ObjectRef> {
-        resources.as_dict()?.get("Font")?.as_reference()
+impl FontSet {
+    pub fn get(&self, name: &str) -> Option<PageFont> {
+        if let Some(font) = self.used.borrow().get(name) {
+            return Some(font.clone());
+        }
+        let font = PageFont::from(Arc::clone(self.list.get(name)?));
+        self.used.borrow_mut().insert(name.to_owned(), font.clone());
+        Some(font)
     }
 
-    pub fn get(&self, list: Option<ObjectRef>) -> Option<FontSet> {
-        self.0.get(&list?).map(Arc::clone)
+    pub fn insert(&mut self, name: String, font: Arc<FontInfo>) {
+        self.used.get_mut().remove(&name);
+        Arc::make_mut(&mut self.list).insert(name, font);
     }
 
-    pub fn keep(&mut self, list: Option<ObjectRef>, fonts: &FontSet) {
-        if let Some(list) = list {
-            self.0.insert(list, Arc::clone(fonts));
+    pub fn list(&self) -> &Arc<FontList> {
+        &self.list
+    }
+}
+
+impl From<Arc<FontList>> for FontSet {
+    fn from(list: Arc<FontList>) -> Self {
+        Self {
+            list,
+            used: RefCell::default(),
         }
     }
 }
@@ -71,6 +85,7 @@ impl FontSets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::object::Object;
 
     #[test]
     fn a_page_takes_a_shared_font_once() {

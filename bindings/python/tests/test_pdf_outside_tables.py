@@ -9,7 +9,8 @@ WORDS = " ".join(HEBREW)
 LINES = [f"{WORDS} {end}" for end in ("וגם", "ואז", "כמו")] + [HEBREW[0] + "."]
 ITEMS = ["ילדים בבית ספר", "דוח שנתי חדש", "שלום עולם חברה"]
 CELLS = [["שלום", "עולם"], ["חברה", "חדש"]]
-ROW = "| עולם | שלום |"
+ROW = "| שלום | עולם |"
+"""The first row: the table begins at the right, and its cells are painted from there."""
 
 
 def table(chars, top=120):
@@ -98,3 +99,38 @@ def test_no_number_stands_beside_the_name_of_another_row(tmp_path):
     for name, values in STATEMENT.items():
         line = next(line for line in found if name in line)
         assert set(line.partition(name)[2].replace("|", " ").split()) <= {*values}, found
+
+
+BUDGET = {
+    "Growth Factors": ("2.50%", "2.75%", "3.00%"),
+    "Estimated Hours": ("4,529.00", "4,630.00", "7,020.00"),
+    "Cost per Hour": ("97.50", "104.00", "113.69"),
+    "Estimated Operating Cost": ("441,577.50", "471,016.00", "798,100.00"),
+    "Subtotal: Bus Operations": ("441,578.50", "471,017.00", "798,101.00"),
+}
+
+
+def budget(chars, x=40, top=270):
+    """The values of each row are painted first, then the signs of money at the left of their cells with blanks
+    behind them, and the names of all rows at last."""
+    draws = []
+    for n, (name, values) in enumerate(BUDGET.items()):
+        y = top - 11 * n
+        for column, value in enumerate(values):
+            left = x + 145 + 65 * column
+            draws.append(show(chars, value, left + 58 - 5 * len(value), y))
+            if "Cost" in name or "Bus" in name:
+                draws.append(show(chars, "$ ", left, y))
+    return draws + [show(chars, name, x, top - 11 * n) for n, name in enumerate(BUDGET)]
+
+
+def test_the_rows_of_a_budget_keep_their_names(tmp_path):
+    chars = signs("$ ", *BUDGET, *(value for values in BUDGET.values() for value in values))
+    found = read(tmp_path, chars, [*budget(chars), *table(chars)])
+    assert ROW in found
+    text = " ".join(found)
+    for name, values in BUDGET.items():
+        behind = text.partition(name)[2]
+        places = [behind.index(value) for value in values]
+        others = [text for row, texts in BUDGET.items() if row != name for text in (row, *texts)]
+        assert places == sorted(places) and not any(other in behind[: places[-1]] for other in others), found

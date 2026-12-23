@@ -1,5 +1,5 @@
 //! Construct citable line spans without duplicating the text in each block.
-use doctwill_core::{Builder, Error, Kind, Result, Source};
+use doctwill_core::{Builder, Error, Kind, Result, Source, comments::Comments};
 use regex::Regex;
 use std::iter::{Enumerate, Peekable};
 use std::str::Split;
@@ -126,6 +126,7 @@ fn write(out: &mut Builder, input: &str, markdown: bool, count: &mut Count) -> R
     let Count { lines, headings } = count;
     let mut fence: Option<(char, usize)> = None;
     let mut front = markdown && front_matter(input).is_some();
+    let mut comments = Comments::new(if markdown { input } else { "" });
     let mut titles = plain::Titles::new(input);
     let mut tables = drawn::Tables::new(input);
     // Whether the next line only underlines this one
@@ -171,6 +172,10 @@ fn write(out: &mut Builder, input: &str, markdown: bool, count: &mut Count) -> R
         let mut whole = None;
         if markdown {
             let next = rest.peek().map(|&(_, next)| next);
+            let hidden = |comments: &mut Comments| {
+                let at = line.as_ptr() as usize - input.as_ptr() as usize;
+                comments.shown(at..at + line.len()).start > at
+            };
             if front {
                 front = i == 0 || !markdown::ends_front_matter(line);
                 previous = previous.filter(|_| front);
@@ -182,6 +187,9 @@ fn write(out: &mut Builder, input: &str, markdown: bool, count: &mut Count) -> R
                 {
                     fence = None;
                 }
+            } else if hidden(&mut comments) {
+                // A comment has no title and no table, and the next line begins a text.
+                previous = None;
             } else if s.starts_with("~~~") || s.starts_with("```") {
                 let ch = s.as_bytes()[0] as char;
                 fence = Some((ch, s.len() - s.trim_start_matches(ch).len()));

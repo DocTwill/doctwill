@@ -147,7 +147,7 @@ pub(super) fn scan(part: impl Read) -> Result<Hidden> {
                 let [flags] = records.bytes(16)?;
                 if flags & 1 != 0 || width == 0 {
                     match first <= last && last < 16_384 {
-                        true => hidden.columns.extend(first..=last),
+                        true => hidden.hide_columns(first..last + 1),
                         false => hidden.unclear = true,
                     }
                 }
@@ -283,6 +283,9 @@ pub(super) mod tests {
         ] {
             assert_eq!(lines(&part), (vec![], vec![], true));
         }
+        // Entries that name all columns again and again.
+        let part = sheet(&vec![column(0, 16_383, 2304, 1); 65], &[]);
+        assert!(lines(&part).2);
         // What shows does not matter.
         let part = sheet(&[column(3, 2, 2304, 0)], &[row(u32::MAX, 300, 0)]);
         assert_eq!(lines(&part), (vec![], vec![], false));

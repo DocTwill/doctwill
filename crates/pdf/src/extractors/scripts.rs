@@ -401,6 +401,23 @@ pub(super) fn height(span: &TextSpan, heights: &[(usize, f32)]) -> f32 {
     moved.map_or(span.bbox.y, |at| heights[at].1)
 }
 
+/// How far the runs of figures alone that [`set`] moved stood above the line on
+/// which they are now, by number.
+pub(super) fn figures(spans: &[TextSpan], heights: &[(usize, f32)]) -> Vec<(usize, f32)> {
+    if heights.is_empty() {
+        return Vec::new();
+    }
+    let alone = |span: &&TextSpan| {
+        let figures = |c: char| c.is_ascii_digit() || "+-=()".contains(c);
+        !span.text.is_empty() && span.text.chars().all(figures)
+    };
+    let rise = |span: &TextSpan| (span.sequence, height(span, heights) - span.bbox.y);
+    let mut figures: Vec<_> = spans.iter().filter(alone).map(rise).collect();
+    figures.retain(|(_, rise)| rise.abs() > PLACE_SLACK_PT);
+    figures.sort_by_key(|(number, _)| *number);
+    figures
+}
+
 /// Put two runs that stand above each other at one letter after one another.
 /// Letter above letter keeps its place. But a run that begins more than an em
 /// before the end of the other would be read as a line of its own, so the two

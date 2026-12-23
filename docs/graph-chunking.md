@@ -39,7 +39,7 @@ The [source outline](https://github.com/VectifyAI/PageIndex/blob/d6edcddf3990003
 | Prose, Markdown, XML, Office documents and PDFs | Native headings, numbering and visual prominence where available. Only ancestors common to every block in the hit are inherited. |
 | PDF tables over several pages | Caption and header of the table for the parts on later pages, with the page that prints them. |
 | Tables, sheets and workbook workflows | Sheet, range, available field names, explicit dependency links, control targets and procedure calls. Workflow analysis requires `include_workflows=True`. Formulas and VBA remain static. |
-| Slides, images and charts | Slide or page scope, source-backed captions and explicit series references where present. OCR is a separate loader option. |
+| Slides, images and charts | Slide or page scope, source-backed captions and explicit series references where present. A picture on a PDF page has its page and its box, and a `caption` relation to its title, such as `Figure 3. The garden in May`, if one stands below, above or beside it. OCR is a separate loader option. |
 | DXF and DWG | Placement, layout and layer locators where emitted. A placement stays distinct from its definition. |
 | Flat records, OCR text and other inputs | Available source positions, record ranges or filename when no reliable relationship exists. |
 | Archive members | Pass each extracted member through the reader separately so headings stay scoped to one source. |

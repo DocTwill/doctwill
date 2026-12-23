@@ -168,8 +168,9 @@ impl<'a> Tags<'a> {
             b'/' => {
                 // Only the end tag of the open element, as it usually stands, is read here.
                 let &(start, end) = self.open.last()?;
-                let close = at + 2 + (end - start);
-                if bytes.get(close) != Some(&b'>') || bytes[at + 2..close] != bytes[start..end] {
+                let length = end - start;
+                let close = at + 2 + length;
+                if bytes.get(close) != Some(&b'>') || !alike(bytes, at + 2, start, length) {
                     return None;
                 }
                 self.open.pop();
@@ -240,6 +241,27 @@ fn first(bytes: &[u8], from: usize, wanted: [u8; 3]) -> Option<usize> {
 #[inline]
 fn zero(word: u64) -> u64 {
     word.wrapping_sub(ONES) & !word & (ONES << 7)
+}
+
+/// Whether `length` bytes, at least one, are the same at both places. Nearly every name fits into two
+/// steps of eight bytes, and to call the library for each end tag took a twentieth of the time of a deck.
+#[inline]
+fn alike(bytes: &[u8], a: usize, b: usize, length: usize) -> bool {
+    let word = |at: usize| {
+        let chunk = bytes.get(at..)?.first_chunk::<8>()?;
+        Some(u64::from_le_bytes(*chunk))
+    };
+    let odd = |step: usize| Some(word(a + step)? ^ word(b + step)?);
+    let odd = match length {
+        // The bytes behind the name are shifted out.
+        1..8 => odd(0).map(|odd| odd << (64 - 8 * length)),
+        8..=16 => odd(0).zip(odd(length - 8)).map(|(one, two)| one | two),
+        _ => None,
+    };
+    odd.map_or_else(
+        || bytes[a..a + length] == bytes[b..b + length],
+        |odd| odd == 0,
+    )
 }
 
 /// Whitespace as XML and quick-xml know it.
@@ -374,6 +396,22 @@ mod tests {
                         "{wanted:?} {from} {end}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn names_of_any_length_are_compared_as_a_whole() {
+        // Behind each name another byte follows, and the last one stands at the end of the text.
+        let name = b"a:lvl1pPrExtension2";
+        for length in 1..=name.len() {
+            for changed in 0..=length {
+                let mut text = [&name[..length], b"/", &name[..length]].concat();
+                if changed < length {
+                    text[changed] ^= 1;
+                }
+                assert_eq!(alike(&text, 0, length + 1, length), changed == length);
+                assert_eq!(alike(&text, length + 1, 0, length), changed == length);
             }
         }
     }

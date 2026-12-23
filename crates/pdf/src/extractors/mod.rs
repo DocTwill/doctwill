@@ -11,6 +11,7 @@ pub mod geometric_spacing;
 
 pub mod images;
 
+pub(crate) mod loose_accents;
 pub mod paths;
 pub mod pattern_detector;
 pub mod raised;

@@ -8,6 +8,7 @@
 mod charts;
 mod drawings;
 pub(crate) mod formulas;
+mod graph;
 mod parts;
 pub(crate) mod plots;
 pub(crate) mod sheets;
@@ -30,6 +31,8 @@ use std::{
 };
 
 const BOF: u16 = 0x0809;
+/// The version of the records of Microsoft Graph, which are those of Excel 97 but for its sheet.
+const GRAPH: u16 = 0x0680;
 const EOF: u16 = 0x000a;
 /// The format of a cell whose own one the file should name and does not. It could be one that shows
 /// nothing, so the cell counts as one that does.
@@ -107,6 +110,8 @@ struct Globals {
     lazy: bool,
     /// Excel 2 before version 2.1: each cell names its format, and there is no table of looks.
     direct: bool,
+    /// So it is on the sheet of Microsoft Graph too.
+    graph: bool,
     /// How many points of a series of a chart are read.
     points: usize,
 }
@@ -137,6 +142,7 @@ impl Globals {
             cut: false,
             lazy: false,
             direct: false,
+            graph: word(stream, 4) == Some(GRAPH),
             points: caps.points,
         };
         let mut formats = 0;
@@ -146,7 +152,10 @@ impl Globals {
                 EOF => break,
                 0x0022 => globals.date1904 = word(data, 0) == Some(1),
                 // FONT
-                0x0031 => globals.fonts.add(data),
+                0x0031 => {
+                    let name = globals.brief(data.get(14..));
+                    globals.fonts.add(data, name.as_deref());
+                }
                 // The name of who wrote it. xlwt, which calculates nothing, leaves out its length.
                 0x005c => {
                     let count = word(data, 0).map_or(0, usize::from);
@@ -267,6 +276,13 @@ impl Globals {
     }
 
     fn look(&self, look: u16) -> Option<Look> {
+        if self.graph {
+            return Some(Look {
+                format: look,
+                centered: false,
+                secret: false,
+            });
+        }
         self.looks.get(usize::from(look)).copied().flatten()
     }
 
@@ -439,6 +455,16 @@ struct Sheet<'a> {
     protected: bool,
     dialog: bool,
     cut: bool,
+}
+
+/// Puts cells into the order of their places. Of two records for one cell the later one counts.
+fn settle(cells: &mut Vec<Cell>) {
+    let place = |cell: &Cell| (cell.row, cell.column);
+    if !cells.is_sorted_by(|a, b| place(a) < place(b)) {
+        cells.reverse();
+        cells.sort_by_key(place);
+        cells.dedup_by_key(|cell| place(cell));
+    }
 }
 
 /// The tokens of a formula behind a word with their length, and what follows them.
@@ -646,13 +672,7 @@ impl<'a> Sheet<'a> {
                 _ => {}
             }
         }
-        // Of two records for one cell the later one counts.
-        let place = |cell: &Cell| (cell.row, cell.column);
-        if !sheet.cells.is_sorted_by(|a, b| place(a) < place(b)) {
-            sheet.cells.reverse();
-            sheet.cells.sort_by_key(place);
-            sheet.cells.dedup_by_key(|cell| place(cell));
-        }
+        settle(&mut sheet.cells);
         sheet
             .merges
             .sort_unstable_by_key(|&[top, _, left, _]| (top, left));
@@ -1139,7 +1159,7 @@ fn stream(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Version)> {
     let name = name.ok_or_else(|| invalid("the file holds no workbook"))?;
     let stream = file.open_stream(name).map_err(invalid)?;
     let version = match (word(&stream, 0), word(&stream, 4)) {
-        (Some(BOF), Some(0x0600)) => Version::Eight,
+        (Some(BOF), Some(0x0600 | GRAPH)) => Version::Eight,
         _ => Version::Five,
     };
     Ok((stream.into(), version))

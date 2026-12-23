@@ -6,8 +6,10 @@ from __future__ import annotations
 import datetime
 import io
 import os
+import re
 import shutil
 import tempfile
+import zlib
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import replace
@@ -58,6 +60,9 @@ _ZIP, _OLE2 = b"PK\x03\x04", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _FIELDS, _MARKUP = ("csv", "tsv", "txt", "md"), ("html", "eml", "xml")
 _SHEETS_2003 = b"urn:schemas-microsoft-com:office:spreadsheet"
 _HEAD = 64 << 10  # bytes that tell the format
+# Files of other spreadsheet programs that look like text in fields. "ID;P" alone can begin a table of IDs and prices.
+_SYLK = re.compile(rb"[\r\n](?:C;(?:[XY]\d{1,5};){1,2}K|B;[XY]\d{1,5};[XY]\d{1,5})")
+_DIF = re.compile(rb'TABLE(?:\r\n?|\n)0,1(?:\r\n?|\n)"')
 _ENCRYPTED = "EncryptedPackage".encode("utf-16-le")
 _MAX_SAMPLES = 1_000  # formulas without a stored value listed per sheet
 _MAX_FORMULA = 8_192  # characters, Excel's own limit
@@ -279,6 +284,24 @@ def _markup(found: str, head: bytes) -> bool:
     return found in _MARKUP and (found != "xml" or _SHEETS_2003 in head.replace(b"\0", b""))
 
 
+def _refuse_codes(head: bytes, name: str) -> None:
+    """Refuse the file of another spreadsheet program whose lines hold codes, before they pass for values."""
+    kind = None
+    if head.startswith(b"ID;P") and _SYLK.search(head):
+        kind = "a SYLK file"
+    elif _DIF.match(head):
+        kind = "a DIF file"
+    elif head.startswith(b"\x1f\x8b"):
+        with suppress(zlib.error):
+            if b"gnumeric.org/" in zlib.decompressobj(31).decompress(head, 1 << 10):
+                kind = "a Gnumeric workbook"
+    if kind:
+        raise InvalidWorkbookError(
+            f"{name} is {kind}, which DocTwill does not read. For a file named .xls, "
+            'xls_engine="libreoffice" converts it'
+        )
+
+
 def _sniff(stream) -> str:
     """The format of a file without a name that tells one. What looks like nothing else is text in fields."""
     from doctwill._native import DocumentError, route
@@ -286,6 +309,7 @@ def _sniff(stream) -> str:
     head = _head(stream)
     if signed := _signed(stream, head, None):
         return signed
+    _refuse_codes(head, "the file")
     with suppress(DocumentError, UnsupportedFormatError):
         found, _ = route("", head)
         if found == "xls" or _markup(found, head):
@@ -304,6 +328,7 @@ def _checked(stream, fmt: str, name: Path, converted: bool) -> str:
         return signed
     if fmt in ("csv", "tsv") or converted and fmt == "xls":
         return fmt
+    _refuse_codes(head, name.name)
     try:
         found, notice = route(name.name, head)
     except (DocumentError, UnsupportedFormatError) as exc:

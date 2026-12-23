@@ -1,6 +1,9 @@
 //! The texts of the workbooks of Excel 97 to 2003, which can go on in the next record, and the letters
 //! in them that stand higher or lower than the others.
-use super::xls_records::{CONTINUE, record, word};
+use super::{
+    symbol_fonts::{self, Font},
+    xls_records::{CONTINUE, record, word},
+};
 use doctwill_core::scripts::{Script, plain};
 use std::collections::HashMap;
 
@@ -15,47 +18,82 @@ pub(super) fn runs(data: &[u8]) -> Vec<Run> {
     runs.take(count.into()).collect()
 }
 
-/// For each font of a workbook whether its letters stand higher or lower.
+/// How a font draws its letters.
+#[derive(Clone, Copy, Default)]
+struct Look {
+    /// They stand higher or lower.
+    script: Option<Script>,
+    /// It has signs in their place.
+    signs: Option<Font>,
+}
+
+/// The fonts of a workbook.
 #[derive(Default)]
-pub(super) struct Fonts(Vec<Option<Script>>);
+pub(super) struct Fonts(Vec<Look>);
 
 impl Fonts {
-    /// Takes in a FONT record (MS-XLS 2.4.122).
-    pub fn add(&mut self, data: &[u8]) {
-        self.0.push(match word(data, 8) {
+    /// Takes in a FONT record (MS-XLS 2.4.122). The name of the font tells which signs it has.
+    pub fn add(&mut self, data: &[u8], name: Option<&str>) {
+        let script = match word(data, 8) {
             Some(1) => Some(Script::Raised),
             Some(2) => Some(Script::Lowered),
             _ => None,
-        });
+        };
+        let signs = name.and_then(Font::named);
+        self.0.push(Look { script, signs });
     }
 
-    fn of(&self, font: u16) -> Option<Script> {
-        self.0.get(font_place(font)).copied().flatten()
+    fn of(&self, font: u16) -> Look {
+        self.0.get(font_place(font)).copied().unwrap_or_default()
+    }
+
+    /// A text of a chart with the signs that its fonts draw, and with marks around its raised and
+    /// lowered letters. `font` is that of the letters without a run.
+    pub fn drawn(&self, text: String, font: Option<u16>, runs: &[Run]) -> String {
+        let signs = font.and_then(|font| self.of(font).signs);
+        let look = Look {
+            script: None,
+            signs,
+        };
+        let plain = |look: Look| look.script.is_none() && look.signs.is_none();
+        if plain(look) && runs.iter().all(|&[_, font]| plain(self.of(font))) {
+            return text;
+        }
+        self.write(&text, look, runs)
     }
 
     /// A text with marks around its raised and lowered letters, or nothing if it has none.
     pub fn marked(&self, text: &str, runs: &[Run]) -> Option<String> {
         // A cell with raised blanks and nothing else stays empty.
-        if runs.iter().all(|&[_, font]| self.of(font).is_none()) || text.trim().is_empty() {
-            return None;
-        }
+        let raised = |&[_, font]: &Run| self.of(font).script.is_some();
+        let some = runs.iter().any(raised) && !text.trim().is_empty();
+        some.then(|| self.write(text, Look::default(), runs))
+    }
+
+    fn write(&self, text: &str, mut look: Look, runs: &[Run]) -> String {
         let mut out = String::with_capacity(text.len() + 16);
         let mut runs = runs.iter().peekable();
         let (mut script, mut units) = (None::<Script>, 0);
         for letter in text.chars() {
-            let last = script;
             while let Some(&[_, font]) = runs.next_if(|run| usize::from(run[0]) <= units) {
-                script = self.of(font);
+                look = self.of(font);
             }
+            let last = std::mem::replace(&mut script, look.script);
             if last != script {
                 out.extend(last.map(|script| script.marks()[1]));
                 out.extend(script.map(|script| script.marks()[0]));
             }
-            out.push(letter);
+            match look.signs {
+                None => out.push(letter),
+                signs => {
+                    let letter = letter.encode_utf8(&mut [0; 4]).to_owned();
+                    out.push_str(&symbol_fonts::drawn(&letter, signs, signs));
+                }
+            }
             units += letter.len_utf16();
         }
         out.extend(script.map(|script| script.marks()[1]));
-        Some(out)
+        out
     }
 
     /// A text where no tag can stand, such as `10³`.
@@ -75,7 +113,7 @@ impl Fonts {
     /// marks around these.
     pub fn shared(&self, mut table: Pieces<'_>) -> HashMap<u32, String> {
         let mut found = HashMap::new();
-        if self.0.iter().all(Option::is_none) || table.skip(8).is_none() {
+        if self.0.iter().all(|look| look.script.is_none()) || table.skip(8).is_none() {
             return found;
         }
         for number in 0.. {
@@ -225,7 +263,8 @@ mod tests {
     fn fonts() -> Fonts {
         let mut fonts = Fonts::default();
         for look in [0, 0, 0, 0, 1, 2] {
-            fonts.add(&[200, 0, 0x7fff, 400, look].map(u16::to_le_bytes).concat());
+            let font = [200, 0, 0x7fff, 400, look].map(u16::to_le_bytes);
+            fonts.add(&font.concat(), None);
         }
         fonts
     }
@@ -265,6 +304,36 @@ mod tests {
         }
         assert_eq!(fonts.plain("103".into(), &[[2, 5]]), "10³");
         assert_eq!(fonts.plain("103".into(), &[[2, 1]]), "103");
+    }
+
+    #[test]
+    fn a_text_of_a_chart_shows_the_signs_of_its_fonts() {
+        let mut fonts = Fonts::default();
+        for (look, name) in [(0, "Arial"), (0, "Symbol"), (2, "Arial"), (2, "Symbol")] {
+            let font = [200, 0, 0x7fff, 400, look].map(u16::to_le_bytes);
+            fonts.add(&font.concat(), Some(name));
+        }
+        for (text, font, runs, expected) in [
+            ("DI (Amps)", Some(0), &[[0, 1], [1, 0]][..], "ΔI (Amps)"),
+            (
+                "\u{f0f2}B3dl",
+                None,
+                &[[0, 1], [1, 0], [2, 2], [3, 0]],
+                "∫B~3~dl",
+            ),
+            // The font of the whole text, and one that its first run changes
+            ("mm", Some(1), &[[1, 0]], "μm"),
+            ("mm", Some(1), &[[0, 0]], "mm"),
+            // Lowered signs
+            ("xab", Some(0), &[[1, 3]], "x~αβ~"),
+            ("Sales", Some(0), &[], "Sales"),
+            ("Sales", Some(2), &[], "Sales"),
+            ("Sales", Some(99), &[[2, 99]], "Sales"),
+        ] {
+            assert_eq!(shown(&fonts.drawn(text.into(), font, runs)), expected);
+        }
+        // The text of a cell keeps its letters.
+        assert_eq!(fonts.plain("DI".into(), &[[0, 1]]), "DI");
     }
 
     #[test]

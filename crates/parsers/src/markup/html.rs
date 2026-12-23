@@ -8,7 +8,8 @@ use super::{
 use crate::services::Session;
 use doctwill_core::{
     Builder, Error, Format, Kind, Limits, Result, Source, invalid,
-    marks::{Place, markdown},
+    marks::{Place, markdown, opens},
+    plain::unescape,
     scripts,
 };
 use htmd::{
@@ -785,14 +786,19 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
     let mut brackets: Vec<(usize, bool)> = vec![];
     // False once no code span or no link ends in the rest of the text.
     let (mut spans, mut links) = (true, true);
+    // The marks that are open here, and whether one was at the start of the line. An item of a list
+    // would end them.
+    let (mut look, mut marked) = (0, false);
     let mut last = None;
-    let mut start = marks(text);
+    let (mut line, mut start) = (0, marks(text));
     let mut at = start;
     while let Some(c) = text[at..].chars().next() {
         let rest = &text[at..];
         let length = match c {
             '\n' => {
-                start = at + 1 + marks(&rest[1..]);
+                line = at + 1;
+                start = line + marks(&rest[1..]);
+                marked = look != 0;
                 Some(start - at)
             }
             '`' if spans => {
@@ -825,6 +831,9 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
             let mut end = at + width;
             while text[end..].starts_with(&rest[..width]) {
                 end += width;
+            }
+            if !escaped && sign != '`' {
+                look ^= end - at;
             }
             let next = text[end..].chars().next();
             // The rules of CommonMark for signs beside words and punctuation.
@@ -869,13 +878,19 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
                         false
                     }
                 },
+                // Typed lists read as lists, but no list begins with a year or a date.
+                '.' | ')' if (1..10).contains(&(at - start)) => {
+                    let number = text[start..at].bytes().all(|b| b.is_ascii_digit());
+                    let inside = !text[line..start].trim_matches([' ', '>']).is_empty();
+                    let words = text[start..].split('\n').next().filter(|_| number);
+                    let words = words.and_then(unescape);
+                    words.is_some_and(|words| opens(&words, inside || marked))
+                }
                 '$' | '.' | ')' => false,
-                // Typed lists read as lists, but a minus sign is none.
+                // A minus sign begins none either.
                 '-' => {
-                    first
-                        && !after
-                            .trim_start_matches(' ')
-                            .starts_with(char::is_alphabetic)
+                    let words = after.trim_start_matches(' ');
+                    first && (marked || !words.starts_with(char::is_alphabetic))
                 }
                 '+' | '>' => first,
                 '=' => {

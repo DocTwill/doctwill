@@ -1,6 +1,7 @@
 """Slides of OpenDocument: the order in which one reads them, their titles, and the places of their pictures."""
 
 import re
+import time
 
 import doctwill
 import pytest
@@ -286,3 +287,31 @@ def test_what_a_slide_hides_stays_out_of_its_title_and_its_signs():
     assert "LEAK" not in str(doc.to_dict())
     assert said(doc) == ["SEEN title", "SEEN text", "SEEN inner"] * 2
     assert said(doc, "heading") == ["SEEN title"] * 2
+
+
+@pytest.mark.parametrize("first, number", [(None, 1), ("0", 0), ("7", 7), ("continue", 1)])
+def test_the_field_for_the_number_of_a_slide_shows_it(first, number):
+    # The file holds a stand-in, nothing at all, or the number of another slide.
+    fields = [
+        p(f"<text:page-number>{held}</text:page-number>") for held in ("&lt;number&gt;", "", "‹#›", "1")
+    ]
+    foot = ' presentation:class="page-number"'
+    slides = [[box(field, BELOW[1], more=foot), box(f"Words {at}", LEFT)] for at, field in enumerate(fields)]
+    common = COMMON.replace("fo:page-width", f'style:first-page-number="{first}" fo:page-width')
+    doc = load("odp", deck(*slides), STYLES, common if first else COMMON)
+    assert said(doc) == [text for at in range(4) for text in (f"Words {at}", str(number + at))]
+
+
+def test_pages_inside_of_each_other_cost_their_number():
+    def seconds(pages):
+        data = package("odp", '<draw:page draw:master-page-name="M">' * pages + "</draw:page>" * pages)
+        took = []
+        for _ in range(3):
+            start = time.process_time()
+            with pytest.raises(doctwill.LimitError, match="OpenDocument nesting"):
+                doctwill.load_bytes("deck.odp", data)
+            took.append(time.process_time() - start)
+        return min(took)
+
+    # Twice as many took four times as long, and 100,000 most of a minute.
+    assert seconds(40_000) < 3 * seconds(20_000)

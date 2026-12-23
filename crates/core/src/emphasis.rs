@@ -179,8 +179,21 @@ impl Line<'_> {
             self.ends.push(end);
         };
         lead.chars().for_each(|c| add(c, c.len_utf8()));
-        if tail > 0 {
-            add('a', tail);
+        let mut words = &rest[..tail];
+        // A second look that begins inside of another one may have to wait for the next word.
+        let last = self.looks.last().copied().unwrap_or(0);
+        if last & look > 0
+            && look & !last > 0
+            && let Some(end) = words.find(char::is_whitespace)
+        {
+            let next = words[end..].find(char::is_alphanumeric);
+            let next = end + next.unwrap_or_default();
+            add('a', end);
+            words[end..next].chars().for_each(|c| add(c, c.len_utf8()));
+            words = &words[next..];
+        }
+        if !words.is_empty() {
+            add('a', words.len());
         }
         rest[tail..].chars().for_each(|c| add(c, c.len_utf8()));
         self.looks.resize(self.signs.len(), look);
@@ -221,7 +234,36 @@ impl Line<'_> {
         if all & STRIKE > 0 && all != STRIKE {
             self.struck();
         }
+        let both = BOLD | ITALIC;
+        if self.looks.iter().any(|look| look & both == both) {
+            self.again(BOLD, ITALIC);
+            self.again(ITALIC, BOLD);
+        }
         self.pairs();
+    }
+
+    /// `***a** b**c d***`: both looks begin in one row, and one of them ends and begins again inside of a
+    /// word. A reader takes these stars for the end of the other look, so this one begins at the next word.
+    fn again(&mut self, kind: u8, other: u8) {
+        // Whether the other look, where it is open, began together with this one.
+        let mut both = false;
+        for at in 0..self.signs.len() {
+            let last = match at.checked_sub(1).filter(|_| !self.led(at)) {
+                Some(last) => self.looks[last],
+                None => 0,
+            };
+            let look = self.looks[at];
+            if look & other > 0 && last & other == 0 {
+                both = look & kind > 0 && last & kind == 0;
+            } else if both
+                && look & other > 0
+                && look & kind > 0
+                && last & kind == 0
+                && takes(kind, self.before(at), Some(self.signs[at])).1
+            {
+                self.looks[at] &= !kind;
+            }
+        }
     }
 
     /// Signs between two words that look alike look like them, and blanks like the signs around them.
@@ -392,6 +434,8 @@ impl Line<'_> {
             let look = self.looks.get(at).copied().unwrap_or(0);
             while let Some(mark) = marks.next_if(|mark| mark.at == at) {
                 let stay = match mark.kind {
+                    // The end of a line before an item: what is open ends on that line.
+                    Kind::Mark if self.led(at) => 0,
                     Kind::Mark => look,
                     Kind::Lead => 0,
                     Kind::Open => mark.over,
@@ -520,6 +564,8 @@ mod tests {
                 "in *situ* work",
             ),
             (&[("B", "“Net”"), ("", "to")], "**“Net**”to"),
+            (&[("", "“"), ("B", "Net."), ("", "”")], "“**Net.**”"),
+            (&[("", "only…"), ("B", "$5"), ("", " ")], "only…**$5** "),
             (
                 &[("", "Period"), ("I", "[any member]"), ("", " x")],
                 "Period[*any member]* x",
@@ -536,6 +582,14 @@ mod tests {
             (&[("BI", "b"), ("B", " c"), ("", " d")], "***b* c** d"),
             (&[("BI", "b"), ("I", " c"), ("", " d")], "***b** c* d"),
             (
+                &[("BI", "Note"), ("I", " to all"), ("BI", "in the hall.")],
+                "***Note** to allin **the hall.***",
+            ),
+            (
+                &[("I", "to all"), ("BI", "in the hall.")],
+                "*to all**in the hall.***",
+            ),
+            (
                 &[("I", "a "), ("BI", "b "), ("B", "c"), ("", " d")],
                 "*a **b*** **c** d",
             ),
@@ -545,6 +599,17 @@ mod tests {
             (&[("B", "4* hotel")], r"**4\* hotel**"),
             (&[("B", "5 °C"), ("", "x")], "**5 °C**x"),
             (&[("B", "5 €"), ("", "x")], "**5** €x"),
+            // Bold text ends on its line, before the next item.
+            (
+                &[
+                    ("-", "- "),
+                    ("B", "for keys,"),
+                    ("|", "\n"),
+                    ("-", "- "),
+                    ("B", "for codes"),
+                ],
+                "- **for keys,**\n- **for codes**",
+            ),
         ] {
             assert_eq!(shown(parts), markdown);
         }

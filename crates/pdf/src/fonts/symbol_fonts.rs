@@ -214,6 +214,17 @@ pub fn registered(name: &str) -> Option<char> {
     names.find(|sign| sign.0 == name).map(|sign| sign.1)
 }
 
+/// The mark of a right at a code of Adobe's own list. Symbol has each of them with and without serifs,
+/// and the list keeps the two apart. Fonts of pictures have other glyphs at these codes.
+pub fn right(c: char) -> Option<char> {
+    match c {
+        '\u{f6d9}' | '\u{f8e9}' => Some('©'),
+        '\u{f6da}' | '\u{f8e8}' => Some('®'),
+        '\u{f6db}' | '\u{f8ea}' => Some('™'),
+        _ => None,
+    }
+}
+
 /// Whether this is the code of a sign.
 pub fn is_code(c: char) -> bool {
     matches!(c, '\u{f020}'..='\u{f0ff}')

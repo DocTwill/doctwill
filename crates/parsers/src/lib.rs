@@ -14,6 +14,7 @@ mod edges;
 mod effort;
 mod folders;
 mod frames;
+mod item_numbers;
 mod legacy_cad;
 mod long_sheets;
 mod odf;
@@ -45,6 +46,7 @@ pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 #[doc(hidden)]
 pub use pdf::page_table;
 pub use picture_signs::unread as unread_pictures;
+pub use picture_titles::picture_titles;
 pub use services::{Beside, Scope};
 #[doc(hidden)]
 pub use threads::beside;
@@ -77,6 +79,7 @@ mod pdf_held;
 mod pdf_layers;
 mod pdf_ligatures;
 mod pdf_lines;
+mod pdf_marks;
 mod pdf_numbers;
 mod pdf_parts;
 mod pdf_points;
@@ -97,6 +100,7 @@ mod pdf_upright;
 mod pdf_wrapped;
 pub mod picture;
 mod picture_signs;
+mod picture_titles;
 mod pictures;
 mod powerbi;
 #[doc(hidden)]
@@ -104,6 +108,7 @@ pub use powerbi::{
     ArchiveProjects, ModelRows, is_model_dir, project_input, referenced_sibling, standalone_model,
 };
 mod ppt95;
+mod ppt_charts;
 mod ppt_feet;
 mod ppt_hidden;
 mod ppt_lists;
@@ -260,7 +265,7 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
                 media::linked(out, session);
             }
         }
-        Format::Pdf => pdf::parse(out, bytes.into(), session)?,
+        Format::Pdf => pdf::parse(out, bytes, session)?,
         f if f.is_picture() => media::standalone(out, session, &bytes)?,
         f if office::reads(f) => office::parse(out, bytes, session).map_err(|error| {
             // All Office streams come from the bytes already in memory.
@@ -346,6 +351,7 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
         }
     }
     captions::mark(&mut out.doc);
+    item_numbers::mark(&mut out.doc, out.limits.max_output_bytes);
     without_text::file(out);
     Ok(())
 }

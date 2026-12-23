@@ -197,7 +197,8 @@ def test_numbers_follow_the_template_of_the_list():
         "2.1 Words",
         "Between",
         "3. Goes on",
-        "1. Begins again",
+        # Without the backslash a viewer would show it as 4.
+        r"1\. Begins again",
     ]
 
 

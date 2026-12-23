@@ -344,7 +344,7 @@ fn is_none(c: char) -> bool {
 
 /// Whether the name of a font says that it has signs in the place of letters.
 /// Greek letters and arrows can have the edges of the letters that they replace.
-fn is_pictures(name: &str) -> bool {
+pub(super) fn is_pictures(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let mut parts = [
         "symbol", "dingbat", "wingding", "webding", "marlett", "mtextra",

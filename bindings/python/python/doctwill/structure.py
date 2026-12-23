@@ -654,19 +654,30 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
     links = _link_index(graph, lookup)
     furniture = _furniture(graph)
     original = {b.id: b for b in graph.blocks}
+    paths = {}
+
+    def path_to(b):
+        """The headings above a block, the same for all blocks of a section."""
+        if b.parent not in paths:
+            paths[b.parent] = title_path(lookup, b)
+        return paths[b.parent]
+
     result = []
     for c in chunks:
-        nodes = title_path(lookup, lookup[c.block_ids[0]])
+        above = path_to(lookup[c.block_ids[0]])
+        nodes = above[:]
         # No conflicting title is propagated over a heading boundary inside an existing chunk.
         for key in c.block_ids[1:]:
             if not nodes:
                 break
-            other = title_path(lookup, lookup[key])
+            other = path_to(lookup[key])
+            if other is above:
+                continue
             while nodes and (len(other) < len(nodes) or nodes[-1].id != other[len(nodes) - 1].id):
                 nodes.pop()
         # A table or chart keeps all headings above it, and its own place, where the text beside it shares the passage.
         first = next(i for i, key in enumerate(c.block_ids) if lookup[key].kind in FIGURES) if c.places else 0
-        path = title_path(lookup, lookup[c.block_ids[first]]) if c.places else nodes
+        path = path_to(lookup[c.block_ids[first]]) if c.places else nodes
         refs = [
             {
                 "id": n.id,

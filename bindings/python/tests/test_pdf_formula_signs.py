@@ -13,7 +13,7 @@ H = 792
 # The large signs have the widths of an extension font, by which their size is known.
 SIGNS = {"\u0338": 0, "∈": 667, "≡": 778, "⊂": 778, "∞": 1000, "=": 778}
 SIGNS |= {"∑": 1444, "∏": 1278, "⋃": 1111, "∫": 556, "[": 417, "]": 417, "√": 833, "−": 778}
-SIGNS |= {"⇒": 1000, "⊤": 778}
+SIGNS |= {"⇒": 1000, "⊤": 778, "τ": 500}
 CODES = {sign: code for code, sign in enumerate(SIGNS, 1)}
 
 
@@ -125,7 +125,8 @@ def named(path, words, table=None):
     and its number there; the table of the font, if it has one, says something for each number."""
     signs = sorted({w for w in words if isinstance(w, tuple)}, key=lambda sign: sign[1])
     differences = b" ".join(b"%d/%s" % (code, name.encode()) for name, code in signs)
-    pairs = b"".join(b"<%02X> <%04X>\n" % (code, ord((table or chr)(code))) for _, code in signs)
+    shown = {code: (table or chr)(code).encode("utf-16-be").hex().encode() for _, code in signs}
+    pairs = b"".join(b"<%02X> <%s>\n" % pair for pair in shown.items())
     cmap = b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
     cmap += b"%d beginbfchar\n%sendbfchar\nendcmap" % (len(signs), pairs)
     line, x = b"", 72
@@ -185,6 +186,15 @@ def test_a_table_that_was_written_from_the_numbers_of_the_glyphs(tmp_path):
     assert "a - b ∥ c" in named(tmp_path, words, lambda code: {0: "-", 107: "∥"}[code])
 
 
+def test_letters_that_are_joined_are_read_by_the_name_of_their_glyph(tmp_path):
+    words = ["the e", ("ff", 11), "ect of a ", ("fi", 12), "eld at ", ("T_h", 13), "e o", ("ffi", 14)]
+    wrong = {11: "↵", 12: "f", 13: "5", 14: "\xa0"}
+    assert "the effect of a field at The office" in named(tmp_path, [*words, "ce"], wrong.get)
+    # The same letters in another form are what the file means.
+    words = ["a ", ("fi", 12), "eld at the o", ("ffi", 14), "ce"]
+    assert "a field at the oFFIce" in named(tmp_path, words, {12: "ﬁ", 14: "FFI"}.get)
+
+
 def test_a_transpose_stands_raised(tmp_path):
     line = t(72, 200, "the matrix M") + b"BT /S 7 Tf 1 0 0 1 132 %.1f Tm <%02X> Tj ET\n" % (
         H - 196,
@@ -192,6 +202,40 @@ def test_a_transpose_stands_raised(tmp_path):
     )
     text = read(tmp_path, line + t(140, 200, "has full rank"))
     assert "the matrix M<sup>⊤</sup> has" in text
+
+
+def test_a_small_figure_is_not_raised_by_the_line_of_another_column(tmp_path):
+    line = t(72, 200, "a coat of Al") + t(132, 200, "2", 7) + t(136, 200, "O on the tool")
+    text = read(tmp_path, line + t(330, 202.5, "It holds for a year in the shop"))
+    assert "a coat of Al2O on the tool" in text
+
+
+@pytest.mark.parametrize(
+    "accent, letter, both",
+    [("ˆ", "n", "n\u0302"), ("˜", "K", "K\u0303"), ("¯", "d", "d\u0304"), ("ˆ", "a", "â")],
+)
+def test_an_accent_that_begins_behind_the_edge_of_its_letter(tmp_path, accent, letter, both):
+    # The accent of a slanted letter stands to the right, and that of a tall one higher.
+    top = 200 if letter in "na" else 197.6
+    line = t(72, 200, "where the unit vector ") + t(182.8, top, accent) + t(182, 200, letter)
+    line += t(187, 201.5, "i", 7) + t(193, 200, "is normal to the plane")
+    assert f"unit vector {both}<sub>i</sub> is normal to the plane" in read(tmp_path, line)
+
+
+def test_a_letter_of_another_font_under_a_bar(tmp_path):
+    # The bar is drawn first, and the letter begins half a point to the left of it.
+    line = t(72, 200, "The matching optical depths, ") + t(217.5, 200, "¯") + t(217, 200, "τ")
+    text = read(tmp_path, line + t(222, 200, ", which depend on the gas"))
+    assert "optical depths, τ\u0304, which depend on the gas" in text
+
+
+def test_an_accent_with_a_place_of_its_own_is_a_sign(tmp_path):
+    # One that is typed as an apostrophe, below another text that is drawn over it.
+    text = read(tmp_path, t(72, 200, "that we don´t know") + t(114, 200, "s"))
+    assert "ś" not in text and "don´" in text
+    # One that covers two letters.
+    text = read(tmp_path, t(72, 200, "the angle of ab") + t(137, 200, "ˆ", 20) + t(147, 200, " is right"))
+    assert "of ab" in text and "ˆ" in text
 
 
 def test_an_arrow_beside_formulas_is_no_ornament(tmp_path):

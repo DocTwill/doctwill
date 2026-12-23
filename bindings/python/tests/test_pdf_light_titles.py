@@ -2,6 +2,8 @@
 
 import doctwill
 import pytest
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from test_pdf_paint import canvas
 from test_pdf_section_numbers import BODY, headings
 
@@ -149,3 +151,53 @@ def test_a_line_to_write_on_is_no_heading(tmp_path):
     ]
     path = page_of(tmp_path / "form.pdf", [*titled(names, "Helvetica-Bold", 11), *form, TEXT])
     assert headings(path) == names
+
+
+def test_larger_titles_in_the_font_of_the_text_are_headings_where_two_look_alike(tmp_path):
+    path = page_of(tmp_path / "larger.pdf", [TEXT, *titled(NAMES, "Helvetica", 12.5)])
+    assert headings(path) == NAMES
+    path = page_of(tmp_path / "one.pdf", [TEXT, *titled(NAMES[:1], "Helvetica", 12.5)])
+    assert headings(path) == []
+    path = page_of(tmp_path / "hardly.pdf", [TEXT, *titled(NAMES, "Helvetica", 11.5)])
+    assert headings(path) == []
+
+
+def test_the_name_of_an_author_above_an_address_is_no_title(tmp_path):
+    places = [
+        "Office of the Harbour and the Letters of the Town",
+        "University of the Islands, Department of Boats and Nets",
+        "office@harbour.example",
+    ]
+    names = ["Jane Doe", "John Roe", "Ada Poe"]
+    parts = [[(name, "Helvetica", 12.5), *((line, "Helvetica", 11) for line in places)] for name in names]
+    assert headings(page_of(tmp_path / "authors.pdf", [*parts, TEXT, TEXT])) == []
+
+
+def test_japanese_titles_have_wide_digits_and_a_font_without_serifs(tmp_path):
+    serif, sans = "HeiseiMin-W3", "HeiseiKakuGo-W5"
+    for font in (serif, sans):
+        pdfmetrics.registerFont(UnicodeCIDFont(font))
+    lines = [
+        "港の事務所は令和7年の春に川の向こう側へ移り、窓口の数も二",
+        "倍になりました。古い建物は町の人たちが集まる場所として使わ",
+        "れ、毎月15日には市が立ちます。",
+    ]
+    text = [(line, serif, 11) for line in lines]
+    names = ["１．港の概要", "２．船の数", "３．事務所の手紙"]
+    parts = [part for name in names for part in ([(name, sans, 11)], text)]
+    assert headings(page_of(tmp_path / "wide.pdf", [text, *parts])) == names
+    # In the type of the text they are items.
+    parts = [part for name in names for part in ([(name, serif, 11)], text)]
+    assert headings(page_of(tmp_path / "items.pdf", [text, *parts])) == []
+
+
+@pytest.mark.parametrize(("letters", "found"), [("ABC", 0), ("abc", 0), ("BDF", 2)])
+def test_the_first_item_of_a_list_with_letters_is_no_title(tmp_path, letters, found):
+    """Its number can be set in another font than those of the next ones."""
+    rest = "and everything belonging to them, along the quay as well as throughout the older books"
+    items = [
+        [(f"{letter}. {name} {rest}", "Times-Roman", 11 if i else 12.5)]
+        for i, (letter, name) in enumerate(zip(letters, NAMES, strict=True))
+    ]
+    path = page_of(tmp_path / "list.pdf", [TEXT, *items, TEXT, *items, TEXT])
+    assert len(headings(path)) == found

@@ -123,6 +123,20 @@ def half(text):
     return text[: len(text) // 2]
 
 
+def hiding(n):
+    """A long layout with a text that it hides. Two of the layouts have a second tree of shapes, which nobody can follow."""
+
+    def change(text):
+        lines = "".join(f"<a:p><a:r><a:t>Secret {n}.{line}</a:t></a:r></a:p>" for line in range(900))
+        hidden = '<p:sp><p:nvSpPr><p:cNvPr id="70" name="Own" hidden="1"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>'
+        hidden += f"<p:txBody><a:bodyPr/>{lines}</p:txBody></p:sp></p:spTree>"
+        if n in (3, 7):
+            hidden += "<p:spTree/>"
+        return text.replace("</p:spTree>", hidden)
+
+    return change
+
+
 CASES = {
     "sound": ({}, ()),
     "broken off": ({slide(9): half}, ()),
@@ -131,6 +145,7 @@ CASES = {
     "layouts with percent signs": layouts(r"../slideLayouts/slide%4Cayout\1.xml"),
     "layouts that are not there": layouts(r"../slideLayouts/slideLayout9\1.xml"),
     "layout broken off": ({"ppt/slideLayouts/slideLayout6.xml": half}, ()),
+    "layouts that hide": ({f"ppt/slideLayouts/slideLayout{n}.xml": hiding(n) for n in range(1, 12)}, ()),
     "master broken off": ({"ppt/slideMasters/slideMaster1.xml": half}, ()),
     "no markup": ({slide(20): lambda text: "nothing"}, ()),
     "listed twice": ({"ppt/presentation.xml": lambda text: again(text)}, ()),
@@ -189,3 +204,7 @@ def test_a_deck_says_the_same_on_one_processor(tmp_path, case):
         order = [text.index(words) for words in ("Title 0", "Slide 23 says", "Layout 5", "Layout 6")]
         assert order == sorted(order)
         assert "Slide 4 says" not in text and "Slide 5 says" in text
+    if case == "layouts that hide":
+        assert "Secret" not in str(one) and "Layout 5" in one["text"]
+        lost = [words for words in one["passages"][1] if words.startswith("Left out")]
+        assert lost == [f"Left out ppt/slideLayouts/slideLayout{n}.xml: it cannot be read." for n in (3, 7)]

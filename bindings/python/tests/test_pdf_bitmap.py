@@ -241,3 +241,90 @@ def test_ot1_requires_positive_evidence_in_each_font(tmp_path, changes, opts):
     doc = doctwill.load(page(tmp_path / "contrast.pdf", good, shown, objects))
     assert doc.content.split() == ["12–34", "12", "34"]
     assert any("1 glyph " in w for w in doc.warnings)
+
+
+LETTERS = {ord(c): 500 + 3 * n for n, c in enumerate("abcdefghilnorstuxy")} | {
+    ord("f"): 306,
+    ord("i"): 278,
+    ord("l"): 278,
+}
+JOINED = {0x0B: 583, 0x0C: 556, 0x0D: 556, 0x0E: 833}
+
+
+def named(widths, shown, tmp_path, *, moved=b"", written=False):
+    """Load a page in a font as old versions of dvips write it: /a, /3 and /, name the slots a, 3 and the comma.
+
+    The slots in `moved` have the first codes of the font. With `written` a control character stands
+    as the three characters #0C in its name.
+    """
+    code = {slot: moved.index(slot) if slot in moved else slot for slot in widths}
+    name = {s: bytes([s]) if chr(s).isalnum() or s in b",.:;" else b"#%02X" % s for s in widths}
+    if written:
+        name |= {s: b"#23%02X" % s for s in widths if s < 32}
+    advance = {code[s]: w for s, w in widths.items()}
+    font = (
+        b"/Subtype/Type3/FontBBox[0 0 800 900]/FontMatrix[.001 0 0 .001 0 0]/CharProcs<<%s>>"
+        b"/Encoding<</Differences[%s]>>/FirstChar 0/LastChar 127/Widths[%s]/Resources<<>>"
+    ) % (
+        b" ".join(b"/%s 7 0 R" % name[s] for s in widths),
+        b" ".join(b"%d /%s" % (code[s], name[s]) for s in widths),
+        b" ".join(b"%d" % advance.get(c, 0) for c in range(128)),
+    )
+    words = (bytes(code[s] for s in word) for word in shown.split(b" "))
+    content = b"[" + b" -333 ".join(b"<%s>" % word.hex().encode() for word in words) + b"] TJ"
+    ink = stream(b"600 0 d0 10 10 50 550 re f")
+    return doctwill.load(page(tmp_path / "named.pdf", font, content, {7: ink}))
+
+
+DIGITS = dict.fromkeys(b"0123456789", 500)
+MARKS = {
+    ord(c): w
+    for c, w in {
+        ",": 278,
+        ".": 278,
+        ":": 278,
+        "(": 389,
+        ")": 389,
+        "-": 333,
+        "'": 278,
+        '"': 500,
+        "\\": 500,
+    }.items()
+}
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [{}, {"written": True}, {"moved": b"\x0c\x0b(),.13"}],
+    ids=["slots", "written", "moved"],
+)
+def test_the_character_of_its_slot_names_a_sign(tmp_path, opts):
+    widths = LETTERS | JOINED | DIGITS | MARKS
+    doc = named(widths, b"\x0cnd o\x0b (13 \\ends\", 20.5): it's x-ray", tmp_path, **opts)
+    assert doc.content.strip() == "find off (13 “ends”, 20.5): it’s x-ray", doc.content
+    assert not any("no Unicode" in w for w in doc.warnings), doc.warnings
+
+
+def test_a_font_of_digits_alone_needs_them_in_their_own_places(tmp_path):
+    assert named(DIGITS, b"1999", tmp_path).content.strip() == "1999"
+    # Here the names are the numbers of the glyphs.
+    assert not named(DIGITS, b"1999", tmp_path, moved=b"0123456789").content
+
+
+@pytest.mark.parametrize(
+    ("widths", "shown", "expected"),
+    [
+        # The letters of formulas have a point and a comma in the places of the colon and the semicolon.
+        (LETTERS | {ord(":"): 278, ord(";"): 278}, b"x:y;", "xy"),
+        # A typewriter has arrows in the places of the joined letters.
+        (dict.fromkeys([*LETTERS, *DIGITS, *MARKS, *JOINED], 525), b'a\x0cb,"', "ab,"),
+        # Numbers of glyphs in the hexadecimal system.
+        ({ord(c): 500 for c in "123456789ABCDEF"}, b"129", ""),
+    ],
+    ids=["formula", "typewriter", "numbers"],
+)
+def test_other_fonts_that_name_slots_keep_their_unknown_signs(tmp_path, widths, shown, expected):
+    moved = b"0123456789ABCDEF" if not expected else b""
+    doc = named(widths, shown, tmp_path, moved=moved)
+    assert doc.content.replace(" ", "").strip() == expected, doc.content
+    assert any("no Unicode" in w for w in doc.warnings), doc.warnings

@@ -102,10 +102,16 @@ pub(super) fn header<'a>(line: &'a str, below: &str) -> Option<Vec<&'a str>> {
     (rule.len() == names.len() && rule.iter().all(dashes)).then_some(names)
 }
 
-/// Whether a line below a table goes on with it.
+/// Whether a line below a table goes on with it. A heading, a quote and a block of code end it, but
+/// not a cell that begins with `code`, `~5` or `#5`.
 fn is_row(line: &str) -> bool {
     let text = line.trim_start();
-    text.contains('|') && !text.starts_with(['#', '>', '`', '~'])
+    let level = text.len() - text.trim_start_matches('#').len();
+    let heading = (1..=6).contains(&level) && text[level..].starts_with([' ', '\t']);
+    let other = [">", "```", "~~~"]
+        .iter()
+        .any(|sign| text.starts_with(sign));
+    text.contains('|') && !heading && !other
 }
 
 /// Append a table, from its line `at`. Returns how many lines it has below that one.

@@ -14,6 +14,7 @@
 //!   - TD: Table data cell
 
 use crate::error::Error;
+use crate::extractors::forms::{EMPTY, TICKED};
 use crate::geometry::Rect;
 use crate::layout::{Color, FontWeight, TextBlock, TextSpan};
 use crate::object::Object;
@@ -422,23 +423,16 @@ impl Table {
         }
     }
 
-    /// Whether the table shows a run outside the tags as its header.
+    /// The runs that the table shows as its header outside the tags, if it has tags.
     /// See `repeat_header`.
-    pub(crate) fn repeats(&self, run: &TextSpan) -> bool {
-        if run.mcid.is_some() || cells(&self.rows).all(|cell| cell.mcids.is_empty()) {
-            return false;
-        }
-        let (left, right) = (run.bbox.x, run.bbox.x + run.bbox.width);
-        let header = self.rows.iter().take_while(|row| row.is_header);
-        let shared: f32 = header
-            .flat_map(|row| &row.cells)
-            .filter(|cell| cell.mcids.is_empty())
-            .flat_map(|cell| &cell.spans)
-            .filter(|s| (s.bbox.y - run.bbox.y).abs() < run.font_size.max(1.0) * 0.5)
-            .map(|s| right.min(s.bbox.x + s.bbox.width) - left.max(s.bbox.x))
-            .filter(|shared| *shared > 0.0)
-            .sum();
-        shared > 0.5 * (right - left)
+    pub(crate) fn repeated(&self) -> Option<Vec<&TextSpan>> {
+        let tagged = cells(&self.rows).any(|cell| !cell.mcids.is_empty());
+        tagged.then(|| {
+            let header = self.rows.iter().take_while(|row| row.is_header);
+            let cells = header.flat_map(|row| &row.cells);
+            let untagged = cells.filter(|cell| cell.mcids.is_empty());
+            untagged.flat_map(|cell| &cell.spans).collect()
+        })
     }
 
     /// Add a row to the table
@@ -452,6 +446,47 @@ impl Table {
     /// Check if table is empty
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
+    }
+}
+
+/// Modified by DocTwill: forget the marks of the words in the ruled tables of a page where a table with boxes
+/// to tick has a mark that holds words beside it too. A program can mark a whole page as one part, and the
+/// mark of a cell is then that of every word there is. The places of the words tell what such a table holds.
+/// Of other tables often only a part is found, and there the mark tells that the words beside it are its own.
+pub(crate) fn forget_wide_marks(tables: &mut [Table], spans: &[TextSpan]) {
+    /// How far from the lines of a table its words can begin, in points.
+    const NEAR: f32 = 2.0;
+    if tables.is_empty() {
+        return;
+    }
+    let mut marks: HashMap<u32, [f32; 4]> = HashMap::new();
+    for span in spans.iter().filter(|span| !span.text.trim().is_empty()) {
+        let Some(mark) = span.mcid else { continue };
+        let (x, y) = (span.bbox.x, span.bbox.y);
+        let [left, low, right, high] = marks.entry(mark).or_insert([x, y, x, y]);
+        (*left, *right) = (left.min(x), right.max(x));
+        (*low, *high) = (low.min(y), high.max(y));
+    }
+    let is_wide = |table: &Table| {
+        let Some(place) = table.bbox else {
+            return false;
+        };
+        let (end, top) = (place.x + place.width, place.y + place.height);
+        let beside = |[left, low, right, high]: &[f32; 4]| {
+            *left < place.x - NEAR
+                || *right > end + NEAR
+                || *low < place.y - NEAR
+                || *high > top + NEAR
+        };
+        let boxes = |cell: &TableCell| cell.text.contains([EMPTY, TICKED]);
+        let mut own = cells(&table.rows).flat_map(|cell| &cell.mcids);
+        cells(&table.rows).any(boxes) && own.any(|mark| marks.get(mark).is_some_and(beside))
+    };
+    if tables.iter().any(is_wide) {
+        let rows = tables.iter_mut().flat_map(|table| &mut table.rows);
+        for cell in rows.flat_map(|row| &mut row.cells) {
+            cell.mcids.clear();
+        }
     }
 }
 
@@ -1125,6 +1160,20 @@ impl Layout {
 /// The most rows of a header that a later page prints again.
 pub(crate) const MAX_HEADER: usize = 8;
 
+/// Whether a run outside the tags stands on the runs of such a header. See `Table::repeated`.
+pub(crate) fn repeats(header: &[&TextSpan], run: &TextSpan) -> bool {
+    if run.mcid.is_some() {
+        return false;
+    }
+    let (left, right) = (run.bbox.x, run.bbox.x + run.bbox.width);
+    let shared: f32 = (header.iter())
+        .filter(|s| (s.bbox.y - run.bbox.y).abs() < run.font_size.max(1.0) * 0.5)
+        .map(|s| right.min(s.bbox.x + s.bbox.width) - left.max(s.bbox.x))
+        .filter(|shared| *shared > 0.0)
+        .sum();
+    shared > 0.5 * (right - left)
+}
+
 fn cells(rows: &[TableRow]) -> impl Iterator<Item = &TableCell> {
     rows.iter().flat_map(|row| &row.cells)
 }
@@ -1572,5 +1621,82 @@ fn collect_mcids(elem: &StructElem, paragraph: &mut usize, mcids: &mut Vec<(u32,
                 // Skip object references
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The question of each run, asked of the whole table.
+    fn asked_of_the_table(table: &Table, run: &TextSpan) -> bool {
+        if run.mcid.is_some() || cells(&table.rows).all(|cell| cell.mcids.is_empty()) {
+            return false;
+        }
+        let (left, right) = (run.bbox.x, run.bbox.x + run.bbox.width);
+        let header = table.rows.iter().take_while(|row| row.is_header);
+        let shared: f32 = header
+            .flat_map(|row| &row.cells)
+            .filter(|cell| cell.mcids.is_empty())
+            .flat_map(|cell| &cell.spans)
+            .filter(|s| (s.bbox.y - run.bbox.y).abs() < run.font_size.max(1.0) * 0.5)
+            .map(|s| right.min(s.bbox.x + s.bbox.width) - left.max(s.bbox.x))
+            .filter(|shared| *shared > 0.0)
+            .sum();
+        shared > 0.5 * (right - left)
+    }
+
+    #[test]
+    fn the_runs_of_a_header_are_gathered_once_for_all_runs_of_a_page() {
+        let mut state = 11_u64;
+        let mut below = |n: u64| {
+            state = (state.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        let mut found = [0; 2];
+        for _ in 0..400 {
+            let mut run = |marked: u64| TextSpan {
+                bbox: Rect::new(
+                    below(200) as f32,
+                    below(6) as f32 * 4.0,
+                    below(60) as f32,
+                    9.0,
+                ),
+                font_size: below(14) as f32,
+                mcid: (below(10) < marked).then_some(1),
+                ..TextSpan::default()
+            };
+            let page: Vec<_> = (0..40).map(|_| run(2)).collect();
+            let mut table = Table::new();
+            for _ in 0..4 {
+                let spans: Vec<Vec<_>> = (0..4).map(|_| vec![run(0), run(0)]).collect();
+                let cells = spans.into_iter().map(|spans| TableCell {
+                    text: String::new(),
+                    spans,
+                    colspan: 1,
+                    rowspan: 1,
+                    mcids: Vec::new(),
+                    bbox: None,
+                    is_header: false,
+                });
+                table.rows.push(TableRow {
+                    cells: cells.collect(),
+                    is_header: false,
+                });
+            }
+            for row in &mut table.rows {
+                row.is_header = below(3) > 0;
+                for cell in &mut row.cells {
+                    cell.mcids.extend((below(6) == 0).then_some(2));
+                }
+            }
+            let header = table.repeated();
+            for run in &page {
+                let there = header.as_ref().is_some_and(|header| repeats(header, run));
+                assert_eq!(there, asked_of_the_table(&table, run));
+                found[usize::from(there)] += 1;
+            }
+        }
+        assert!(found.iter().all(|n| *n > 1000), "{found:?}");
     }
 }

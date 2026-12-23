@@ -107,6 +107,8 @@ What the page hides is left out, and `warnings` counts it. Formulas and comments
 
 Excel takes away the quotes around fields, so tab-separated text named `.xls` is read as `csv`, without them. A file named `.tsv` keeps them.
 
+Files of other spreadsheet programs raise an error: SYLK, DIF, Gnumeric, Lotus 1-2-3 and dBase. With `xls_engine="libreoffice"` LibreOffice converts those that are named `.xls`.
+
 ## Limits for Office and OpenDocument packages
 
 The default ceiling for ZIP parts inside one Office or OpenDocument file is

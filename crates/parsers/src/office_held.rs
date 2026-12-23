@@ -15,10 +15,12 @@
 //! asks for it, and in most documents it is longer than the styles themselves.
 //!
 //! Where nobody asked for the pictures, a photo gives way to a few bytes in the same manner. The
-//! shared reader inflated every one, held it and made a copy for each place that shows it.
+//! shared reader inflated every one, held it and made a copy for each place that shows it. So does a
+//! metafile, once its own words are read, see [`Drawings`].
 use super::joined::{Joined, View, Zip};
-use crate::{pdf_ahead::Helpers, threads};
+use crate::{pdf_ahead::Helpers, pictures::Said, threads};
 use bytes::Bytes;
+use doctwill_core::Limits;
 use flate2::{Decompress, FlushDecompress};
 use libdeflater::Decompressor;
 use memchr::{memchr, memmem};
@@ -194,6 +196,8 @@ struct Entry {
     packed: usize,
     size: usize,
     crc: u32,
+    /// Whether it is called a metafile.
+    drawing: bool,
 }
 
 impl Entry {
@@ -319,6 +323,7 @@ fn entry(bytes: View<'_>, directory: usize, at: usize, most: usize) -> Option<En
         packed,
         size: size as usize,
         crc,
+        drawing: false,
     })
 }
 
@@ -533,6 +538,7 @@ fn photos(bytes: View<'_>) -> Option<(usize, Vec<Entry>)> {
     const KINDS: [&[u8]; 11] = [
         b"png", b"jpg", b"jpeg", b"jpe", b"jfif", b"gif", b"bmp", b"tif", b"tiff", b"webp", b"svg",
     ];
+    const DRAWINGS: [&[u8]; 4] = [b"emf", b"wmf", b"emz", b"wmz"];
     let (directory, records) = directory(bytes)?;
     let mut linked = HashSet::new();
     for &at in &records {
@@ -543,20 +549,21 @@ fn photos(bytes: View<'_>) -> Option<(usize, Vec<Entry>)> {
             linked.extend(links(list.data(bytes), b"media"));
         }
     }
-    let photo = |&at: &usize| {
-        let name = name(bytes, at).unwrap_or_default();
+    let photo = |at: usize| {
+        let name = name(bytes, at)?;
         let file = [&b"ppt/media/"[..], b"word/media/"]
             .iter()
-            .find_map(|folder| name.strip_prefix(*folder));
-        file.is_some_and(|file| {
-            let kind = file.rsplit(|&b| b == b'.').next().unwrap_or_default();
-            KINDS.iter().any(|known| kind.eq_ignore_ascii_case(known)) && linked.contains(file)
-        })
+            .find_map(|folder| name.strip_prefix(*folder))?;
+        let kind = file.rsplit(|&b| b == b'.').next()?;
+        let one = |kinds: &[&[u8]]| kinds.iter().any(|known| kind.eq_ignore_ascii_case(known));
+        let drawing = one(&DRAWINGS);
+        let known = (drawing || one(&KINDS)) && linked.contains(file);
+        let entry = known
+            .then(|| entry(bytes, directory, at, PHOTO))
+            .flatten()?;
+        Some(Entry { drawing, ..entry })
     };
-    let photos = records.into_iter().filter(photo);
-    let photos: Vec<_> = photos
-        .filter_map(|at| entry(bytes, directory, at, PHOTO))
-        .collect();
+    let photos: Vec<_> = records.into_iter().filter_map(photo).collect();
     (!photos.is_empty()).then_some((directory, photos))
 }
 
@@ -566,12 +573,28 @@ pub(super) struct Photos(Arc<Album>);
 
 struct Album {
     file: Bytes,
+    limits: Limits,
     photos: Vec<Entry>,
-    /// Nothing for a picture that stays: one that may hold text of its own, and one that is not whole.
-    /// The shared reader tells what is wrong with that.
+    /// Nothing for a picture that stays: one that may hold text of its own under the name of a photo,
+    /// and one that is not whole. The shared reader tells what is wrong with that.
     left: Vec<OnceLock<Option<[u8; LEFT]>>>,
+    /// The metafiles among them, by what tells one from another.
+    drawings: HashMap<(u32, usize), Spoken>,
     /// The first photo that nobody has taken yet.
     next: AtomicUsize,
+}
+
+/// A metafile: its place among the photos, and what it says as soon as a thread has read it.
+struct Spoken {
+    at: usize,
+    words: OnceLock<Option<Words>>,
+}
+
+/// The words of a metafile, without any crop.
+pub(crate) struct Words {
+    pub kind: doctwill_core::Format,
+    pub said: Said,
+    pub sha256: String,
 }
 
 impl Album {
@@ -583,20 +606,109 @@ impl Album {
                 return;
             };
             let data = photo.data(self.file[..].into());
-            // Somebody waits for each photo that is taken.
+            // Somebody waits for each photo that is taken, and for the words of each metafile.
             let left = doctwill_core::quietly(|| photo.left(data, &mut inflate, &mut room));
-            let _ = place.set(left.unwrap_or_default());
+            let left = left.unwrap_or_default();
+            let _ = place.set(left);
+            if let Some(drawing) = self.drawings.get(&photo.key()).filter(|_| photo.drawing) {
+                let whole = left.map(|_| match photo.deflated {
+                    true => &room[..photo.size],
+                    false => data,
+                });
+                let read = || whole.and_then(|whole| Words::read(whole, &self.limits));
+                let _ = drawing
+                    .words
+                    .set(doctwill_core::quietly(read).unwrap_or_default());
+            }
         }
     }
 }
 
+impl Words {
+    fn read(bytes: &[u8], limits: &Limits) -> Option<Self> {
+        let (kind, said) = crate::pictures::said(bytes, limits, None).ok()??;
+        (!said.nothing()).then(|| Self {
+            kind,
+            said,
+            sha256: doctwill_core::sha256(bytes),
+        })
+    }
+}
+
+/// The metafiles of a package whose bytes gave way, by what is left of them. Threads read their words
+/// beside the text of the file: a drawing can be larger than all of that.
+#[derive(Clone)]
+pub(crate) struct Drawings(Arc<Album>);
+
+/// One of them.
+pub(crate) struct Drawing<'a> {
+    album: &'a Album,
+    drawing: &'a Spoken,
+}
+
+impl Drawings {
+    pub fn find(&self, left: &[u8]) -> Option<Drawing<'_>> {
+        let left: &[u8; LEFT] = left.try_into().ok()?;
+        let crc = u32_at(left, START)?;
+        let size = u64::from_le_bytes(left[START + 4..].try_into().ok()?);
+        let key = (crc, usize::try_from(size).ok()?);
+        let drawing = self.0.drawings.get(&key)?;
+        // Every photo is taken by now, but a thread may not be done with its last one.
+        let same = self.0.left[drawing.at].wait().as_ref() == Some(left);
+        same.then_some(Drawing {
+            album: &self.0,
+            drawing,
+        })
+    }
+}
+
+impl<'a> Drawing<'a> {
+    pub fn size(&self) -> usize {
+        self.album.photos[self.drawing.at].size
+    }
+
+    /// Nothing if it has no words of its own.
+    pub fn words(&self) -> Option<&'a Words> {
+        self.drawing.words.wait().as_ref()
+    }
+
+    /// Its own bytes, for the words that a crop leaves.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        let photo = &self.album.photos[self.drawing.at];
+        let data = photo.data(self.album.file[..].into());
+        let mut room = Vec::new();
+        let whole = photo.whole(data, &mut Decompressor::new(), &mut room)?;
+        Some(whole.to_vec())
+    }
+}
+
 impl Entry {
+    /// What tells one metafile from another.
+    fn key(&self) -> (u32, usize) {
+        (self.crc, self.size)
+    }
+
     fn left(
         &self,
         data: &[u8],
         inflate: &mut Decompressor,
         room: &mut Vec<u8>,
     ) -> Option<[u8; LEFT]> {
+        let photo = self.whole(data, inflate, room)?;
+        let fits = match self.drawing {
+            true => crate::pictures::is_metafile(photo),
+            false => !crate::pictures::may_say(photo),
+        };
+        fits.then(|| left(photo, self.crc, self.size)).flatten()
+    }
+
+    /// Its bytes, if they are what the directory says.
+    fn whole<'a>(
+        &self,
+        data: &'a [u8],
+        inflate: &mut Decompressor,
+        room: &'a mut Vec<u8>,
+    ) -> Option<&'a [u8]> {
         let mut photo = data;
         if self.deflated {
             if room.len() < self.size {
@@ -608,24 +720,29 @@ impl Entry {
             }
             photo = room;
         }
-        let sound = crc32fast::hash(photo) == self.crc && !crate::pictures::may_say(photo);
-        sound.then(|| left(photo, self.crc, self.size)).flatten()
+        (crc32fast::hash(photo) == self.crc).then_some(photo)
     }
 
-    /// The same by the first bytes alone, if the photo is whole. Only for a kind that they tell: no
-    /// such file holds text of its own.
+    /// What is left of it by its first bytes alone, if it is whole. Only for a kind that they tell: no
+    /// such photo holds text of its own.
     fn guess(&self, data: &[u8], inflate: &mut Decompress) -> Option<[u8; LEFT]> {
-        use doctwill_core::Format::{Gif, Jpeg, Png, Tiff};
-        let mut room = [0; START];
+        use doctwill_core::Format::{Emf, Gif, Jpeg, Png, Tiff, Wmf};
+        /// So many bytes tell a metafile.
+        const HEAD: usize = 48;
+        let mut room = [0; HEAD];
+        let length = if self.drawing { HEAD } else { START };
         let start = if self.deflated {
             inflate.reset(false);
-            let done = inflate.decompress(data, &mut room, FlushDecompress::None);
-            (done.is_ok() && inflate.total_out() == START as u64).then_some(&room[..])?
+            let done = inflate.decompress(data, &mut room[..length], FlushDecompress::None);
+            (done.is_ok() && inflate.total_out() == length as u64).then_some(&room[..length])?
         } else {
-            data.get(..START)?
+            data.get(..length)?
         };
-        let kind = crate::pictures::identify(start);
-        let known = matches!(kind, Some(Gif | Jpeg | Png | Tiff));
+        let known = match crate::pictures::identify(start) {
+            Some(Gif | Jpeg | Png | Tiff) => !self.drawing,
+            Some(Emf | Wmf) => self.drawing,
+            _ => false,
+        };
         known.then(|| left(start, self.crc, self.size)).flatten()
     }
 }
@@ -635,22 +752,47 @@ impl Photos {
     const EACH: usize = 512 << 10;
 
     /// The photos of a package that holds its lists of links.
-    pub fn look(package: &Joined<Bytes>) -> Self {
+    pub fn look(package: &Joined<Bytes>, limits: &Limits) -> Self {
         // No pass holds a photo or changes one, so they stand in the file.
         let size = package.file.len();
         let photos = photos(package.view()).map_or(Vec::new(), |(_, photos)| photos);
-        let photos: Vec<_> = (photos.into_iter())
+        let mut photos: Vec<_> = (photos.into_iter())
             .filter(|photo| photo.header.end + photo.packed <= size)
             .collect();
-        // One that is stored takes hardly any time.
-        let sizes = photos.iter().map(|photo| match photo.deflated {
-            true => photo.size,
-            false => photo.size / 16,
+        // What is left of a metafile has to tell which one it was. Two that nobody can tell apart stay.
+        let file = View::from(&package.file[..]);
+        let (mut drawings, mut alike) = (HashMap::new(), HashSet::new());
+        for (at, photo) in photos.iter().enumerate().filter(|(_, photo)| photo.drawing) {
+            let first = *drawings.entry(photo.key()).or_insert(at);
+            if photos[first].data(file) != photo.data(file) {
+                alike.insert(photo.key());
+            }
+        }
+        if !alike.is_empty() {
+            photos.retain(|photo| !photo.drawing || !alike.contains(&photo.key()));
+        }
+        drawings.clear();
+        for (at, photo) in photos.iter().enumerate().filter(|(_, photo)| photo.drawing) {
+            drawings.entry(photo.key()).or_insert(at);
+        }
+        let drawings = drawings.into_iter();
+        let drawings = drawings.map(|(key, at)| {
+            let words = OnceLock::new();
+            (key, Spoken { at, words })
         });
+        // A photo that is stored takes hardly any time.
+        let sizes = photos
+            .iter()
+            .map(|photo| match photo.deflated || photo.drawing {
+                true => photo.size,
+                false => photo.size / 16,
+            });
         let wanted = (sizes.sum::<usize>() / Self::EACH).min(photos.len());
         let album = Arc::new(Album {
             file: package.file.clone(),
+            limits: *limits,
             left: photos.iter().map(|_| OnceLock::new()).collect(),
+            drawings: drawings.collect(),
             photos,
             next: AtomicUsize::new(0),
         });
@@ -698,15 +840,20 @@ pub(super) struct Guesses {
 }
 
 impl Guesses {
-    /// The photos, if one of them is not what its first bytes say: it is damaged, and the shared
-    /// reader has to see it as the file holds it. Waits for the threads that look at them.
-    pub fn wrong(self) -> Option<Photos> {
+    /// The metafiles among them. Or the photos, if one of them is not what its first bytes say: it is
+    /// damaged, and the shared reader has to see it as the file holds it. Waits for the threads that
+    /// look at them.
+    pub fn check(self) -> Result<Option<Drawings>, Photos> {
         let album = &self.looked.0;
-        if !self.guessed.is_empty() {
+        let drawn = !album.drawings.is_empty();
+        if drawn || !self.guessed.is_empty() {
             album.look();
         }
         let right = |(n, left): &(usize, _)| *album.left[*n].wait() == Some(*left);
-        (!self.guessed.iter().all(right)).then_some(self.looked)
+        if !self.guessed.iter().all(right) {
+            return Err(self.looked);
+        }
+        Ok(drawn.then(|| Drawings(album.clone())))
     }
 }
 
@@ -715,11 +862,12 @@ impl Guesses {
 pub(super) fn thin(
     package: Joined<Bytes>,
     looked: Option<Photos>,
+    limits: &Limits,
     guess: bool,
 ) -> (Joined<Bytes>, Option<Guesses>) {
     // A repaired copy has its photos in other places.
     let looked = looked.filter(|looked| looked.0.file.as_ptr() == package.file.as_ptr());
-    let looked = looked.unwrap_or_else(|| Photos::look(&package));
+    let looked = looked.unwrap_or_else(|| Photos::look(&package, limits));
     let Some((directory, photos)) = photos(package.view()) else {
         return (package, None);
     };
@@ -734,6 +882,10 @@ pub(super) fn thin(
     for photo in &photos {
         let data = photo.data(View::new(to.file, &to.more));
         let place = looked.find(photo);
+        // Only there somebody has read the words of a metafile.
+        if photo.drawing && place.is_none() {
+            continue;
+        }
         let left = match place.and_then(|n| looked.0.left[n].get()) {
             Some(left) => *left,
             // Without a place a pass has linked it since. The others are looked at beside this.
@@ -1344,10 +1496,185 @@ mod tests {
         photos.truncate(count);
         Photos(Arc::new(Album {
             file: package.file.clone(),
+            limits: Limits::default(),
             left: photos.iter().map(|_| OnceLock::new()).collect(),
+            drawings: HashMap::new(),
             photos,
             next: AtomicUsize::new(0),
         }))
+    }
+
+    /// A metafile that writes these words.
+    fn metafile(words: &str) -> Vec<u8> {
+        let record = |kind: u32, body: &[u8]| {
+            let size = (body.len() as u32 + 8).to_le_bytes();
+            [&kind.to_le_bytes()[..], &size, body].concat()
+        };
+        let long =
+            |numbers: &[u32]| -> Vec<u8> { numbers.iter().flat_map(|n| n.to_le_bytes()).collect() };
+        let mut text: Vec<u8> = words.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let count = text.len() as u32 / 2;
+        text.resize(text.len().next_multiple_of(4), 0);
+        let steps = long(&vec![100; count as usize]);
+        let at = 76 + text.len() as u32;
+        let mut body = long(&[0, 0, 5000, 5000, 2, 0x3f80_0000, 0x3f80_0000]);
+        body.extend(long(&[100, 100, count, 76, 0, 0, 0, 0, 0, at]));
+        body.extend([text, steps].concat());
+        let records = [record(84, &body), record(14, &long(&[0, 16, 20]))].concat();
+        let mut head = long(&[0, 0, 5000, 5000, 0, 0, 10_000, 10_000]);
+        head.extend(b" EMF");
+        let whole = 88 + records.len() as u32;
+        head.extend(long(&[0x10000, whole, 3, 1, 0, 0, 0, 1000, 1000, 300, 300]));
+        head.resize(80, 0);
+        [record(1, &head), records].concat()
+    }
+
+    #[test]
+    fn the_words_of_a_metafile_are_read_before_its_bytes_give_way() {
+        let [first, second, third] = ["Quay", "Mole", "Pier"].map(metafile);
+        let silent = metafile("");
+        let mut wrong = metafile("Dock");
+        let length = wrong.len();
+        wrong[length - 1] ^= 1;
+        let file = drawing(&[
+            ("a.emf", first.clone(), 1),
+            ("b.EMF", second.clone(), 2),
+            ("again.emf", first.clone(), 1),
+            ("silent.emf", silent.clone(), 1),
+            ("photo.emf", [PNG, &[7; 5000]].concat(), 1),
+            ("called.png", third.clone(), 1),
+            ("unused.emf", third.clone(), 0),
+            ("empty.wmf", Vec::new(), 1),
+        ]);
+        let limits = Limits::default();
+        let whole = Joined::from(hold(&file));
+        let old = media(&self::whole(&whole));
+        for (looked, guess) in [(true, true), (true, false), (false, true), (false, false)] {
+            let looked = looked.then(|| Photos::look(&whole, &limits));
+            let (thin, guesses) = super::thin(whole.clone(), looked, &limits, guess);
+            let drawings = guesses.unwrap().check().ok().flatten().unwrap();
+            let new = media(&self::whole(&thin));
+            let said = |bytes: &std::io::Result<Vec<u8>>| {
+                let bytes = bytes.as_ref().unwrap();
+                let Some(drawing) = drawings.find(bytes) else {
+                    return Err(bytes.clone());
+                };
+                assert_eq!(bytes.len(), LEFT);
+                let words = drawing.words();
+                if let Some(words) = words {
+                    let bytes = drawing.bytes().unwrap();
+                    assert_eq!(drawing.size(), bytes.len());
+                    assert_eq!(words.sha256, doctwill_core::sha256(&bytes));
+                }
+                Ok(words.map(|words| match &words.said {
+                    Said::Lines(words) => words.lines.join("|"),
+                    Said::Pdf(..) => panic!("no PDF"),
+                }))
+            };
+            let new: Vec<_> = new.iter().map(said).collect();
+            let word = |word: &str| Ok(Some(word.to_owned()));
+            let expected = [
+                word("Quay"),
+                word("Mole"),
+                word("Quay"),
+                Ok(None),
+                Err(old[4].as_ref().unwrap().clone()),
+                Err(third.clone()),
+                Err(third.clone()),
+                Err(Vec::new()),
+            ];
+            assert_eq!(new, expected);
+            // Bytes that only look like what is left of one are no drawing.
+            assert!(drawings.find(&[0; LEFT]).is_none() && drawings.find(&first).is_none());
+        }
+    }
+
+    #[test]
+    fn a_metafile_that_a_thread_still_looks_at_is_waited_for() {
+        let limits = Limits::default();
+        let file = hold(&drawing(&[("a.emf", metafile("Quay"), 1)]));
+        let album = super::Photos::look(&Joined::from(file), &limits).0.clone();
+        let crc = album.photos[0].crc;
+        let left = super::left(&metafile("Quay"), crc, album.photos[0].size).unwrap();
+        // The thread has taken it, and is slow.
+        album.next.store(1, super::Relaxed);
+        let slow = album.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            slow.next.store(0, super::Relaxed);
+            slow.look();
+        });
+        let drawings = super::Drawings(album);
+        assert!(drawings.find(&left).unwrap().words().is_some());
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_metafile_that_is_damaged_or_cannot_be_told_from_another_stays() {
+        let limits = Limits::default();
+        // Four bytes at the end of a text give two files one checksum.
+        let (first, mut second) = (metafile("Quay at noon"), metafile("Mole at noon"));
+        let wanted = crc32fast::hash(&first);
+        let free = second.len() - 4;
+        let sum = |tail: u32, file: &mut Vec<u8>| {
+            file[free..].copy_from_slice(&tail.to_le_bytes());
+            crc32fast::hash(file)
+        };
+        // A checksum is linear in the bits of the last bytes.
+        let zero = sum(0, &mut second);
+        let mut rows: Vec<(u32, u32)> = (0..32)
+            .map(|bit| (sum(1 << bit, &mut second) ^ zero, 1 << bit))
+            .collect();
+        let (mut left, mut tail) = (wanted ^ zero, 0);
+        for bit in 0..32 {
+            let at = (bit..32).find(|&n| rows[n].0 >> bit & 1 == 1).unwrap();
+            rows.swap(bit, at);
+            let own = rows[bit];
+            for (n, row) in rows.iter_mut().enumerate() {
+                if n != bit && row.0 >> bit & 1 == 1 {
+                    *row = (row.0 ^ own.0, row.1 ^ own.1);
+                }
+            }
+        }
+        for (bit, row) in rows.iter().enumerate() {
+            if left >> bit & 1 == 1 {
+                (left, tail) = (left ^ row.0, tail ^ row.1);
+            }
+        }
+        assert_eq!((left, sum(tail, &mut second)), (0, wanted));
+        assert!(first != second && first.len() == second.len());
+        let file = drawing(&[
+            ("a.emf", first, 1),
+            ("b.emf", second, 1),
+            ("c.emf", metafile("Pier"), 1),
+        ]);
+        let whole = Joined::from(hold(&file));
+        let (thin, guesses) = super::thin(whole.clone(), None, &limits, true);
+        let drawings = guesses.unwrap().check().ok().flatten().unwrap();
+        let (old, new) = (media(&self::whole(&whole)), media(&self::whole(&thin)));
+        let same = |at: usize| old[at].as_ref().unwrap() == new[at].as_ref().unwrap();
+        assert!(same(0) && same(1) && !same(2));
+        assert!(drawings.find(new[2].as_ref().unwrap()).is_some());
+
+        // Damage behind the first bytes is found after they were taken for a whole one.
+        let words: String = (0..1500)
+            .filter_map(|n| char::from_u32(0x4e00 + n * 7919 % 5000))
+            .collect();
+        let mut file = hold(&drawing(&[("a.emf", metafile(&words), 1)]));
+        let start = open(&file)
+            .by_name("word/media/a.emf")
+            .unwrap()
+            .data_start();
+        file[start.unwrap() as usize + 1500] ^= 0x55;
+        let whole = Joined::from(file);
+        let (_, guesses) = super::thin(whole.clone(), None, &limits, true);
+        let Err(photos) = guesses.unwrap().check() else {
+            panic!("the damage is not found");
+        };
+        let (thin, guesses) = super::thin(whole.clone(), Some(photos), &limits, false);
+        assert!(media(&self::whole(&thin))[0].is_err());
+        let drawings = guesses.unwrap().check().ok().flatten();
+        assert!(drawings.is_none_or(|drawings| drawings.find(&[0; LEFT]).is_none()));
     }
 
     #[test]
@@ -1381,14 +1708,14 @@ mod tests {
             .data_start();
         file[damaged.unwrap() as usize + 3000] ^= 0x55;
         let thinned = |looked: &dyn Fn(&Joined<Bytes>) -> Option<Photos>| {
-            let file = Joined::from(file.clone());
-            let old = whole(&thin(file.clone(), looked(&file), false).0);
+            let (file, limits) = (Joined::from(file.clone()), Limits::default());
+            let old = whole(&thin(file.clone(), looked(&file), &limits, false).0);
             // One is damaged behind its first bytes. Who took it for whole finds that.
-            let (thin, guesses) = super::thin(file.clone(), looked(&file), true);
-            let wrong = guesses.unwrap().wrong();
+            let (thin, guesses) = super::thin(file.clone(), looked(&file), &limits, true);
+            let wrong = guesses.unwrap().check().err();
             assert_eq!(wrong.is_some(), whole(&thin) != old);
             let guessed = wrong.is_some();
-            assert_eq!(whole(&super::thin(file, wrong, false).0), old);
+            assert_eq!(whole(&super::thin(file, wrong, &limits, false).0), old);
             (old, guessed)
         };
         let (new, guessed) = thinned(&|_| None);
@@ -1396,7 +1723,7 @@ mod tests {
         // It is the same with threads that began before, with photos that were not linked then, and
         // with those of another copy.
         assert_eq!(
-            thinned(&|file| Some(Photos::look(file))),
+            thinned(&|file| Some(Photos::look(file, &Limits::default()))),
             (new.clone(), true)
         );
         assert_eq!(thinned(&|file| Some(some(file, 2))), (new.clone(), false));
@@ -1433,8 +1760,8 @@ mod tests {
         let photo = |byte| [PNG, &[byte; 1 << 20]].concat();
         let file = drawing(&[("a.png", photo(1), 2), ("b.png", photo(2), 1)]);
         let whole = find(&file).unwrap().hold(file.into());
-        let (file, guesses) = thin(whole.clone(), None, true);
-        assert!(guesses.unwrap().wrong().is_none());
+        let (file, guesses) = thin(whole.clone(), None, &Limits::default(), true);
+        assert!(guesses.unwrap().check().is_ok());
         let read = |file: &Joined<Bytes>, settings: &ParseOptions| {
             Document::from_reader_with(file.clone(), Docx, settings).unwrap()
         };

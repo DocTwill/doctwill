@@ -274,6 +274,29 @@ def test_a_file_that_states_its_headings_gives_the_level_of_the_others():
     assert headings(*rows) == ["# Quay", "## Piles", "## Roads", "### Gates"]
 
 
+def test_a_line_that_looks_like_the_headings_of_the_file_has_their_level():
+    blue = 'fo:color="#1f4e79"'
+    own = "".join(
+        style(name, f"{BOLD} {look}")
+        for name, look in [("One", LARGE), ("Two", blue), ("Copy", f'{LARGE} fo:color="#000000"')]
+    )
+    rows = [h("Quay", "One"), h("Piles", "Two", 2), p("Cranes", "Two"), p("Roads", "Copy"), p("Gates", "B")]
+    rows = [part for row in rows for part in (row, TEXT)]
+    assert headings(*rows, own=own) == ["# Quay", "## Piles", "## Cranes", "# Roads", "### Gates"]
+    # The title of the document is none of its headings, whatever else looks like it.
+    title = style("Title", f"{BOLD} {LARGE}")
+    common = COMMON.replace(style("Title"), title)
+    rows = [p("Rules", "N"), p("Quay", "One"), TEXT, p("Roads", "One"), MORE]
+    assert headings(*rows, own=own, common=common) == ["# Rules", "## Quay", "## Roads"]
+
+
+def test_numbers_that_follow_each_other_have_one_level():
+    rows = [p("Rules", "T"), p("I. Quay", "T"), TEXT, p("II. Piles", "B"), TEXT, p("III. Roads", "T"), MORE]
+    found = headings(*rows)
+    assert [line.lstrip("# ") for line in found] == ["Rules", "I. Quay", "II. Piles", "III. Roads"]
+    assert len({line.count("#") for line in found[1:]}) == 1
+
+
 def test_a_flat_file():
     body = p("Repair of the quay", "N") + p("Survey", "Loud") + p(TEXT) + p("Roads", "Loud") + p(MORE)
     data = (

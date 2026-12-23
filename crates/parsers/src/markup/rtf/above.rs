@@ -21,14 +21,30 @@ pub(super) struct Head {
     pub(super) blocks: Range<usize>,
 }
 
+/// The words of a block.
+fn said(block: &Block) -> String {
+    match block {
+        Block::Text { text, .. } => same(text),
+        Block::Table(plan) => {
+            let cells = plan.rows.iter().flatten().map(|(_, text)| text.as_str());
+            same(&cells.collect::<Vec<_>>().join(" "))
+        }
+        Block::Picture { .. } => String::new(),
+    }
+}
+
+/// The words of a header, by which it is known again.
+pub(super) fn words(head: &[Block]) -> Vec<String> {
+    head.iter().map(said).collect()
+}
+
 /// Whether nothing above has the same words. Headers and footers of several sections often repeat, also
 /// with another layout for the pages on the left and on the right.
 pub(super) fn is_new(block: &Block, seen: &mut HashSet<String>) -> bool {
     match block {
-        Block::Text { text, .. } => seen.insert(same(text)),
+        Block::Text { .. } => seen.insert(said(block)),
         Block::Table(plan) => {
-            let cells = plan.rows.iter().flatten().map(|(_, text)| text.as_str());
-            let words = same(&cells.collect::<Vec<_>>().join(" "));
+            let words = said(block);
             !plan.nested.is_empty() || !words.is_empty() && seen.insert(words)
         }
         Block::Picture { .. } => true,

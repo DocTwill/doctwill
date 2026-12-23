@@ -1,5 +1,19 @@
 # Migrating to DocTwill
 
+## Changes since 0.3.2
+
+Rebuild your index: passages change in most PDFs and slide decks and in about half of the other Office files. In code, look at these points:
+
+- **Tables with merged cells** are plain rows in passages, `| Yard 1 | Peat | 100 |`, without the addresses of cells. Each cell with its place is in `packet["data"]["cells"]`. A value merged over several columns stands below each of their names, an amount with `←` before each repeat. In XLSX and XLSM a merged text stands once, and `←` and `↑` tell how far it reaches.
+- **Limits.** A workbook, CSV, text, Markdown or JSON file beyond a limit is `partial` and read up to there, where `load()` and `ingest()` ended with `LimitError` before. The warning names the first missing row, and the metadata has `incomplete`. Set lower limits where strangers send files.
+- **`read_workbook()`** reads old XLS files itself and starts LibreOffice only for `xls_engine="libreoffice"`. It calculates no formulas: one without a stored value is empty and listed in `uncached_formulas`. Files in SYLK, DIF, Lotus 1-2-3, dBase or Gnumeric format that are named `.xls` need that argument. A heading that is centered over blank cells names all its columns, also in XLSX.
+- **Raised and lowered text** is `<sup>` and `<sub>` in the Markdown and HTML of every format, where web pages, mails and RTF files gave `m^{2}`. Typed cells, names of columns, titles and plain text hold `10³`, `CO₂` or `56^(a)`.
+- **Signs.** Markdown has a backslash before a sign of the document that a viewer would take for a mark, and table cells hold `&` and `<` bare where no parser takes them for markup. Code that looks for `&amp;` in table text needs a change.
+- **Notes of XLS cells** are no longer in the text of `load()`. `metadata["hidden_content"]["notes"]` counts them, and `ingest()` gives them as passages.
+- **Paths of local files** lose their folders in what is written about macros, queries, connections and formulas. An index that an older version made can still hold them, and passwords of macros from Chinese, Japanese and Korean computers too. Rebuild it.
+
+Details: [0.3.3 in the changelog](../CHANGELOG.md#033-23-december-2026).
+
 ## Changes since 0.3.1
 
 Rebuild your index: passages change in three of four PDFs and in about three of ten other files. A PDF no longer gives words that its page hides, except under a picture, and lists, headings, notes and tables of most formats come out differently, so texts, heading paths and the place of footnotes and comments change. The search units of spreadsheets and slide tables repeat more column names, so an index of them grows. A file in which the text of a picture is left out, in whole or in part, is `partial`, with a warning. The field for a slide number gives the place of the slide in the deck. A table can have the new field [`header_table`](tables.md#interpreting-coordinates). In Rust, `Table` has the new field `header_table`, which code that builds a `Table` must set to `None`, and `Options` has `include_macro_source`: a struct literal must add it or end with `..Default::default()`. Details: [0.3.2 in the changelog](../CHANGELOG.md#032-22-december-2026).
