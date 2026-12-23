@@ -6,7 +6,7 @@
 //! alone do not show that, since a sentence can have a number too. The place
 //! does: the runs of the paragraph are known one by one, and those of the line
 //! stand in its box.
-use super::{Furniture, Line, MIN_LETTERS, NOT_LARGER, Shown, cjk, holds, letters, squeeze, width};
+use super::{Furniture, Line, MIN_LETTERS, NOT_LARGER, Shown, cjk, holds, letters, squeeze};
 use doctwill_pdf::geometry::Rect;
 
 /// The most pieces of running lines that one paragraph can lose.
@@ -54,26 +54,20 @@ fn one_word(a: char, b: char) -> bool {
 }
 
 impl Line {
-    /// The signs right before and right behind some letters of the line.
+    /// The signs right before and right behind some words of the line, if it
+    /// has them.
     fn around(&self, part: &str) -> Option<(Vec<char>, Vec<char>)> {
-        let from = self.key[..self.key.find(part)?].chars().count();
-        let to = from + part.chars().count();
-        let (mut left, mut right) = (Vec::new(), Vec::new());
-        let mut at = 0;
-        for c in self.text.chars() {
-            if marks(&c) {
-                match at {
-                    _ if at == to => right.push(c),
-                    _ if at == from => left.push(c),
-                    _ => {}
-                }
-            }
-            at += width(c);
-            if at > to {
-                break;
-            }
-        }
-        Some((left, right))
+        let own = Letters::of(&self.text, squeeze);
+        let signs = |from: usize, to: usize| {
+            let signs = own.signs[from..to].iter().map(|s| s.1);
+            signs.filter(marks).collect()
+        };
+        self.key.match_indices(part).find_map(|(from, _)| {
+            let (first, last) = own.span(from, from + part.len())?;
+            let (before, after) = own.free(from, from + part.len(), self.key.len());
+            let whole = own.whole(first, last) && before <= first && last <= after;
+            whole.then(|| (signs(before, first), signs(last, after)))
+        })
     }
 }
 
@@ -122,6 +116,35 @@ impl<'t> Letters<'t> {
         }
     }
 
+    /// The signs that spell the bytes `from..to` of the key, from the first
+    /// letter to the last.
+    fn span(&self, from: usize, to: usize) -> Option<(usize, usize)> {
+        let (first, last) = (self.upto(from + 1).checked_sub(1)?, self.upto(to));
+        (self.spelled(first) == from && self.spelled(last) == to).then_some((first, last))
+    }
+
+    /// Between which signs these letters stand: behind the last letter before
+    /// them, and before the next one, of a key with `all` bytes.
+    fn free(&self, from: usize, to: usize, all: usize) -> (usize, usize) {
+        let after = match to < all {
+            true => self.upto(to + 1) - 1,
+            false => self.signs.len(),
+        };
+        (self.upto(from), after)
+    }
+
+    /// Whether these signs are whole words and numbers, unlike the 3 of "FY23"
+    /// and the 2 of "CO2e".
+    fn whole(&self, first: usize, last: usize) -> bool {
+        let sign = |i: Option<usize>| Some(self.signs.get(i?)?.1);
+        let [a, b] = [first.checked_sub(1), Some(first)].map(sign);
+        let [c, d] = [last.checked_sub(1), Some(last)].map(sign);
+        let one = |a: Option<char>, b| a.zip(b).is_some_and(|(a, b)| one_word(a, b));
+        let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        let number = b.is_some_and(char::is_numeric) && c.is_some_and(char::is_numeric);
+        !one(a, b) && !one(c, d) && !(number && letter(a) && letter(d))
+    }
+
     /// Where these signs begin in the text.
     fn place(&self, sign: usize) -> usize {
         self.signs.get(sign).map_or(self.text.len(), |s| s.0)
@@ -135,7 +158,7 @@ impl<'t> Letters<'t> {
         &self,
         (before, after): (usize, usize),
         (mut first, mut last): (usize, usize),
-        line: &Line,
+        (line, several): (&Line, bool),
     ) -> Option<(usize, usize)> {
         let there = |i: &usize| marks(&self.signs[*i].1);
         let part = squeeze(&self.shows(first, last));
@@ -153,17 +176,13 @@ impl<'t> Letters<'t> {
         if part.is_empty() || few && part != line.key {
             return None;
         }
-        // Nor is a part of a word: the 3 of "FY23" and the 2 of "CO2e".
-        let sign = |i: Option<usize>| Some(self.signs.get(i?)?.1);
-        let [a, b] = [first.checked_sub(1), Some(first)].map(sign);
-        let [c, d] = [last.checked_sub(1), Some(last)].map(sign);
-        let whole =
-            |a: Option<char>, b: Option<char>| !a.zip(b).is_some_and(|(a, b)| one_word(a, b));
-        let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-        if !whole(a, b) || !whole(c, d) || number && letter(a) && letter(d) {
+        // No blank parts a word from the one that is printed over it.
+        if (number || line.under.is_none()) && !self.whole(first, last) {
             return None;
         }
-        let (left, right) = line.around(&part).unwrap_or_default();
+        // The runs of the line can come in another order.
+        let around = line.around(&part);
+        let (left, right) = around.or_else(|| several.then(Default::default))?;
         for &c in left.iter().rev() {
             match (before..first).rev().find(there) {
                 Some(i) if self.signs[i].1 == c => first = i,
@@ -195,16 +214,15 @@ impl<'t> Letters<'t> {
     /// The signs that leave with the letters `from..to` of the key, where these
     /// begin and end with a word or a run: the stars around them, and what
     /// makes an item of a line that has no other words.
-    fn cut(&self, (from, to): (usize, usize), all: usize, line: &Line) -> Option<(usize, usize)> {
-        let before = self.upto(from);
-        let (first, last) = (self.upto(from + 1).checked_sub(1)?, self.upto(to));
-        let after = if to < all {
-            self.upto(to + 1).checked_sub(1)?
-        } else {
-            self.signs.len()
-        };
-        let whole = self.spelled(first) == from && self.spelled(last) == to;
-        if !whole || before > first || last > after {
+    fn cut(
+        &self,
+        (from, to): (usize, usize),
+        all: usize,
+        line: (&Line, bool),
+    ) -> Option<(usize, usize)> {
+        let (first, last) = self.span(from, to)?;
+        let (before, after) = self.free(from, to, all);
+        if before > first || last > after {
             return None;
         }
         let (first, last) = self.signed((before, after), (first, last), line)?;
@@ -244,8 +262,16 @@ impl Furniture {
         printed: &[(&str, Rect, f32)],
         key: fn(&str) -> String,
     ) -> Option<(String, Option<Rect>)> {
-        let line = |r: &Rect| self.lines.iter().position(|l| holds(&l.rect, r));
-        let lines: Vec<Option<usize>> = printed.iter().map(|(_, r, _)| line(r)).collect();
+        // The text can be printed over a line.
+        let keys: Vec<String> = self.lines.iter().map(|l| key(&l.text)).collect();
+        let line = |(letters, r, size): &(&str, Rect, f32)| {
+            let mut lines = self.lines.iter().zip(&keys);
+            lines.position(|(line, key)| {
+                let own = line.under.is_none_or(|own| (own - size).abs() <= 0.25);
+                own && holds(&line.rect, r) && key.contains(letters)
+            })
+        };
+        let lines: Vec<Option<usize>> = printed.iter().map(line).collect();
         if lines.iter().all(Option::is_none) || text.trim_start().starts_with(['|', '<']) {
             return None;
         }
@@ -259,14 +285,14 @@ impl Furniture {
             return None;
         }
         // The runs of each line, one behind the other.
-        let mut parts: Vec<(usize, usize, usize)> = Vec::new();
+        let mut parts: Vec<(usize, usize, usize, bool)> = Vec::new();
         let mut at = 0;
         for ((run, ..), line) in printed.iter().zip(&lines) {
             let end = at + run.len();
             if let Some(line) = *line {
                 match parts.last_mut().filter(|p| p.0 == line && p.2 == at) {
-                    Some(part) => part.2 = end,
-                    None => parts.push((line, at, end)),
+                    Some(part) => (part.2, part.3) = (end, true),
+                    None => parts.push((line, at, end, false)),
                 }
             }
             at = end;
@@ -277,8 +303,9 @@ impl Furniture {
         // Lines without a word of the text between them leave in one piece.
         let mut cuts: Vec<(usize, usize)> = Vec::new();
         let mut gone = Vec::new();
-        for (i, from, to) in parts {
-            let Some((begin, end)) = letters.cut((from, to), all.len(), &self.lines[i]) else {
+        for (i, from, to, several) in parts {
+            let line = (&self.lines[i], several);
+            let Some((begin, end)) = letters.cut((from, to), all.len(), line) else {
                 continue;
             };
             let begin = cuts.last().map_or(begin, |cut| begin.max(cut.1));
@@ -361,6 +388,7 @@ mod tests {
                 header: false,
                 repeated: true,
                 used: false,
+                under: None,
                 parts: Vec::new(),
                 first: None,
             });

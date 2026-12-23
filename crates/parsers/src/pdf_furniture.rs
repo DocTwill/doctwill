@@ -43,10 +43,13 @@ use std::sync::LazyLock;
 mod folios;
 #[path = "pdf_page_numbers.rs"]
 mod numbers;
+#[path = "pdf_standing.rs"]
+mod standing;
 #[path = "pdf_stuck.rs"]
 mod stuck;
 pub(super) use folios::Labels;
 use numbers::{alone, parted, phrase, single, value};
+use standing::Standing;
 
 /// The margins of a page: the top and the bottom 12 % of its height, a
 /// little more than the usual margin of an inch.
@@ -893,6 +896,7 @@ pub(super) struct Margins {
     /// The words of their lines and of each run, and how tall they stand on
     /// the page with the tallest of them and on the others.
     words: OnceCell<HashMap<String, Tallest>>,
+    stands: OnceCell<standing::Places>,
 }
 
 impl Margins {
@@ -903,6 +907,7 @@ impl Margins {
             marks,
             pages: OnceCell::new(),
             words: OnceCell::new(),
+            stands: OnceCell::new(),
         }
     }
 
@@ -1136,6 +1141,8 @@ struct Line {
     header: bool,
     repeated: bool,
     used: bool,
+    /// The size of its letters, if the text of the page is printed over it.
+    under: Option<f32>,
     /// The words of its parts, without the page number.
     parts: Vec<String>,
     /// The line can be the first of its kind, which stays in the text.
@@ -1310,6 +1317,17 @@ fn plain(text: &str) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
+/// The page whose furniture is looked for; see `Furniture::find`.
+struct Place<'a> {
+    page: usize,
+    visible: Rect,
+    margins: &'a Margins,
+    text: Option<f32>,
+    labels: &'a Labels,
+    sheet: Option<&'a Sheet>,
+    placed: bool,
+}
+
 /// The furniture of one page and what of it the text showed.
 #[derive(Default)]
 pub(super) struct Furniture {
@@ -1355,25 +1373,59 @@ impl Furniture {
         sheet: Option<&Sheet>,
         placed: bool,
     ) -> Self {
+        let none = Margins::new(BandRuns::default());
+        let place = Place {
+            page,
+            visible,
+            margins: margins.unwrap_or(&none),
+            text,
+            labels,
+            sheet,
+            placed,
+        };
+        let height = visible.height;
+        let upright = height.is_finite() && height > 0. && visible.y.is_finite();
+        let middle = visible.y + height / 2.;
+        let rows = match upright {
+            true => rows(candidates(spans, page, margins, middle)),
+            false => Vec::new(),
+        };
+        if rows.len() > MAX_ROWS {
+            return Self::read(&place, &[], &[], Vec::new());
+        }
+        // Lines that the file marks as its headers and footers.
+        let (tagged, rows): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(Row::tagged);
+        // The title that every page repeats can stand under its text.
+        let title = standing::parted(&rows, place.margins, page, visible);
+        let found = Self::read(&place, &tagged, &[], rows);
+        let title = title.map(|(title, rows)| Self::read(&place, &tagged, &title, rows));
+        let head = |found: &Self| {
+            let lines = found.lines.iter().filter(|line| line.header);
+            lines.map(|line| line.key.len()).sum::<usize>()
+        };
+        title.filter(|t| head(t) > head(&found)).unwrap_or(found)
+    }
+
+    /// Read the furniture from the lines that the file marks as such, from
+    /// those of the title that every page repeats, and from the other rows.
+    fn read(place: &Place, tagged: &[Row], standing: &[Standing], rows: Vec<Row>) -> Self {
+        let &Place {
+            page,
+            visible,
+            margins,
+            text,
+            labels,
+            sheet,
+            placed,
+        } = place;
         let mut found = Self {
             visible: Some(visible),
             placed,
             ..Self::default()
         };
         let height = visible.height;
-        if !(height.is_finite() && height > 0. && visible.y.is_finite()) {
-            return found;
-        }
         let middle = visible.y + height / 2.;
-        let rows = rows(candidates(spans, page, margins, middle));
-        if rows.len() > MAX_ROWS {
-            return found;
-        }
-        let none = Margins::new(BandRuns::default());
-        let margins = margins.unwrap_or(&none);
         let only = labels.pages() == 1;
-        // Lines that the file marks as its headers and footers.
-        let (tagged, rows): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(Row::tagged);
         // What of a first copy is not among the words of the rest of the page.
         let first = |row: &Row,
                      (leaves, counts): (Leaves, bool),
@@ -1401,7 +1453,19 @@ impl Furniture {
         for (row, leaves) in shared.take(MAX_TAGGED) {
             let header = row.y > middle;
             let first = first(row, (leaves, false), header, &said);
-            found.add(row, page, header, &[], first);
+            found.add(row, page, header, false, first);
+        }
+        for line in standing {
+            let leaves = if line.before {
+                Leaves::Always
+            } else {
+                Leaves::Said
+            };
+            let first = first(&line.row, (leaves, false), true, &said);
+            found.add(&line.row, page, true, line.before, first);
+            if let Some(last) = found.lines.last_mut().filter(|_| line.under) {
+                last.under = Some(line.row.size);
+            }
         }
         let Some(body) = dominant(rows.iter().flat_map(|r| r.spans.iter().copied())) else {
             return found;
@@ -1507,6 +1571,8 @@ impl Furniture {
         let head = |r: &Row| (top - r.y) / height;
         let over = |r: &Row, next: &Row| r.whole() && full(next) && most(r, true);
         let mut head = edge(&rows, &order, pitch, head, cue, joined, over);
+        // Below the title of every page stands the text.
+        head.retain(|(_, cue)| standing.is_empty() || cue.counts || cue.said);
         let order: Vec<usize> = (0..rows.len()).rev().collect();
         let foot = |r: &Row| (r.y - visible.y) / height;
         let never = |_: &Row, _: &Row, _: bool| false;
@@ -1533,9 +1599,10 @@ impl Furniture {
         let said = OnceCell::new();
         let said = |words: &str| said.get_or_init(others).contains(words);
         let leaves = |(_, cue): &&(usize, Cue)| cue.leaves != Leaves::Never;
+        let before = |row: &Row| again.iter().any(|c| c.before && c.mark.under(row));
         for &(i, ref cue) in head.iter().filter(leaves) {
             let first = first(&rows[i], (cue.leaves, cue.counts), true, &said);
-            found.add(&rows[i], page, true, &again, first);
+            found.add(&rows[i], page, true, before(&rows[i]), first);
         }
         for &(i, ref cue) in foot.iter().rev().filter(leaves) {
             if numbered
@@ -1547,7 +1614,7 @@ impl Furniture {
                 continue;
             }
             let first = first(&rows[i], (cue.leaves, cue.counts), false, &said);
-            found.add(&rows[i], page, false, &again, first);
+            found.add(&rows[i], page, false, before(&rows[i]), first);
         }
         // A distant small copy of a large title may have supplied its
         // position. Keep the actual title box for this ambiguity only.
@@ -1635,7 +1702,8 @@ impl Furniture {
         });
     }
 
-    fn add(&mut self, row: &Row, page: usize, header: bool, again: &[Copy], first: Option<First>) {
+    /// Add a line, which a page before can have `repeated`.
+    fn add(&mut self, row: &Row, page: usize, header: bool, repeated: bool, first: Option<First>) {
         let key = squeeze(&row.text);
         if !key.is_empty() {
             self.lines.push(Line {
@@ -1643,8 +1711,9 @@ impl Furniture {
                 text: row.text.clone(),
                 key,
                 header,
-                repeated: again.iter().any(|c| c.before && c.mark.under(row)),
+                repeated,
                 used: false,
+                under: None,
                 parts: row.parts(page),
                 first,
             });
@@ -2527,6 +2596,7 @@ mod tests {
                 header: *header,
                 repeated: false,
                 used: false,
+                under: None,
                 parts: Vec::new(),
                 first: None,
             });

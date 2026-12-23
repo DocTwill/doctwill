@@ -1889,3 +1889,66 @@ def test_an_item_with_the_number_of_its_page_keeps_it(tmp_path):
         for k in (n - 1, n, n + 1)
     )
     assert furniture(doc) == [(n, "footer", str(n + 10)) for n in range(1, 6)]
+
+
+@pytest.mark.parametrize("size", [(298, 210), (210, 298), (420, 298)])
+def test_a_title_under_the_text_of_every_page_leaves(tmp_path, size):
+    # A title of three lines on small pages, whose text begins over the last.
+    path = tmp_path / "guide.pdf"
+    page = canvas(path, size)
+    title = ("Get Free Harbour", "Lamps And Keepers", "Third Edition")
+    lines = []
+    for n in range(1, 9):
+        page.setFillGray(0.78)
+        page.setFont("Helvetica-Bold", 16)
+        for i, line in enumerate(title):
+            page.drawString(42, size[1] - 42 - 20 * i, line)
+        page.setFillGray(0)
+        page.setFont("Courier", 10)
+        for i in range(8):
+            lines.append(f"boat {n}.{i} lay beside")
+            page.drawString(44, size[1] - 78 - 12 * i, lines[-1])
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    # The first copy stays.
+    assert [doc.content.count(line) for line in title] == [1, 1, 1]
+    kept = {n: " ".join(t for p, _, t in furniture(doc) if p == n) for n in range(1, 9)}
+    assert kept == {n: " ".join(title) if n > 1 else "" for n in range(1, 9)}
+    assert all(line in doc.content for line in lines)
+
+
+def test_what_small_pages_repeat_in_their_text_stays(tmp_path):
+    # The labels of a card, and the column heads of a table.
+    path = tmp_path / "cards.pdf"
+    page = canvas(path, (298, 210))
+    for n in range(1, 9):
+        for i, (label, value) in enumerate((("Name", "Ada"), ("Boat", "Heron"), ("Quay", "East"))):
+            page.setFont("Helvetica-Bold", 10)
+            page.drawString(30, 180 - 16 * i, f"{label}:")
+            page.setFont("Helvetica", 10)
+            page.drawString(80, 180 - 16 * i, f"{value} {n}")
+        page.setFont("Helvetica", 9)
+        for i in range(5):
+            page.drawString(30, 110 - 12 * i, f"entry {n}.{i} of the harbour book of this year")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert [doc.content.count(label) for label in ("Name:", "Boat:", "Quay:")] == [8, 8, 8]
+    assert furniture(doc) == []
+
+    path = tmp_path / "table.pdf"
+    page = canvas(path, (842, 595))
+    for n in range(1, 9):
+        page.setFont("Helvetica-Bold", 10)
+        for x, head in zip((60, 260, 460), ("Name of the boat", "Length in feet", "Place at the quay")):
+            page.drawString(x, 545, head)
+        page.setFont("Helvetica", 10)
+        for i in range(30):
+            for x, cell in zip((60, 260, 460), (f"boat {n}.{i}", f"{20 + n + i}", f"place {i}.{n}")):
+                page.drawString(x, 527 - 16 * i, cell)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Length in feet") == 8
+    assert furniture(doc) == []

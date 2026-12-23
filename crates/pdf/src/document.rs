@@ -358,6 +358,12 @@ pub const BAND_RUNS: usize = 5_000;
 /// of a form has several lines.
 const BAND_DEPTH: f32 = 0.2;
 
+/// Modified by DocTwill: the least depth of the upper band in points, as on a
+/// sheet of A4 laid across, and the most in parts of the height. Letters do
+/// not shrink with the sheet: a title of three lines reaches far down a page
+/// of the size of a hand.
+const BAND_POINTS: (f32, f32) = (120.0, 0.6);
+
 /// One registered running-header/footer signature: the earliest page it was
 /// observed on (kept intact — often a cover-page title echoed by later
 /// pages), and every `(page, bbox)` it was recorded at. The latter backs
@@ -16027,7 +16033,9 @@ impl PdfDocument {
                 Ok((_, y, w, h)) if h > 0.0 => (y, w, h),
                 _ => continue,
             };
-            let deep = BAND_DEPTH * (page_height - page_bottom).max(0.0);
+            let tall = (page_height - page_bottom).max(0.0);
+            let deep = BAND_DEPTH * tall;
+            let head = deep.max(BAND_POINTS.0.min(BAND_POINTS.1 * tall));
             // The header pass uses raw runs, before postprocess_spans.
             let body = &spans[..body_len(spans)];
             let vertical = Self::page_is_vertical(body);
@@ -16071,7 +16079,7 @@ impl PdfDocument {
                 );
                 let b = &s.bbox;
                 let finite = [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite());
-                let margin = b.y - page_bottom < deep || page_height - b.y - b.height < deep;
+                let margin = b.y - page_bottom < deep || page_height - b.y - b.height < head;
                 if (margin || said)
                     && !vertical
                     && s.rotation_degrees == 0.0
