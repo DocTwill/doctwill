@@ -8,6 +8,7 @@ use super::covers::{self, Edges};
 use super::grow;
 use super::heads::{self, Rules};
 use super::paint::{Cell, Group, Piece, Row, cell_text};
+use super::{ranks, several};
 use doctwill_core::{Merge, Shown, is_currency};
 use std::{collections::HashSet, ops::Range, sync::LazyLock};
 
@@ -233,16 +234,64 @@ fn joined(rows: &[Row], cols: Vec<Column>) -> Vec<Column> {
     out
 }
 
-/// The columns of some rows.
-fn layout(rows: &[Row]) -> Option<Vec<Column>> {
+/// The columns between the corridors of some rows.
+fn corridors(rows: &[Row]) -> Option<Vec<Column>> {
     columns(rows).map(|cols| joined(rows, sparse(rows, cols)))
+}
+
+/// Whether corridors part the fields of nearly all of the rows.
+pub(super) fn shared(rows: &[Row]) -> bool {
+    corridors(rows).is_some_and(|cols| fits(rows, 0, &cols))
+}
+
+/// The columns of some rows. If the corridors between them leave no place for the fields of too many
+/// rows, those of a table of values go by the place of each field in its row.
+fn layout(rows: &[Row]) -> Option<Vec<Column>> {
+    let cols = corridors(rows);
+    match cols.as_ref().is_some_and(|cols| fits(rows, 0, cols)) {
+        true => cols,
+        false => ranked(rows).or(cols),
+    }
+}
+
+/// The columns of a table of values by the place of each field in its row.
+fn ranked(rows: &[Row]) -> Option<Vec<Column>> {
+    if !wide(rows) || !grow::values(rows) {
+        return None;
+    }
+    let mut ranks = ranks::columns(rows).into_iter();
+    ranks.find(|cols| fits(rows, 0, cols))
+}
+
+/// Whether half of the rows, three at least, have three fields or more.
+fn wide(rows: &[Row]) -> bool {
+    let wide = rows.iter().filter(|r| r.cells.len() >= 3).count();
+    wide >= 3 && wide * 2 >= rows.len()
+}
+
+/// Whether nearly every row has a column for each of its fields, and hardly a field below the head
+/// stands over two.
+fn fits(rows: &[Row], head: usize, cols: &[Column]) -> bool {
+    let (mut clashes, mut spans) = (0, 0);
+    for (n, r) in rows.iter().enumerate() {
+        let mut last = None;
+        let mut clash = false;
+        for c in &r.cells {
+            let (at, to) = place(c, cols);
+            spans += usize::from(to > at && r.cells.len() > 1 && n >= head);
+            clash |= last.is_some_and(|l| at <= l);
+            last = Some(to.max(last.unwrap_or(0)));
+        }
+        clashes += usize::from(clash);
+    }
+    clashes * 12 <= rows.len() && spans * 4 <= rows.len().max(8)
 }
 
 fn overlap(c: &Cell, k: &Column) -> f32 {
     c.x1.min(k.x1) - c.x0.max(k.x0)
 }
 
-fn place(c: &Cell, cols: &[Column]) -> (usize, usize) {
+pub(super) fn place(c: &Cell, cols: &[Column]) -> (usize, usize) {
     let hit = |k: &Column| {
         let w = (c.x1 - c.x0).min(k.x1 - k.x0).max(0.1);
         overlap(c, k) > 0.3 * w
@@ -320,9 +369,19 @@ pub(super) fn parted(words: &[(&str, Option<usize>)]) -> Option<Vec<(usize, Rang
     (values >= 2 && values * 3 >= parts.len() * 2).then_some(parts)
 }
 
+/// The rows with each value of a field over several columns in a field of its own, if there is such
+/// a field.
+pub(super) fn divided<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
+    let runs = runs(rows);
+    let rows = runs.as_deref().unwrap_or(rows);
+    let cols = (!shared(rows)).then(|| ranked(rows)).flatten();
+    let touching = cols.and_then(|cols| ranks::divided(rows, &cols));
+    touching.or(runs)
+}
+
 /// The rows with each value of a run over several columns in a field of its own, if there is such
 /// a run. The other rows show where the columns are.
-pub(super) fn divided<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
+fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
     let run = |c: &Cell| matches!(&c.lines[..], [line] if line.counts());
     if !rows.iter().flat_map(|r| &r.cells).any(run) {
         return None;
@@ -400,15 +459,16 @@ pub(super) fn grid(
         return None;
     }
     let cols = layout(body);
-    if let Some((fields, merges)) = cols.and_then(|cols| assign(rows, head, &cols, edges, &text)) {
+    // The names above the first values can each stand over a group of columns.
+    let names = head + several::values(body).unwrap_or(0);
+    if let Some((fields, merges)) = cols.and_then(|cols| assign(rows, names, &cols, edges, &text)) {
         // The page is still read by its rows, each of them a line of the formula.
         if equation(body) {
             return Some(Grid::Lines);
         }
         return Some(Grid::Table(Body::Table(fields, merges)));
     }
-    let wide = body.iter().filter(|r| r.cells.len() >= 3).count();
-    (wide >= 3 && wide * 2 >= body.len()).then_some(Grid::Lines)
+    wide(body).then_some(Grid::Lines)
 }
 
 /// How many of the rows above a table, the last ones, are its head. `limit` is the baseline of the
@@ -459,23 +519,20 @@ fn assign(
     edges: &Edges,
     text: impl Fn(&Cell) -> String,
 ) -> Option<(Vec<Vec<String>>, Vec<Merge>)> {
+    if !fits(rows, head, cols) {
+        return None;
+    }
     let mut fields: Vec<Vec<String>> = Vec::with_capacity(rows.len());
     let mut tall = Vec::new();
     let mut texts: Vec<Vec<covers::Text>> = Vec::with_capacity(rows.len());
     let mut filled = vec![0; cols.len()];
-    let (mut clashes, mut spans) = (0, 0);
     for (n, r) in rows.iter().enumerate() {
         let mut line = vec![String::new(); cols.len()];
-        let mut last = None;
-        let mut clash = false;
         let mut places = Vec::with_capacity(r.cells.len());
         for c in &r.cells {
             let place = placed(c, cols);
             let (at, to) = (place.first, place.last);
             places.push(place);
-            spans += usize::from(to > at && r.cells.len() > 1 && n >= head);
-            clash |= last.is_some_and(|l| at <= l);
-            last = Some(to.max(last.unwrap_or(0)));
             let field = &mut line[at];
             if !field.is_empty() {
                 field.push(' ');
@@ -490,15 +547,11 @@ fn assign(
                 tall.push((n, at, foot, NEAR * c.em()));
             }
         }
-        clashes += usize::from(clash);
         for (column, rows) in filled.iter_mut().enumerate() {
             *rows += usize::from(places.iter().any(|c| c.first == column));
         }
         fields.push(line);
         texts.push(places);
-    }
-    if clashes * 12 > rows.len() || spans * 4 > rows.len().max(8) {
-        return None;
     }
     // The fields of a table stand below each other. Lines of text with wide spaces share no column, or by chance one.
     if filled.iter().filter(|rows| **rows >= 2).count() < 2 {
@@ -576,13 +629,18 @@ pub(super) fn headed(groups: Vec<Group>) -> Vec<Group> {
     for g in groups {
         let head = out.last().filter(|head| checks > 0 && above(head, &g));
         // Values of one run are not under one name.
-        let parted = head.and_then(|_| divided(&g.rows));
+        let parted = head.and_then(|_| runs(&g.rows));
         let body = parted.as_deref().unwrap_or(&g.rows);
         if let Some(head) = head.filter(|head| names(&head.rows[head.rows.len() - 1], body)) {
             checks -= 1;
-            let rows: Vec<Row> = head.rows.iter().chain(body).cloned().collect();
+            // Of several tables in one group, the header is that of the first.
+            let first = several::tables(body)[0].end;
+            let mut rows: Vec<Row> = head.rows.iter().chain(&body[..first]).cloned().collect();
             // The rows are a table without the header, and still one with it.
-            if table(body).is_some() && table(&rows).is_some_and(|at| at < head.rows.len()) {
+            if table(&body[..first]).is_some()
+                && table(&rows).is_some_and(|at| at < head.rows.len())
+            {
+                rows.extend_from_slice(&body[first..]);
                 out.pop();
                 out.push(Group::of(g.axis, rows));
                 continue;
@@ -601,10 +659,22 @@ fn table(rows: &[Row]) -> Option<usize> {
     (whole && holds(&rows[from..to])).then_some(from)
 }
 
-/// Whether some rows are a table.
+/// Whether some rows are a table with empty space between its columns, where hardly a field stands over
+/// two of them, not even in the head.
 pub(super) fn holds(rows: &[Row]) -> bool {
-    let grid = grid(rows, 0, &Edges::of(&[], 0), |_| String::new());
-    matches!(grid, Some(Grid::Table(_)))
+    let table = |cols: Vec<Column>| {
+        let edges = Edges::of(&[], 0);
+        assign(rows, 0, &cols, &edges, |_| String::new()).is_some()
+    };
+    !listing(rows) && corridors(rows).is_some_and(table)
+}
+
+/// How many columns some rows have, if they are a table.
+pub(super) fn count(rows: &[Row]) -> Option<usize> {
+    match grid(rows, 0, &Edges::of(&[], 0), |_| String::new()) {
+        Some(Grid::Table(Body::Table(fields, _))) => fields.first().map(Vec::len),
+        _ => None,
+    }
 }
 
 /// Whether the last row of a group has several fields and stands just above the group painted next.

@@ -855,6 +855,8 @@ pub struct PdfDocument {
     pub(crate) without_fields: Mutex<HashSet<usize>>,
     /// Modified by DocTwill: how many filled fields a viewer hides, by page.
     pub(crate) hidden_fields: Mutex<HashMap<usize, usize>>,
+    /// How many typed notes of each page say something that nobody sees there.
+    pub(crate) hidden_notes: Mutex<HashMap<usize, usize>>,
     /// Modified by DocTwill: whether the file says that it has a form.
     pub(crate) has_form: std::sync::OnceLock<bool>,
     /// The first rows of tagged tables that go on over the page, by the number
@@ -1648,6 +1650,7 @@ impl PdfDocument {
             tag_ordered: Mutex::default(),
             without_fields: Mutex::default(),
             hidden_fields: Mutex::default(),
+            hidden_notes: Mutex::default(),
             has_form: std::sync::OnceLock::new(),
             table_heads: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),
@@ -8483,7 +8486,7 @@ impl PdfDocument {
         };
 
         let mut spans: Vec<TextSpan> = Vec::new();
-        let mut looks = crate::extractors::forms::MAX_LOOKS;
+        let (mut looks, mut hidden) = (crate::extractors::forms::MAX_LOOKS, 0);
         let base_sequence = 2_000_000usize; // sort after widget spans
 
         for (idx, annot_obj) in annots_arr.iter().enumerate() {
@@ -8534,7 +8537,9 @@ impl PdfDocument {
                 } else {
                     None
                 };
-                match self.text_of_note(page_index, &dict, from_contents, &mut looks) {
+                let said =
+                    self.text_of_note(page_index, &dict, from_contents, &mut looks, &mut hidden);
+                match said {
                     Some(said) => said,
                     None => continue,
                 }
@@ -8624,6 +8629,10 @@ impl PdfDocument {
                 page_rotation_applied: 0,
                 is_invisible: false,
             });
+        }
+        if hidden > 0 {
+            let mut pages = self.hidden_notes.lock_or_recover();
+            pages.insert(page_index, hidden);
         }
 
         spans
@@ -8889,21 +8898,7 @@ impl PdfDocument {
         if *most == 0 {
             return None;
         }
-        // Get /AP dictionary
-        let ap_obj = annot_dict.get("AP")?;
-        let ap = if let Some(r) = ap_obj.as_reference() {
-            self.load_object(r).ok()?
-        } else {
-            ap_obj.clone()
-        };
-        let ap_dict = ap.as_dict()?;
-
-        // Get /N (Normal appearance) — can be a stream ref or a dictionary of states
-        let n_obj = ap_dict.get("N")?;
-        let (n_stream, n_ref) = match n_obj {
-            Object::Reference(r) => (self.load_object(*r).ok()?, *r),
-            _ => return None, // N must be a reference to a stream
-        };
+        let (n_ref, n_stream) = self.look_of(annot_dict)?;
 
         // Verify it's a stream (has a dict with stream data)
         let n_dict = n_stream.as_dict()?;
@@ -8913,9 +8908,10 @@ impl PdfDocument {
             Ok(data) => data,
             Err(_) => return None,
         };
-        let left = most.checked_sub(stream_data.len());
-        *most = left.unwrap_or(0);
-        left?;
+        // One that is too long takes the time to unpack it. Shorter ones behind it are read.
+        let whole = most.checked_sub(stream_data.len());
+        *most = whole.unwrap_or(most.saturating_sub(stream_data.len() / 16));
+        whole?;
 
         // Quick check: does the stream contain text operators?
         if !Self::may_contain_text(&stream_data) {
@@ -8926,20 +8922,32 @@ impl PdfDocument {
         let mut extractor = TextExtractor::new();
         extractor.set_appearance(page_index, n_ref);
 
-        // Load fonts from the AP/N stream's own /Resources. No resources on
-        // the AP stream — try the annotation's /DR or parent page resources
-        // — means we can't decode fonts, so bail.
+        // Load fonts from the AP/N stream's own /Resources.
         {
-            let resources = n_dict.get("Resources")?;
-            let res_obj = if let Some(r) = resources.as_reference() {
-                self.load_object(r)
-                    .ok()
-                    .unwrap_or_else(|| resources.clone())
-            } else {
-                resources.clone()
+            let res_obj = match n_dict.get("Resources") {
+                Some(resources) => self
+                    .resolve_object(resources)
+                    .unwrap_or_else(|_| resources.clone()),
+                None => self.get_page_resources(page_index).ok()?,
             };
             extractor.set_resources(res_obj.clone());
             extractor.set_document(self);
+            // Modified by DocTwill: a form keeps the fonts that its looks share (12.7.2).
+            let fonts = |resources: &Object| resources.as_dict()?.get("Font").map(|_| ());
+            if n_dict
+                .get("Resources")
+                .and_then(|_| fonts(&res_obj))
+                .is_none()
+            {
+                let form = self.catalog().ok().and_then(|root| {
+                    let form = root.as_dict()?.get("AcroForm")?;
+                    self.resolve_object(form).ok()
+                });
+                let shared = form.as_ref().and_then(|form| form.as_dict()?.get("DR"));
+                if let Some(shared) = shared {
+                    let _ = self.load_fonts(shared, &mut extractor);
+                }
+            }
             let _ = self.load_fonts(&res_obj, &mut extractor);
         }
 
@@ -19238,6 +19246,22 @@ impl PdfDocument {
             rules,
             false,
         )
+    }
+
+    /// The same for the runs of a page that `keep` takes, without looking for tables among them.
+    pub fn part_markdown(
+        &self,
+        page_index: usize,
+        keep: impl FnMut(&TextSpan) -> bool,
+    ) -> Result<String> {
+        let _sink = self.sink_scope();
+        let options = crate::converters::ConversionOptions {
+            extract_tables: false,
+            ..Default::default()
+        };
+        let mut spans = self.page_layout(page_index)?.0;
+        spans.retain(keep);
+        self.to_markdown_inner(page_index, &options, spans, Some(Vec::new()), false)
     }
 
     /// The same for a page whose `spans` stand in three or more columns, read

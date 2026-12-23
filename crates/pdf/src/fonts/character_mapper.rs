@@ -20,6 +20,8 @@ pub(crate) fn glyph_name_to_unicode(name: &str) -> Option<String> {
             // standard Unicode assignments, including raised and lowered
             // digits, and resolve a private variant through its base name.
             result.push(if private(ch) { expert_base(part)? } else { ch });
+        } else if let Some(sign) = super::symbol_fonts::registered(part) {
+            result.push(sign);
         } else if let Some(hex) = part.strip_prefix("uni") {
             let (units, rest) = hex.as_bytes().as_chunks::<4>();
             if units.is_empty() || !rest.is_empty() {
