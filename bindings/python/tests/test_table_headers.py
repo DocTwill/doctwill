@@ -1,5 +1,7 @@
 """Which rows of a table name its columns: titles above them, several rows, and tables without."""
 
+import time
+
 import doctwill
 import pytest
 
@@ -570,3 +572,18 @@ def test_the_answers_in_a_form_name_no_columns(tmp_path):
     # One row alone proves nothing.
     rows = [[("Place", 2, 1), ("Time", 2, 1)], ["Hall", ("open from 8 to 9", 2, 1), "noon"]]
     assert of_merged(tmp_path, rows)[1] == [1]
+
+
+def test_long_texts_below_the_names_cost_their_length(tmp_path):
+    writer = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "t.xlsx"
+    long = "a few words " * 2600
+    with writer.Workbook(path) as book:
+        sheet = book.add_worksheet()
+        for r, text in enumerate(["", "so", f"{long}more", *[long] * 61]):
+            sheet.write_row(r, 0, ["Yard", *(text or f"Name {c}" for c in range(12))])
+    start = time.process_time()
+    (table,) = doctwill.load(path).tables
+    # Each text of a column against each other one took three seconds.
+    assert time.process_time() - start < 1
+    assert table["header_rows"] == [1]

@@ -3,6 +3,7 @@
 //! A title and notes often stand above the names, and the names can take several rows. What the
 //! cells show has to tell: a name is a text, or a year or date above numbers.
 use doctwill_core::{Merge, Shown};
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// Rows to look at. Notes above a header and the first values below it are among them.
@@ -228,15 +229,17 @@ fn label(text: &str) -> Option<Label> {
 
 /// Whether two texts are the same up to the numbers in them, such as `Page 4` and `Page 12`.
 fn alike(a: &str, b: &str) -> bool {
-    fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
-        let mut number = false;
-        text.chars().filter_map(move |c| {
-            let more = number && c.is_numeric();
-            number = c.is_numeric();
-            (!more).then_some(if number { '0' } else { c })
-        })
-    }
     folded(a).eq(folded(b))
+}
+
+/// A text with one sign for each number in it.
+fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
+    let mut number = false;
+    text.chars().filter_map(move |c| {
+        let more = number && c.is_numeric();
+        number = c.is_numeric();
+        (!more).then_some(if number { '0' } else { c })
+    })
 }
 
 /// Whether a text differs from all texts below it in its column more than one of them would. It is
@@ -250,8 +253,15 @@ fn stands_out_from(text: &str, below: &[&str]) -> bool {
     }
     let ends =
         below.iter().all(|other| size(other) > own) || below.iter().all(|other| size(other) < own);
-    let once = |text: &&&str| below.iter().filter(|other| alike(text, other)).count() == 1;
-    ends && 2 * CHANCE <= n || (below.iter().filter(once).count() + 1) * CHANCE <= n
+    if ends && 2 * CHANCE <= n {
+        return true;
+    }
+    let mut times: HashMap<String, usize> = HashMap::new();
+    for other in below {
+        *times.entry(folded(other).collect()).or_default() += 1;
+    }
+    let once = times.values().filter(|&&times| times == 1).count();
+    (once + 1) * CHANCE <= n
 }
 
 /// Whether a text is longer than a name and a sentence ends in it.
@@ -549,8 +559,8 @@ impl<'a> Lines<'a> {
         let next = next.filter(|&row| row >= end && row < last && self.tall(row).is_some());
         let beside = next.map_or_else(Vec::new, |row| self.own(row));
         let question = |cell: &Cell| {
-            let mut beside = beside.iter();
-            cell.spans() && beside.any(|c| (c.column, c.right) == (cell.column, cell.right))
+            let at = beside.binary_search_by_key(&cell.column, |c| c.column);
+            cell.spans() && at.is_ok_and(|at| beside[at].right == cell.right)
         };
         let named = |row: usize, right: usize| {
             self.above(row, row + 1).any(|(column, what)| {

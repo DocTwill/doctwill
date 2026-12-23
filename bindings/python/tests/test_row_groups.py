@@ -2,6 +2,7 @@
 together where it can, and where it cannot, the part behind it says again what they go on with."""
 
 import re
+import time
 
 import doctwill
 import pytest
@@ -235,3 +236,16 @@ def test_rows_that_a_cut_takes_along_say_how_the_long_text_beside_them_begins(tm
         for packet in packets:
             remark = body(packet["text"], True)[0].strip("| ").rsplit(" | ", 1)[1]
             assert long.startswith(remark.rstrip("…")) and len(remark) > 60, packet["text"][:500]
+
+
+def test_a_label_beside_many_columns_costs_what_the_cells_do(tmp_path):
+    def seconds(wide):
+        rows = [["40^North", *(f"w{c}" for c in range(wide))]]
+        rows += [[f"v{n} {c}" for c in range(wide)] for n in range(39)]
+        path = table(tmp_path / f"{wide}.html", rows, ("Place", *(f"Name {c}" for c in range(wide))))
+        start = time.process_time()
+        assert len(passages(path, 4096)) > 4
+        return time.process_time() - start
+
+    # Five times the columns take five times as long. With each cell against each one of the row above it was thirty times.
+    assert min(seconds(2500) for _ in range(2)) < 12 * min(seconds(500) for _ in range(2))

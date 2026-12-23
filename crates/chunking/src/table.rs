@@ -1106,6 +1106,7 @@ impl<'a> Filler<'a> {
             Some((_, false)) => Some(Level::Section),
             None => row.cells.first().filter(labelled).map(|_| Level::Row),
         };
+        let mut more = None;
         let mut parts = Vec::with_capacity(self.groups.len());
         for (g, group) in self.groups.iter().enumerate() {
             let own = row.over(&group.columns);
@@ -1185,7 +1186,8 @@ impl<'a> Filler<'a> {
                     let again = again.filter(|(_, size)| names + size <= limit);
                     let told = again.is_some();
                     let (text, size) = again.unwrap_or((text, size));
-                    let mut open = self.begin(g, self.names_of(g, &row), size);
+                    let more = *more.get_or_insert_with(|| self.goes_on(&row));
+                    let mut open = self.begin(g, self.names_of(g, &row, more), size);
                     let above = (cells.iter().zip(first))
                         .filter(|(cell, _)| cell.row < row.number && (told || !row.below(cell)));
                     open.push("", &self.index(above.map(|(_, first)| first)), 0);
@@ -1238,14 +1240,12 @@ impl<'a> Filler<'a> {
     /// answers or a title from its rows. They are a small part of a passage: both are well filled. Below
     /// a long text from above none of them moves: the first row of a passage says how that begins.
     fn moved(&mut self, row: &Row, size: usize) -> Option<(Level, Open)> {
-        let more = self.goes_on(row);
         let long = |row: &Row| row.filled().any(|cell| row.below(cell));
-        if self.opening.as_ref().is_some_and(long) {
+        if self.groups.len() > 1 || self.opening.as_ref().is_some_and(long) {
             return None;
         }
-        let [group] = &mut self.groups[..] else {
-            return None;
-        };
+        let more = self.goes_on(row);
+        let group = &mut self.groups[0];
         let open = group.open.as_mut()?;
         let mark = open
             .mark
@@ -1272,17 +1272,20 @@ impl<'a> Filler<'a> {
     /// down to this row stands in it, so there only a cell over several columns counts.
     fn apart(&self, row: &Row) -> bool {
         let down = row.cells.first().is_some_and(Cell::filled);
-        let below = |cell: &Cell| {
-            let mut above = self.opening.iter().flat_map(Row::filled);
-            match down {
-                true => {
-                    !above.any(|above| above.column < cell.column && cell.column <= above.right)
-                }
-                false => above.any(|above| above.column == cell.column),
-            }
-        };
+        // Both rows go from left to right, and no cell of a row covers another one.
+        let mut above = self.opening.iter().flat_map(Row::filled).peekable();
+        let mut last = None;
         let mut own = row.filled().filter(|cell| cell.row == row.number);
-        !own.all(below)
+        own.any(|cell| {
+            while let Some(next) = above.next_if(|above| above.column <= cell.column) {
+                last = Some(next);
+            }
+            match last {
+                Some(above) if above.column == cell.column => false,
+                Some(above) if down => cell.column <= above.right,
+                _ => !down,
+            }
+        })
     }
 
     /// A row as a group of columns shows some of its cells, and its size. The signs of merged cells
@@ -1442,15 +1445,15 @@ impl<'a> Filler<'a> {
     }
 
     /// What names a row that a passage begins with, the outermost first: the titles and the label above
-    /// it, and what it goes on with.
-    fn names_of(&self, g: usize, row: &Row) -> Vec<Line> {
+    /// it, and what it goes on with, if there is `more` of that.
+    fn names_of(&self, g: usize, row: &Row, more: bool) -> Vec<Line> {
         let mut labels = match self.section(row) {
             // A title below other rows begins a group of its own.
             Some((_, true)) if !(1..LEVELS).contains(&self.run) => return Vec::new(),
             Some(_) => return self.over(g, Level::Section),
             None => self.over(g, Level::Row),
         };
-        let Some(opening) = self.opening.as_ref().filter(|_| self.goes_on(row)) else {
+        let Some(opening) = self.opening.as_ref().filter(|_| more) else {
             return labels;
         };
         // One group shows all of the row above.
