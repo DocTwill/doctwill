@@ -86,6 +86,8 @@ mod ranks;
 pub(super) mod several;
 #[path = "pdf_side_by_side.rs"]
 mod side_by_side;
+#[path = "pdf_stacks.rs"]
+mod stacks;
 #[path = "pdf_titled.rs"]
 mod titled;
 #[path = "pdf_turned.rs"]
@@ -2062,6 +2064,7 @@ fn write<'p>(
                         boxes: sheet.as_ref().map_or(&[], Sheet::boxes),
                         pages: &|| pages,
                         contents: false,
+                        paired: true,
                     };
                     // The first view of the text around the tables, if somebody asks for it.
                     let outside = OnceCell::new();
