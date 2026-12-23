@@ -8,6 +8,7 @@
 //! line of a chart is longer, and the dashes of a rule are lower. Then the
 //! shapes must be those of its letters.
 use super::alphabet::{self, Alphabet, Row, GAP, STROKES};
+use super::scan::numbers;
 use super::shape::{cells, on, outline, Area, Clip, Grid, Point};
 use super::{bits, stands_out, Ink, Mark, Run, Walk, ALL, ENOUGH, GLYPH, PATHS};
 use crate::content::graphics_state::Matrix;
@@ -57,6 +58,18 @@ struct Stroke {
     thin: bool,
 }
 
+impl Stroke {
+    fn new(line: usize, spots: [Point; 9], shows: u16, thin: bool) -> Self {
+        Self {
+            line,
+            spots,
+            shows,
+            at: NOW,
+            thin,
+        }
+    }
+}
+
 /// A text that nothing paints, or that does not show for another reason.
 struct Text {
     run: usize,
@@ -98,6 +111,19 @@ pub(super) struct Traced {
     ends: [Point; 2],
     /// Whether the drawing is too large to tell which letters are drawn.
     pub unclear: bool,
+}
+
+/// Where the lines of a path start, before its matrix.
+fn starts(path: &[u8]) -> impl Iterator<Item = Point> + '_ {
+    memchr::memchr2_iter(b'm', b'e', path).filter_map(|end| {
+        let end = end - usize::from(path[end] == b'e' && end > 0);
+        let last = path[..end].iter().rposition(u8::is_ascii_alphabetic);
+        let operands = &path[last.map_or(0, |last| last + 1)..end];
+        match path[end] {
+            b'm' => numbers(operands),
+            _ => numbers(operands).map(|[x, y, _, _]| [x, y]),
+        }
+    })
 }
 
 /// Nine points at even distances along a line.
@@ -151,7 +177,12 @@ impl Traced {
             };
             let (long, high) = (more(x0, x1), more(y0, y1));
             let area = Area([x0 - long, y0 - high, x1 + long, y1 + high]);
-            for (cell, _) in cells(walk.page, area) {
+            let stretch = run.kind.stretch.abs().max(1.0);
+            // A line whose middle is there starts no further away than half of a letter.
+            let half = (TALL + WIDE) * stretch * size / 2.0;
+            let [x0, y0, x1, y1] = area.0;
+            let reach = Area([x0 - half, y0 - half, x1 + half, y1 + half]);
+            for (cell, _) in cells(walk.page, reach) {
                 if !walk.may(1) {
                     break;
                 }
@@ -164,7 +195,7 @@ impl Traced {
                 size,
                 forth,
                 back: back(&forth),
-                stretch: run.kind.stretch.abs().max(1.0),
+                stretch,
                 strokes: Vec::new(),
                 most: (run.count + 2 * BESIDE as usize) * PARTS,
             });
@@ -172,19 +203,71 @@ impl Traced {
         new
     }
 
-    /// Whether a line that a page draws may be a letter of one of the texts. Only
-    /// then is it worth to follow the drawing for a second time.
-    pub fn any(&self, walk: &Walk) -> bool {
-        let near = |line: &Vec<Point>| {
-            let area = Area::around(line.iter().copied());
-            self.near(walk, area).next().is_some()
-        };
-        let mut paths = walk.paths.iter();
-        walk.paths.len() == PATHS
-            || paths.any(|(frame, bytes, matrix)| {
-                let path = &walk.frames[*frame].content[bytes.clone()];
-                !walk.may(path.len()) || outline(path, matrix).iter().any(near)
-            })
+    /// The texts of a page that do not show, if the page may draw their letters. Only
+    /// then is it worth to follow its drawing for a second time.
+    pub fn asked(walk: &Walk) -> Option<Self> {
+        let mut texts = Self::new(walk);
+        let drawn = !texts.texts.is_empty() && texts.drawn(walk);
+        drawn.then(|| Self::new(walk))
+    }
+
+    /// Whether the paths of a page have a line at an unpainted text, or the outline
+    /// of a letter of another one. It does not matter yet if they show.
+    fn drawn(&mut self, walk: &Walk) -> bool {
+        if walk.paths.len() == PATHS {
+            return true;
+        }
+        for (frame, bytes, matrix) in &walk.paths {
+            let path = &walk.frames[*frame].content[bytes.clone()];
+            if !walk.may(path.len()) {
+                return true;
+            }
+            if !starts(path).any(|start| self.reaches(walk, on(matrix, start))) {
+                continue;
+            }
+            for line in outline(path, matrix) {
+                let near = self.near(walk, Area::around(line.iter().copied()));
+                let near: SmallVec<[usize; 8]> = near.collect();
+                let layer = |text: &usize| walk.runs[self.texts[*text].run].layer;
+                if near.iter().any(layer) {
+                    return true;
+                }
+                if !near.is_empty() && line.len() > 1 {
+                    let stroke = Stroke::new(0, along(&line), ALL, false);
+                    self.add(walk, &line, near, stroke);
+                }
+            }
+        }
+        let veiled = self.texts.iter().filter(|text| !text.strokes.is_empty());
+        if veiled.clone().any(|text| text.strokes.len() >= text.most) {
+            return true;
+        }
+        let veiled: Vec<usize> = veiled.map(|text| text.run).collect();
+        let rims = self.rims(walk, veiled.into_iter());
+        !walk.may(0) || rims.values().any(|read| read.contains(&true))
+    }
+
+    /// Whether a line that starts at a point may be a letter of a text.
+    fn reaches(&self, walk: &Walk, [x, y]: Point) -> bool {
+        let [x0, y0, x1, y1] = walk.page.0;
+        let start = [x.clamp(x0, x1), y.clamp(y0, y1)];
+        let cell = cells(walk.page, Area::around([start])).next();
+        !walk.may(1) || cell.is_none_or(|(cell, _)| self.near.at(cell).next().is_some())
+    }
+
+    /// Keep a line that may be a letter of some texts.
+    fn add(&mut self, walk: &Walk, line: &[Point], near: SmallVec<[usize; 8]>, stroke: Stroke) {
+        for text in near {
+            let text = &mut self.texts[text];
+            if text.strokes.len() >= text.most || !walk.may(line.len() + GLYPH) {
+                continue;
+            }
+            let place = Area::around(line.iter().map(|point| on(&text.back, *point)));
+            if text.fits(&place) {
+                text.strokes.push((self.strokes.len(), place));
+            }
+        }
+        self.strokes.push(stroke);
     }
 
     /// The texts that a line may be a letter of, by its place and its size.
@@ -668,23 +751,7 @@ impl Walk<'_> {
             if shows.count_ones() < ENOUGH {
                 continue;
             }
-            for text in near {
-                let text = &mut traced.texts[text];
-                if text.strokes.len() >= text.most || !self.may(line.len() + GLYPH) {
-                    continue;
-                }
-                let place = Area::around(line.iter().map(|point| on(&text.back, *point)));
-                if text.fits(&place) {
-                    text.strokes.push((traced.strokes.len(), place));
-                }
-            }
-            traced.strokes.push(Stroke {
-                line: index,
-                spots,
-                shows,
-                at: NOW,
-                thin,
-            });
+            traced.add(self, line, near, Stroke::new(index, spots, shows, thin));
         }
         self.traced = Some(traced);
     }

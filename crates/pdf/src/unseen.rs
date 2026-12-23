@@ -88,6 +88,8 @@ const PATIENCE: usize = 400_000_000;
 /// So many paths of a page are kept, to look for letters among them. A page with
 /// more is followed for a second time without this look.
 const PATHS: usize = 1 << 17;
+/// So many colours of a page are kept.
+const INKS: usize = 1 << 12;
 /// What it takes to find the nine points of a glyph, in comparisons.
 const GLYPH: usize = 40;
 /// Steps to look at the outline of a glyph, at most.
@@ -147,6 +149,7 @@ impl PdfDocument {
         let unit = entry(self, &entries, "UserUnit").as_ref().and_then(number);
         let unit = unit.filter(|unit| *unit > 0.0).unwrap_or(1.0);
         let sets = Rc::<RefCell<FontSets>>::default();
+        let inks = Rc::<RefCell<Inks>>::default();
         let scope = Rc::new(Scope {
             names: Rc::new(Names::new(Arc::new(resources), &sets)),
             outer: None,
@@ -154,6 +157,7 @@ impl PdfDocument {
         let read = |traced: Option<Traced>| {
             let mut walk = Walk::new(self, area, unit);
             walk.sets = Rc::clone(&sets);
+            walk.inks = Rc::clone(&inks);
             walk.traced = traced;
             walk.frames.push(Frame {
                 content: Arc::clone(&content),
@@ -171,14 +175,16 @@ impl PdfDocument {
         // Letters that no picture shows may be drawn as lines, and so may others.
         let unread = scanned.iter().flatten().any(|read| read.contains(&false));
         let asked = unread || walk.runs.iter().any(|run| walk.veiled(run));
-        let traced = asked.then(|| Traced::new(&walk));
-        let traced = traced.filter(|traced| traced.any(&walk));
+        let traced = asked.then(|| Traced::asked(&walk)).flatten();
         let traced = traced.and_then(|traced| read(Some(traced)).into_traced());
         walk.finish(&scanned, traced.as_ref())
     }
 }
 
 type Dict = HashMap<String, Object>;
+/// The colours in spaces of their own: the space by its address, the numbers of the
+/// colour, and what it is.
+type Inks = HashMap<(*const Object, SmallVec<[u32; 8]>), (Rc<Object>, Ink)>;
 type Colour = [f32; 3];
 const WHITE: Colour = [1.0; 3];
 
@@ -1394,6 +1400,7 @@ struct Walk<'d> {
     scopes: HashMap<ObjectRef, Rc<Scope>>,
     names: HashMap<ObjectRef, Rc<Names>>,
     sets: Rc<RefCell<FontSets>>,
+    inks: Rc<RefCell<Inks>>,
     paints: Vec<Paint>,
     /// Colours of text, the paints looked at for each, and whether one of
     /// these may give the colour.
@@ -1453,6 +1460,7 @@ impl<'d> Walk<'d> {
             scopes: HashMap::new(),
             names: HashMap::new(),
             sets: Rc::default(),
+            inks: Rc::default(),
             paints: Vec::new(),
             met: SmallVec::new(),
             strips: Vec::new(),
@@ -1693,7 +1701,24 @@ impl<'d> Walk<'d> {
     }
 
     /// A colour in a space of its own, such as the tint of a spot colour.
-    fn mixed_ink(&self, space: &Object, components: SmallVec<[f32; 8]>) -> Ink {
+    /// The table of its tints can be long, so each colour is looked up once.
+    fn mixed_ink(&self, space: &Rc<Object>, components: SmallVec<[f32; 8]>) -> Ink {
+        let bits = components.iter().map(|part| part.to_bits()).collect();
+        let key = (Rc::as_ptr(space), bits);
+        if let Some((_, ink)) = self.inks.borrow().get(&key) {
+            return *ink;
+        }
+        let ink = self.resolved(space, components);
+        let mut known = self.inks.borrow_mut();
+        if known.len() == INKS {
+            known.clear();
+        }
+        // The space stays as long as its address stands for it.
+        known.insert(key, (Rc::clone(space), ink));
+        ink
+    }
+
+    fn resolved(&self, space: &Object, components: SmallVec<[f32; 8]>) -> Ink {
         let none = |name: &Object| name.as_name() == Some("None");
         let names = space.as_array().and_then(|parts| parts.get(1));
         if names.is_some_and(|names| match names.as_array() {
