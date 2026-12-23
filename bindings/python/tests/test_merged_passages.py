@@ -188,6 +188,56 @@ def test_a_form_on_a_fine_grid_says_each_text_once(tmp_path):
     assert f"| {ruler} |" in packet["text"]
 
 
+def test_a_value_of_a_form_stands_once(tmp_path):
+    """No names stand above the columns of a programme or a form, so that a text beside itself says nothing more. A sign
+    says how far it reaches, and a unit has it once."""
+    programme = [
+        "09:00 | 2*Welcome by the harbour master",
+        "10:00 | Ropes, room 1 | Engines, room 2",
+        "11:00 | 2*Break",
+        "11:30 | Weather, room 1 | Law, room 2",
+    ]
+    (packet,) = passages(html(tmp_path / "a.html", *programme))
+    assert packet["text"].split("\n")[-4:] == [
+        "| 09:00 | Welcome by the harbour master | ← |",
+        "| 10:00 | Ropes, room 1 | Engines, room 2 |",
+        "| 11:00 | Break | ← |",
+        "| 11:30 | Weather, room 1 | Law, room 2 |",
+    ]
+    (unit,) = packet.units
+    assert unit["text"].count("Break") == 1 and "←" not in unit["text"]
+    form = [
+        "Applicant | 5*Harbour board of Aldermouth",
+        "2*Name of the project | 4*A new shed for the ferry",
+        "Begins | in April | 2*Ends | 2*in October",
+        "Street | 2*Quay road | Town | 2*Aldermouth",
+    ]
+    (packet,) = passages(html(tmp_path / "b.html", *form))
+    assert packet["text"].split("\n")[-4:] == [
+        "| Applicant | Harbour board of Aldermouth | ← | ← | ← |",
+        "| Name of the project | ← | A new shed for the ferry | ← | ← |",
+        "| Begins | in April | Ends | ← | in October |",
+        "| Street | Quay road | ← | Town | Aldermouth |",
+    ]
+
+
+def test_headings_in_a_table_without_names_stand_over_each_of_their_columns(tmp_path):
+    """Two boats side by side, each with a list of its own. The columns below a heading go on in the next rows."""
+    rows = [
+        "2*Boats of the north | 2*Boats of the south",
+        "of wood | 14 | of wood | 9",
+        "of steel | 3 | of steel | 8",
+        "2*all of them painted | 2*none painted",
+    ]
+    (packet,) = passages(html(tmp_path / "a.html", *rows))
+    assert packet["text"].split("\n")[-4:] == [
+        "| Boats of the north | Boats of the north | Boats of the south | Boats of the south |",
+        "| of wood | 14 | of wood | 9 |",
+        "| of steel | 3 | of steel | 8 |",
+        "| all of them painted | ← | none painted | ← |",
+    ]
+
+
 def test_rows_with_the_same_number_of_cells_have_no_value_under_two_names(tmp_path):
     """The borders of the values stand further to the right than those of the names. No cell is merged."""
     names = "!2*Term | !2*Low | !2*High | !3*Placebo"
