@@ -8872,6 +8872,13 @@ impl PdfDocument {
 
             // Skip invisible / hidden / NoView annotations and hidden /OC layers.
             if self.annotation_is_hidden(&dict) {
+                // Modified by DocTwill: typed text is counted, like the value of a hidden field.
+                if let (Some(Object::String(text)), "freetext") =
+                    (dict.get("Contents"), subtype_lc.as_str())
+                {
+                    let text = Self::decode_pdf_text_string(text);
+                    hidden += usize::from(!text.trim().is_empty());
+                }
                 continue;
             }
 

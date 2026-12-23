@@ -457,7 +457,12 @@ impl PdfDocument {
         let text = text.filter(|text| !text.trim().is_empty());
         let same = text.as_ref().map(|text| take_value(&mut lines, text));
         // Whoever looks at the page reads the letters of the look, whatever the note says besides.
-        let other = same == Some(Match::Other);
+        let count = |text: &str| text.chars().filter(|c| !c.is_whitespace()).count();
+        let shown = || lines.iter().map(|line| count(&line.text)).sum::<usize>();
+        let withheld = match same {
+            Some(Match::Same) => text.as_ref().is_some_and(|text| count(text) > shown()),
+            _ => same == Some(Match::Other),
+        };
         let own = same.is_none_or(|same| same != Match::Unread);
         // Each line at its own place, like the printed ones around it.
         let words: Vec<_> = if own {
@@ -477,7 +482,7 @@ impl PdfDocument {
             Some((Rect::from_points(left, low, right, high), words))
         };
         let words = Vec::from_iter(words.into_iter().filter_map(placed));
-        *hidden += usize::from(other && !words.is_empty());
+        *hidden += usize::from(withheld && !words.is_empty());
         words
     }
 
@@ -521,22 +526,22 @@ impl PdfDocument {
             return Some((painted, false));
         };
         let letters = painted.chars().filter(|c| !c.is_whitespace()).count();
-        Some(match take_value(&mut lines, &text) {
-            Match::Unread => (text, true),
-            Match::Other => {
-                // What a stamp says besides is a remark on it.
-                let kind = note.get("Subtype").and_then(Object::as_name);
-                let typed = kind.is_some_and(|kind| kind.eq_ignore_ascii_case("freetext"));
-                *hidden += usize::from(typed);
-                (painted, false)
-            }
+        let (said, own, all) = match take_value(&mut lines, &text) {
+            Match::Unread => (text, true, true),
+            Match::Other => (painted, false, false),
             // The rest of the text did not fit.
             Match::Same => {
                 let mut ends = text.char_indices().filter(|(_, c)| !c.is_whitespace());
-                let end = ends.nth(letters).map_or(text.len(), |(next, _)| next);
-                (text[..end].trim_end().to_owned(), true)
+                let end = ends.nth(letters).map(|(next, _)| next);
+                let said = &text[..end.unwrap_or(text.len())];
+                (said.trim_end().to_owned(), true, end.is_none())
             }
-        })
+        };
+        // What a stamp says besides is a remark on it.
+        let kind = note.get("Subtype").and_then(Object::as_name);
+        let typed = kind.is_some_and(|kind| kind.eq_ignore_ascii_case("freetext"));
+        *hidden += usize::from(typed && !all);
+        Some((said, own))
     }
 
     /// Whether the look of a note shows its text, though no line of letters is read from it.

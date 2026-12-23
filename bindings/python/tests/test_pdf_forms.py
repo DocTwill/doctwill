@@ -922,6 +922,7 @@ def test_a_note_says_what_its_look_paints(tmp_path):
         62: "/OC /L BDC BT /F 10 Tf 2 4 Td (LEAK layer) Tj ET EMC",
         63: f"BT /F 10 Tf 12 TL 2 54 Td {rows} ET",
         64: "BT /F 10 Tf 2 4 Td (SEEN stamp) Tj ET",
+        65: "BT /F 10 Tf 2 4 Td (SEEN line) Tj ET",
     }
     more = {number: stream(draw.encode(), own.encode()) for number, draw in looks.items()}
     layers = "/OCProperties<</OCGs[70 0 R]/D<</OFF[70 0 R]>>>>"
@@ -931,22 +932,24 @@ def test_a_note_says_what_its_look_paints(tmp_path):
         ("FreeText", "LEAK other words", 61),
         ("FreeText", "LEAK layer", 62),
         ("FreeText", "SEEN row a SEEN row b SEEN row c SEEN row d LEAK row e", 63),
+        ("FreeText", "SEEN line LEAK rest", 65),
         ("Stamp", "LEAK remark", 64),
         ("FreeText", "SEEN without a look", None),
+        ("FreeText", "LEAK hidden", None),
     ]
     fields = [
-        f"<</Type/Annot/Subtype/{kind}/F 4/Rect[72 {620 - 90 * at} 272 {690 - 90 * at}]/DA(/Helv 10 Tf 0 g)"
-        f"/Contents({kept}){f'/AP<</N {look} 0 R>>' if look else ''}>>"
+        f"<</Type/Annot/Subtype/{kind}/F {2 if 'hidden' in kept else 4}/DA(/Helv 10 Tf 0 g)"
+        f"/Rect[72 {620 - 75 * at} 272 {690 - 75 * at}]/Contents({kept}){f'/AP<</N {look} 0 R>>' if look else ''}>>"
         for at, (kind, kept, look) in enumerate(notes)
     ]
     path = form(tmp_path / "notes.pdf", [HEAD], fields, more=more)
-    # Nobody sees three of the texts. That of a stamp is a remark on it.
-    assert doctwill.load(path).metadata["hidden_content"] == {"text": 3}
+    # Nobody sees four of the texts and the end of two more. That of a stamp is a remark on it.
+    assert doctwill.load(path).metadata["hidden_content"] == {"text": 6}
     passages = (c["text"] for d in doctwill.ingest(path) for c in d.chunks)
     found = [said(path), " ".join(" ".join(passages).split())]
     for text in found:
         assert "LEAK" not in text, text
-        for words in ("words", "row a", "row b", "row c", "row d", "stamp", "without a look"):
+        for words in ("words", "row a", "row b", "row c", "row d", "line", "stamp", "without a look"):
             assert f"SEEN {words}" in text, (words, text)
 
 
