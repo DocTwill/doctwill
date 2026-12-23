@@ -184,11 +184,15 @@ fn page_dpi(
 
 fn clean_key(text: &str) -> String {
     if text.is_ascii() {
-        return text
-            .bytes()
-            .filter(u8::is_ascii_alphanumeric)
-            .map(|c| char::from(c.to_ascii_lowercase()))
-            .collect();
+        // Each letter goes to its place, and the next one over it if it was none.
+        let mut key = vec![0; text.len()];
+        let mut end = 0;
+        for c in text.bytes() {
+            key[end] = c.to_ascii_lowercase();
+            end += usize::from(c.is_ascii_alphanumeric());
+        }
+        key.truncate(end);
+        return String::from_utf8(key).unwrap_or_default();
     }
     text.chars()
         .filter(|c| c.is_letter_or_digit())
@@ -2639,6 +2643,16 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
 mod tests {
     use super::super::pdf_update::sample::pages;
     use super::*;
+
+    #[test]
+    fn a_plain_text_has_the_key_that_it_has_beside_other_letters() {
+        let all: String = (0..128u8).map(char::from).collect();
+        for text in ["", "-", "a", "A-", "-9", "No. 4 (b)", &all] {
+            let key = clean_key(&format!("{text}é"));
+            assert_eq!(format!("{}é", clean_key(text)), key);
+        }
+        assert_eq!(clean_key(&all).len(), 10 + 2 * 26);
+    }
 
     /// A line is read as the pattern reads it.
     #[test]
