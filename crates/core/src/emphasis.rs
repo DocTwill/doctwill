@@ -234,7 +234,8 @@ impl Line<'_> {
         if all & STRIKE > 0 && all != STRIKE {
             self.struck();
         }
-        if all & BOLD > 0 && all & ITALIC > 0 {
+        let both = BOLD | ITALIC;
+        if self.looks.iter().any(|look| look & both == both) {
             self.again(BOLD, ITALIC);
             self.again(ITALIC, BOLD);
         }

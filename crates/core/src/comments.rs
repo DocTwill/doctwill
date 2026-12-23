@@ -21,13 +21,17 @@ impl<'t> Comments<'t> {
     }
 
     /// What is shown of the next line. A line of code is none of these.
+    #[inline]
     pub fn shown(&mut self, line: Range<usize>) -> Range<usize> {
-        let mut at = line.start;
-        // Few lines begin with a comment.
-        let begins = |first: Option<&u8>| matches!(first, Some(b'<' | b' '));
-        if !self.open && !begins(self.text.as_bytes().get(at)) {
-            return line;
+        let first = self.text.as_bytes().get(line.start);
+        match self.open || matches!(first, Some(b'<' | b' ')) {
+            true => self.left(line),
+            false => line,
         }
+    }
+
+    fn left(&mut self, line: Range<usize>) -> Range<usize> {
+        let mut at = line.start;
         loop {
             let rest = &self.text[at..line.end];
             if self.open {

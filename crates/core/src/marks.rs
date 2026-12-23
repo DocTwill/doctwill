@@ -175,15 +175,21 @@ pub fn opens(line: &str, inside: bool) -> bool {
 }
 
 /// Whether the first sign of a line can be a mark, or blanks before it make it code. More lines can
-/// follow.
+/// follow. Many texts are a number alone, as `12.5` and `-5`.
 fn begins(line: &str) -> bool {
-    match line.as_bytes() {
-        [
-            b'#' | b'>' | b'-' | b'+' | b'=' | b'|' | b':' | b' ' | b'\t',
-            ..,
-        ] => true,
-        [first, ..] => first.is_ascii_digit(),
-        [] => false,
+    let bytes = line.as_bytes();
+    let apart = |at: usize| bytes.get(at).is_none_or(|b| *b <= b' ' || !b.is_ascii());
+    match bytes.first() {
+        Some(b'>' | b'|' | b':' | b' ' | b'\t') => true,
+        Some(sign @ (b'#' | b'=')) => apart(1) || bytes[1] == *sign,
+        Some(b'-') => apart(1) || matches!(bytes[1], b'-' | b':' | b'|'),
+        Some(b'+') => apart(1),
+        Some(b'0'..=b'9') => {
+            let digits = bytes.iter().take(10).take_while(|b| b.is_ascii_digit());
+            let digits = digits.count();
+            matches!(bytes.get(digits), Some(b'.' | b')')) && apart(digits + 1)
+        }
+        _ => false,
     }
 }
 
@@ -317,6 +323,11 @@ impl Page<'_> {
     /// The first signs of a line. `first`: a paragraph begins with it. `inside`: marked text goes on
     /// in it, and an item of a list would end that.
     fn begin(&mut self, line: Range<usize>, first: bool, inside: bool) {
+        // Most lines begin with a letter.
+        let letter = |b: &u8| b.is_ascii_alphabetic() || !b.is_ascii();
+        if self.text.as_bytes().get(line.start).is_none_or(letter) {
+            return;
+        }
         let (indent, columns) = blanks(&self.text[line.clone()]);
         let at = line.start + indent;
         let text = self.text[at..line.end].trim_end();
@@ -1155,10 +1166,12 @@ fn first(text: &str) -> Option<(&str, &str)> {
 /// An address as `](address)` can hold it, where a blank or a bracket would end it. In Markdown it is
 /// [`guarded`].
 pub fn address(url: &str) -> Cow<'_, str> {
-    let ends = |c: char| matches!(c, ' ' | '(' | ')' | '<' | '>') || c.is_control();
-    if !url.contains(ends) {
+    // Most have none of these. The control characters beyond ASCII begin with this byte.
+    let looks = |b: u8| b <= b' ' || matches!(b, b'(' | b')' | b'<' | b'>' | 0x7f | 0xc2);
+    if !url.bytes().any(looks) {
         return url.into();
     }
+    let ends = |c: char| matches!(c, ' ' | '(' | ')' | '<' | '>') || c.is_control();
     let mut out = String::with_capacity(url.len() + 8);
     for c in url.chars() {
         match c {
@@ -1433,6 +1446,10 @@ mod tests {
                 "https://example.org/%3Cid%3E",
             ),
             (r"\\server\plans\_old", r"\\server\plans\_old"),
+            (
+                "https://example.org/\u{85}Übersicht",
+                "https://example.org/Übersicht",
+            ),
         ] {
             assert_eq!(address(url), written);
         }
@@ -1526,6 +1543,29 @@ mod tests {
         }
         for text in ["=====", "+3", "-5", "#5", ">", "1. one\n2. two"] {
             assert_eq!(lines(text), if text == ">" { r"\>" } else { text });
+        }
+    }
+
+    #[test]
+    fn the_first_look_at_a_line_misses_nothing() {
+        let signs: Vec<char> = "#>-+=|: \t\n1.)a\u{a0}".chars().collect();
+        for n in 0..signs.len().pow(4) {
+            let digits = (0..4).map(|at| n / signs.len().pow(at) % signs.len());
+            let short: String = digits.map(|digit| signs[digit]).collect();
+            for before in ["", "a\n", "- ", "12"] {
+                let text = format!("{before}{short}");
+                let mut page = Page {
+                    text: &text,
+                    own: &[],
+                    first: text.len(),
+                    edits: Vec::new(),
+                    fences: Vec::new(),
+                };
+                page.lines();
+                page.edits.sort_unstable();
+                page.edits.dedup();
+                assert_eq!(edits(&text, &[], Place::Lines), page.edits, "{text:?}");
+            }
         }
     }
 
