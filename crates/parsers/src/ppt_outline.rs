@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn a_short_stream_does_not_grow_in_a_file_that_states_a_wrong_size_for_it() {
         let (mut stream, [.., edit]) = deck(&[header(0), header(1), chars("Body words")]);
-        stream.resize(2 * SHORT, 0);
+        stream.extend(record(0, &[0; 2 * SHORT], 0));
         assert!(pad(&held(&stream, edit, None), &stream).is_some());
         // The library would fill the file up to that size, here with four gigabytes.
         let damaged = held(&stream, edit, Some(0xFF00_0200));
