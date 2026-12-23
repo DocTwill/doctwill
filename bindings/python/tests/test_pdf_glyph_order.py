@@ -32,6 +32,7 @@ y 500 -208 528 z 500 0 528 – 556 220 287 ’ 222 465 688 “ 333 465 688 ” 3
 э 510 -10 538 я 542 0 528 ё 556 -10 538
 0 556 -10 698 1 556 0 688 2 556 0 698 3 556 -10 698 4 556 0 688 5 556 -10 688 6 556 -10 698 7 556 0 688 8 556 -10 698
 9 556 -10 698 . 278 0 107 , 278 -128 107 - 333 227 305 : 278 0 528 / 278 -10 725 ( 333 -207 725 ) 333 -207 725
+[ 278 -210 725 ] 278 -210 725 | 260 -210 729 ş 500 -208 538 ţ 278 -217 551 â 556 -10 734
 """)
 
 # An accent, drawn as one closed line or more above the letter e.
@@ -219,6 +220,25 @@ def test_a_list_that_names_a_code_or_two(tmp_path, listed):
     text, warnings = read(tmp_path / "listed.pdf", font, shown(TEXT, codes), more)
     assert text == TEXT
     assert not warnings
+
+
+def test_signs_in_the_places_where_other_alphabets_have_letters(tmp_path):
+    text = f"{TEXT} [one] | two"
+    codes, names = names_of(text, b"G%02X")
+    font, more = cff(text, names)
+    found, warnings = read(tmp_path / "signs.pdf", font, shown(text, codes), more)
+    assert found == text
+    assert not warnings
+
+
+def test_letters_in_the_places_of_signs(tmp_path):
+    # The ţ has the edges of the bracket in whose place it stands. The ş says that these are no signs.
+    text, places = f"{TEXT} şi viaţa", {"ş": "[", "ţ": "]", "â": "|"}
+    codes, _ = names_of(text, b"G%02X")
+    font, more = cff(text, [b"G%02X" % ord(places.get(c, c)) for c in codes])
+    found, warnings = read(tmp_path / "letters.pdf", font, shown(text, codes), more)
+    assert found == f"{TEXT} i via a"
+    assert any("Omitted 2 glyphs with no Unicode mapping" in w for w in warnings)
 
 
 @pytest.mark.parametrize("build", [type3, cff])
