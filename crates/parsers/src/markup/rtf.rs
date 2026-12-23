@@ -8,12 +8,15 @@ use super::Plan;
 use crate::services::Session;
 use above::Head;
 use doctwill_core::{
-    Builder, Error, Kind, Limits, Result, Source, invalid, marks, scripts::Script,
+    Builder, Error, Kind, Limits, Result, Source, invalid, marks,
+    scripts::{self, Script},
 };
 use doctwill_renderers::shows;
 use std::{collections::HashSet, ops::Range, rc::Rc};
 use table::{Edge, MAX_COLUMNS, Shape, Table};
-use text::{Font, Look, Run, charset, decode, prose, sign, target, titled, words, words_of};
+use text::{
+    Font, Look, Run, charset, decode, prose, settle, sign, target, titled, words, words_of,
+};
 use unstyled::{Lines, Pieces, Shown};
 
 /// Groups inside of each other. Word writes about twenty.
@@ -186,6 +189,8 @@ struct State {
     both: Place,
     look: Look,
     shown: Shown,
+    /// How far the text is moved up, in half points
+    shift: i32,
     /// Explicit direct or character-style `\v` / `\v0` override on this group.
     char_hidden: Option<bool>,
     font: i32,
@@ -418,6 +423,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
             both: Place::Body,
             look: Look::default(),
             shown: Shown::default(),
+            shift: 0,
             char_hidden: None,
             font: -1,
             skip: 1,
@@ -1061,7 +1067,9 @@ impl Reader<'_> {
         if self.flat.skip.is_some() {
             return;
         }
-        let State { look, shown, .. } = self.state;
+        let State {
+            look, shown, shift, ..
+        } = self.state;
         match self.state.place {
             Place::Omitted | Place::Concealed => self.omitted_text |= !text.trim().is_empty(),
             _ if self.flat.concealed()
@@ -1088,6 +1096,15 @@ impl Reader<'_> {
                 if let Some(field) = self.fields.last_mut() {
                     field.shown = true;
                 }
+                let size = i32::try_from(shown.size).unwrap_or(i32::MAX);
+                let look = match shift {
+                    0 => look,
+                    _ if look.script.is_some() => look,
+                    _ => Look {
+                        moved: scripts::moved(shift, size),
+                        ..look
+                    },
+                };
                 let flow = self.flow();
                 flow.pieces.add(text.len(), Some(shown));
                 match flow.runs.last_mut() {
@@ -1529,6 +1546,8 @@ impl Reader<'_> {
             (_, "super") => self.state.look.script = on.then_some(Script::Raised),
             (_, "sub") => self.state.look.script = on.then_some(Script::Lowered),
             (_, "nosupersub") => self.state.look.script = None,
+            (_, "up") => self.state.shift = number.unwrap_or(6),
+            (_, "dn") => self.state.shift = number.unwrap_or(6).saturating_neg(),
             (_, "plain") => {
                 // The link of a field result is no character format.
                 self.state.char_hidden = None;
@@ -1540,6 +1559,7 @@ impl Reader<'_> {
                     ..Look::default()
                 };
                 self.state.shown = Shown::default();
+                self.state.shift = 0;
                 self.state.font = self.font;
                 self.state.single_byte = false;
             }
@@ -1971,6 +1991,7 @@ impl Reader<'_> {
             ..Look::default()
         };
         self.state.shown = Shown::default();
+        self.state.shift = 0;
         self.state.char_hidden = None;
         self.state.paragraph = Paragraph::default();
         self.state.nested = false;
@@ -2197,7 +2218,8 @@ impl Reader<'_> {
         let flow = self.flows.last_mut().expect("the body is always open");
         // The line above or below a page is no heading.
         let heading = heading.filter(|_| !flow.margin);
-        let runs = std::mem::take(&mut flow.runs);
+        let mut runs = std::mem::take(&mut flow.runs);
+        settle(&mut runs);
         let mut pieces = std::mem::take(&mut flow.pieces);
         let label = std::mem::take(&mut flow.label);
         let numbered = std::mem::take(&mut flow.numbered);

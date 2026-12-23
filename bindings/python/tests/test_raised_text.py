@@ -609,6 +609,39 @@ def test_where_the_text_of_an_opendocument_file_stands(position, tag):
         assert content == ("Dose of 103 kg" if tag is None else f"Dose of 10<{tag}>3</{tag}> kg")
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # An exponent in smaller letters, as LaTeX converters and LibreOffice write it
+        (r"E = 10{\up6\fs16 -3} J of CO{\dn6\fs16 2}", "E = 10<sup>-3</sup> J of CO<sub>2</sub>"),
+        (r"1,234{\*\updnprop5801}\up8 2\up0  and {\up8 1} Source", "1,234<sup>2</sup> and 1 Source"),
+        # Six half points unless the word says how many, which is half of these letters
+        (r"m{\up 2}, x{\dn 1}", "m<sup>2</sup>, x<sub>1</sub>"),
+        # A sixth of the size, and a little less
+        (r"\fs36 a{\up6 2} b{\up5 2} c{\dn6 2} d{\dn5 2}", "a<sup>2</sup> b2 c<sub>2</sub> d2"),
+        # Several runs are one mark, whatever they look like.
+        (r"Lee{\up8 1{\b ,}2} of Bonn", "Lee<sup>1,2</sup> of Bonn"),
+        (r"x{\up8 2\plain  and 3}", "x<sup>2</sup> and 3"),
+        # Words that are moved to their place, a gap, an ornament, and a line that is moved as a whole
+        (r"Name:{\dn8 Mia Example}", "Name:Mia Example"),
+        (r"Total {\up8 a}{\up8  b}", "Total a b"),
+        (r"W{\up8 a}v{\dn8 e}s", "Waves"),
+        (r"{\up8 Offer}", "Offer"),
+        # The file says itself what it is.
+        (
+            r"x{\up8\super 2} y{\up8\sub 2} z{\super\nosupersub\up8 2}",
+            "x<sup>2</sup> y<sub>2</sub> z<sup>2</sup>",
+        ),
+    ],
+)
+def test_text_that_an_rtf_file_moves_off_its_line(text, expected):
+    data = rf"{{\rtf1\ansi\deff0{{\fonttbl{{\f0 Arial;}}}}\pard {text}\par}}"
+    assert doctwill.load_bytes("a.rtf", data.encode()).content == expected
+    row = rf"{{\rtf1\ansi \trowd\cellx3000\cellx6000 \intbl {text}\cell B\cell \row}}"
+    doc = doctwill.load_bytes("a.rtf", row.encode(), include_table_cells=True)
+    assert doc.content.split("\n")[0] == f"| {expected.replace('**', '')} | B |"
+
+
 def test_raised_text_in_the_spans_and_links_of_an_opendocument_file():
     def link(text):
         return f'<text:a {opendocument.XLINK} xlink:href="https://example.org/a">{text}</text:a>'
