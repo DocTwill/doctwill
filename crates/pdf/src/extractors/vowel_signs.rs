@@ -9,7 +9,14 @@
 //! The vowel "ำ" is drawn as a ring above its consonant and an "า" behind it.
 //! Word has no name for the ring alone and calls it a blank: "ท างาน" for
 //! "ทำงาน". A blank with no width is none, and no word begins with an "า".
-use crate::layout::TextSpan;
+//!
+//! The glyph of the "า" can have the name of the whole vowel wherever it stands:
+//! "กำร" for "การ". Then the ring alone tells which of the two is meant.
+use crate::{
+    fonts::{FontInfo, PageFont},
+    layout::TextSpan,
+};
+use std::{collections::HashMap, sync::Arc};
 use unicode_normalization::char::is_combining_mark;
 
 /// What is drawn next begins at the end of a letter, up to this share of the em.
@@ -18,6 +25,8 @@ const NEAR: f32 = 0.2;
 const NARROW: f32 = 0.1;
 /// A blank is up to this share of the em wide.
 const WIDE: f32 = 0.5;
+/// The part of a font that a file needs has fewer glyphs than this.
+const PART: usize = 2000;
 /// No letter carries more signs than this.
 const SIGNS: usize = 8;
 
@@ -47,6 +56,48 @@ fn tone(c: char) -> bool {
 /// A consonant that can carry the ring, or a tone mark on it.
 fn carries(c: char) -> bool {
     matches!(c, '\u{e01}'..='\u{e2e}' | '\u{e81}'..='\u{eae}' | '\u{edc}'..='\u{edf}') || tone(c)
+}
+
+/// Whether a font has the ring and no name for the "า" alone: Word gives each
+/// glyph one name, that of the vowel or that of its half.
+fn names_whole(font: &FontInfo, whole: char) -> bool {
+    let (half, sign) = match whole {
+        '\u{e33}' => ('\u{e32}', '\u{e4d}'),
+        _ => ('\u{eb2}', '\u{ecd}'),
+    };
+    let map = font.to_unicode.as_ref().and_then(|map| map.get());
+    let Some(map) = map.filter(|map| map.len() < PART) else {
+        return false;
+    };
+    let thin = |code: u32| {
+        let code = u16::try_from(code);
+        code.is_ok_and(|code| font.get_glyph_width(code) < 1000. * NARROW)
+    };
+    map.codes(half).next().is_none() && map.codes(sign).chain(map.codes(' ')).any(thin)
+}
+
+/// Calls each "ำ" an "า" where the font does not tell the two apart.
+fn name_halves(spans: &mut [TextSpan], fonts: &[Option<PageFont>]) {
+    let mut known = HashMap::new();
+    for run in spans {
+        let whole = run
+            .text
+            .chars()
+            .find(|c| matches!(c, '\u{e33}' | '\u{eb3}'));
+        let font = fonts.get(run.sequence).and_then(Option::as_ref);
+        let (Some(whole), Some(font)) = (whole, font) else {
+            continue;
+        };
+        let key = (Arc::as_ptr(font.shared()), whole);
+        if *known.entry(key).or_insert_with(|| names_whole(font, whole)) {
+            let half = if whole == '\u{e33}' {
+                "\u{e32}"
+            } else {
+                "\u{eb2}"
+            };
+            run.text = run.text.replace(whole, half);
+        }
+    }
 }
 
 /// How far behind the end of a run the next one begins, as a share of the em, if
@@ -143,11 +194,12 @@ fn join_vowels(before: Option<&mut TextSpan>, run: &mut TextSpan) {
 
 /// Joins each glyph that has no width with the letter before it, and each "า"
 /// with its consonant.
-pub(super) fn join(spans: &mut Vec<TextSpan>) {
+pub(super) fn join(spans: &mut Vec<TextSpan>, fonts: &[Option<PageFont>]) {
     let concerns = |run: &TextSpan| !run.text.is_ascii() && run.text.contains(of_these);
     if !spans.iter().any(concerns) {
         return;
     }
+    name_halves(spans, fonts);
     let mut kept: Vec<TextSpan> = Vec::with_capacity(spans.len());
     // The number of characters of the last run, and whether a ring has been put behind them.
     let (mut count, mut ring) = (0, false);

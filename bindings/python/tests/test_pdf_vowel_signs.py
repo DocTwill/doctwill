@@ -117,3 +117,24 @@ def test_a_blank_with_no_width_before_another_letter_is_a_blank(tmp_path):
     face = Face()
     codes = b"".join(face.code(*glyph) for glyph in glyphs)
     assert read(tmp_path, face, b"<%s> Tj" % codes) == "ไป บาน"
+
+
+HALF = {"half": "ำ"}
+"""A font that calls the glyph of the "า" by the name of the whole vowel."""
+
+
+@pytest.mark.parametrize("name", [" ", "\u0e4d"])
+def test_a_font_with_one_name_for_two_vowels(tmp_path, name):
+    """The glyph of the "า" stands for itself and, behind a ring, for the end of an "ำ". Word gives it one name."""
+    glyphs = [("ก", 0.5), ("half", 0.3), ("ร", 0.4), *VOWELS["ทำงาน"]]
+    glyphs = [("half" if key == "า" else key, width) for key, width in glyphs]
+    face = Face({RING: name, **HALF})
+    codes = b"".join(face.code(*glyph) for glyph in glyphs)
+    assert read(tmp_path, face, b"<%s> Tj" % codes) == "การทำงาน"
+
+
+@pytest.mark.parametrize("text", ["ทำนำ", "ทำนา"], ids=["no ring in the font", "both names in the font"])
+def test_the_name_of_a_vowel_is_right_in_other_fonts(tmp_path, text):
+    face = Face()
+    codes = b"".join(face.code(c, 0.3 if c in "าำ" else 0.5) for c in text)
+    assert read(tmp_path, face, b"<%s> Tj" % codes) == text
