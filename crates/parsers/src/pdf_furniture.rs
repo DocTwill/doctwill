@@ -41,6 +41,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
+#[path = "pdf_edge_rows.rs"]
+mod edge_rows;
 #[path = "pdf_folios.rs"]
 mod folios;
 #[path = "pdf_page_numbers.rs"]
@@ -429,6 +431,13 @@ impl<'a> Row<'a> {
             at = start + s.text.trim().len();
             start..at
         })
+    }
+
+    /// Whether one number stands in it as that of a page does. Columns can
+    /// have numbers for names.
+    fn counted(&self, page: usize) -> bool {
+        let numbers = || self.spans.iter().filter(|s| alone(s.text.trim())).count();
+        self.paged(page) || self.folio(page).is_some_and(|f| f.apart) && numbers() < 2
     }
 
     /// Whether it shows the number of a page, and not one that can be of what
@@ -1364,6 +1373,10 @@ struct Line {
     used: bool,
     /// The size of its letters, if the text of the page is printed over it.
     under: Option<f32>,
+    /// More than its words in the same place shows what it is: the number of
+    /// the page. The names of the columns that a table has again on the next
+    /// page can have the tag of a running line.
+    sure: bool,
     /// It can be what the page says.
     doubt: bool,
     /// The words of its parts, without the page number.
@@ -1701,19 +1714,21 @@ impl Furniture {
         for (row, leaves) in shared.take(MAX_TAGGED) {
             let header = row.y > middle;
             let first = first(row, (leaves, false), header, &said);
-            found.add(row, page, header, false, first);
+            if let Some(line) = found.add(row, page, header, false, first) {
+                line.sure = row.counted(page);
+            }
         }
         let titles = found.lines.len();
-        for line in standing {
-            let leaves = if line.before {
+        for title in standing {
+            let leaves = if title.before {
                 Leaves::Always
             } else {
                 Leaves::Said
             };
-            let first = first(&line.row, (leaves, false), true, &said);
-            found.add(&line.row, page, true, line.before, first);
-            if let Some(last) = found.lines.last_mut().filter(|_| line.under) {
-                last.under = Some(line.row.size);
+            let first = first(&title.row, (leaves, false), true, &said);
+            if let Some(line) = found.add(&title.row, page, true, title.before, first) {
+                line.under = title.under.then_some(title.row.size);
+                line.sure = true;
             }
         }
         let titles = titles..found.lines.len();
@@ -1860,6 +1875,7 @@ impl Furniture {
         // What a page of a few lines says can be its number, "Ticket No. 7".
         // The same words on every page are no more than a head where another
         // line has words of its own, or the number of the page.
+        let sure = |row: &Row, cue: &Cue| cue.counts || cue.said && row.counted(page);
         let doubt = |row: &Row, cue: &Cue| {
             let same = !paged && (own.is_empty() || !cue.again);
             !cue.said && if cue.counts { !row.paged(page) } else { same }
@@ -1870,6 +1886,7 @@ impl Furniture {
         for &(i, ref cue) in head.iter().filter(leaves) {
             let first = first(&rows[i], (cue.leaves, cue.counts), true, &said);
             if let Some(line) = found.add(&rows[i], page, true, before(&rows[i]), first) {
+                line.sure = sure(&rows[i], cue);
                 line.doubt = doubt(&rows[i], cue);
             }
         }
@@ -1884,6 +1901,7 @@ impl Furniture {
             }
             let first = first(&rows[i], (cue.leaves, cue.counts), false, &said);
             if let Some(line) = found.add(&rows[i], page, false, before(&rows[i]), first) {
+                line.sure = sure(&rows[i], cue);
                 line.doubt = doubt(&rows[i], cue);
             }
         }
@@ -1990,7 +2008,7 @@ impl Furniture {
             // What the line says, and what names it whatever its numbers.
             told.insert(named(line.key.clone()));
             told.extend(line.parts.iter().map(|part| named(squeeze(part))));
-            told.extend(line.parts.drain(..));
+            told.extend(line.parts.iter().cloned());
             let first = line.first.take();
             if !stays.next().unwrap_or_default() {
                 return true;
@@ -2025,6 +2043,7 @@ impl Furniture {
             repeated,
             used: false,
             under: None,
+            sure: false,
             doubt: false,
             parts: row.parts(page),
             first,
@@ -2045,7 +2064,7 @@ impl Furniture {
     /// empty, or nothing when the paragraph holds no furniture.
     pub fn take(&mut self, text: &str, rect: Option<Rect>) -> Option<String> {
         if text.trim_start().starts_with(['|', '<']) {
-            return None;
+            return self.take_table(text, &rect?);
         }
         if let Some(mut rest) = self.take_line(text, rect) {
             // Each round uses a line of furniture up, or the paragraph.
@@ -2937,6 +2956,7 @@ mod tests {
                 repeated: false,
                 used: false,
                 under: None,
+                sure: false,
                 doubt: false,
                 parts: Vec::new(),
                 first: None,
@@ -2971,6 +2991,53 @@ mod tests {
         assert_eq!(
             page.take(closing, None).as_deref(),
             Some("The rest of the text.")
+        );
+    }
+
+    #[test]
+    fn a_table_that_holds_some_parts_of_a_running_line_leaves() {
+        let mut page = desk(&[
+            ("Overview Reports Statements", true),
+            ("1-9 10-84 85-286", true),
+        ]);
+        for (line, parts) in page.lines.iter_mut().zip([
+            ["overview", "reports", "statements"],
+            ["19", "1084", "85286"],
+        ]) {
+            line.parts = parts.map(str::to_owned).to_vec();
+        }
+        let at = page.lines[0].rect;
+        let table = "| Reports |  | Statements |\n|---|---|---|\n| 1-9 | 10-84 | 85-286 |";
+        assert_eq!(page.take(table, Some(at)).as_deref(), Some(""));
+        // Not the row of a table that says more, nor one part alone.
+        for table in [
+            "| Reports |  | Income |\n|---|---|---|\n| 7 | 8 | 9 |",
+            "| Reports |  |\n|---|---|\n| 7 | 8 |",
+        ] {
+            assert_eq!(page.take(table, Some(at)), None);
+        }
+    }
+
+    #[test]
+    fn the_names_of_columns_stay_with_their_table() {
+        let lines = [
+            ("Boat Length Place", true),
+            ("feet", true),
+            ("Page 3", true),
+        ];
+        let names = "| Boat | Length | Place |\n|---|---|---|\n|  | feet |  |";
+        let mut page = desk(&lines);
+        let at = page.lines[0].rect;
+        assert_eq!(
+            page.take(&format!("{names}\n| Heron | 20 | quay |"), Some(at)),
+            None
+        );
+        // What stands above a page number is a running line.
+        page.lines[2].sure = true;
+        let table = format!("{names}\n| Page 3 |  |  |\n|  |  |  |\n|  |  | € |\n| 1 | 2 | 3 |");
+        assert_eq!(
+            page.take(&table, Some(at)).as_deref(),
+            Some("|  |  | € |\n|---|---|---|\n| 1 | 2 | 3 |")
         );
     }
 

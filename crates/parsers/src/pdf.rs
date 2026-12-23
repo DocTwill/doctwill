@@ -82,7 +82,7 @@ mod values;
 mod weave;
 
 use listed::Listed;
-pub(crate) use merged::fields as rows;
+pub(crate) use merged::{cells, fields as rows, rule};
 
 static PAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:page\s*)?\d{1,5}(?:\s*(?:of|/)\s*\d{1,5})?$").unwrap());
@@ -691,12 +691,26 @@ fn outside_page(
                     continue;
                 };
                 let rect = region.bbox;
-                tracker.emit(out, region, page, height)?;
+                table(out, tracker, desk, region, (page, height))?;
                 for block in first..out.doc.blocks.len() {
                     bbox(boxes, block, rect, height);
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// Write a table without the running lines that its first and last rows are.
+fn table(
+    out: &mut Builder,
+    tracker: &mut continuation::Tracker,
+    desk: &mut Desk,
+    mut region: ruled::Region,
+    (page, height): (usize, f32),
+) -> Result<()> {
+    if desk.take_rows(&mut region) {
+        tracker.emit(out, region, page, height)?;
     }
     Ok(())
 }
@@ -761,11 +775,11 @@ fn painted_page(
                     fields,
                     merges,
                 };
-                tracker.emit(out, region, page, height)?;
+                table(out, tracker, desk, region, (page, height))?;
             }
             Body::Region(i) => {
                 if let Some(region) = regions.get_mut(i).and_then(Option::take) {
-                    tracker.emit(out, region, page, height)?;
+                    table(out, tracker, desk, region, (page, height))?;
                 }
             }
         }
@@ -800,7 +814,7 @@ fn ruled_page(
     for (rect, text, region) in items {
         let idx = out.doc.blocks.len();
         if let Some(r) = region {
-            tracker.emit(out, r, page, height)?;
+            table(out, tracker, desk, r, (page, height))?;
         } else if let Some(s) = text {
             let s = match desk.take(&s, Some(rect)) {
                 None => s,
