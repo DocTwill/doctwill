@@ -1131,6 +1131,13 @@ impl Composer<'_> {
         if rows.is_empty() {
             return;
         }
+        // The lines of captions side by side belong together, however short they are.
+        let captions = |r: &&Row| r.cells.len() > 2 && r.cells.iter().all(|c| c.lines.len() > 1);
+        for cell in rows.iter().filter(captions).flat_map(|r| &r.cells) {
+            for (i, line) in cell.lines.iter().enumerate() {
+                self.evidence.text.piece(line, i > 0);
+            }
+        }
         let mut lines = lines(rows);
         for line in &mut lines {
             line.look_up(self.listed);
@@ -4285,6 +4292,26 @@ pub(super) mod tests {
         let view = "The first boats of the town at the The pilots of the northern lakes at old pier \
                     (photograph 27) their summer meeting (photograph 28)";
         assert_eq!(reading(&painted(&captions, 5.), view), Some(2));
+    }
+
+    #[test]
+    fn the_lines_of_short_captions_belong_together() {
+        // The names of flags with their codes, which the view gives to other names.
+        let flags = [
+            ("Venezuela", "(VE)"),
+            ("Vietnam", "(VN)"),
+            ("Yemen", "(YE)"),
+            ("Zambia", "(ZM)"),
+        ];
+        let mut lines = Vec::new();
+        for (i, (name, code)) in flags.iter().enumerate() {
+            let x = 100. + 110. * i as f32;
+            lines.extend([(*name, x, 702.), (*code, x + 5., 689.)]);
+        }
+        let view = "Venezuela\n\nVietnam\n\nYemen (VE)\n\n(VN)\n\n(YE)\n\nZambia (ZM)";
+        assert!(reading(&painted(&lines, 5.), view).is_some());
+        let whole = "Venezuela (VE)\n\nVietnam (VN)\n\nYemen (YE)\n\nZambia (ZM)";
+        assert_eq!(reading(&painted(&lines, 5.), whole), None);
     }
 
     #[test]
