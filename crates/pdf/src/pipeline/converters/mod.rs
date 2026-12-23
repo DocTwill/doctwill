@@ -418,8 +418,10 @@ pub(crate) fn leads_a_note(prev: &TextSpan, current: &TextSpan) -> bool {
 pub(crate) fn reads_as_a_sentence_fragment(text: &str) -> bool {
     let trimmed = text.trim();
 
-    // Opens lowercase, closes on a full stop.
-    if trimmed.ends_with('.') {
+    // Opens lowercase, closes on a full stop. Modified by DocTwill: the star of a note can stand
+    // behind it.
+    let words = trimmed.trim_end_matches(['*', '†', '‡']);
+    if words.ends_with('.') {
         if let Some(first) = trimmed.chars().find(|c| c.is_alphabetic()) {
             if first.is_lowercase() {
                 return true;

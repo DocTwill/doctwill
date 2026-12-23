@@ -8,6 +8,7 @@ use super::{
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
 use doctwill_pdf::{
+    emphasis,
     extractors::forms::{ends_in_box, has_box, is_field, is_labels},
     geometry::Rect,
     layout::{TextSpan, had_room, line_runs_on},
@@ -389,16 +390,28 @@ struct Writer<'c> {
     emphasis: bool,
 }
 
+/// The marks of bold and of slanted text.
+fn stars(style: (bool, bool)) -> &'static str {
+    match style {
+        (true, true) => "***",
+        (true, false) => "**",
+        (false, true) => "*",
+        _ => "",
+    }
+}
+
 impl Writer<'_> {
-    fn close(&mut self) {
-        match self.style {
-            (true, true) => self.out.push_str("***"),
-            (true, false) => self.out.push_str("**"),
-            (false, true) => self.out.push('*'),
-            _ => (),
+    /// `next` is the sign that follows.
+    fn close(&mut self, next: Option<char>) {
+        let link = self.links.zip(self.link.take());
+        let next = if link.is_some() { Some(']') } else { next };
+        let mark = stars(self.style);
+        if !mark.is_empty() {
+            let at = emphasis::closes(&self.out, next);
+            self.out.insert_str(at, mark);
         }
         self.style = (false, false);
-        if let Some((links, i)) = self.links.zip(self.link.take()) {
+        if let Some((links, i)) = link {
             self.out.push_str("](");
             self.out.push_str(&links.addresses[i]);
             self.out.push(')');
@@ -414,20 +427,24 @@ impl Writer<'_> {
             _ => false,
         };
         let sep = if tight { "" } else { sep };
+        let mut text = text;
         if link != self.link || style != self.style {
-            self.close();
+            let bracket = link.map(|_| '[');
+            self.close(sep.chars().next().or(bracket).or(text.chars().next()));
             self.out.push_str(sep);
-            if link.is_some() {
-                self.out.push('[');
-            }
+            self.out.extend(bracket);
             self.link = link;
-            self.style = style;
-            self.out.push_str(match style {
-                (true, true) => "***",
-                (true, false) => "**",
-                (false, true) => "*",
-                _ => "",
-            });
+            // Signs alone have no weight that anyone could see.
+            if style != (false, false)
+                && text.contains(char::is_alphanumeric)
+                && let Some(at) = emphasis::opens(&self.out, text)
+            {
+                let (signs, words) = text.split_at(at);
+                self.out.push_str(signs);
+                self.out.push_str(stars(style));
+                self.style = style;
+                text = words;
+            }
         } else {
             self.out.push_str(sep);
         }
@@ -513,7 +530,7 @@ fn paragraph(lines: &[Line], links: Option<&Links>) -> String {
             }
         }
     }
-    w.close();
+    w.close(None);
     w.out
 }
 
@@ -2986,6 +3003,52 @@ pub(super) mod tests {
         assert_eq!(column(16.)[0], "Gardens of the Northern Lakes");
         // Short entries in the type of the text have no margin to wrap at.
         assert_eq!(column(10.)[..2], ["Gardens of the", "Northern Lakes"]);
+    }
+
+    /// `**Open Access.**dieser` and `**rights (**only` show their stars.
+    #[test]
+    fn a_mark_stands_where_a_reader_takes_it_for_one() {
+        let line = |parts: &[(&str, bool)]| {
+            let mut x = 72.;
+            let mut spans = Vec::new();
+            for (i, (text, bold)) in parts.iter().enumerate() {
+                let mut span = run(text, x, 700., 5., i);
+                if *bold {
+                    span.font_weight = FontWeight::Bold;
+                }
+                x += 5. * text.chars().count() as f32;
+                spans.push(span);
+            }
+            bodies(&spans).1.join("\n")
+        };
+        for (parts, wanted) in [
+            (
+                &[("Open Access.", true), ("dieser Artikel ist frei", false)][..],
+                "**Open Access**.dieser Artikel ist frei",
+            ),
+            (
+                &[("the rights (", true), ("only here) of all", false)],
+                "**the rights** (only here) of all",
+            ),
+            (
+                &[
+                    ("in the book", false),
+                    (", The Sea", true),
+                    (" of May", false),
+                ],
+                "in the book, **The Sea** of May",
+            ),
+            (
+                &[
+                    ("in the book ", false),
+                    ("(The Sea)", true),
+                    (" of May", false),
+                ],
+                "in the book **(The Sea)** of May",
+            ),
+        ] {
+            assert_eq!(line(parts), wanted);
+        }
     }
 
     #[test]

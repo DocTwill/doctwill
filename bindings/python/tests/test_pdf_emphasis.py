@@ -2,7 +2,8 @@
 
 Many programs paint the blank between two words with the second one: "it", " must", " be taken".
 A mark before a blank is none (CommonMark 6.2): `it* must* be taken` shows two stars and no
-slanted word. The blank goes before the mark, `it *must* be taken`.
+slanted word. The blank goes before the mark, `it *must* be taken`. No more is one between a letter
+and a sign, `book**, Open Water**`, or behind a sign and before a letter.
 """
 
 import doctwill
@@ -72,6 +73,78 @@ def test_the_blank_stands_before_the_mark(tmp_path, parts, wanted):
     assert text == wanted
 
 
+@pytest.mark.parametrize(
+    ("parts", "wanted"),
+    [
+        (
+            [(PLAIN, "They sold the book"), (BOLD, ", Open Water,"), (PLAIN, " in May.")],
+            "They sold the book, **Open Water,** in May.",
+        ),
+        (
+            [(BOLD, "All rights to it ("), (PLAIN, "in print) are free until May")],
+            "**All rights to it** (in print) are free until May",
+        ),
+        (
+            [(PLAIN, "The value of p"), (SLANTED, "-hat"), (PLAIN, " is known since May.")],
+            "The value of p-*hat* is known since May.",
+        ),
+        (
+            [(BOLD, "The first decisions"), (SLANTED, "."), (PLAIN, " and the path since May")],
+            "**The first decisions**. and the path since May",
+        ),
+        (
+            [(PLAIN, "They sold the book "), (BOLD, "(Open Water)"), (PLAIN, " in May.")],
+            "They sold the book **(Open Water)** in May.",
+        ),
+        (
+            [(PLAIN, "They sold the book “"), (BOLD, "(Open) Water"), (PLAIN, "” in May.")],
+            "They sold the book “**(Open) Water**” in May.",
+        ),
+    ],
+    ids=[
+        "a comma before",
+        "a bracket behind",
+        "a hyphen",
+        "a sign alone",
+        "brackets around",
+        "quotes around",
+    ],
+)
+def test_a_sign_at_the_edge_stands_outside_the_mark(tmp_path, parts, wanted):
+    text = read(tmp_path, *parts)
+    assert text == wanted
+
+
+def test_a_bold_number_right_before_its_words_begins_an_item(tmp_path):
+    path = tmp_path / "items.pdf"
+    page = canvas(path)
+    for n, words in enumerate(("The boats leave in May.", "The crews come back in June.")):
+        show(page, 72, 700 - 40 * n, (BOLD, f"{n + 1}."), (PLAIN, words))
+    page.save()
+    text = doctwill.load(path).content
+    assert "1. The boats leave in May." in text and "2. The crews come back in June." in text, text
+
+
+def test_a_bold_number_of_a_note_is_raised_with_its_brackets(tmp_path):
+    path = tmp_path / "note.pdf"
+    page = canvas(path)
+    for n in range(4):
+        text = page.beginText(72, 700 - 14 * n)
+        for font, size, rise, part in (
+            (PLAIN, 11, 0, f"The boats of lake {n + 3} came back in May"),
+            (BOLD, 7, 4, f"[{n + 12}]"),
+            (PLAIN, 11, 0, " and some of them in June."),
+        ):
+            text.setFont(font, size)
+            text.setRise(rise)
+            text.textOut(part)
+        page.drawText(text)
+    page.save()
+    text = doctwill.load(path).content
+    for n in range(4):
+        assert f"in May<sup>**[{n + 12}]**</sup> and some" in text, text
+
+
 def tagged(path, rows):
     """A table of two columns with tags. A cell is one line of parts, each a font and a text."""
     fonts = {font: b"F%d" % n for n, font in enumerate((PLAIN, BOLD, SLANTED, BOTH))}
@@ -118,6 +191,8 @@ def test_the_blanks_of_a_cell_stand_outside_the_marks(tmp_path):
         [[(PLAIN, "Soup"), (SLANTED, " Metz "), (BOLD, " new")], [(PLAIN, "8,00")]],
         [[(PLAIN, "Tea"), (SLANTED, " "), (PLAIN, "or coffee")], [(PLAIN, "2,00")]],
         [[(BOLD, "Open"), (PLAIN, " "), (BOLD, "Water")], [(PLAIN, "3,00")]],
+        [[(PLAIN, "Soup"), (BOLD, ", Caen")], [(BOLD, "-")]],
+        [[(BOLD, "Soup \\("), (PLAIN, "hot\\)")], [(PLAIN, "4,00")]],
     ]
     content = doctwill.load(tagged(tmp_path / "cells.pdf", rows)).content
     for row in (
@@ -126,5 +201,7 @@ def test_the_blanks_of_a_cell_stand_outside_the_marks(tmp_path):
         "| Soup *Metz* **new** | 8,00 |",
         "| Tea or coffee | 2,00 |",
         "| **Open Water** | 3,00 |",
+        "| Soup, **Caen** | - |",
+        "| **Soup** (hot) | 4,00 |",
     ):
         assert row in content, content
