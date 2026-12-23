@@ -2,7 +2,8 @@
 //!
 //! Between two tables only the habit of the author says which of them a title names. So all titles
 //! of tables in a document go the same way: to the table below or to the one above, whichever fits
-//! more of those that have a table on one side only. Titles of pictures go their own way.
+//! more of those that have a table on one side only. Titles of pictures go their own way. Where
+//! tables and titles take turns, their first and last ones can say it for themselves.
 use crate::{
     grid::{Cell, Rows},
     index, same_area,
@@ -312,6 +313,11 @@ impl Row<'_> {
         self.places[at].holds(Named::Either) && !taken.contains(&at)
     }
 
+    /// The few places below or above another one.
+    fn far(&self, at: usize, up: bool) -> impl Iterator<Item = usize> {
+        std::iter::successors(self.next(at, up), move |&next| self.next(next, up)).take(FAR)
+    }
+
     /// The table or picture without a title that touches a title on this side.
     fn free(&self, at: usize, up: bool, taken: &HashSet<usize>) -> Option<usize> {
         self.next(at, up)
@@ -363,6 +369,38 @@ impl Row<'_> {
         (up, above != below)
     }
 
+    /// The titles that take turns with tables, and whether they stand below these. If a table comes
+    /// first and a title last, each title has a table above it. If a title comes first and a table
+    /// last, each has one below. On the other side one title would find nothing, and one table would
+    /// have no title.
+    fn turns(&self, named: Named) -> HashMap<usize, bool> {
+        let mut sides = HashMap::new();
+        let mut run = Vec::new();
+        let mut ends = (None, None);
+        for at in self.titles(named).map(Some).chain([None]) {
+            let beside = |up| self.beside(at?, named, up);
+            let above = beside(true);
+            if above.is_none() || above != ends.1 {
+                let up = ends.0.is_some();
+                let end = if up { run.last() } else { run.first() };
+                // What the title at the end names can stand behind a text.
+                let far = end.into_iter().flat_map(|&end| self.far(end, !up));
+                let mut far = far.take_while(|&at| !matches!(self.places[at].part, Part::Title(_)));
+                if run.len() > 1
+                    && up != ends.1.is_some()
+                    && !far.any(|at| self.places[at].holds(named))
+                {
+                    sides.extend(run.iter().map(|&title| (title, up)));
+                }
+                run.clear();
+                ends.0 = above;
+            }
+            run.extend(at);
+            ends.1 = beside(false);
+        }
+        sides
+    }
+
     /// The titles of this kind, each with the table or picture that it names.
     fn pairs(&self, named: Named, taken: &HashSet<usize>) -> Vec<(usize, usize)> {
         let slides = self
@@ -372,8 +410,11 @@ impl Row<'_> {
         if slides {
             return self.alone(named);
         }
-        let (up, told) = self.habit(named, taken);
+        let (habit, told) = self.habit(named, taken);
+        let turns = self.turns(named);
         let choose = |at: usize| {
+            let turn = turns.get(&at).copied();
+            let (up, told) = (turn.unwrap_or(habit), told || turn.is_some());
             let (above, below) = (self.beside(at, named, true), self.beside(at, named, false));
             let part = |place: Option<usize>| place.map(|place| self.places[place].part);
             let (above, below) = match (part(above), part(below)) {
@@ -430,8 +471,8 @@ impl Row<'_> {
                 return Some((at, next));
             }
             // This title stands on the other side than the rest, so nothing for it is on theirs.
-            let far = std::iter::successors(self.next(at, up), |&next| self.next(next, up));
-            let alone = !far.take(FAR).any(|next| self.holds_no_title(next, taken));
+            let mut far = self.far(at, up);
+            let alone = !far.any(|next| self.holds_no_title(next, taken));
             Some((at, self.free(at, !up, taken).filter(|_| alone)?))
         };
         let left = self.titles(named).filter(|at| !taken.contains(at));
