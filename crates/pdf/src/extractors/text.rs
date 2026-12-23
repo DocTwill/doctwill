@@ -11,6 +11,7 @@ use crate::color::cmyk_to_rgb;
 use doctwill_core::letters::Letter;
 
 use super::cells::{spread, Columns, Parted};
+use super::placed;
 use super::scopes::{Key, Names, Scopes};
 use crate::content::graphics_state::{GraphicsState, GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
@@ -5437,7 +5438,8 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Isolate drawings before words, columns and tables are inferred.
     /// A whole page can itself be a placement with just running matter
-    /// outside it. In that case keep the normal paragraph reading order.
+    /// outside it, or its articles are placements one by one. In that case
+    /// keep the normal paragraph reading order.
     fn separate_drawings(&mut self) -> Vec<Vec<TextSpan>> {
         self.placements.retain(|(range, _)| !range.is_empty());
         if self.placements.is_empty() {
@@ -5494,9 +5496,28 @@ impl<'doc> TextExtractor<'doc> {
                 })
             })
         };
-        if whole || margins_only() {
-            body.extend(drawings.drain(..).flatten());
+        let mut texts: Vec<bool> = vec![whole || margins_only(); drawings.len()];
+        if !texts.contains(&true) {
+            // The articles of a page can each be placed, marked as a figure or not. If they are most of what it says,
+            // they are its text.
+            texts = drawings
+                .iter()
+                .map(|spans| placed::is_text(spans))
+                .collect();
+            let mut letters = [placed::letters(&body), 0];
+            for (spans, &text) in drawings.iter().zip(&texts) {
+                letters[usize::from(text)] += placed::letters(spans);
+            }
+            if letters[1] <= letters[0] {
+                texts.fill(false);
+            }
+        }
+        if texts.contains(&true) {
+            let (articles, others): (Vec<_>, Vec<_>) =
+                drawings.into_iter().zip(texts).partition(|(_, text)| *text);
+            body.extend(articles.into_iter().flat_map(|(spans, _)| spans));
             body.sort_by_key(|s| s.sequence);
+            drawings = others.into_iter().map(|(spans, _)| spans).collect();
         }
         self.spans = body;
         drawings
