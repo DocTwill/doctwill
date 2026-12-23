@@ -16,6 +16,7 @@ use crate::pipeline::{
 };
 
 use crate::text::rtl_columns;
+use crate::text::rtl_line::mirrored;
 use crate::xref::{find_xref_offset, parse_xref, CrossRefTable};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -953,6 +954,8 @@ pub struct PdfDocument {
     /// it covers, so a struct-tree-scope `/ActualText` on an ancestor
     /// element must NOT override it.
     pub(crate) mc_actualtext_mcids: Mutex<HashMap<usize, HashSet<u32>>>,
+    /// Added by DocTwill: what the tags of a page tell for letters that say the same.
+    said_texts: Mutex<HashMap<usize, ToldTexts>>,
     /// Visible text with no Unicode mapping. Page reads may run concurrently
     /// or be served from cache, so diagnostics belong to the document.
     unmapped_fonts: Mutex<HashMap<usize, UnmappedRuns>>,
@@ -1408,6 +1411,9 @@ fn collect_inks_from_color_space(
     }
 }
 
+/// Added by DocTwill: the texts that tags tell for marked sequences.
+type ToldTexts = HashMap<(crate::structure::McidScope, u32), Arc<str>>;
+
 /// Per-page MCID action computed from the
 /// [`crate::structure::ActualTextIndex`].
 ///
@@ -1794,6 +1800,7 @@ impl PdfDocument {
             structure_content_cache: std::sync::OnceLock::new(),
             actualtext_index_cache: std::sync::OnceLock::new(),
             mc_actualtext_mcids: Mutex::new(HashMap::new()),
+            said_texts: Mutex::default(),
             unmapped_fonts: Mutex::default(),
             default_off: std::sync::OnceLock::new(),
             pages_counted: std::sync::OnceLock::new(),
@@ -3011,6 +3018,19 @@ impl PdfDocument {
             // Not found in the first 1KB — conservative fallback
             None => true,
         }
+    }
+
+    /// Whether an object is a stream with a soft mask and so little data that it
+    /// is a picture of a few pixels. Does not load it.
+    pub(crate) fn is_small_masked_picture(&self, id: ObjectRef) -> bool {
+        use crate::xref::XRefEntryType::Uncompressed;
+        let entry = self.xref.get(id.id);
+        let entry = entry.filter(|entry| entry.in_use && entry.entry_type == Uncompressed);
+        let data = entry.and_then(|entry| self.bytes_at(entry.offset, 1024));
+        data.is_some_and(|data| {
+            let end = memchr::memmem::find(data, b"endstream");
+            end.is_some_and(|end| memchr::memmem::find(&data[..end], b"/SMask").is_some())
+        })
     }
 
     /// Load an uncompressed object (Type 1 xref entry).
@@ -10395,6 +10415,192 @@ impl PdfDocument {
         *ordered = out;
     }
 
+    /// How many runs say what a tag tells, letter by letter. A blank of it can also be the
+    /// place between two runs, but no word is in two of them: the tag tells that it is one.
+    ///
+    /// Added by DocTwill.
+    fn saying(runs: &[&str], told: &str) -> Option<usize> {
+        let runs = runs.iter().copied().enumerate();
+        let letters = runs.flat_map(|(n, run)| {
+            let letters = run.chars().map(Some).chain([None]);
+            letters.map(move |letter| (n, letter))
+        });
+        let mut shown = letters.peekable();
+        let is_gap = |shown: &(usize, Option<char>)| shown.1.is_none_or(char::is_whitespace);
+        let mut last = None;
+        for word in told.split_whitespace() {
+            while shown.next_if(is_gap).is_some() {}
+            for letter in word.chars() {
+                let (run, _) = shown.next().filter(|shown| shown.1 == Some(letter))?;
+                last = Some(run);
+            }
+            shown.peek().filter(|shown| is_gap(shown))?;
+        }
+        let last = last?;
+        let mut rest = shown.take_while(|shown| shown.0 == last);
+        rest.all(|shown| is_gap(&shown)).then_some(last + 1)
+    }
+
+    /// Find the elements of a page whose letters say themselves what a tag tells for them,
+    /// in one line. They stay pieces of that line like any others then. The text of longer
+    /// ones tells that their lines belong together. Letters that say the same once more,
+    /// such as those of a shadow, are left out.
+    ///
+    /// Added by DocTwill.
+    fn note_said_texts(&self, page_index: usize, spans: &mut Vec<crate::layout::TextSpan>) {
+        let index = self.actualtext_index();
+        let Some(index) = index.filter(|index| !index.covered_mcids.is_empty()) else {
+            return;
+        };
+        // The runs of each element, which has one text for all its marked sequences.
+        let mut elements: HashMap<*const u8, (&Arc<str>, Vec<usize>)> = HashMap::new();
+        for (n, span) in spans.iter().enumerate() {
+            let told = Self::mark_of(page_index, span);
+            if let Some(told) = told.and_then(|mark| index.mcid_to_actual_text.get(&mark)) {
+                let element = elements.entry(told.as_ptr());
+                element.or_insert((told, Vec::new())).1.push(n);
+            }
+        }
+        let (mut said, mut again) = (ToldTexts::new(), HashSet::<usize>::new());
+        for (told, all) in elements.into_values() {
+            let has_words = |run: &&usize| !spans[**run].text.trim().is_empty();
+            let runs: Vec<usize> = all.iter().filter(has_words).copied().collect();
+            let texts: Vec<&str> = runs.iter().map(|run| &*spans[*run].text).collect();
+            // A text that was written over its picture is that of the tag.
+            let written = |run: &usize| spans[*run].font_name == crate::TOLD_FONT;
+            let first = if runs.iter().all(written) {
+                texts.len()
+            } else {
+                Self::saying(&texts, told).unwrap_or(0)
+            };
+            let mut rest = &texts[first..];
+            while let Some(count) = Self::saying(rest, told).filter(|_| first > 0) {
+                rest = &rest[count..];
+            }
+            let mut lines = runs[..first].iter().map(|run| &spans[*run]);
+            let is_line = lines.next().is_none_or(|one| {
+                lines.all(|run| (run.bbox.y - one.bbox.y).abs() < one.font_size / 2.0)
+            });
+            if rest.is_empty() && is_line && first > 0 {
+                again.extend(&runs[first..]);
+                let marks = all
+                    .iter()
+                    .map(|run| Self::mark_of(page_index, &spans[*run]));
+                said.extend(marks.flatten().map(|mark| (mark, Arc::clone(told))));
+            }
+        }
+        // A blank between two words of a line belongs to them like any other. A wide one, and
+        // one at the end of a line, stays by itself: it can part two titles.
+        let is_plain = |run: &crate::layout::TextSpan| {
+            Self::mark_of(page_index, run)
+                .is_none_or(|mark| !index.covered_mcids.contains(&mark) || said.contains_key(&mark))
+        };
+        let blanks = spans.windows(3).filter_map(|runs| {
+            let [before, blank, after] = runs else {
+                return None;
+            };
+            let mark = Self::mark_of(page_index, blank)?;
+            let told = index.mcid_to_actual_text.get(&mark)?;
+            let joins = told.trim().is_empty()
+                && Self::is_between_words(before, blank, after)
+                && is_plain(before)
+                && is_plain(after);
+            joins.then(|| (mark, Arc::clone(told)))
+        });
+        let blanks: Vec<_> = blanks.collect();
+        said.extend(blanks);
+        if !again.is_empty() {
+            let mut runs = 0..;
+            spans.retain(|_| runs.next().is_none_or(|run| !again.contains(&run)));
+        }
+        self.said_texts.lock_or_recover().insert(page_index, said);
+    }
+
+    /// Whether a run is the blank between two others of its line, and no wider than one.
+    ///
+    /// Added by DocTwill.
+    fn is_between_words(
+        before: &crate::layout::TextSpan,
+        blank: &crate::layout::TextSpan,
+        after: &crate::layout::TextSpan,
+    ) -> bool {
+        let touch = |a: &crate::layout::TextSpan, b: &crate::layout::TextSpan| {
+            let gap = b.bbox.x - (a.bbox.x + a.bbox.width);
+            let room = a.font_size / 10.0;
+            gap.abs() < room && (b.bbox.y - a.bbox.y).abs() < room
+        };
+        blank.text.trim().is_empty()
+            && blank.bbox.width < blank.font_size / 2.0
+            && touch(before, blank)
+            && touch(blank, after)
+    }
+
+    /// Whether letters that said what a tag tells say something else now. The signs of a line
+    /// that runs from right to left are put in another order, and a hyphen that only ends
+    /// its line becomes one like any other. Words are there more often than not because a
+    /// neighbour was joined to the letters, and the tag does not speak of that one.
+    ///
+    /// Added by DocTwill.
+    fn is_changed(shown: &str, told: &str) -> bool {
+        let letters = |text: &str| -> Vec<char> {
+            let letters = text.chars().filter(|c| !c.is_whitespace());
+            letters.collect()
+        };
+        let (mut shown, mut told) = (letters(shown), letters(told));
+        if shown == told || !shown.iter().any(|c| c.is_alphanumeric()) {
+            return shown != told;
+        }
+        for letters in [&mut shown, &mut told] {
+            for letter in letters.iter_mut() {
+                *letter = mirrored(*letter).map_or(*letter, |other| other.min(*letter));
+            }
+            letters.sort_unstable();
+        }
+        shown == told
+    }
+
+    /// The marked sequence that a run stands in.
+    ///
+    /// Added by DocTwill.
+    fn mark_of(
+        page_index: usize,
+        span: &crate::layout::TextSpan,
+    ) -> Option<(crate::structure::McidScope, u32)> {
+        let page = || crate::structure::McidScope::Page(page_index as u32);
+        Some((span.mcid_scope.clone().unwrap_or_else(page), span.mcid?))
+    }
+
+    /// Whether two runs belong to different elements and the tags tell another text for
+    /// one of them. That text takes the place of all letters of its own element, so none
+    /// of the other may stand in the same run before it has. Words that are drawn as
+    /// pictures always stand apart: a picture ends where its ink does, and what follows
+    /// may be a blank or the rest of the word.
+    ///
+    /// Added by DocTwill.
+    fn told_apart(
+        &self,
+        page_index: usize,
+        a: &crate::layout::TextSpan,
+        b: &crate::layout::TextSpan,
+    ) -> bool {
+        if a.mcid == b.mcid && a.mcid_scope == b.mcid_scope {
+            return false;
+        }
+        let Some(index) = self.actualtext_index() else {
+            return false;
+        };
+        let said = self.said_texts.lock_or_recover();
+        let said = said.get(&page_index);
+        [a, b].into_iter().any(|run| {
+            let mark = Self::mark_of(page_index, run);
+            mark.filter(|mark| index.covered_mcids.contains(mark))
+                .is_some_and(|mark| {
+                    let said = said.is_some_and(|said| said.contains_key(&mark));
+                    !said || run.font_name == crate::TOLD_FONT
+                })
+        })
+    }
+
     pub(crate) fn apply_actualtext_to_ordered_spans(
         &self,
         page_index: usize,
@@ -10430,6 +10636,17 @@ impl PdfDocument {
             .struct_tree_marked()
             .map(|t| self.cached_mcid_order_for_page(&t, page_index as u32))
             .unwrap_or_default();
+        // Modified by DocTwill: the tag can have a blank behind letters that say the same.
+        if let Some(said) = self.said_texts.lock_or_recover().get(&page_index) {
+            for span in ordered.iter_mut().map(|o| &mut o.span) {
+                let told = Self::mark_of(page_index, span).and_then(|mark| said.get(&mark));
+                let told = told.filter(|told| told.ends_with(char::is_whitespace));
+                let told = told.map(|told| told.trim()).filter(|told| !told.is_empty());
+                if told.is_some_and(|told| span.text.ends_with(told)) {
+                    span.text.push(' ');
+                }
+            }
+        }
         let actions = self.actualtext_actions_for_page(
             page_index,
             Some(&idx),
@@ -10565,6 +10782,14 @@ impl PdfDocument {
                     .is_some_and(|ink| ink.trim() == replacement.trim())
         };
 
+        // Modified by DocTwill: letters that say the same are no placeholders either.
+        let said = self.said_texts.lock_or_recover();
+        let said = |i: usize| {
+            let (scope, id, _) = &entries[i];
+            let texts = said.get(&page);
+            texts.is_some_and(|texts| texts.contains_key(&(scope.clone(), *id)))
+        };
+
         // Walk entries and assign actions per consecutive same-
         // replacement run.
         let mut declined = 0;
@@ -10581,7 +10806,8 @@ impl PdfDocument {
             while j < entries.len()
                 && match (entries[j].2, repl_opt) {
                     (Some(a), Some(b)) => {
-                        Arc::ptr_eq(a, b) || (a == b && !confirmed(i, b) && !confirmed(j, a))
+                        let alone = |i, text| said(i) || confirmed(i, text);
+                        Arc::ptr_eq(a, b) || (a == b && !alone(i, b) && !alone(j, a))
                     }
                     (None, None) => true,
                     _ => false,
@@ -10602,6 +10828,11 @@ impl PdfDocument {
                     .map(String::as_str)
                     .collect();
                 if Self::actual_text_is_destructive(repl, &run_glyphs) {
+                    i = j;
+                    continue;
+                }
+                // Modified by DocTwill: letters that say the same stay as they are.
+                if said(i) && !Self::is_changed(&run_glyphs, repl) {
                     i = j;
                     continue;
                 }
@@ -11290,7 +11521,10 @@ impl PdfDocument {
     /// at ≥1.5× the body run's font size, its right edge within ~0.3 em of the
     /// body's left edge, vertically overlapping it, and the body must start with
     /// a letter. Runs in raw span order before reading-order sorting.
-    fn merge_drop_cap_initials(spans: &mut Vec<crate::layout::TextSpan>) {
+    fn merge_drop_cap_initials(
+        spans: &mut Vec<crate::layout::TextSpan>,
+        apart: impl Fn(&crate::layout::TextSpan, &crate::layout::TextSpan) -> bool,
+    ) {
         let n = spans.len();
         if n < 2 {
             return;
@@ -11382,7 +11616,7 @@ impl PdfDocument {
                 // or "I" onto the next word ("A Perspective" → "APerspective"),
                 // so the upper bound stays well below it.
                 let gap = body.bbox.x - init_right;
-                if gap < -body.font_size * 0.5 || gap > body.font_size * 0.12 {
+                if gap < -body.font_size * 0.5 || gap > body.font_size * 0.12 || apart(init, body) {
                     continue;
                 }
                 if gap.abs() < best_gap {
@@ -11736,7 +11970,8 @@ impl PdfDocument {
 
         // Re-attach oversized lone leading capitals to their word before the
         // reading-order sort can strand them (drop-cap / table-title initials).
-        Self::merge_drop_cap_initials(&mut spans);
+        self.note_said_texts(page_index, &mut spans);
+        Self::merge_drop_cap_initials(&mut spans, |a, b| self.told_apart(page_index, a, b));
 
         // Modified by DocTwill: what a field shows stands in the lines of the page.
         let joined = self.join_fields(page_index, &mut spans, &mut side);
@@ -13859,6 +14094,7 @@ impl PdfDocument {
     /// contiguity at the column edge), so those pages are untouched.
     fn coalesce_gutter_crossing_runs(
         spans: &[crate::layout::TextSpan],
+        apart: impl Fn(&crate::layout::TextSpan, &crate::layout::TextSpan) -> bool,
     ) -> Option<Vec<crate::layout::TextSpan>> {
         use crate::utils::safe_float_cmp;
         if spans.len() < 2 || !Self::is_multi_column_page(spans) {
@@ -13931,6 +14167,7 @@ impl PdfDocument {
                         || (cur.font_size - prev.font_size).abs() > 0.1
                         || cur.font_weight != prev.font_weight
                         || cur.is_italic != prev.is_italic
+                        || apart(prev, cur)
                     {
                         break;
                     }
@@ -20064,7 +20301,8 @@ impl PdfDocument {
         // path's pre-column `merge_adjacent_spans`; no-op (byte-identical) on any
         // page without such a gutter-crossing run.
         if given.is_none() {
-            if let Some(coalesced) = Self::coalesce_gutter_crossing_runs(&spans) {
+            let apart = |a: &_, b: &_| self.told_apart(page_index, a, b);
+            if let Some(coalesced) = Self::coalesce_gutter_crossing_runs(&spans, apart) {
                 spans = coalesced;
             }
         }
@@ -23413,6 +23651,53 @@ mod header_pass_tests {
         // Right column follows, with 7pt `panic` before 8pt `148, 140`.
         assert_eq!(&texts[24..26], &["panic", "148, 140"]);
         assert_eq!(&texts[26..28], &["panic", "148, 141"]);
+    }
+
+    #[test]
+    fn a_blank_between_two_words_is_told_from_one_that_parts_titles() {
+        let run = |text: &str, x: f32, y: f32, wide: f32| TextSpan {
+            text: text.to_string(),
+            bbox: crate::geometry::Rect::new(x, y, wide, 10.0),
+            font_size: 10.0,
+            ..Default::default()
+        };
+        let joins = |x: f32, y: f32, wide: f32, next: f32| {
+            let words = [
+                run("2021", 50.0, 700.0, 20.0),
+                run("Committee", next, 700.0, 60.0),
+            ];
+            PdfDocument::is_between_words(&words[0], &run(" ", x, y, wide), &words[1])
+        };
+        assert!(joins(70.0, 700.0, 2.5, 72.5));
+        // A row of blanks, a gap behind the blank, and a blank of another line.
+        assert!(!joins(70.0, 700.0, 30.0, 100.0));
+        assert!(!joins(70.0, 700.0, 2.5, 90.0));
+        assert!(!joins(70.0, 688.0, 2.5, 72.5));
+    }
+
+    #[test]
+    fn a_tag_says_what_its_runs_say() {
+        let saying = |runs: &[&str], told: &str| PdfDocument::saying(runs, told);
+        assert_eq!(saying(&["The har", "bour"], "The harbour"), None);
+        assert_eq!(saying(&["The", "harbour "], "The harbour"), Some(2));
+        assert_eq!(
+            saying(&["The harbour", "The harbour"], "The harbour "),
+            Some(1)
+        );
+        assert_eq!(saying(&["The harbour is"], "The harbour"), None);
+        assert_eq!(saying(&["\u{ad}"], "\u{ad}"), Some(1));
+        assert_eq!(saying(&[" "], " "), None);
+    }
+
+    #[test]
+    fn a_text_is_changed_if_its_signs_have_moved() {
+        let changed = |shown, told| PdfDocument::is_changed(shown, told);
+        assert!(!changed("(covid-19).", "(covid-19) ."));
+        assert!(changed("(covid-19.)", "(covid-19)."));
+        // A neighbour was joined to the letters.
+        assert!(!changed("the harbour", "harbour"));
+        // A hyphen that only ends its line.
+        assert!(changed("-", "\u{ad}") && !changed("\u{ad}", "\u{ad}"));
     }
 
     #[test]

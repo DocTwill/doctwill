@@ -21,6 +21,8 @@
 //! Annotations are drawn over the content of the page. A black box laid over a
 //! name hides it, and the value of a field is as hidden as the glyphs of its
 //! appearance.
+//!
+//! The other way round, `told` finds text that shows as a picture only.
 use crate::content::graphics_state::{Matrix, Saved};
 use crate::document::PdfDocument;
 use crate::extractors::images::{colours, Colours};
@@ -52,6 +54,8 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+pub use told::TOLD_FONT;
+use told::{Shapes, Stencil, Told};
 use traced::{broad, Traced};
 
 mod alphabet;
@@ -60,6 +64,7 @@ mod pictures;
 mod rims;
 pub(crate) mod scan;
 mod shape;
+mod told;
 mod traced;
 
 /// The largest difference in red, green or blue between two colours that look
@@ -133,13 +138,26 @@ pub struct ShownPage {
     /// Annotations with hidden text: their places in the list of the page, in
     /// order, and their appearances without that text. None without one.
     pub notes: Vec<(usize, Option<ShownForm>)>,
-    /// How many strings were left out, in whole or in part.
+    /// A font for the text of pictures that the tags tell. The resources lack
+    /// it. Its codes are those of UTF-16, each half as wide as the font is high.
+    pub told: Option<String>,
+    /// Whether the tags tell a text for a picture that may not show it, or not all of it.
+    pub untold: bool,
+    /// Whether anything was left out, and how many strings, in whole or in part.
+    pub hides: bool,
     pub withheld: usize,
     /// The drawing is too large to tell which text shows. Text that may be
     /// hidden is left out.
     pub unclear: bool,
     /// A string, an array or a dictionary has no end, which takes text with it.
     pub torn: bool,
+}
+
+impl ShownPage {
+    /// Whether the page has to be written again.
+    pub fn is_new(&self) -> bool {
+        self.hides || self.told.is_some()
+    }
 }
 
 /// A form without the text that it does not show at one of its places.
@@ -154,8 +172,8 @@ pub struct ShownForm {
 }
 
 impl PdfDocument {
-    /// The page without the text that it does not show, or `None` when all of
-    /// its text shows.
+    /// The page without the text that it does not show, and with that of its
+    /// pictures. `None` when it stays as it is.
     pub fn shown_page(&self, page: usize) -> Option<ShownPage> {
         let content = self.cached_page_content(page).unwrap_or_default();
         let entries = self.get_page(page).ok()?;
@@ -177,6 +195,7 @@ impl PdfDocument {
         });
         let read = |traced: Option<Traced>| {
             let mut walk = Walk::new(self, area, unit);
+            walk.index = page as u32;
             walk.inks = Rc::clone(&inks);
             walk.traced = traced;
             walk.frames.push(Frame {
@@ -1454,6 +1473,13 @@ struct Replaced {
 struct Sequence {
     hidden: bool,
     replaced: Option<Replaced>,
+    /// The operands of `BDC`, and how many runs there were.
+    operands: Range<usize>,
+    runs: usize,
+    /// The first of its pictures whose text the tags tell, and how many had been
+    /// judged before that one. Once a picture has asked for it, its number.
+    told: Option<(usize, usize)>,
+    number: Option<Option<u32>>,
 }
 
 /// What a clip leaves of each glyph, and which of its points show.
@@ -1506,6 +1532,20 @@ struct Walk<'d> {
     unread: usize,
     torn: bool,
     notes: Vec<Note>,
+    /// The number of the page, its pictures that can show letters, the text that
+    /// was told last, and what the objects behind the pictures are like.
+    index: u32,
+    told: Vec<Told>,
+    given: Option<Arc<str>>,
+    untold: Cell<bool>,
+    stencils: HashMap<ObjectRef, Option<Stencil>>,
+    /// How many of these pictures were judged, and those in sequences that show letters
+    /// as well.
+    judged: usize,
+    mixed: Vec<Range<usize>>,
+    /// What masks show in so many pixels at most, and how many may still be read.
+    shapes: HashMap<(ObjectRef, [u32; 2]), Option<Shapes>>,
+    masks: usize,
     /// What a shape as large as the page hid, as it was before, and the part of
     /// the page that pictures have covered since then.
     sheet: Vec<Hidden>,
@@ -1529,6 +1569,8 @@ struct Walk<'d> {
     last: Option<usize>,
     /// Open sequences of layers that are off.
     off: usize,
+    /// Open sequences whose glyphs have a replacement text.
+    replacing: usize,
     /// The paths that are drawn or clip: their frames, their places in the content
     /// and their matrices.
     paths: Vec<(usize, Range<usize>, Matrix)>,
@@ -1569,6 +1611,15 @@ impl<'d> Walk<'d> {
             unread: 0,
             torn: false,
             notes: Vec::new(),
+            index: 0,
+            told: Vec::new(),
+            judged: 0,
+            mixed: Vec::new(),
+            given: None,
+            untold: Cell::new(false),
+            stencils: HashMap::new(),
+            shapes: HashMap::new(),
+            masks: told::share(doc.page_count().unwrap_or(1)),
             sheet: Vec::new(),
             scan: Area::NONE,
             began: 0,
@@ -1584,6 +1635,7 @@ impl<'d> Walk<'d> {
             room: Cell::new(ROOM),
             last: None,
             off: 0,
+            replacing: 0,
             paths: Vec::new(),
             traced: None,
             strokes: None,
@@ -1777,15 +1829,26 @@ impl<'d> Walk<'d> {
                     let show = Show::Spaced(state.kind.word, state.kind.after);
                     self.show(frame, &mut state, show, bytes, scan.shown);
                 }
-                b"Do" => self.draw(frame, &state, operands, depth),
+                b"Do" => {
+                    let judges = self.traced.is_none() && self.off == 0 && self.replacing == 0;
+                    if frame == 0 && !sequences.is_empty() && judges {
+                        self.tell(&state, &mut sequences, operands.clone(), scan.at);
+                    }
+                    self.draw(frame, &state, operands, depth);
+                }
                 b"ID" => self.picture(&state, Source::Inline(frame, operands.start)),
                 b"BMC" => sequences.push(Sequence {
                     hidden: false,
                     replaced: None,
+                    operands: 0..0,
+                    runs: self.runs.len(),
+                    told: None,
+                    number: None,
                 }),
                 b"BDC" => {
                     let found = scope.property(doc, args);
                     self.off += usize::from(found.hidden);
+                    self.replacing += usize::from(found.replaced.is_some());
                     let (runs, shows) = (self.runs.len(), self.shows);
                     sequences.push(Sequence {
                         hidden: found.hidden,
@@ -1799,6 +1862,10 @@ impl<'d> Walk<'d> {
                             before: self.said.1,
                             at: [0.0; 2],
                         }),
+                        operands,
+                        runs: self.runs.len(),
+                        told: None,
+                        number: None,
                     });
                 }
                 b"EMC" => {
@@ -1831,7 +1898,9 @@ impl<'d> Walk<'d> {
 
     fn close(&mut self, sequence: Sequence) {
         self.off -= usize::from(sequence.hidden);
+        self.end_told(&sequence);
         if let Some(mut replaced) = sequence.replaced {
+            self.replacing -= 1;
             (replaced.runs.end, replaced.shows.end) = (self.runs.len(), self.shows);
             replaced.at = self.said.0;
             self.replaced.push(replaced);
@@ -3283,6 +3352,7 @@ impl<'d> Walk<'d> {
                 missing.fill(None);
             }
         }
+        let (told, written) = self.written(&mut missing).unzip();
         // A replacement text would still say what its glyphs did.
         let mut borne = ((0, 0), 0);
         let marks = self.replaced.iter().filter_map(|mark| {
@@ -3295,7 +3365,9 @@ impl<'d> Walk<'d> {
         let apart = apart.count();
         let whole = self.ends.is_empty() && self.plain.is_empty();
         let whole = whole && missing.iter().flatten().count() == 0;
-        if marks.is_empty() && apart == 0 && whole {
+        let hides = !(marks.is_empty() && apart == 0 && whole);
+        let untold = self.untold.get();
+        if !hides && told.is_none() && !untold {
             return None;
         }
         let pairs = self.runs.iter().zip(&missing);
@@ -3304,6 +3376,8 @@ impl<'d> Walk<'d> {
         let withheld = withheld + apart + self.unread;
         // What to write in place of parts of each frame.
         let mut cuts: Vec<Vec<(Range<usize>, Vec<u8>)>> = vec![Vec::new(); self.frames.len()];
+        // Before a change that begins at the same place.
+        cuts[0].extend(written.into_iter().flatten());
         for (run, gone) in self.runs.iter().zip(&missing) {
             if let Some(gone) = gone {
                 let text = run.without(self.operands(run), gone);
@@ -3381,6 +3455,9 @@ impl<'d> Walk<'d> {
                         content,
                         forms: inner,
                         notes: notes.collect(),
+                        told,
+                        untold,
+                        hides,
                         withheld,
                         unclear: !self.may(0)
                             || !self.ends.is_empty()
