@@ -58,7 +58,6 @@ pub fn written(text: &str, own: &[Range<usize>], place: Place) -> Option<(String
 type Edit = (usize, usize);
 
 fn edits(text: &str, own: &[Range<usize>], place: Place) -> Vec<Edit> {
-    let sign = |b: &u8| SIGNS[usize::from(*b)];
     // One look tells of most texts that they need nothing, also behind a mark such as `- ` or `# `.
     let begins = || {
         let front = own.first().filter(|mark| mark.start == 0);
@@ -67,7 +66,7 @@ fn edits(text: &str, own: &[Range<usize>], place: Place) -> Vec<Edit> {
         begins(words) || lines().any(begins) || front.starts_with('#') && words.contains('#')
     };
     let begins = || place == Place::Lines && begins();
-    let first = text.as_bytes().iter().position(sign);
+    let first = first_sign(text.as_bytes());
     let mut page = Page {
         text,
         own,
@@ -126,6 +125,24 @@ const SIGNS: [bool; 256] = {
     }
     table
 };
+
+/// Where the first of them stands. Most texts have none, so sixteen bytes at once are compared with all
+/// of them, and with `^`.
+fn first_sign(bytes: &[u8]) -> Option<usize> {
+    let sign = |b: &u8| SIGNS[usize::from(*b)];
+    let near =
+        |b: u8| (b >= b'[') & (b <= b'`') | (b == b'&') | (b == b'*') | (b == b'<') | (b == b'~');
+    let (blocks, rest) = bytes.as_chunks::<16>();
+    for (i, block) in blocks.iter().enumerate() {
+        if block.iter().fold(false, |any, &b| any | near(b))
+            && let Some(at) = block.iter().position(sign)
+        {
+            return Some(16 * i + at);
+        }
+    }
+    let at = rest.iter().position(sign)?;
+    Some(16 * blocks.len() + at)
+}
 
 /// The same with those that a cell of a table cannot hold, and the first byte of [`OPEN`].
 const CELL: [bool; 256] = {
