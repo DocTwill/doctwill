@@ -1052,6 +1052,18 @@ impl<'a> Page<'a> {
         }
         self.number(&can, &mut chosen);
         let title = self.title(&can, &chosen);
+        // A title in the look of the headings below it is one of them, whatever stands below it.
+        if let Some((first, seen)) = title.first().and_then(|at| Some((*at, self.seen(*at)?)))
+            && let Some(group) = groups.get(&seen.look).filter(|_| seen.strong)
+        {
+            let good = group.proven + usize::from(!self.proven(first));
+            if group.proven > 0 && good >= LIKE && good * 2 >= group.all {
+                let alike = known.iter().filter(|(_, other)| other.look == seen.look);
+                for (at, _) in alike.filter(|(at, _)| *at > first) {
+                    chosen[*at] = true;
+                }
+            }
+        }
         let mut titled = vec![false; can.len()];
         for &at in &title {
             titled[at] = true;

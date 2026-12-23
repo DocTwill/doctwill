@@ -287,6 +287,26 @@ def test_a_heading_does_not_look_like_the_text_below_it():
     assert [line for line in doc.content.split("\n") if line.startswith("#")] == ["# Survey"]
 
 
+def test_lines_that_look_like_the_title_are_headings_too():
+    look = BOLD + LARGE
+    first = [
+        ("First meeting", look),
+        "Meeting day: January 12, 2027.",
+        "Come back to this day with the list.",
+    ]
+    second = [("Survey of the piles", look), "Choose the piles and write a note to each of them."]
+    third = [
+        ("New piles", look),
+        "Delivery day: May 30, 2027.",
+        "Go to the last page with the other list.",
+    ]
+    marks = ["# First meeting", "## Survey of the piles", "## New piles"]
+    assert headings(*first, *second, *third) == marks
+    # Another look says nothing of them.
+    third[0] = ("New piles", BOLD)
+    assert headings(*first, *second, *third) == marks[:2]
+
+
 def test_a_stamp_above_a_title_is_none():
     rows = [
         ("APPROVED", BOLD),
