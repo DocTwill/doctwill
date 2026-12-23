@@ -2209,8 +2209,12 @@ impl Composer<'_> {
         };
         let fields = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
         let rect = paint::bounds(fields.flat_map(|l| l.bits.iter()))?;
-        let plain = matches!(grid, columns::Grid::Lines);
-        if plain && running(rows) && !columns::equation(&rows[head..]) {
+        let runs_on = match grid {
+            columns::Grid::Text => true,
+            columns::Grid::Lines => running(rows) && !columns::equation(&rows[head..]),
+            columns::Grid::Table(_) => false,
+        };
+        if runs_on {
             self.fields(rows);
             return Some(false);
         }
@@ -2224,7 +2228,7 @@ impl Composer<'_> {
                 body
             }
             // Plain text, as the fields of a table are.
-            columns::Grid::Lines => {
+            columns::Grid::Lines | columns::Grid::Text => {
                 for r in rows {
                     let line = Line::new(r.cells.iter().flat_map(|c| &c.lines).collect());
                     let bits = line.pieces.iter().flat_map(|p| p.bits.iter());
