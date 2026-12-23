@@ -563,6 +563,8 @@ mod tests {
                 "in *situ* work",
             ),
             (&[("B", "“Net”"), ("", "to")], "**“Net**”to"),
+            (&[("", "“"), ("B", "Net."), ("", "”")], "“**Net.**”"),
+            (&[("", "only…"), ("B", "$5"), ("", " ")], "only…**$5** "),
             (
                 &[("", "Period"), ("I", "[any member]"), ("", " x")],
                 "Period[*any member]* x",

@@ -664,22 +664,36 @@ impl Run {
     }
 }
 
-/// Whether a run of `sign` can open and close marked text here. `symbols`: signs outside of ASCII
-/// that are not letters count as punctuation. Older readers do not count `€` or `°`.
+/// Punctuation outside of ASCII, such as `“`, `…` and `、`. Every reader counts it as such. That of the
+/// less common scripts is not here, and counts as a symbol.
+fn point(c: char) -> bool {
+    matches!(c,
+        '¡' | '§' | '«' | '¶' | '·' | '»' | '¿'
+        | '\u{5be}' | '\u{5f3}' | '\u{5f4}' | '\u{60c}' | '\u{61b}' | '\u{61f}' | '\u{6d4}'
+        | '\u{964}' | '\u{965}'
+        | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{2043}' | '\u{2045}'..='\u{2051}'
+        | '\u{2053}'..='\u{205e}' | '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}'
+        | '\u{3014}'..='\u{301f}' | '\u{ff01}'..='\u{ff03}' | '\u{ff05}'..='\u{ff0a}'
+        | '\u{ff0c}'..='\u{ff0f}' | '\u{ff1a}' | '\u{ff1b}' | '\u{ff1f}' | '\u{ff20}'
+        | '\u{ff3b}'..='\u{ff3d}' | '\u{ff3f}' | '\u{ff5b}' | '\u{ff5d}' | '\u{ff5f}'..='\u{ff65}')
+}
+
+/// Whether a run of `sign` can open and close marked text here. `symbols`: the other signs outside of
+/// ASCII that are not letters count as punctuation too. Older readers do not count `€` or `°`.
 pub fn flanks(sign: u8, before: Option<char>, after: Option<char>, symbols: bool) -> (bool, bool) {
     let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
-    let point = |c: Option<char>| {
+    let mark = |c: Option<char>| {
         c.is_some_and(|c| match c.is_ascii() {
             true => c.is_ascii_punctuation(),
-            false => symbols && !c.is_alphanumeric() && !c.is_whitespace(),
+            false => point(c) || symbols && !c.is_alphanumeric() && !c.is_whitespace(),
         })
     };
-    let left = !space(after) && (!point(after) || space(before) || point(before));
-    let right = !space(before) && (!point(before) || space(after) || point(after));
+    let left = !space(after) && (!mark(after) || space(before) || mark(before));
+    let right = !space(before) && (!mark(before) || space(after) || mark(after));
     match sign {
         b'_' => (
-            left && (!right || point(before)),
-            right && (!left || point(after)),
+            left && (!right || mark(before)),
+            right && (!left || mark(after)),
         ),
         _ => (left, right),
     }
