@@ -1626,18 +1626,19 @@ def test_the_columns_of_a_table_without_lines_are_named_above_it(tmp_path):
 @pytest.mark.parametrize("first", [False, True])
 def test_a_row_of_such_a_table_can_have_several_lines(tmp_path, first):
     """The boxes stand beside the middle of a question or beside its first line. The column of the
-    questions can have a name too, which is painted after the others and beside their last line."""
-    words = [HEAD]
+    questions can have a name too, which is painted after the others and beside their last line, and the
+    whole table can stand right below the title of the page."""
+    words, top = [HEAD], 714 if first else 700
     for x, lines_of_head in ((330, ("Very", "good")), (400, ("Rather", "good")), (470, ("Not", "good"))):
-        words += [(x, 700 - 11 * n, 10, line) for n, line in enumerate(lines_of_head)]
+        words += [(x, top - 11 * n, 10, line) for n, line in enumerate(lines_of_head)]
     name = "How do you like" if first else ""
-    words.append((72, 689, 10, name))
+    words.append((72, top - 11, 10, name))
     asked = [
         (["How we answered your", "questions on the telephone"], 0),
         (["The hours of the office"], 2),
         (["The room in which you had", "to wait"], 1),
     ]
-    fields, y = [], 666
+    fields, y = [], top - 34
     for question, on in asked:
         words += [(72, y - 12 * n, 10, line) for n, line in enumerate(question)]
         beside = y - (0 if first else 6 * (len(question) - 1))
