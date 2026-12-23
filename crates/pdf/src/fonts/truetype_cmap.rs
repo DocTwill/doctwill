@@ -35,7 +35,7 @@ const MAC_ROMAN_HIGH: [char; 128] = [
 ];
 
 #[inline]
-fn mac_roman_to_unicode(byte: u8) -> char {
+pub(super) fn mac_roman_to_unicode(byte: u8) -> char {
     debug_assert!(byte >= 0x80);
     MAC_ROMAN_HIGH[(byte - 0x80) as usize]
 }

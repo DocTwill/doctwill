@@ -1,5 +1,6 @@
 //! Shorter lines of column names, for search units that repeat them above their rows.
 use crate::scripts;
+use std::collections::HashSet;
 
 /// Characters that a name keeps where long names are cut. With fewer it names nothing.
 const SHORTEST: usize = 6;
@@ -88,6 +89,27 @@ pub fn shorter_names(names: &[&str], fits: impl Fn(&[String]) -> bool) -> Option
     (low >= SHORTEST).then(|| cut(low))
 }
 
+/// The same for names that nobody reads and a search looks through. Where they need more room than
+/// there is, a word that several of them hold stands once, and a name without a word of its own goes.
+pub fn sought_names(names: &[&str], fits: impl Fn(&[String]) -> bool) -> Option<Vec<String>> {
+    let own: Vec<_> = names.iter().map(|&name| name.to_owned()).collect();
+    if fits(&own) {
+        return Some(own);
+    }
+    let mut said = HashSet::new();
+    let mut rest = Vec::new();
+    for name in names {
+        let name = scripts::untagged(name);
+        let words = scripts::words(&name).filter(|word| said.insert((*word).to_owned()));
+        let words = words.collect::<Vec<_>>().join(" ");
+        if !words.is_empty() {
+            rest.push(scripts::tagged(&words).into_owned());
+        }
+    }
+    let rest: Vec<_> = rest.iter().map(String::as_str).collect();
+    shorter_names(&rest, fits)
+}
+
 /// A name without the words that it starts with as the name before it does, and with `ends` without
 /// those that both end with.
 fn brief(name: &[&str], before: &[&str], ends: bool) -> String {
@@ -156,6 +178,29 @@ mod tests {
         let cut = "Site | Number of all the… | Average age of all…";
         assert_eq!(short(&long, 48).as_deref(), Some(cut));
         assert_eq!(short(&long, 20), None);
+    }
+
+    #[test]
+    fn names_that_are_sought_say_each_word_once_where_there_is_little_room() {
+        let size = |names: &[String]| names.join(" | ").chars().count();
+        let sought = |names: &[&str], room: usize| {
+            let found = sought_names(names, |names| size(names) <= room);
+            found.map(|names| names.join(" | "))
+        };
+        let names = [
+            "Number of riders at Birch Lane",
+            "Number of riders at Cedar Lane",
+            "Number of riders",
+            "Number of riders at Maple Road",
+        ];
+        let all = names.join(" | ");
+        assert_eq!(sought(&names, 200), Some(all));
+        let once = "Number of riders at Birch Lane | Cedar | Maple Road";
+        assert_eq!(sought(&names, 60).as_deref(), Some(once));
+        // Then the longest ones end early, and with less room than that there are none.
+        let cut = "Number of riders a… | Cedar | Maple Road";
+        assert_eq!(sought(&names, 40).as_deref(), Some(cut));
+        assert_eq!(sought(&names, 12), None);
     }
 
     #[test]

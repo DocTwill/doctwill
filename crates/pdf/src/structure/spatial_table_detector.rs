@@ -6,7 +6,7 @@
 //! table markup in the structure tree.
 
 use crate::layout::text_block::TextSpan;
-use crate::structure::table_extractor::{span_text_for_cell, Table, TableCell, TableRow};
+use crate::structure::table_extractor::{Table, TableCell, TableRow};
 use std::collections::HashMap;
 
 /// Disjoint-set (union-find) with path compression.
@@ -4436,7 +4436,7 @@ fn extract_cell_text(cell_span_indices: &[usize], spans: &[TextSpan]) -> String 
         .filter_map(|&idx| {
             spans
                 .get(idx)
-                .map(|s| (s.bbox.center().y, s, span_text_for_cell(s)))
+                .map(|s| (s.bbox.center().y, s, s.text.clone()))
         })
         .collect();
     if span_entries.is_empty() {

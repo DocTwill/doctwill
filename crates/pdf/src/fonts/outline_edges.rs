@@ -45,6 +45,13 @@ const NUMBERS: usize = 48;
 /// most five.
 const LINES: usize = 12;
 
+/// The most points of a glyph whose path is asked for. A Chinese letter with
+/// many strokes has some hundreds.
+const POINTS: usize = 4096;
+
+/// The points of the closed lines of a glyph, line by line.
+pub(crate) type Outline = Vec<Vec<[f32; 2]>>;
+
 /// The ink of a glyph, in the units of its font.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Ink {
@@ -202,6 +209,14 @@ impl Drawing {
             is_up: true,
             is_full: false,
             path: None,
+        }
+    }
+
+    /// One that keeps its points.
+    fn with_path(em: f32) -> Self {
+        Self {
+            path: Some(Vec::new()),
+            ..Self::new(em)
         }
     }
 
@@ -417,13 +432,9 @@ impl<'a> Outlines<'a> {
     pub fn path(&mut self, glyph: u16) -> Option<Path> {
         self.allowance.take(1)?;
         let before = self.steps;
-        let new = |em| Drawing {
-            path: Some(Vec::new()),
-            ..Drawing::new(em)
-        };
         let (em, drawn) = match &self.program {
             Program::TrueType(font) => {
-                let mut drawing = new(font.em);
+                let mut drawing = Drawing::with_path(font.em);
                 let is_whole = *font.bytes(GlyphId(glyph))?.first()? < 0x80;
                 let drawn = if is_whole {
                     font.draw(GlyphId(glyph), &mut drawing, &mut self.steps)
@@ -433,7 +444,8 @@ impl<'a> Outlines<'a> {
                 (font.em, drawn.map(|()| drawing))
             }
             Program::Cff(outlines) => {
-                let drawn = draw_cff(outlines, glyph, new(1000.), &mut self.steps);
+                let drawing = Drawing::with_path(1000.);
+                let drawn = draw_cff(outlines, glyph, drawing, &mut self.steps);
                 (1000., drawn)
             }
         };
@@ -484,6 +496,52 @@ impl<'a> Program<'a> {
             em: tables.head.units_per_em.into(),
         }))
     }
+
+    /// Draw one glyph. The caller counts how often it asks.
+    fn draw(&self, glyph: u16, new: impl Fn(f32) -> Drawing) -> Option<Drawing> {
+        let mut steps = STEPS;
+        let font = match self {
+            Self::TrueType(font) => font,
+            Self::Cff(outlines) => return draw_cff(outlines, glyph, new(1000.), &mut steps),
+        };
+        let (glyph, mut drawing) = (GlyphId(glyph), new(font.em));
+        match *font.bytes(glyph)?.first()? {
+            0..0x80 => font.draw(glyph, &mut drawing, &mut steps)?,
+            _ => font.draw_parts(glyph, &mut drawing, &mut steps, 2)?,
+        }
+        Some(drawing)
+    }
+}
+
+/// The closed lines that a glyph of a program draws, in the units of its font.
+/// `None` if they cannot be read, or are more than those of a letter.
+pub(super) fn outline(program: &[u8], glyph: u16) -> Option<Outline> {
+    let path = Program::new(program)?.draw(glyph, Drawing::with_path)?.path;
+    let path = path.filter(|path| path.len() < POINTS)?;
+    let lines = path.chunk_by(|_, &(_, _, begins)| !begins);
+    let points = |line: &[(f32, f32, bool)]| line.iter().map(|&(x, y, _)| [x, y]).collect();
+    Some(lines.map(points).collect())
+}
+
+/// The width and the height of what a glyph of a program draws, in the units of
+/// its font. `None` if it cannot be read.
+pub(super) fn size(program: &[u8], glyph: u16) -> Option<[f32; 2]> {
+    let program = Program::new(program)?;
+    if let Program::TrueType(font) = &program {
+        let glyph = GlyphId(glyph);
+        if *font.bytes(glyph)?.first()? >= 0x80 {
+            let around = font.glyphs.bbox(glyph)?;
+            let side = |low: i16, high: i16| f32::from(high) - f32::from(low);
+            let wide = side(around.x_min, around.x_max);
+            return Some([wide, side(around.y_min, around.y_max)]);
+        }
+    }
+    let mut lines = program.draw(glyph, Drawing::new)?.lines.into_iter();
+    let Some(mut all) = lines.next() else {
+        return Some([0., 0.]);
+    };
+    lines.for_each(|line| all.join(&line, 0.));
+    Some([all.right - all.left, all.high.y - all.low.y])
 }
 
 /// How many points a glyph has that is not made of others (OpenType 1.9, "Simple

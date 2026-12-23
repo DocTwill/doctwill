@@ -178,6 +178,40 @@ impl Signs {
     }
 }
 
+/// The words of the links in a text, with the length of the `](address)` behind each. `address` gives this
+/// length for a text that begins with `[`, and the place where the words end.
+pub(crate) fn links_of(
+    text: &str,
+    address: impl Fn(&str, usize) -> Option<usize>,
+) -> Vec<(Range<usize>, usize)> {
+    let mut found = Vec::new();
+    if !text.contains("](") {
+        return found;
+    }
+    let mut open = Vec::new();
+    // The words of a link can close a bracket that they do not open: `[].](https://example.org)`.
+    let mut closed = None;
+    let mut at = 0;
+    while let Some(next) = text[at..].find(['[', ']']) {
+        at += next;
+        if text[at..].starts_with('[') {
+            open.push(at);
+        } else if let Some(start) = open.pop().or(closed) {
+            if let Some(length) = address(&text[start..], at - start) {
+                found.push((start + 1..at, length));
+                // No link holds another one.
+                open.clear();
+                closed = None;
+                at += length;
+                continue;
+            }
+            closed = Some(start);
+        }
+        at += 1;
+    }
+    found
+}
+
 /// Puts the new texts into the content, and moves the blocks with it.
 fn replace(doc: &mut Document, changed: Vec<(usize, String, String)>, limit: usize) {
     let grown: usize = changed.iter().map(|(_, text, _)| text.len()).sum();
@@ -499,33 +533,10 @@ impl<'p> Page<'p> {
 
     /// Where the links of ours begin and where their words end, with the length of each mark.
     fn links(&self, text: &str) -> Vec<(usize, usize)> {
-        let mut found = Vec::new();
-        if !text.contains("](") {
-            return found;
-        }
-        let mut open = Vec::new();
-        // The words of a link can close a bracket that they do not open: `[].](https://example.org)`.
-        let mut closed = None;
-        let mut at = 0;
-        while let Some(next) = text[at..].find(['[', ']']) {
-            at += next;
-            if text[at..].starts_with('[') {
-                open.push(at);
-            } else if let Some(start) = open.pop().or(closed) {
-                if let Some(length) = self.address(&text[start..], at - start) {
-                    found.extend([(start, 1), (at, length)]);
-                    // No link holds another one.
-                    open.clear();
-                    closed = None;
-                    at += length;
-                    continue;
-                }
-                closed = Some(start);
-            }
-            at += 1;
-        }
-        found.sort_unstable();
-        found
+        let found = links_of(text, |words, at| self.address(words, at));
+        let marks =
+            |(words, length): (Range<usize>, usize)| [(words.start - 1, 1), (words.end, length)];
+        found.into_iter().flat_map(marks).collect()
     }
 
     /// The length of `](https://example.org)` behind the words of a link at the start of a text, if it

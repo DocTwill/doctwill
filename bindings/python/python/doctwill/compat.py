@@ -73,20 +73,48 @@ def as_document(doc, *, values=None, plain=False):
     extra["warnings"] = doc.warnings
     values["extra"] = extra
     content = doc.content
+    items = items_of(doc, values, doc._table_layout() if plain else None)
+    sections = [
+        {"title": item["content"], "level": item["level"], "page": item["page"]}
+        for item in items
+        if item["type"] in ("text:title", "text:section")
+    ]
+    tables = [
+        {
+            "content": item["content"],
+            "format": "html" if item["content"].startswith("<") else "markdown",
+            "page": item["page"],
+        }
+        for item in items
+        if item["type"] == "table"
+    ]
+    meta = DocumentMetadata(**{k: v for k, v in values.items() if k in DocumentMetadata.__dataclass_fields__})
+    for key, value in values.items():
+        if key not in DocumentMetadata.__dataclass_fields__:
+            setattr(meta, key, value)
+    pictures = [{**image, "type": "base64"} for image in doc.images]
+    return ProcessedDocument(content, meta, pictures or None, tables, sections, items, doc)
+
+
+_TYPES = {
+    "image": "image",
+    "ocr": "text:image_description",
+    "caption": "text:caption",
+    "table": "table",
+}
+
+
+def items_of(doc, values, layout=None):
+    """The items of a native document in the compatibility view, from its metadata. With `layout`, that of its
+    tables, they hold text without the escapes of Markdown, as passages do, the number of their block, and that of
+    their table in the source."""
+    plain = layout is not None
     items = []
-    sections = []
-    tables = []
-    boxes = values.get("block_boxes", {})
-    sheet_index = {name: n for n, name in enumerate(sheets, 1)}
-    types = {
-        "image": "image",
-        "ocr": "text:image_description",
-        "caption": "text:caption",
-        "table": "table",
-    }
+    boxes = values.get("block_boxes")
+    sheet_index = {name: n for n, name in enumerate(values.get("sheet_names") or (), 1)}
     # Prose read from a picture keeps its earlier type here.
     read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in values else ()
-    grids = {t["start_block"]: n for n, t in enumerate(doc._table_layout()) if t["rows"]} if plain else {}
+    grids = {t["start_block"]: n for n, t in enumerate(layout) if t["rows"]} if plain else {}
     for i, kind, level, loc, text in doc._compat_blocks(plain=plain):
         if kind == "table" and i in grids:
             loc["table_index"] = grids[i]
@@ -95,22 +123,17 @@ def as_document(doc, *, values=None, plain=False):
         page = loc.get("page") or loc.get("slide") or sheet_index.get(loc.get("sheet"), 1)
         if "element" in loc:
             loc["body_block"] = loc["element"]
-        ty = types.get(kind, "text:normal")
+        ty = _TYPES.get(kind, "text:normal")
         if kind == "heading":
             text = text.lstrip("#").strip()
             ty = "text:title" if level == 1 else "text:section"
-            sections.append({"title": text, "level": level, "page": page})
-        elif kind == "table":
-            tables.append(
-                {"content": text, "format": "html" if text.startswith("<") else "markdown", "page": page}
-            )
         item = {
             "content": text,
             "type": ty,
             "source": loc,
             "page": page,
             "level": level,
-            "bbox": boxes.get(str(i)),
+            "bbox": boxes.get(str(i)) if boxes else None,
         }
         if plain:
             item["block"] = i
@@ -118,12 +141,7 @@ def as_document(doc, *, values=None, plain=False):
         if loc.get("type") in ("header", "footer"):
             item["region"] = loc["type"]
         items.append(item)
-    meta = DocumentMetadata(**{k: v for k, v in values.items() if k in DocumentMetadata.__dataclass_fields__})
-    for key, value in values.items():
-        if key not in DocumentMetadata.__dataclass_fields__:
-            setattr(meta, key, value)
-    pictures = [{**image, "type": "base64"} for image in doc.images]
-    return ProcessedDocument(content, meta, pictures or None, tables, sections, items, doc)
+    return items
 
 
 class UnifiedDocumentLoader:
