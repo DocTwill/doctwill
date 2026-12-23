@@ -726,12 +726,14 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
         if first.space.start < at || content.len() + more > limit || beside && before != again {
             continue;
         }
+        let form = |c| if high(c) { same(c) } else { c };
         if first.mixed {
             out.push_str(&content[at..first.text.start]);
             if !out.ends_with(char::is_whitespace) {
                 out.push(' ');
             }
-            (at, added, again) = (first.text.start, more, 0);
+            out.extend(content[first.text.clone()].chars().map(form));
+            (at, added, again) = (first.text.end, more, 0);
             ends.push((at, out.len()));
             continue;
         }
@@ -752,8 +754,7 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
             true => scripts::Script::Raised,
             false => scripts::Script::Lowered,
         };
-        let text = text.chars().map(|c| if high(c) { same(c) } else { c });
-        let text = around(text.collect());
+        let text = around(text.chars().map(form).collect());
         // `7th`, `No` and the sign of a trade mark are raised by custom alone.
         let word = word_before(&content, first.space.start);
         let bare = Some(text.trim_matches('*')).filter(|bare| !bare.is_empty());

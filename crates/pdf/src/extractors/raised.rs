@@ -1094,11 +1094,11 @@ mod tests {
         ];
         assert_eq!(shown(&share), wanted);
         let half = page(&[
-            ("add 2 ", 10., 0., 0.),
+            ("add 2", 10., 0., 0.),
             ("1/", 6., 3.5, 0.),
             ("2", 6., -1.5, 0.),
         ]);
-        assert_eq!(shown(&half), []);
+        assert!(mixed(&half));
         let notes = page(&[
             ("add 20", 10., 0., 0.),
             ("1", 6., 3.5, 0.),
@@ -1122,6 +1122,7 @@ mod tests {
         // The slash is as large as the words, or as small as the numbers.
         assert!(own("up to 33", ("\u{2044}", 10., 0.), 0.));
         assert!(own("up to 33", ("/", 6., 0.), 0.));
+        assert!(own("2", ("/", 10., 0.), -1.5));
         assert!(!own("up to x", ("/", 10., 0.), 0.));
         assert!(!own("up to 33", ("/", 10., 0.), 3.5));
     }
@@ -1181,13 +1182,13 @@ mod tests {
             ],
             // fractions
             &[
-                ("2", 10., 0., 0.),
+                ("x", 10., 0., 0.),
                 ("1", 6., 3.5, 0.),
                 ("/", 10., 0., 0.),
                 ("2", 6., -1.5, 0.),
             ],
             &[
-                ("2", 10., 0., 0.),
+                ("(", 10., 0., 0.),
                 ("1", 6., 3.5, 0.),
                 ("/", 10., 0., -1.),
                 ("16", 6., -1.5, -1.),
