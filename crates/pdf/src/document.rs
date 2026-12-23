@@ -19472,7 +19472,11 @@ impl PdfDocument {
         };
         let mut spans = base_spans;
         // The header that a page prints again stands in its table now.
-        spans.retain(|span| !tables.iter().any(|table| table.repeats(span)));
+        let headers: Vec<_> = tables.iter().filter_map(|t| t.repeated()).collect();
+        if !headers.is_empty() {
+            use crate::structure::table_extractor::repeats;
+            spans.retain(|span| !headers.iter().any(|header| repeats(header, span)));
+        }
 
         // B1: stitch a full-width line that the producer drew as adjacent
         // fragments straddling the gutter back into one span, so the column
