@@ -69,6 +69,19 @@ def test_rows_and_columns_inside_the_drawn_cells(tmp_path):
     assert {(1, 2, 1, 2, "Strong"), (1, 4, 1, 2, "Weak")} <= cells(doc)
 
 
+@pytest.mark.parametrize("count", [1, 2])
+def test_values_below_names_show_that_these_are_no_line_of_the_heading(tmp_path, count):
+    # The headings fill their drawn cells, so the names below them could be the next line of the same text.
+    # There are too few rows of values to show how the page is painted.
+    heads = [(175, "First set of all pages"), (265, "Last set of all pages")]
+    lines = [heads, line(NAMES), *map(line, BODY[:count])]
+    level = [(n, *SIDES) for n in (0, 2, 2 + count)]
+    path = draw(tmp_path / "few.pdf", lines, level, [(x, 0, 2 + count) for x in SIDES + WALLS])
+    doc = load(path)
+    assert rows(doc.content)[1:] == [NAMES, *BODY[:count]]
+    assert {(1, 2, 1, 2, heads[0][1]), (1, 4, 1, 2, heads[1][1])} <= cells(doc)
+
+
 def test_a_heading_in_the_middle_of_its_drawn_cell(tmp_path):
     # Its columns begin at the left end of the cell, so it does not stand in the middle of their
     # texts.

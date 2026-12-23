@@ -216,16 +216,20 @@ impl<'a, 'b> Drawn<'a, 'b> {
             let cells = cells.filter(|&at| !taken[at]);
             let mut pieces: Vec<Piece> = cells.flat_map(|at| &self.fields[at]).cloned().collect();
             pieces.sort_by_key(|p| p.painted().0);
-            let rows = self.painted(pieces);
-            let signs = rows.as_ref().map_or((0, 0), |rows| self.signs(rows));
-            bands.push((band, rows, signs));
+            bands.push((band, self.painted(pieces)));
         }
+        let first = |at: usize| bands.get(at).and_then(|(_, rows)| rows.as_ref()?.first());
+        let signs = bands.iter().enumerate().map(|(at, (_, rows))| {
+            let rows = rows.as_deref().unwrap_or_default();
+            self.signs(rows, first(at + 1))
+        });
+        let signs: Vec<(usize, usize)> = signs.collect();
         let most = |(pairs, ends): (usize, usize)| ends * 3 >= pairs * 2;
         let sum = |a: (usize, usize), b: (usize, usize)| (a.0 + b.0, a.1 + b.1);
-        let whole = most(bands.iter().map(|b| b.2).fold((0, 0), sum));
+        let whole = most(signs.iter().copied().fold((0, 0), sum));
         let mut out: Vec<Row> = Vec::new();
         let mut sure = true;
-        for (band, rows, signs) in bands {
+        for ((band, rows), signs) in bands.into_iter().zip(signs) {
             match rows.filter(|_| whole || most(signs)) {
                 Some(rows) => out.extend(rows),
                 None => {
@@ -317,14 +321,31 @@ impl<'a, 'b> Drawn<'a, 'b> {
     }
 
     /// The pairs of rows in one drawn cell, and how many of these are surely no lines of fields that
-    /// wrap.
-    fn signs(&self, rows: &[Row]) -> (usize, usize) {
+    /// wrap. `next` is the first row behind the rule below them.
+    fn signs(&self, rows: &[Row], next: Option<&Row>) -> (usize, usize) {
         let alone = rows.len() == 2;
-        let pairs = rows
-            .windows(2)
-            .filter_map(|w| self.ended(&w[0], &w[1], alone));
+        let pairs = rows.windows(2).enumerate().filter_map(|(at, w)| {
+            let names = next.filter(|_| at + 2 == rows.len());
+            let names = names.is_some_and(|next| self.names(&w[1], next));
+            Some(self.ended(&w[0], &w[1], alone)? || names)
+        });
         pairs.fold((0, 0), |(all, sure), ended| {
             (all + 1, sure + usize::from(ended))
+        })
+    }
+
+    /// Whether texts beside each other in one drawn cell are names of columns: the row behind the
+    /// rule below has one text under each of them.
+    fn names(&self, row: &Row, next: &Row) -> bool {
+        let below = self.texts(next);
+        self.texts(row).iter().any(|(home, own)| {
+            let column = home % self.width();
+            let mut below = below.iter().filter(|(at, _)| *at % self.width() == column);
+            own.len() > 1
+                && below.any(|(_, below)| {
+                    let mut pairs = own.iter().zip(below);
+                    own.len() == below.len() && pairs.all(|(a, b)| a.x0 < b.x1 && b.x0 < a.x1)
+                })
         })
     }
 
