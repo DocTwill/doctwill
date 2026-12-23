@@ -886,7 +886,7 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// Whether these lines name the columns of what follows.
-    fn names_columns(&self, table: &Table<'_>, first: usize, end: usize) -> bool {
+    fn names_columns(&self, table: &Table<'a>, first: usize, end: usize) -> bool {
         if self.answers(&table.lines[end - 1]) {
             return false;
         }
@@ -936,12 +936,26 @@ impl<'a> Reader<'a, '_> {
         if over_numbers > 0 && covers {
             return true;
         }
-        // Text over text: a full row of short, different words is a header by convention. A single
-        // date among them is rather the first value of a list.
+        // Text over text: a full row of different words can be a header, but not of words that stand
+        // among the values as well.
         let last = &table.lines[end - 1];
-        let written = last.cells.iter().all(|cell| cell.kind == Kind::Text);
-        let mut words: Vec<_> = last.cells.iter().map(|c| self.sheet.shown(c)).collect();
+        let shown = |cell: &'a Cell| self.sheet.shown(cell).trim();
+        let texts = last.cells.iter().all(|cell| cell.kind == Kind::Text);
+        if !covers || !texts || body.len() < 3 {
+            return false;
+        }
+        if end > first + 1 {
+            return self.names_below_groups(table, first, end, &body);
+        }
+        // One row is a header by convention where its words are short, or where most of them are
+        // questions and none of the answers is one.
+        let mut words: Vec<_> = last.cells.iter().map(shown).collect();
         words.sort_unstable();
+        let asks = |cell: &&'a Cell| shown(cell).ends_with(['?', '？']);
+        let questions = || {
+            let mut answers = body.iter().flat_map(|line| line.cells);
+            2 * last.cells.iter().filter(asks).count() > columns && !answers.any(|cell| asks(&cell))
+        };
         // A name that is merged down over a few rows says itself that further names stand beside it.
         let down = |cell: &Cell| {
             let area = self.sheet.merge(cell);
@@ -951,14 +965,87 @@ impl<'a> Reader<'a, '_> {
             let (header, merges) = self.as_loaded(table, first);
             header.starts_with_values(&merges)
         };
-        end == first + 1
-            && written
-            && short
-            && covers
-            && named == columns
-            && body.len() > 2
-            && words.windows(2).all(|w| w[0] != w[1])
+        named == columns
+            && words.windows(2).all(|pair| pair[0] != pair[1])
+            && (short || questions())
             && (last.cells.iter().any(down) || !values())
+    }
+
+    /// Whether the last one of these lines names the columns, all of them texts above texts: merged
+    /// headings in each line above it divide into the texts of the next one, as those of records do not
+    /// again and again. Its words do not come again as values, and something else says that they are
+    /// names: they are the same below several headings, a name beside them reaches down to them, or
+    /// most columns hold values that come again.
+    fn names_below_groups(
+        &self,
+        table: &Table<'a>,
+        first: usize,
+        end: usize,
+        body: &[&Line<'a>],
+    ) -> bool {
+        let header = &table.lines[first..end];
+        let last = &header[header.len() - 1];
+        let range = |start: (u32, u32)| {
+            let at = table.merges.binary_search_by_key(&start, |m| m.start);
+            at.ok().map(|at| &table.merges[at])
+        };
+        let count = |line: &Line<'_>, m: &Dimensions| {
+            let at = |column| line.cells.partition_point(|cell| cell.column < column);
+            at(m.end.1 + 1) - at(m.start.1)
+        };
+        let divides = |line: &Line<'_>, next: &Line<'_>| {
+            let ranges = line.cells.iter();
+            let ranges = ranges.filter_map(|cell| range((line.row, cell.column)));
+            let mut groups = ranges.filter(|m| m.end.0 < next.row && count(next, m) > 1);
+            groups.any(|group| {
+                let whole = |line: &&&Line<'_>| {
+                    let same = range((line.row, group.start.1));
+                    same.is_some_and(|m| m.end.1 == group.end.1)
+                };
+                let filled = body.iter().filter(|line| count(line, group) > 0);
+                body.iter().filter(whole).count() * 3 <= filled.count()
+            })
+        };
+        if !header.windows(2).all(|pair| divides(&pair[0], &pair[1])) {
+            return false;
+        }
+        // Each column has a name in the last line, or one that reaches down to it but not into the
+        // values. The corner above the labels is often empty.
+        let mut tall = false;
+        for (at, &column) in table.columns.iter().enumerate() {
+            if cell_at(last, column).is_some() {
+                continue;
+            }
+            match table.spans.over(last.row, column).and_then(range) {
+                Some(m) if m.end.0 >= body[0].row => return false,
+                Some(m) => tall |= m.start.0 < last.row,
+                None if at > 0 => return false,
+                None => {}
+            }
+        }
+        let shown = |cell: &'a Cell| self.sheet.shown(cell).trim();
+        let group = |cell: &Cell| covered(table, first, end - 1, cell.column).map(shown);
+        let mut words: Vec<_> = last.cells.iter().map(|c| (shown(c), group(c))).collect();
+        words.sort_unstable();
+        if words.windows(2).any(|pair| pair[0] == pair[1]) {
+            return false;
+        }
+        let same = words.windows(2).any(|pair| pair[0].0 == pair[1].0);
+        // The header can come again, as on each page of a report.
+        let names = || last.cells.iter().map(shown);
+        let page = |line: &&&Line<'a>| line.cells.iter().map(shown).eq(names());
+        let rows: Vec<_> = body.iter().filter(|line| !page(line)).collect();
+        let mut again = 0;
+        for name in last.cells {
+            let cells = rows.iter().filter_map(|line| cell_at(line, name.column));
+            let mut values: Vec<_> = cells.map(shown).collect();
+            if values.contains(&shown(name)) {
+                return false;
+            }
+            values.sort_unstable();
+            again += usize::from(values.windows(2).any(|pair| pair[0] == pair[1]));
+        }
+        same || tall || 2 * again > last.cells.len()
     }
 
     fn name_columns(&self, table: &mut Table<'a>) {

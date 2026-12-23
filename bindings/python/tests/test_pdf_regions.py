@@ -167,3 +167,33 @@ def test_side_by_side_headed_cards_below_a_grid_stay_column_major(tmp_path):
             out.index("RightCardHeading") < out.index("temperature reading 68 C.") < out.index("FootnoteRef")
         ), out
         assert fields(out) == CATCH, out
+
+
+@pytest.mark.parametrize("longer", [1, 3])
+def test_two_tables_that_hang_on_one_frame(tmp_path, longer):
+    """Their rules meet, but the outline of all of them is no rectangle, as one table is longer."""
+    left = [["Boats", "32"], ["Nets", "187"], ["Buoys", "64"], ["Ropes", "410"], ["Crates", "95"]]
+    right = [["Storms", "7"], ["Calm days", "118"], ["Rain", "143"], ["Fog", "21"], ["Ice", "0"]]
+    left += [["Lamps", "12"], ["Anchors", "38"], ["Oars", "76"]][:longer]
+    title, note = "State of the harbour in March", "By count"
+    content = b"".join(
+        [
+            grid(44, 100, [420], [[title]], 36),
+            grid(44, 136, [120, 80], left, 18),
+            grid(264, 136, [120, 80], right, 18),
+            t(270, 136 + 18 * len(right) + 12, note),
+        ]
+    )
+    doc = doctwill.load(page(tmp_path / "harbour.pdf", content), include_table_cells=True)
+    cells = [[c["text"] for c in table["cells"]] for table in doc.tables]
+    assert cells == [[v for row in rows for v in row] for rows in (left, right)], doc.content
+    assert key(doc.content).startswith(key(title)) and key(doc.content).endswith(key(note))
+
+
+def test_names_beside_an_empty_corner_leave_the_table_whole(tmp_path):
+    """One closed rectangle among the rules is not the whole table."""
+    rows = [["Boats", "32", "18"], ["Nets", "187", "95"], ["Buoys", "64", "71"], ["Ropes", "410", "388"]]
+    content = grid(164, 100, [100, 100], [["Nord", "Sud"]], 18) + grid(44, 118, [120, 100, 100], rows, 18)
+    doc = doctwill.load(page(tmp_path / "corner.pdf", content))
+    assert [row for row in fields(doc.content) if row[0]] == rows
+    assert doc.content.index("Sud") < doc.content.index("Boats")

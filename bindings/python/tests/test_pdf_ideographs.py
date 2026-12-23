@@ -154,6 +154,16 @@ def test_a_sign_that_begins_no_line_takes_its_letter_along(canvas):
         assert TEXT[0][:-2] + "倍」、" + TEXT[1][4:] in text
 
 
+@pytest.mark.parametrize("letters, blank", [(1, ""), (2, ""), (5, " ")])
+def test_a_line_that_begins_far_to_the_right_had_room(canvas, letters, blank):
+    """The date at the right edge above a name. The first line of a paragraph is set in as well, by a letter or two."""
+    lines = ["令和三年五月七日金曜日午前"[: 14 - letters], "青空町立図書館本館受付係御中"]
+    for i, line in enumerate(lines):
+        show(canvas, 432 - SIZE * len(line), 640 - 18 * i, line)
+    for text in read(canvas):
+        assert blank.join(lines) in text
+
+
 def test_the_number_of_an_item_begins_a_text_of_its_own(canvas):
     lines = [
         "この規約は会員の権利と義務を定め、会の運営に役立てるものと",
@@ -217,15 +227,29 @@ def test_a_word_that_fills_its_cell(canvas):
         assert all(word in text for word in ("品名", "備考", "空気圧"))
 
 
-@pytest.mark.parametrize("room", [0.5, 0.8, 1.0])
+@pytest.mark.parametrize("room", [0.5, 0.8, 1.0, 1.4, 2.6])
 def test_a_word_that_is_set_wider_in_a_cell(canvas, room):
-    ruled(canvas, (72, 200, 330), (650, 630, 610))
+    ruled(canvas, (72, 290, 420), (650, 630, 610))
     for row, (name, words) in enumerate([("電線の太さ", "二ミリから十九ミリ"), ("外形寸法", "二八〇ミリ")]):
         show(canvas, 78, 635 - 20 * row, name, room=room)
-        show(canvas, 206, 635 - 20 * row, words)
+        show(canvas, 296, 635 - 20 * row, words)
     for text in read(canvas):
         assert "電線の太さ" in text
         assert "外形寸法" in text
+
+
+def test_two_numbers_below_each_other_in_a_cell(canvas):
+    """They fill their lines, as the number does that a text goes on with."""
+    ruled(canvas, (72, 144, 260), (650, 605, 560))
+    for row, (lines, words) in enumerate(
+        [(("１２", "３４"), "週に三回"), (("令和元年１", "２月から"), "月に一回")]
+    ):
+        for line, text in enumerate(lines):
+            show(canvas, 75, 634 - 45 * row - 16 * line, text)
+        show(canvas, 150, 634 - 45 * row, words)
+    for text in read(canvas):
+        assert "１２ ３４" in text
+        assert "令和元年１２月から" in text
 
 
 def tagged(path, rows):
