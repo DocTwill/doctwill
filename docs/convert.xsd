@@ -232,12 +232,13 @@
     </xs:simpleContent>
   </xs:complexType>
 
-  <!-- A picture: its placeholder or alternative text, size in pixels, and its address when inline. -->
+  <!-- A picture: its placeholder or alternative text, size in pixels, and its address and title when inline. -->
   <xs:complexType name="figure" mixed="true">
     <xs:group ref="inline" minOccurs="0" maxOccurs="unbounded"/>
     <xs:attribute name="width" type="xs:nonNegativeInteger"/>
     <xs:attribute name="height" type="xs:nonNegativeInteger"/>
     <xs:attribute name="src" type="xs:string"/>
+    <xs:attribute name="title" type="xs:string"/>
     <xs:attribute name="reading" type="xs:nonNegativeInteger"/>
   </xs:complexType>
 
@@ -264,5 +265,6 @@
   <xs:complexType name="link" mixed="true">
     <xs:group ref="inline" minOccurs="0" maxOccurs="unbounded"/>
     <xs:attribute name="href" type="xs:string" use="required"/>
+    <xs:attribute name="title" type="xs:string"/>
   </xs:complexType>
 </xs:schema>

@@ -229,3 +229,27 @@ def test_plain_text_has_the_numbers_as_they_were_typed():
     data = word("".join(map(paragraph, lines)))
     text = doctwill.convert(named("numbers.docx", data), to="text")
     assert [line for line in text.split("\n") if line] == lines
+
+
+@pytest.mark.parametrize("name", ["a.md", "a.html"])
+def test_links_of_every_form_are_links_in_every_way_out(tmp_path, name):
+    """With a title, with brackets in the address or in the words, and around a picture."""
+    markdown = (
+        'See [the page](https://a.org/x "The title"), [Foo](https://a.org/Foo_(bar)), [a [b] c](https://a.org/y) '
+        "and [![Build](https://a.org/b.svg)](https://a.org/ci)."
+    )
+    page = (
+        '<p>See <a href="https://a.org/x" title="The title">the page</a>, <a href="https://a.org/Foo_(bar)">Foo</a>, '
+        '<a href="https://a.org/y">a [b] c</a> and '
+        '<a href="https://a.org/ci"><img src="https://a.org/b.svg" alt="Build"></a>.</p>'
+    )
+    path = tmp_path / name
+    path.write_text(markdown if name == "a.md" else page)
+    shown = doctwill.convert(path, to="html")
+    assert '<a href="https://a.org/x" title="The title"' in shown
+    text = re.sub(r"<[^>]+>", "", shown[shown.index("<body") :]).strip()
+    assert text == "See the page, Foo, a [b] c and Build."
+    assert re.search(r'"https://a.org/Foo_(\(bar\)|%28bar%29)"', shown)
+    xml = doctwill.convert(path, to="xml")
+    assert '<link href="https://a.org/ci"><figure src="https://a.org/b.svg">Build</figure></link>' in xml
+    assert "](" not in xml + doctwill.convert(path, to="text")

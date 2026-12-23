@@ -219,8 +219,8 @@ This abridged example uses a separate [test workbook](../bindings/python/tests/t
 | `row` | `number` (sheet or file row), `header` for a row that names the columns and for a title right above it | `cell` elements |
 | `cell` | `column`, `address`, `rowspan`, `colspan`, `formula` | Cell text. A position that a span covers has no cell. |
 | `pre` | `language`, `line` | Code or a data record, verbatim |
-| `figure` | `width`, `height`, `src` | A picture's placeholder or alternative text, or nothing for a picture that is not read and that nobody described |
-| `strong`, `em`, `del`, `code`, `link` (`href`), `sup`, `sub`, `br` | | Inline marks |
+| `figure` | `width`, `height`, `src`, `title` | A picture's placeholder or alternative text, or nothing for a picture that is not read and that nobody described |
+| `strong`, `em`, `del`, `code`, `link` (`href`, `title`), `sup`, `sub`, `br` | | Inline marks |
 
 `heading`, `p`, `object`, `list`, `table`, `pre` and `figure` can have a `reading` attribute. It gives the zero-based index of the OCR or recording reading behind the text.
 

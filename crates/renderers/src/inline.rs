@@ -4,12 +4,13 @@
 //! `*emphasis*` and `_emphasis_`, code spans, links, images, `<br>`, `<sup>`
 //! and `<sub>`, autolinks and character references. Anything else stays text, character for
 //! character, so no word is lost. The closing marks are indexed once per text,
-//! so finding a closer is a binary search whatever the input. Stars pair by the rules of CommonMark.
+//! so finding a closer is a binary search whatever the input. Stars, brackets and backticks pair by
+//! the rules of CommonMark.
 use doctwill_core::{
     marks::flanks,
     scripts::{self, Script},
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Span<'a> {
@@ -19,13 +20,16 @@ pub enum Span<'a> {
     /// Text that is crossed out, `~~old~~`.
     Struck(Vec<Span<'a>>),
     Code(Cow<'a, str>),
+    /// The title is empty for a link or a picture that has none.
     Link {
         href: Cow<'a, str>,
+        title: Cow<'a, str>,
         text: Vec<Span<'a>>,
     },
     Image {
         alt: Cow<'a, str>,
         src: Cow<'a, str>,
+        title: Cow<'a, str>,
     },
     /// A raised (`<sup>`) or lowered (`<sub>`) run, as the Office readers write it.
     Script {
@@ -121,13 +125,15 @@ pub fn owned(spans: Vec<Span<'_>>) -> Vec<Span<'static>> {
             Span::Strong(inner) => Span::Strong(owned(inner)),
             Span::Emphasis(inner) => Span::Emphasis(owned(inner)),
             Span::Struck(inner) => Span::Struck(owned(inner)),
-            Span::Link { href, text } => Span::Link {
+            Span::Link { href, title, text } => Span::Link {
                 href: Cow::Owned(href.into_owned()),
+                title: Cow::Owned(title.into_owned()),
                 text: owned(text),
             },
-            Span::Image { alt, src } => Span::Image {
+            Span::Image { alt, src, title } => Span::Image {
                 alt: Cow::Owned(alt.into_owned()),
                 src: Cow::Owned(src.into_owned()),
+                title: Cow::Owned(title.into_owned()),
             },
             Span::Script { raised, text } => Span::Script {
                 raised,
@@ -169,7 +175,7 @@ fn flat(spans: &[Span<'_>], out: &mut String) {
                 flat(text, out);
                 out.push_str(close);
             }
-            Span::Link { href, text } => {
+            Span::Link { href, text, .. } => {
                 let start = out.len();
                 flat(text, out);
                 let shown = &out[start..];
@@ -189,10 +195,7 @@ struct Parser<'a> {
     text: &'a str,
     /// Whether it is a [cell].
     cell: bool,
-    index: Option<Index>,
-    /// The target after a closing bracket, for the end of the run that looked:
-    /// every opener before the same bracket finds the same one, so it is read once.
-    targets: std::collections::HashMap<(usize, usize), Option<(&'a str, usize)>>,
+    index: Option<Index<'a>>,
 }
 
 /// A piece of a text whose emphasis is not known yet.
@@ -238,48 +241,43 @@ impl Row {
     }
 }
 
+/// A link or a picture: `[words](address "title")`.
+#[derive(Clone, Copy)]
+struct Link<'a> {
+    /// The brackets around the words.
+    open: usize,
+    close: usize,
+    address: &'a str,
+    title: &'a str,
+    /// Where the text goes on.
+    end: usize,
+}
+
 /// Where each closing mark of the text is, found in one pass, so that every
 /// search for a closer is a binary search and no input makes the parser slow.
 #[derive(Default)]
-struct Index {
-    brackets: Vec<usize>,
-    /// The bracket that opens and the one that closes, in a [cell].
-    pairs: Vec<(usize, usize)>,
-    parens: Vec<usize>,
+struct Index<'a> {
+    links: Vec<Link<'a>>,
     /// Starts of `</sup>` and `</sub>`.
     raised: Vec<usize>,
     lowered: Vec<usize>,
-    /// Backtick runs and, for each, the next run of the same length.
-    ticks: Vec<(usize, usize)>,
-    next_tick: Vec<Option<usize>>,
+    /// Where the rows of backticks start, by their length.
+    ticks: HashMap<usize, Vec<usize>>,
 }
 
-impl Index {
-    fn new(text: &str, cell: bool) -> Self {
+impl<'a> Index<'a> {
+    fn new(text: &'a str, cell: bool) -> Self {
         let bytes = text.as_bytes();
         let mut index = Self::default();
-        let mut open = Vec::new();
         let mut i = 0;
         while i < bytes.len() {
-            match bytes[i] {
-                b'\\' if !cell && bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => i += 2,
-                b'[' if cell => {
-                    open.push(i);
-                    i += 1;
-                }
+            i += match bytes[i] {
+                // A backslash is a word of code, so a row of backticks behind one can end it.
+                b'\\' if !cell && escapes(bytes, i) && bytes[i + 1] != b'`' => 2,
                 b'`' => {
-                    let len = bytes[i..].iter().take_while(|&&c| c == b'`').count();
-                    index.ticks.push((i, len));
-                    i += len;
-                }
-                b']' => {
-                    index.brackets.push(i);
-                    index.pairs.extend(open.pop().map(|open| (open, i)));
-                    i += 1;
-                }
-                b')' => {
-                    index.parens.push(i);
-                    i += 1;
+                    let length = row(&bytes[i..]);
+                    index.ticks.entry(length).or_default().push(i);
+                    length
                 }
                 b'<' => {
                     match script(&bytes[i..], true) {
@@ -287,20 +285,153 @@ impl Index {
                         Some(false) => index.lowered.push(i),
                         None => {}
                     }
-                    i += 1;
+                    1
                 }
-                _ => i += 1,
-            }
+                _ => 1,
+            };
         }
-        index.pairs.sort_unstable();
-        let mut last = std::collections::HashMap::new();
-        index.next_tick = vec![None; index.ticks.len()];
-        for k in (0..index.ticks.len()).rev() {
-            let len = index.ticks[k].1;
-            index.next_tick[k] = last.insert(len, k);
-        }
+        index.links = index.links(text, cell);
         index
     }
+
+    /// Where the code ends that a row of so many backticks at `at` begins.
+    fn code(&self, at: usize, length: usize) -> Option<usize> {
+        first(self.ticks.get(&length)?, at + length)
+    }
+
+    /// The links and pictures by their first bracket. A bracket that closes belongs to the last one that
+    /// is open, and no link has another one in its words.
+    fn links(&self, text: &'a str, cell: bool) -> Vec<Link<'a>> {
+        let bytes = text.as_bytes();
+        let mut links = Vec::new();
+        let mut open = Vec::new();
+        let mut last = None;
+        let mut at = 0;
+        while at < bytes.len() {
+            at += match bytes[at] {
+                // Brackets in the words of the link have no backslash in a cell.
+                b'\\' if !cell && escapes(bytes, at) => 2,
+                b'`' if !cell => {
+                    let length = row(&bytes[at..]);
+                    let close = self.code(at, length);
+                    close.map_or(length, |close| close + length - at)
+                }
+                b'<' if !cell => autolink(&text[at..]).map_or(1, |close| close + 1),
+                b'!' if !cell && bytes.get(at + 1) == Some(&b'[') => {
+                    open.push((at + 1, true));
+                    2
+                }
+                b'[' => {
+                    open.push((at, false));
+                    1
+                }
+                b']' => {
+                    let start = open.pop();
+                    let start = start
+                        .filter(|(open, picture)| *picture || last.is_none_or(|at| at < *open));
+                    match start.and_then(|start| Some((start, target(text, at, cell)?))) {
+                        Some(((open, picture), (address, title, end))) => {
+                            if !picture {
+                                last = Some(open);
+                            }
+                            links.push(Link {
+                                open,
+                                close: at,
+                                address,
+                                title,
+                                end,
+                            });
+                            end - at
+                        }
+                        None => 1,
+                    }
+                }
+                _ => 1,
+            };
+        }
+        links.sort_unstable_by_key(|link: &Link<'_>| link.open);
+        links
+    }
+}
+
+/// Whether the backslash at `at` takes the meaning from the sign behind it.
+fn escapes(bytes: &[u8], at: usize) -> bool {
+    bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation)
+}
+
+/// The length of the row of backticks at the start.
+fn row(bytes: &[u8]) -> usize {
+    bytes.iter().take_while(|b| **b == b'`').count()
+}
+
+/// What stands in the parentheses right behind the bracket at `close`: an address with a title or an
+/// empty one, and where the text goes on behind them. All else is text in parentheses.
+fn target(text: &str, close: usize, cell: bool) -> Option<(&str, &str, usize)> {
+    let bytes = text.as_bytes();
+    let blanks = |from: usize| {
+        let blank = |b: &&u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
+        from + bytes[from..].iter().take_while(blank).count()
+    };
+    bytes.get(close + 1).filter(|b| **b == b'(')?;
+    let mut at = blanks(close + 2);
+    let address = if bytes.get(at) == Some(&b'<') {
+        let from = at + 1;
+        at = from;
+        loop {
+            at += match bytes.get(at)? {
+                b'>' => break,
+                b'<' | b'\n' => return None,
+                b'\\' if escapes(bytes, at) => 2,
+                _ => 1,
+            };
+        }
+        at += 1;
+        &text[from..at - 1]
+    } else {
+        let from = at;
+        let mut depth = 0;
+        while let Some(b) = bytes.get(at) {
+            match b {
+                b'\\' if escapes(bytes, at) => at += 1,
+                // Readers take no more than 32 of them.
+                b'(' if depth == 32 => return None,
+                b'(' => depth += 1,
+                b')' if depth == 0 => break,
+                b')' => depth -= 1,
+                0..=b' ' | 127 => break,
+                _ => {}
+            }
+            at += 1;
+        }
+        if depth > 0 {
+            return None;
+        }
+        &text[from..at]
+    };
+    let behind = blanks(at);
+    let mut title = "";
+    if behind > at
+        && let Some(sign @ (b'"' | b'\'' | b'(')) = bytes.get(behind)
+    {
+        let from = behind + 1;
+        at = from;
+        loop {
+            at += match (sign, bytes.get(at)?) {
+                (b'(', b')') => break,
+                (b'(', b'(') => return None,
+                (b'"' | b'\'', b) if b == sign => break,
+                (_, b'\\') if escapes(bytes, at) => 2,
+                _ => 1,
+            };
+        }
+        title = &text[from..at];
+        at = blanks(at + 1);
+    } else {
+        at = behind;
+    }
+    // `f[i](x)` in a cell is no link.
+    let leads = || address.contains([':', '/', '#', '.']) && address.contains(char::is_alphabetic);
+    (bytes.get(at) == Some(&b')') && (!cell || leads())).then_some((address, title, at + 1))
 }
 
 /// The first position in a sorted list at or after `from`.
@@ -314,11 +445,10 @@ impl<'a> Parser<'a> {
             text,
             cell: false,
             index: None,
-            targets: Default::default(),
         }
     }
 
-    fn index(&mut self) -> &Index {
+    fn index(&mut self) -> &Index<'a> {
         let (text, cell) = (self.text, self.cell);
         self.index.get_or_insert_with(|| Index::new(text, cell))
     }
@@ -346,15 +476,8 @@ impl<'a> Parser<'a> {
                     plain_from = at;
                 }
                 b'`' => {
-                    let index = self.index();
-                    let k = index.ticks.binary_search_by_key(&at, |t| t.0);
-                    let (size, closer) = match k {
-                        Ok(k) => (
-                            index.ticks[k].1,
-                            index.next_tick[k].map(|n| index.ticks[n].0),
-                        ),
-                        Err(_) => (1, None),
-                    };
+                    let size = row(&bytes[at..]);
+                    let closer = self.index().code(at, size);
                     let open_end = at + size;
                     match closer.filter(|&close| close + size <= end && open_end <= end) {
                         Some(close) => {
@@ -375,13 +498,7 @@ impl<'a> Parser<'a> {
                 }
                 b'*' | b'_' | b'~' if depth < DEPTH => {
                     let size = bytes[at..end].iter().take_while(|&&c| c == b).count();
-                    let marks = match b {
-                        b'*' => true,
-                        // No reader writes `__`: a row of them is a place to fill in.
-                        b'_' => size == 1,
-                        _ => size == 2,
-                    };
-                    if marks {
+                    if b != b'~' || size == 2 {
                         flush(&mut out, plain_from, at);
                         out.push(Piece::Row(Row::new(&text[start..end], at - start, size)));
                         plain_from = at + size;
@@ -389,23 +506,25 @@ impl<'a> Parser<'a> {
                     at += size;
                 }
                 b'!' if at + 1 < end && bytes[at + 1] == b'[' => match self.link(at + 1, end) {
-                    Some((label, href, after)) => {
+                    Some(link) => {
                         flush(&mut out, plain_from, at);
-                        let alt = unescape(&text[label.0..label.1]);
-                        let src = unescape(href);
-                        add(&mut out, Span::Image { alt, src });
-                        at = after;
+                        let alt = unescape(&text[link.open + 1..link.close]);
+                        let src = unescape(link.address);
+                        let title = unescape(link.title);
+                        add(&mut out, Span::Image { alt, src, title });
+                        at = link.end;
                         plain_from = at;
                     }
                     None => at += 1,
                 },
                 b'[' if depth < DEPTH => match self.link(at, end) {
-                    Some((label, href, after)) => {
+                    Some(link) => {
                         flush(&mut out, plain_from, at);
-                        let text = self.run(label.0, label.1, depth + 1);
-                        let href = unescape(href);
-                        add(&mut out, Span::Link { href, text });
-                        at = after;
+                        let text = self.run(link.open + 1, link.close, depth + 1);
+                        let href = unescape(link.address);
+                        let title = unescape(link.title);
+                        add(&mut out, Span::Link { href, title, text });
+                        at = link.end;
                         plain_from = at;
                     }
                     None => at += 1,
@@ -455,7 +574,8 @@ impl<'a> Parser<'a> {
                         flush(&mut out, plain_from, at);
                         let href = Cow::Borrowed(&rest[1..close]);
                         let text = vec![Span::Text(href.clone())];
-                        add(&mut out, Span::Link { href, text });
+                        let title = "".into();
+                        add(&mut out, Span::Link { href, title, text });
                         at += close + 1;
                         plain_from = at;
                     } else {
@@ -478,55 +598,11 @@ impl<'a> Parser<'a> {
         emphasis(&text[start..end], out)
     }
 
-    /// `[label](target)` starting at the bracket: the label's range, the target
-    /// and the position after the closing parenthesis.
-    fn link(&mut self, at: usize, end: usize) -> Option<((usize, usize), &'a str, usize)> {
-        let cell = self.cell;
-        let index = self.index();
-        let close = match cell {
-            // Brackets in the words of the link have no backslash there.
-            true => {
-                let pair = index.pairs.binary_search_by_key(&at, |pair| pair.0);
-                index.pairs[pair.ok()?].1
-            }
-            false => first(&index.brackets, at + 1)?,
-        };
-        if close >= end {
-            return None;
-        }
-        let found = match self.targets.get(&(close, end)) {
-            Some(&found) => found,
-            None => {
-                let found = self.target(close, end);
-                self.targets.insert((close, end), found);
-                found
-            }
-        };
-        let (target, after) = found?;
-        Some(((at + 1, close), target, after))
-    }
-
-    /// The `(target)` right after the closing bracket at `close`, and the
-    /// position after its parenthesis.
-    fn target(&mut self, close: usize, end: usize) -> Option<(&'a str, usize)> {
-        let text = self.text;
-        if text.as_bytes().get(close + 1) != Some(&b'(') {
-            return None;
-        }
-        let paren = first(&self.index().parens, close + 2).filter(|&p| p < end)?;
-        let target = text[close + 2..paren].trim();
-        // A target with spaces or a line break is prose in parentheses.
-        if target.contains(['\n', ' ']) && !(target.starts_with('<') && target.ends_with('>')) {
-            return None;
-        }
-        let target = target
-            .strip_prefix('<')
-            .and_then(|t| t.strip_suffix('>'))
-            .unwrap_or(target);
-        // `f[i](x)` in a cell is no link.
-        let leads =
-            || target.contains([':', '/', '#', '.']) && target.contains(char::is_alphabetic);
-        (!self.cell || leads()).then_some((target, paren + 1))
+    /// The link or picture whose words begin behind the bracket at `at`, if it ends before `end`.
+    fn link(&mut self, at: usize, end: usize) -> Option<Link<'a>> {
+        let links = &self.index().links;
+        let found = links.binary_search_by_key(&at, |link| link.open).ok()?;
+        Some(links[found]).filter(|link| link.end <= end)
     }
 }
 
@@ -773,6 +849,7 @@ mod tests {
         );
         let link = |href: &'static str, text: Vec<Span<'static>>| Span::Link {
             href: href.into(),
+            title: "".into(),
             text,
         };
         let raised = |text| Span::Script { raised: true, text };
@@ -803,7 +880,8 @@ mod tests {
             ("**net ** weight", "**net ** weight"),
             ("a**(b)**c", "a**(b)**c"),
             ("**[a](https://x.org) b**", "a (https://x.org) b"),
-            ("Name:____Date:____", "Name:____Date:____"),
+            ("__a _b___ snake__case__name", "a b snake__case__name"),
+            ("____ 2024, __", "____ 2024, __"),
         ] {
             assert_eq!(flat(text), shown);
         }
@@ -812,6 +890,59 @@ mod tests {
             spans("**a *b***", Marks::Markdown),
             vec![Span::Strong(both(vec![Span::Text("b".into())]))]
         );
+    }
+
+    #[test]
+    fn brackets_pair_as_other_readers_pair_them() {
+        let link = |href: &'static str, title: &'static str, text| Span::Link {
+            href: href.into(),
+            title: title.into(),
+            text,
+        };
+        let words = |text: &'static str| vec![Span::Text(text.into())];
+        for (text, span) in [
+            (
+                "[x](https://x.org/A_(b))",
+                link("https://x.org/A_(b)", "", words("x")),
+            ),
+            (r"[x](a\)b\(c)", link("a)b(c", "", words("x"))),
+            (
+                r#"[x]( /u "A \"b\" (c)" )"#,
+                link("/u", r#"A "b" (c)"#, words("x")),
+            ),
+            ("[x](/u 'A \"b\"')", link("/u", "A \"b\"", words("x"))),
+            ("[x](<a b)c>\n(A))", link("a b)c", "A", words("x"))),
+            ("[a [b] c](d)", link("d", "", words("a [b] c"))),
+            ("[x]()", link("", "", words("x"))),
+            (
+                "[![a [b]](c)](d)",
+                link(
+                    "d",
+                    "",
+                    vec![Span::Image {
+                        alt: "a [b]".into(),
+                        src: "c".into(),
+                        title: "".into(),
+                    }],
+                ),
+            ),
+        ] {
+            assert_eq!(spans(text, Marks::Markdown), [span], "{text}");
+        }
+        for (text, shown) in [
+            ("[a [b](https://x.org) c](d)", "[a b (https://x.org) c](d)"),
+            ("[a](b(c) d", "[a](b(c) d"),
+            ("[a](b c) [d](<e\nf>)", "[a](b c) [d](<e\nf>)"),
+            ("[a](b\"c\") [d](e \"f\" g)", "a (b\"c\") [d](e \"f\" g)"),
+            ("[a `](b)` c](d)", "a ](b) c (d)"),
+            (r"`C:\` and `D:\`", r"C:\ and D:\"),
+            (r"\`a `b`", "`a b"),
+        ] {
+            assert_eq!(flat(text), shown);
+        }
+        // More of them than readers count.
+        let deep = format!("[a]({}{})", "(".repeat(33), ")".repeat(33));
+        assert_eq!(flat(&deep), deep);
     }
 
     #[test]
@@ -897,6 +1028,10 @@ mod tests {
             "x ".to_owned() + &"[".repeat(100_000) + "](" + &"a".repeat(100_000) + " b)",
             "![".repeat(50_000) + "](" + &" ".repeat(100_000) + "a b)",
             "[".repeat(50_000) + "](" + &" ".repeat(100_000) + "a)",
+            "[".repeat(50_000) + &"](a)".repeat(50_000),
+            "[a](<b".repeat(30_000) + &"[a](b 'c ".repeat(30_000) + &"[a](b (c".repeat(30_000),
+            "[a](b \"c".repeat(50_001),
+            "`a [`` ".repeat(30_000) + &"](b) ``` ".repeat(30_000),
             // References read at most 12 bytes; an autolink stops at the next opener.
             "&#x".repeat(50_000) + &"&amp".repeat(50_000),
             "<https://".repeat(50_000) + "<mailto:" + &"a".repeat(100_000),

@@ -472,6 +472,13 @@ fn xml_cell(w: &mut Writer, cell: &Cell<'_>) {
     w.raw("</cell>");
 }
 
+/// The title of a link or a picture, which a page shows under the mouse.
+fn titled(w: &mut Writer, title: &str) {
+    if !title.is_empty() {
+        w.attribute("title", title);
+    }
+}
+
 fn xml_spans(w: &mut Writer, spans: &[Span<'_>]) {
     for span in spans {
         match span {
@@ -496,16 +503,18 @@ fn xml_spans(w: &mut Writer, spans: &[Span<'_>]) {
                 w.text(t);
                 w.raw("</code>");
             }
-            Span::Link { href, text } => {
+            Span::Link { href, title, text } => {
                 w.raw("<link");
                 w.attribute("href", href);
+                titled(w, title);
                 w.raw(">");
                 xml_spans(w, text);
                 w.raw("</link>");
             }
-            Span::Image { alt, src } => {
+            Span::Image { alt, src, title } => {
                 w.raw("<figure");
                 w.attribute("src", src);
+                titled(w, title);
                 w.raw(">");
                 w.text(alt);
                 w.raw("</figure>");
@@ -747,16 +756,19 @@ fn html_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 w.text(t);
                 w.raw("</code>");
             }
-            Span::Link { href, text } if safe(href) => {
+            Span::Link { href, title, text } if safe(href) => {
                 w.raw("<a");
                 w.attribute("href", href.trim());
+                titled(w, title);
                 w.raw(" rel=\"noopener noreferrer nofollow\">");
                 html_spans(w, text, cell);
                 w.raw("</a>");
             }
             Span::Link { text, .. } => html_spans(w, text, cell),
-            Span::Image { alt, .. } => {
-                w.raw("<span class=\"image\">");
+            Span::Image { alt, title, .. } => {
+                w.raw("<span class=\"image\"");
+                titled(w, title);
+                w.raw(">");
                 w.text(alt);
                 w.raw("</span>");
             }
