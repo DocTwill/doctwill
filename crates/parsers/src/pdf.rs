@@ -67,7 +67,7 @@ mod values;
 mod weave;
 
 use listed::Listed;
-pub(crate) use merged::fields as rows;
+pub(crate) use merged::{cells, fields as rows};
 
 static PAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:page\s*)?\d{1,5}(?:\s*(?:of|/)\s*\d{1,5})?$").unwrap());
@@ -636,16 +636,21 @@ fn painted_page(
                 out.block(&text, Kind::Heading, source.clone(), Some(level))?;
             }
             Body::Table(fields, merges) => {
-                let region = ruled::Region {
+                let mut region = ruled::Region {
                     column_rules: vec![],
                     bbox: rect,
                     fields,
                     merges,
                 };
-                tracker.emit(out, region, page, height)?;
+                if desk.take_rows(&mut region) {
+                    tracker.emit(out, region, page, height)?;
+                }
             }
             Body::Region(i) => {
-                if let Some(region) = regions.get_mut(i).and_then(Option::take) {
+                let region = regions.get_mut(i).and_then(Option::take);
+                if let Some(mut region) = region
+                    && desk.take_rows(&mut region)
+                {
                     tracker.emit(out, region, page, height)?;
                 }
             }
@@ -680,8 +685,10 @@ fn ruled_page(
     items.extend(texts.map(|(rect, text)| (rect, Some(text), None)));
     for (rect, text, region) in items {
         let idx = out.doc.blocks.len();
-        if let Some(r) = region {
-            tracker.emit(out, r, page, height)?;
+        if let Some(mut r) = region {
+            if desk.take_rows(&mut r) {
+                tracker.emit(out, r, page, height)?;
+            }
         } else if let Some(s) = text {
             let s = match desk.take(&s, Some(rect)) {
                 None => s,

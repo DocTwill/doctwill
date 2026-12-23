@@ -152,7 +152,7 @@ pub(crate) fn fields(text: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-pub(super) fn cells(line: &str) -> Vec<String> {
+pub(crate) fn cells(line: &str) -> Vec<String> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
     let mut cells = vec![String::new()];

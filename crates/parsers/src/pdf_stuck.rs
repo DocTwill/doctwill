@@ -389,6 +389,7 @@ mod tests {
                 repeated: true,
                 used: false,
                 under: None,
+                sure: false,
                 parts: Vec::new(),
                 first: None,
             });
