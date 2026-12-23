@@ -2,19 +2,23 @@
 
 ## Changes since 0.3.3
 
-Rebuild your index: passages and search units change in PDFs, slide decks, workbooks and DOC files, in web pages and mails with raised or hidden text, and in every file that holds `²`, `₂`, `㎡` or `℃`. In code, look at these points:
+Rebuild your index: passages and search units change in PDFs, slide decks, workbooks, Word, RTF and ODT files, in web pages and mails with raised or hidden text, in files read with OCR, and in every file that holds `²`, `₂`, `㎡` or `℃`. In code, look at these points:
 
-- **Slides.** The title of a PPT slide is a heading of level 2, `## Results`, as in PPTX and ODP files. PPTX and PPT slides of three or more parts have headings of level 3 below it.
-- **Search texts** write `m²` as `m2` and `CO₂` as `CO2`. Give questions the same form with `index_text()`. A small table and the short text beside it are one search unit now, and long tables of contents have units of their own with `contents: True`, which a search can leave out.
+- **Slides.** The title of a PPT slide is a heading of level 2, `## Results`, as in PPTX and ODP files. PPTX and PPT slides of several parts have headings of level 3 below it.
+- **Links on cells.** For a cell with a link in an XLSX, XLSM, XLS or ODS file, `load()` and `convert()` write `[Bolt](https://example.org/bolt)`, where they wrote `Bolt`. The cells in `tables`, the passages and the words for search stay plain, and a cell that holds nothing but an amount gets no address.
+- **Names of sheets.** Where two sheets of a workbook have one name, the second one is called `Plan_2` in every call, with a warning. 0.3.3 gave the cells of the first one for both.
+- **Search texts** write `m²` as `m2` and `CO₂` as `CO2`. Give questions the same form with `index_text()`. A small table and the short text beside it are one search unit now, several small tables that follow each other share one passage, and long tables of contents have units of their own with `contents: True`, which a search can leave out.
 - **Limits.** With `extract_images=True`, `load()` leaves out a picture beyond `max_pixels` or `max_media_bytes` and says so in `warnings`, where it ended with `LimitError` before. JSON files with their records in an object end at a whole record. A file that is a picture itself still raises the error.
-- **Pictures.** `load(extract_images=True)` gives each picture [as OCR would get it](ocr.md#pictures-without-ocr): upright, in RGB, with white behind transparent parts, and no longer as the file stores it. One that comes again is in `images` once, with all its `places`, and a scanned page of a PDF comes as the page. The text has `![description](img-3f9c2a81b04d.png)` where it had `[Image 640 × 480]`. All keys of an entry are still there.
+- **Pictures.** `load(extract_images=True)` gives each picture [as OCR would get it](ocr.md#pictures-without-ocr): upright, with white behind transparent parts, and no longer as the file stores it. One that comes again is in `images` once, with all its `places`, and a scanned page of a PDF comes as the page. The text has `![description](img-3f9c2a81b04d.png)` where it had `[Image 640 × 480]`; a picture that holds nothing to read has no sign, and `images` gives the reason under `skip`. All keys of an entry are still there.
 - **Gnumeric, SYLK and DIF files** are read without LibreOffice, also when they are named `.xls`. A Gnumeric file holds no results of formulas: `read_workbook()` lists them in `uncached_formulas`.
 - **XML and HTML from `convert()`.** A line break is `<br/>` within `<p>`, where there were two `<p>`. What stands below an item of a list is inside `<item>`, and a table in a cell is inside `<cell>`. Take the new [`convert.xsd`](convert.xsd).
-- **Pictures that OCR leaves out.** When you read with OCR, a DOCX or PPTX file with such a picture, as one that fills a shape or stands in a footnote, has the status `partial` in `ingest()`, where it was `ok`.
-- **Rust.** `Format` has three more variants, `Slk`, `Dif` and `Gnumeric`, so an exhaustive `match` needs them. `Picture` has four more fields.
+- **OCR sends many pictures at the same time.** With a hosted provider, up to 16 requests are under way at once. Set `OCRConfig(max_concurrency=2)` for an account with few requests a minute; with 1, each picture waits for the answer before it, as in 0.3.3. A picture that the model does not find clear is sent twice, and the model [says what it is not sure of](ocr.md#what-a-model-says-beside-the-text); `OCRConfig(structured=False)` asks for the plain text only, once. A recognizer of your own needs no change, and [can take part](ocr.md#many-pictures-at-the-same-time). What is read in one picture stays together in one passage, and `packet["figures"]` names the pictures of a passage.
+- **Pictures that OCR leaves out.** When you read with OCR, a DOCX, PPTX, XLSX, XLSM or OpenDocument file with such a picture, as one that fills a shape, lies behind a sheet or stands in a footnote, has the status `partial` in `ingest()`, where it was `ok`.
+- **Rust.** `Format` has three more variants, `Slk`, `Dif` and `Gnumeric`, so an exhaustive `match` needs them. `Options` has the new field `math`, and `Picture` has four more fields.
 - **Passwords.** Indexes of workbooks with macros and of Power BI files that an earlier version made may hold a password that stands in a message, a formula or a parameter. Rebuild them.
 
 Details: [0.4.0 in the changelog](../CHANGELOG.md#040-23-december-2026).
+
 
 ## Changes since 0.3.2
 
