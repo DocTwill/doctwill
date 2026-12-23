@@ -14,7 +14,9 @@ use super::{
 use crate::folders;
 use calamine::Dimensions;
 use doctwill_core::{Merge, Shown, scripts};
-use doctwill_renderers::{Beside, Header, counts_item, fields_beside, names_beside, numbers_above};
+use doctwill_renderers::{
+    Behind, Beside, Header, counts_item, fields_beside, names_beside, numbers_above,
+};
 use std::{borrow::Cow, ops::Range};
 
 /// Rows to look at when the first ones and the typical ones are compared.
@@ -1374,8 +1376,68 @@ impl<'a> Reader<'a, '_> {
                 }
                 name.push_str(&text);
             }
+            for (group, position) in self.behind(table, &header[depth..]) {
+                let cell = merged(table, line.row, table.columns[group]);
+                let words = cell.map(|cell| self.sheet.shown(cell).split_whitespace());
+                for word in words.into_iter().flatten() {
+                    let name = &mut names[position];
+                    if !name.is_empty() {
+                        name.push(' ');
+                    }
+                    name.push_str(word);
+                }
+            }
         }
         table.set_names(names);
+    }
+
+    /// The names behind a merged one in the first of these lines that belong to it, by the places of both.
+    fn behind(&self, table: &Table<'a>, lines: &[Line<'a>]) -> Vec<(usize, usize)> {
+        let [line, below @ .., last] = lines else {
+            return Vec::new();
+        };
+        let own = |line: &Line<'a>, column: u32| {
+            cell_at(line, column).or_else(|| merged(table, line.row, column))
+        };
+        let cells = |column: u32| {
+            let below = below.iter().chain([last]);
+            below.filter_map(move |line| own(line, column))
+        };
+        let texts = |column: u32| -> Vec<_> {
+            let texts = cells(column).map(|cell| self.sheet.shown(cell));
+            texts.collect()
+        };
+        let right = |start: (u32, u32)| {
+            let at = table.merges.binary_search_by_key(&start, |m| m.start);
+            at.map_or(start.1, |at| table.merges[at].end.1)
+        };
+        let mut behind = Behind::default();
+        let (mut names, mut group) = (Vec::new(), None);
+        for (position, &column) in table.columns.iter().enumerate() {
+            let over = table.spans.over(line.row, column);
+            if over.is_some() || cell_at(line, column).is_some() {
+                let across = over.filter(|&start| start.0 == line.row && start.1 < column);
+                if let Some(start) = across.filter(|_| across != group) {
+                    let first = table.position(start.1);
+                    behind.group(first, texts(table.columns[first]));
+                }
+                group = across;
+            } else if let Some(start) = group
+                && own(last, column).is_some()
+            {
+                // A name that begins below the group belongs to it, also where it reaches a little further.
+                let belongs = cells(column).next().is_some_and(|name| {
+                    let covered = (right(start) + 1).saturating_sub(name.column);
+                    2 * covered > right((name.row, name.column)) - name.column
+                });
+                names.extend(belongs.then(|| (table.position(start.1), position)));
+                behind.name(position, texts(column));
+            }
+        }
+        names.extend(behind.again());
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     /// The columns at the left up to the last one of the first three that holds mostly text.

@@ -156,6 +156,64 @@ impl Cell {
     }
 }
 
+/// Names behind a merged group of columns, which itself ends before them. They belong to it where they come
+/// again behind another one that divides alike, as `Total` behind 2023 and behind 2024 with `Boats` and
+/// `Ropes` below each. Nothing else would tell them apart.
+#[derive(Default)]
+pub struct Behind<'a> {
+    /// The groups by their columns, each with the texts of the first name below it.
+    groups: Vec<(usize, Vec<&'a str>)>,
+    /// The names, each with the place of its group among these, its column and its texts.
+    names: Vec<(usize, usize, Vec<&'a str>)>,
+}
+
+impl<'a> Behind<'a> {
+    pub fn group(&mut self, column: usize, first: Vec<&'a str>) {
+        self.groups.push((column, first));
+    }
+
+    /// A name behind the last group.
+    pub fn name(&mut self, column: usize, texts: Vec<&'a str>) {
+        if let Some(group) = self.groups.len().checked_sub(1) {
+            self.names.push((group, column, texts));
+        }
+    }
+
+    /// The columns of the groups and of the names that belong to them.
+    pub fn again(&self) -> Vec<(usize, usize)> {
+        let words = |texts: &[&'a str]| -> Vec<&'a str> {
+            texts
+                .iter()
+                .flat_map(|text| text.split_whitespace())
+                .collect()
+        };
+        // Groups that divide alike have the place of the first one of them.
+        let (mut firsts, mut alike) = (HashMap::new(), HashMap::new());
+        for &(group, ..) in &self.names {
+            alike
+                .entry(group)
+                .or_insert_with(|| match words(&self.groups[group].1) {
+                    first if first.is_empty() => group,
+                    first => *firsts.entry(first).or_insert(group),
+                });
+        }
+        let names = self.names.iter();
+        let keys: Vec<_> = names
+            .map(|(group, _, texts)| (alike[group], words(texts)))
+            .collect();
+        let mut seen = HashMap::new();
+        for ((group, ..), key) in self.names.iter().zip(&keys) {
+            let (first, several) = seen.entry(key).or_insert((group, false));
+            *several |= *first != group;
+        }
+        let names = self.names.iter().zip(&keys);
+        let again = names.filter(|(_, key)| !key.1.is_empty() && seen[key].1);
+        again
+            .map(|((group, column, _), _)| (self.groups[*group].0, *column))
+            .collect()
+    }
+}
+
 /// A text beside a name that is merged down.
 pub struct Beside {
     pub column: usize,
@@ -1742,23 +1800,45 @@ impl<'a> Lines<'a> {
                 .map(|at| line[at].column),
             false => None,
         };
-        for row in rows {
+        for row in rows.rev() {
             let mut group = None;
+            let mut behind = Behind::default();
             let from = fields
                 .filter(|_| row == first)
                 .map_or(0, |column| column + 1);
             for (column, name) in names.iter_mut().enumerate().skip(from) {
-                let cell = over(&self.cells[row], column);
-                if cell.is_some() {
-                    group = cell.filter(|cell| cell.top == row);
-                }
+                let mut cell = over(&self.cells[row], column);
                 let reaches = spreads && row < last && over(&self.cells[last], column).is_some();
-                let cell = cell.or(group.filter(|_| reaches));
+                if let Some(cell) = cell {
+                    group = Some(cell).filter(|cell| cell.top == row);
+                    if column == cell.column && cell.spans() {
+                        behind.group(column, name.clone());
+                    }
+                } else if let Some(group) = group.filter(|group| group.spans()) {
+                    // A name that begins below the group belongs to it, also where it reaches a little further.
+                    let own = (row + 1..=last).find_map(|row| over(&self.cells[row], column));
+                    let belongs = own.is_some_and(|own| {
+                        let covered = (group.right + 1).saturating_sub(own.column);
+                        2 * covered > own.right - own.column
+                    });
+                    cell = belongs.then_some(group);
+                    if reaches {
+                        behind.name(column, name.clone());
+                    }
+                } else if reaches {
+                    cell = group;
+                }
                 let text = cell.map(|cell| self.text(cell));
                 name.extend(text.filter(|&text| name.last() != Some(&text)));
             }
+            for (group, column) in behind.again() {
+                let text = over(&self.cells[row], group).map(|cell| self.text(cell));
+                let name = &mut names[column];
+                name.extend(text.filter(|&text| name.last() != Some(&text)));
+            }
         }
-        names.iter().map(|name| name.join(" / ")).collect()
+        let join = |name: &Vec<&str>| name.iter().rev().copied().collect::<Vec<_>>().join(" / ");
+        names.iter().map(join).collect()
     }
 }
 

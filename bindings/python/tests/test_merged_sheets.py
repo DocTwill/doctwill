@@ -693,3 +693,25 @@ def test_long_questions_above_answers_are_names(tmp_path):
     ]
     ((_, *lines),) = blocks(book(tmp_path / "b.xlsx", rows, heads=0))
     assert len(lines) == 9
+
+
+def test_a_name_that_comes_again_behind_each_group_belongs_to_it(tmp_path):
+    groups = ["Yard", "Year 2023", None, None, "Year 2024", None, None, None]
+    names = [None, "Boats", "Ropes", "Total", "Boats", "Ropes", "Total", "Price"]
+    path = book(tmp_path / "a.xlsx", [groups, names, *below(8)], ["A1:A2", "B1:C1", "E1:F1"])
+    (block,) = blocks(path)
+    years = [[f"Year {year} {name}" for name in ("Boats", "Ropes", "Total")] for year in (2023, 2024)]
+    assert block[1] == " | ".join(["Yard", *years[0], *years[1], "Price"])
+    # Behind groups that divide in other ways it is a name of its own.
+    names = [None, "Low", "High", "Total", "Boats", "Ropes", "Total", "Price"]
+    path = book(tmp_path / "b.xlsx", [groups, names, *below(8)], ["A1:A2", "B1:C1", "E1:F1"])
+    ((_, names, *_),) = blocks(path)
+    assert names.split(" | ")[3:] == ["Total", *years[1][:2], "Total", "Price"]
+    # One cell has one name, also where it reaches further than the group.
+    groups, names = (
+        ["Yard", "Boats", None, None, "Ropes", None],
+        [None, "Sign", "Price", None, "Length", "Price"],
+    )
+    path = book(tmp_path / "c.xlsx", [groups, names, *below(6)], ["A1:A2", "B1:C1", "C2:D2", "E1:F1"])
+    ((_, names, *_),) = blocks(path)
+    assert names == "Yard | Boats Sign | Boats Price | Boats Price | Ropes Length | Ropes Price"

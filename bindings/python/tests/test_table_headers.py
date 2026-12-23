@@ -628,6 +628,49 @@ def test_names_end_where_their_merged_cells_end(tmp_path, rows, names, header, m
     assert of_merged(tmp_path, rows, marked) == (names, header)
 
 
+def test_a_merged_group_ends_with_its_cell(tmp_path):
+    """Another group goes on over the empty cells at its right, where the names come again."""
+    names = ["Sign", "Price", "Sign", "Price"]
+    rows = [[f"Yard {n}", f"{n}1", f"{n}2", f"{n}3", f"{n}4"] for n in range(5)]
+    merged = of_merged(tmp_path, [[("Yard", 1, 2), ("Boats", 2, 1), "", ""], names, *rows])
+    assert merged == (["Yard", "Boats / Sign", "Boats / Price", "Sign", "Price"], [1, 2])
+    plain = of_merged(tmp_path, [["Yard", "Boats", "", "Ropes", ""], ["", *names], *rows])
+    boats, ropes = ["Boats / Sign", "Boats / Price"], ["Ropes / Sign", "Ropes / Price"]
+    assert plain == (["Yard", *boats, *ropes], [1, 2])
+
+
+def test_a_name_that_comes_again_behind_each_group_belongs_to_it(tmp_path):
+    """Without the year there would be two totals. The price of all is only one."""
+    groups = [("Yard", 1, 2), ("2023", 2, 1), "", ("2024", 2, 1), "", ""]
+    names = ["Boats", "Ropes", "Total<br>loss", "Boats", "Ropes", "Total loss", "Price"]
+    rows = [[f"Yard {n}", *(f"{n}{c}" for c in range(7))] for n in range(5)]
+    found = of_merged(tmp_path, [groups, names, *rows])
+    loss = ["2023 / Total\nloss", "2024 / Total loss"]
+    old, new = [[f"{year} / Boats", f"{year} / Ropes"] for year in (2023, 2024)]
+    assert found == (["Yard", *old, loss[0], *new, loss[1], "Price"], [1, 2])
+
+
+def test_a_name_behind_groups_that_divide_in_other_ways_belongs_to_none(tmp_path):
+    groups = [("Metal", 1, 2), ("Limits", 2, 1), "", ("Stress at", 2, 1), ""]
+    rows = [[f"Metal {n}", *(f"{n}{c}" for c in range(6))] for n in range(5)]
+    found = of_merged(tmp_path, [groups, ["Low", "High", "Notes", "100 °F", "200 °F", "Notes"], *rows])
+    limits, stress = ["Limits / Low", "Limits / High"], ["Stress at / 100 °F", "Stress at / 200 °F"]
+    assert found == (["Metal", *limits, "Notes", *stress, "Notes"], [1, 2])
+
+
+def test_a_name_that_begins_below_a_group_belongs_to_it(tmp_path):
+    """Its cell can reach a little further than that of the group. A wide one is a name of its own."""
+    groups = [("Yard", 1, 2), ("Boats", 2, 1), "", ("Ropes", 2, 1)]
+    rows = [[f"Yard {n}", f"{n}1", (f"{n}2", 2, 1), f"{n}3", f"{n}4"] for n in range(5)]
+    names, header = of_merged(tmp_path, [groups, ["Sign", ("Price", 2, 1), "Length", "Price"], *rows])
+    assert names == ["Yard", "Boats / Sign", *["Boats / Price"] * 2, "Ropes / Length", "Ropes / Price"]
+    assert header == [1, 2]
+    groups = [("Yard", 1, 2), ("Boats", 2, 1), "", "", ""]
+    rows = [[f"Yard {n}", f"{n}1", (f"{n}2", 4, 1)] for n in range(5)]
+    names, _ = of_merged(tmp_path, [groups, ["Sign", ("What was seen", 4, 1)], *rows])
+    assert names == ["Yard", "Boats / Sign", "Boats / What was seen", *["What was seen"] * 3]
+
+
 JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:", "Ruler, pencil"]]
 
 
