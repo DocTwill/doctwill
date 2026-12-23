@@ -504,16 +504,16 @@ fn placed(units: &[Unit], held: &[Vec<bool>], moved: &[usize]) -> Vec<usize> {
 /// captions, are painted later. Or one step, or two or three, bring up much of the page: then it painted the lower part
 /// before the upper one, and the places decide, or a title last. If no more than a fifth of the lines stand at a wrong
 /// place, only these go to theirs: the white of the page would cut the columns where a picture stands at one height in
-/// both. The products of a catalogue are painted one by one, in many steps, and each of them stays whole.
-///
-/// Lists that have got their figures are no columns of text: beside each other they need an order without any step up.
+/// both. The products of a catalogue are painted one by one, in many steps, and each of them stays whole. Lists that
+/// have got their figures are no columns of text: beside each other they need an order without any step up.
 fn as_painted(units: &[Unit]) -> Option<Vec<usize>> {
+    let painted = || (0..units.len()).collect();
     let back = units
         .windows(2)
         .filter(|w| w[1].top() > w[0].top() + 2. && w[1].rect.x <= w[0].right() - 2.)
         .count();
     if back == 0 {
-        return Some((0..units.len()).collect());
+        return Some(painted());
     }
     if !parallel(units, |u| !u.table) {
         return None;
@@ -535,8 +535,7 @@ fn as_painted(units: &[Unit]) -> Option<Vec<usize>> {
     }
     // A table that is read line by line has many blocks of its own.
     let blocks = units.iter().filter(|u| !u.table).count();
-    let plausible = back <= 3 || back * 4 <= blocks;
-    plausible.then(|| (0..units.len()).collect())
+    (back <= 3 || back * 4 <= blocks).then(painted)
 }
 
 // Running headers and footers stand alone in their band of the page.
