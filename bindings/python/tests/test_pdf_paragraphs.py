@@ -147,7 +147,11 @@ def test_a_quotation_has_a_step_of_its_own(tmp_path):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     canvas.setFont(FONT, SIZE)
     y, quoted = 760, f"{MORE} {WORDS} {MORE}"
-    texts = [(broken(WORDS, 360, SIZE), 0, 27), (broken(quoted, 280, SIZE), 36, 13.5), (broken(LAST, 360, SIZE), 0, 27)]
+    texts = [
+        (broken(WORDS, 360, SIZE), 0, 27),
+        (broken(quoted, 280, SIZE), 36, 13.5),
+        (broken(LAST, 360, SIZE), 0, 27),
+    ]
     for lines, inset, step in texts:
         for line in lines:
             canvas.drawString(LEFT + inset, y, line)
@@ -174,7 +178,10 @@ def test_a_line_a_little_lower_than_usual_tears_no_paragraph(tmp_path, at, below
     "asked, first",
     [
         (["having read the letter of the council of the lower harbour, above all its second part,"], WORDS),
-        (["having read the letter of the council on the wheel,"], "The wheel was lost in the night of the flood."),
+        (
+            ["having read the letter of the council on the wheel,"],
+            "The wheel was lost in the night of the flood.",
+        ),
     ],
     ids=["full", "short"],
 )
@@ -778,7 +785,9 @@ def test_a_running_head_is_no_half_of_a_sentence(tmp_path):
     """The line before it ends in a small word, behind which a name can follow."""
     for room in range(230, 170, -1):
         lines = broken(MORE, room)
-        ends = [i for i in range(2, len(lines) - 2) if lines[i].endswith(" the") and lines[i + 1][0].islower()]
+        ends = [
+            i for i in range(2, len(lines) - 2) if lines[i].endswith(" the") and lines[i + 1][0].islower()
+        ]
         if ends:
             break
     at = ends[0] + 1
@@ -901,7 +910,11 @@ def test_a_bold_line_at_the_head_of_a_column_can_be_a_label(tmp_path, bold):
     line, or end in theirs."""
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     left = broken(f"{WORDS} {MORE}")[:-1]
-    head = ["also for the upper mill:"] if bold == 1 else ["of the two brothers who had all come", "from the harbour,"]
+    head = (
+        ["also for the upper mill:"]
+        if bold == 1
+        else ["of the two brothers who had all come", "from the harbour,"]
+    )
     for x, lines in ((60, left), (320, [*head, *broken(LAST)])):
         for i, line in enumerate(lines):
             canvas.setFont("Times-Bold" if line in head else FONT, 10)

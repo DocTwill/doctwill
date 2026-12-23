@@ -47,7 +47,9 @@ def _written(folder):
         parts.append(f"<h2>Part {n} › {words[n % 7]}</h2>")
         parts += [f"<p>{' '.join(words[(n + k * j) % 7] for j in range(3 + 9 * k))}.</p>" for k in range(5)]
         rows = "".join(f"<tr><td>{words[r % 7]}</td><td>{r * n}</td></tr>" for r in range(2 + 6 * (n % 4)))
-        parts.append(f"<table><tr><th colspan=2>Sizes {n}</th></tr><tr><th>Name</th><th>Size</th></tr>{rows}</table>")
+        parts.append(
+            f"<table><tr><th colspan=2>Sizes {n}</th></tr><tr><th>Name</th><th>Size</th></tr>{rows}</table>"
+        )
     (folder / "pumps.html").write_text("".join(parts), encoding="utf-8")
     fields = [(0, "SECTION"), (2, "ENTITIES")]
     for n in range(90):
@@ -55,7 +57,9 @@ def _written(folder):
         place = [(10, n % 9 * 40), (20, n // 9 * 11), (30, 0), (40, 2.5)]
         fields += [(0, "TEXT"), (5, f"{n + 256:X}"), (8, f"LAYER {n % 4}"), *place, (1, f"{text} {n}")]
     fields += [(0, "ENDSEC"), (0, "EOF")]
-    (folder / "plan.dxf").write_text("".join(f"{code}\n{value}\n" for code, value in fields), encoding="utf-8")
+    (folder / "plan.dxf").write_text(
+        "".join(f"{code}\n{value}\n" for code, value in fields), encoding="utf-8"
+    )
     return [folder / "pumps.html", folder / "plan.dxf"]
 
 
@@ -64,7 +68,9 @@ def test_a_packet_measured_in_parts_is_the_same(size, monkeypatch, tmp_path):
     from doctwill import agent
 
     def packets():
-        return [[dict(c) for c in item.chunks] for item in doctwill.ingest(_written(tmp_path), chunk_size=size)]
+        return [
+            [dict(c) for c in item.chunks] for item in doctwill.ingest(_written(tmp_path), chunk_size=size)
+        ]
 
     found = packets()
     assert all(found)

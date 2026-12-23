@@ -583,11 +583,20 @@ USUAL, LARGE = (struct.pack("<HH", 0x4A43, points) for points in (24, 32))
     [
         (
             # Each style adds something to the one that it is based on, or takes it away.
-            [(1, 0, BOLD + LARGE), (2, 1, USUAL), (3, 2, NOT_AS_BOLD + UNDERLINED), (4, 2, RED), (5, 2, GREEN)],
+            [
+                (1, 0, BOLD + LARGE),
+                (2, 1, USUAL),
+                (3, 2, NOT_AS_BOLD + UNDERLINED),
+                (4, 2, RED),
+                (5, 2, GREEN),
+            ],
             [(1, BOLD + LARGE), (2, BOLD), (3, UNDERLINED), (4, BOLD + RED), (5, BOLD + GREEN)],
         ),
         # Of two styles for one level, that of most paragraphs
-        ([(1, 0, BOLD + LARGE), (2, 0, UNDERLINED), (2, 0, BOLD), (2, 0, BOLD)], [(2, BOLD), (1, BOLD + LARGE)]),
+        (
+            [(1, 0, BOLD + LARGE), (2, 0, UNDERLINED), (2, 0, BOLD), (2, 0, BOLD)],
+            [(2, BOLD), (1, BOLD + LARGE)],
+        ),
         # Two styles that are based on each other
         ([(1, 2, BOLD), (2, 1, UNDERLINED)], [(1, BOLD + UNDERLINED)]),
     ],
@@ -595,7 +604,9 @@ USUAL, LARGE = (struct.pack("<HH", 0x4A43, points) for points in (24, 32))
 def test_a_line_that_looks_like_the_headings_of_a_word_97_file_has_their_level(tmp_path, styles, looks):
     """The file says how the styles of its headings look. A line that looks so by hand stands beside them."""
     known = dict.fromkeys(styles)
-    sheet = [(0, "Normal", 0xFFF, USUAL)] + [(level, f"heading {level}", base, look) for level, base, look in known]
+    sheet = [(0, "Normal", 0xFFF, USUAL)] + [
+        (level, f"heading {level}", base, look) for level, base, look in known
+    ]
     measured = "The quay was measured in spring, and two piles were found broken."
     runs, marks, shown = [], [], []
     for i, (level, look) in enumerate([(style[0], style) for style in styles] + looks):

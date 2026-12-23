@@ -169,7 +169,12 @@ def test_a_line_that_looks_like_the_headings_of_the_file_has_their_level():
 def test_numbers_that_follow_each_other_have_one_level():
     large, small = r"\b\fs32", r"\b"
     rows = [(r"\b\fs40", "Rules")]
-    for name, look in [("Article 1", large), ("Article 2", small), ("Article 4", small), ("Article 5", large)]:
+    for name, look in [
+        ("Article 1", large),
+        ("Article 2", small),
+        ("Article 4", small),
+        ("Article 5", large),
+    ]:
         rows += [(look, name), TEXT]
     found = headings(*rows)
     assert found[0] == "# Rules" and len(found) == 5
