@@ -1659,7 +1659,7 @@ fn named_rows(
     let mut ends = vec![0; levels.len()];
     for Row { levels: row, whole } in rows {
         let places = || row.iter().filter_map(|(place, _)| *place);
-        let (Some(first), Some(last)) = (places().next(), places().last()) else {
+        let (Some(first), Some(last)) = (places().next(), places().next_back()) else {
             continue;
         };
         let free = places().count() == row.len() && !places().any(|at| given(levels[at].0));
