@@ -62,6 +62,9 @@ pub struct PathContent {
     /// (Marked Content).
     #[serde(default)]
     pub layer: Option<String>,
+    /// Modified by DocTwill: whether the layer is switched off, so that nobody sees the path.
+    #[serde(skip)]
+    pub unseen: bool,
 }
 
 impl PathContent {
@@ -80,6 +83,7 @@ impl PathContent {
             reading_order: None,
             artifact_type: None,
             layer: None,
+            unseen: false,
         }
     }
 
@@ -99,6 +103,7 @@ impl PathContent {
             reading_order: None,
             artifact_type: None,
             layer: None,
+            unseen: false,
         }
     }
 
@@ -404,6 +409,7 @@ impl Default for PathContent {
             reading_order: None,
             artifact_type: None,
             layer: None,
+            unseen: false,
         }
     }
 }

@@ -53,6 +53,7 @@ use traced::Traced;
 
 mod alphabet;
 mod notes;
+mod pictures;
 pub(crate) mod scan;
 mod shape;
 mod traced;

@@ -381,6 +381,8 @@ struct UnreadableText {
     count: usize,
     fonts: Vec<String>,
     adjacent: bool,
+    /// Modified by DocTwill: where these signs are painted.
+    places: Vec<crate::geometry::Point>,
 }
 
 #[derive(Default)]
@@ -859,6 +861,9 @@ pub struct PdfDocument {
     pub(crate) hidden_notes: Mutex<HashMap<usize, usize>>,
     /// Modified by DocTwill: whether the file says that it has a form.
     pub(crate) has_form: std::sync::OnceLock<bool>,
+    /// Modified by DocTwill: the paths of the pages whose runs were read last, for the one who asks
+    /// for them next.
+    page_paths: Mutex<crate::cache::PagePaths>,
     /// The first rows of tagged tables that go on over the page, by the number
     /// of the table. A later page can print them again.
     table_heads: Mutex<HashMap<usize, Vec<crate::structure::TableRow>>>,
@@ -1652,6 +1657,7 @@ impl PdfDocument {
             hidden_fields: Mutex::default(),
             hidden_notes: Mutex::default(),
             has_form: std::sync::OnceLock::new(),
+            page_paths: Mutex::default(),
             table_heads: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),
             annotation_pages: std::sync::OnceLock::new(),
@@ -11701,6 +11707,15 @@ impl PdfDocument {
         (count, fonts)
     }
 
+    /// Modified by DocTwill: the middles of the runs of a page whose signs have no letter.
+    pub(crate) fn unread_signs(&self, page_index: usize) -> Vec<crate::geometry::Point> {
+        let pages = self.unmapped_fonts.lock_or_recover();
+        let own = pages
+            .get(&page_index)
+            .and_then(|sources| sources.get(&None));
+        own.map(|source| source.places.clone()).unwrap_or_default()
+    }
+
     /// A missing word warrants reading the page again. An isolated sign
     /// still gets a warning but does not displace a good native reading.
     pub fn has_unreadable_run(&self, page: usize) -> bool {
@@ -11755,6 +11770,7 @@ impl PdfDocument {
         let mut missing = Vec::new();
         let mut count = 0;
         let mut adjacent = false;
+        let mut places = Vec::new();
         let mut end: Option<(f32, f32, f32)> = None;
         spans.retain_mut(|span| {
             let prior = end.take();
@@ -11766,6 +11782,9 @@ impl PdfDocument {
                 return false;
             }
             count += span.text.matches('\u{fffd}').count();
+            if places.len() < 1_000 {
+                places.push(span.bbox.center());
+            }
             adjacent |= span.text.contains("\u{fffd}\u{fffd}");
             // Two show operators may meet at the same pen position.
             // Allow less than a word space, not a column or a new line.
@@ -11819,6 +11838,7 @@ impl PdfDocument {
                         count,
                         fonts: missing,
                         adjacent,
+                        places,
                     },
                 );
         }
@@ -17182,6 +17202,27 @@ impl PdfDocument {
     ///
     /// A vector of `PathContent` objects representing all paths on the page.
     pub fn extract_paths(&self, page_index: usize) -> Result<Vec<crate::elements::PathContent>> {
+        let kept = self.page_paths.lock_or_recover().take(page_index);
+        match kept {
+            Some(paths) => Ok(paths),
+            None => self.read_paths(page_index),
+        }
+    }
+
+    /// Modified by DocTwill: look at the paths of a page, which are kept for the next one who asks
+    /// for them.
+    pub(crate) fn with_paths<T>(
+        &self,
+        page_index: usize,
+        look: impl FnOnce(&[crate::elements::PathContent]) -> T,
+    ) -> Option<T> {
+        let paths = self.extract_paths(page_index).ok()?;
+        let seen = look(&paths);
+        self.page_paths.lock_or_recover().keep(page_index, paths);
+        Some(seen)
+    }
+
+    fn read_paths(&self, page_index: usize) -> Result<Vec<crate::elements::PathContent>> {
         use crate::content::{parse_content_stream_paths_only, Operator};
         use crate::elements::{LineCap, LineJoin};
         use crate::extractors::paths::{FillRule, PathExtractor, PathGraphicsStateStack};
@@ -17251,16 +17292,49 @@ impl PdfDocument {
                     extractor.set_ctm(state.ctm);
                 }
 
+                // Modified by DocTwill: a colour in a space that the page names.
+                Operator::SetStrokeColorSpace { name } => {
+                    let space = extractor.space(self, &name);
+                    let color = space.first();
+                    let state = state_stack.current_mut();
+                    state.stroke_space = space;
+                    state.stroke_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_stroke_color(color);
+                }
+                Operator::SetFillColorSpace { name } => {
+                    let space = extractor.space(self, &name);
+                    let color = space.first();
+                    let state = state_stack.current_mut();
+                    state.fill_space = space;
+                    state.fill_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_fill_color(color);
+                }
+                Operator::SetStrokeColor { components }
+                | Operator::SetStrokeColorN { components, .. } => {
+                    let color = state_stack.current().stroke_space.color(&components);
+                    state_stack.current_mut().stroke_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_stroke_color(color);
+                }
+                Operator::SetFillColor { components }
+                | Operator::SetFillColorN { components, .. } => {
+                    let color = state_stack.current().fill_space.color(&components);
+                    state_stack.current_mut().fill_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_fill_color(color);
+                }
+
                 // Color operators (stroke)
                 Operator::SetStrokeRgb { r, g, b } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     state_stack.current_mut().stroke_color_rgb = (r, g, b);
                     extractor.set_stroke_color(Color::new(r, g, b));
                 }
                 Operator::SetStrokeGray { gray } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     state_stack.current_mut().stroke_color_rgb = (gray, gray, gray);
                     extractor.set_stroke_color(Color::new(gray, gray, gray));
                 }
                 Operator::SetStrokeCmyk { c, m, y, k } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     let (r, g, b) = crate::color::cmyk_to_rgb(c, m, y, k);
                     state_stack.current_mut().stroke_color_rgb = (r, g, b);
                     extractor.set_stroke_color(Color::new(r, g, b));
@@ -17268,14 +17342,17 @@ impl PdfDocument {
 
                 // Color operators (fill)
                 Operator::SetFillRgb { r, g, b } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     state_stack.current_mut().fill_color_rgb = (r, g, b);
                     extractor.set_fill_color(Color::new(r, g, b));
                 }
                 Operator::SetFillGray { gray } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     state_stack.current_mut().fill_color_rgb = (gray, gray, gray);
                     extractor.set_fill_color(Color::new(gray, gray, gray));
                 }
                 Operator::SetFillCmyk { c, m, y, k } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     let (r, g, b) = crate::color::cmyk_to_rgb(c, m, y, k);
                     state_stack.current_mut().fill_color_rgb = (r, g, b);
                     extractor.set_fill_color(Color::new(r, g, b));
@@ -17404,6 +17481,11 @@ impl PdfDocument {
                         None
                     };
                     extractor.push_oc_layer(layer);
+                    if tag == "OC"
+                        && self.is_switched_off(extractor.current_resources(), &properties)
+                    {
+                        extractor.switch_off();
+                    }
                 }
                 Operator::EndMarkedContent => {
                     extractor.pop_oc_layer();
@@ -17415,6 +17497,22 @@ impl PdfDocument {
         }
 
         Ok(extractor.finish())
+    }
+
+    /// Modified by DocTwill: whether the layer that `BDC /OC <properties>` begins is switched off.
+    fn is_switched_off(&self, resources: Option<&Object>, properties: &Object) -> bool {
+        let named = || {
+            let resources = self.deref_object(resources?)?;
+            let layers = self.deref_object(resources.as_dict()?.get("Properties")?)?;
+            layers.as_dict()?.get(properties.as_name()?).cloned()
+        };
+        let layer = properties
+            .as_dict()
+            .map(|_| properties.clone())
+            .or_else(named);
+        layer.is_some_and(|layer| {
+            crate::optional_content::annotation_is_excluded(&layer, self, self.default_off())
+        })
     }
 
     /// Resolve a `BDC /OC <properties>` property operand to the human-readable
@@ -17798,6 +17896,15 @@ impl PdfDocument {
         // Remember the marked-content nesting depth on entry so we can drop
         // anything this XObject leaves unbalanced (see truncate below).
         let oc_base_depth = extractor.oc_layer_depth();
+        // Modified by DocTwill: the whole of it can be in a layer that is switched off.
+        let layer = xobject_dict.get("OC");
+        let off = |layer| {
+            crate::optional_content::annotation_is_excluded(layer, self, self.default_off())
+        };
+        if layer.is_some_and(off) {
+            extractor.push_oc_layer(None);
+            extractor.switch_off();
+        }
 
         // Process operators from the XObject
         for op in operators {
@@ -17818,30 +17925,66 @@ impl PdfDocument {
                     extractor.set_ctm(state.ctm);
                 }
 
+                // Modified by DocTwill: a colour in a space that the page names.
+                Operator::SetStrokeColorSpace { name } => {
+                    let space = extractor.space(self, &name);
+                    let color = space.first();
+                    let state = state_stack.current_mut();
+                    state.stroke_space = space;
+                    state.stroke_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_stroke_color(color);
+                }
+                Operator::SetFillColorSpace { name } => {
+                    let space = extractor.space(self, &name);
+                    let color = space.first();
+                    let state = state_stack.current_mut();
+                    state.fill_space = space;
+                    state.fill_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_fill_color(color);
+                }
+                Operator::SetStrokeColor { components }
+                | Operator::SetStrokeColorN { components, .. } => {
+                    let color = state_stack.current().stroke_space.color(&components);
+                    state_stack.current_mut().stroke_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_stroke_color(color);
+                }
+                Operator::SetFillColor { components }
+                | Operator::SetFillColorN { components, .. } => {
+                    let color = state_stack.current().fill_space.color(&components);
+                    state_stack.current_mut().fill_color_rgb = (color.r, color.g, color.b);
+                    extractor.set_fill_color(color);
+                }
+
                 // Color and line style operators — must update both state_stack
                 // and extractor so q/Q save/restore works correctly.
                 Operator::SetStrokeRgb { r, g, b } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     state_stack.current_mut().stroke_color_rgb = (r, g, b);
                     extractor.set_stroke_color(Color::new(r, g, b));
                 }
                 Operator::SetStrokeGray { gray } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     state_stack.current_mut().stroke_color_rgb = (gray, gray, gray);
                     extractor.set_stroke_color(Color::new(gray, gray, gray));
                 }
                 Operator::SetStrokeCmyk { c, m, y, k } => {
+                    state_stack.current_mut().stroke_space = Default::default();
                     let (r, g, b) = crate::color::cmyk_to_rgb(c, m, y, k);
                     state_stack.current_mut().stroke_color_rgb = (r, g, b);
                     extractor.set_stroke_color(Color::new(r, g, b));
                 }
                 Operator::SetFillRgb { r, g, b } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     state_stack.current_mut().fill_color_rgb = (r, g, b);
                     extractor.set_fill_color(Color::new(r, g, b));
                 }
                 Operator::SetFillGray { gray } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     state_stack.current_mut().fill_color_rgb = (gray, gray, gray);
                     extractor.set_fill_color(Color::new(gray, gray, gray));
                 }
                 Operator::SetFillCmyk { c, m, y, k } => {
+                    state_stack.current_mut().fill_space = Default::default();
                     let (r, g, b) = crate::color::cmyk_to_rgb(c, m, y, k);
                     state_stack.current_mut().fill_color_rgb = (r, g, b);
                     extractor.set_fill_color(Color::new(r, g, b));
@@ -17940,6 +18083,11 @@ impl PdfDocument {
                         None
                     };
                     extractor.push_oc_layer(layer);
+                    if tag == "OC"
+                        && self.is_switched_off(extractor.current_resources(), &properties)
+                    {
+                        extractor.switch_off();
+                    }
                 }
                 Operator::EndMarkedContent => {
                     extractor.pop_oc_layer();

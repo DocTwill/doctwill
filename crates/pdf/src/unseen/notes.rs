@@ -216,7 +216,7 @@ fn fit(doc: &PdfDocument, look: &Object, Area([x0, y0, x1, y1]): Area) -> Matrix
 }
 
 /// Whether a paint lies over all of an area.
-fn lies_over(paint: &Paint, Area([x0, y0, x1, y1]): Area) -> bool {
+pub(super) fn lies_over(paint: &Paint, Area([x0, y0, x1, y1]): Area) -> bool {
     let (x, y) = (((x1 - x0) / 4.0).min(0.1), ((y1 - y0) / 4.0).min(0.1));
     let inner = Area([x0 + x, y0 + y, x1 - x, y1 - y]);
     corners(inner).into_iter().all(|point| paint.holds(point))

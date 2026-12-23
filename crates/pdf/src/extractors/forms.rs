@@ -7,6 +7,7 @@
 //! columns and tables.
 use crate::cache::MutexExt;
 use crate::document::PdfDocument;
+use crate::elements::PathContent;
 use crate::error::Error;
 use crate::geometry::Rect;
 use crate::layout::TextSpan;
@@ -20,6 +21,11 @@ use std::collections::HashMap;
 mod beside;
 mod grid;
 mod look;
+mod paint;
+mod printed;
+mod stacked;
+
+pub(crate) use paint::Space;
 
 type Dict = HashMap<String, Object>;
 
@@ -185,6 +191,25 @@ fn join_typed(fields: &mut Vec<Field>, has_word: impl Fn(&Rect) -> bool) {
     });
 }
 
+/// Which of the boxes stand in their column so that no other one reaches into their height.
+fn apart(boxes: &[Rect]) -> Vec<bool> {
+    let column = |at: usize| (boxes[at].x / 6.0).round() as i32;
+    let mut order: Vec<usize> = (0..boxes.len()).collect();
+    order.sort_by(|&a, &b| {
+        let below = safe_float_cmp(boxes[a].y, boxes[b].y);
+        column(a).cmp(&column(b)).then(below)
+    });
+    let mut apart = vec![true; boxes.len()];
+    for pair in order.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if column(a) == column(b) && boxes[b].y < boxes[a].y + boxes[a].height {
+            apart[a] = false;
+            apart[b] = false;
+        }
+    }
+    apart
+}
+
 /// Each line of a note goes into the line of the form beside it. Where two of them would meet in one,
 /// all of its lines stay where they are painted.
 fn part_lines(marks: &mut [Mark], line_of: impl Fn(&Mark) -> Option<f32>) {
@@ -330,6 +355,7 @@ impl PdfDocument {
     ) -> Vec<usize> {
         let mut fields = self.fields_at(page, |_| true);
         let typed = fields.iter().filter_map(|field| field.note).collect();
+        self.add_drawn_boxes(page, spans, &mut fields);
         if fields.is_empty() {
             return typed;
         }
@@ -337,6 +363,10 @@ impl PdfDocument {
         let named = self.tagged_fields(page);
         let mut beside = Beside::of(spans);
         join_typed(&mut fields, |between| beside.has_word(spans, between));
+        let is_button = |field: &&Field| matches!(field.shows, Shows::Button(_));
+        let buttons: Vec<Rect> = fields.iter().filter(is_button).map(|f| f.place).collect();
+        let mut stacked = beside.stacked(spans, &buttons).into_iter();
+        let mut free = apart(&buttons).into_iter();
         let mut marks = Vec::new();
         for Field {
             place,
@@ -352,10 +382,14 @@ impl PdfDocument {
                 Shows::Words(_) => Side::Field,
                 Shows::Caption(_) => Side::Alone,
             };
+            let apart = side == Side::Label && free.next().unwrap_or(false);
             let words = match shows {
                 Shows::Button(chosen) => {
-                    let sign = if chosen { TICKED } else { EMPTY };
-                    if beside.fill_box(spans, &place, sign) || beside.name_box(spans, &place, sign)
+                    let mut sign = if chosen { TICKED } else { EMPTY };
+                    let word = stacked.next().flatten();
+                    if beside.fill_box(spans, &place, &mut sign)
+                        || word.is_some_and(|word| beside.name_box(spans, &word, sign))
+                        || beside.name_box(spans, &place, sign)
                     {
                         continue;
                     }
@@ -384,6 +418,7 @@ impl PdfDocument {
                 side,
                 note,
                 room: None,
+                apart,
             });
         }
         if beside.make_room(spans, &mut marks) {
@@ -410,6 +445,46 @@ impl PdfDocument {
         insert(spans, runs);
         spans.retain(|run| !run.text.is_empty());
         typed
+    }
+
+    /// Add the boxes that the page itself draws to its fields. A field at the same place is the box.
+    fn add_drawn_boxes(&self, page: usize, spans: &[TextSpan], fields: &mut Vec<Field>) {
+        let (printed, signs) = (printed::printed_boxes(spans), self.unread_signs(page));
+        let find = |paths: &[PathContent], pictures: &[Rect]| {
+            let mut squares = printed::squares(paths, &printed, &signs);
+            let places: Vec<Rect> = squares.iter().map(|square| square.place).collect();
+            if places.len() > 1 {
+                let words = Beside::of(spans).stacked(spans, &places);
+                let named = squares.iter_mut().zip(words);
+                named.for_each(|(square, word)| square.named = word.is_some());
+            }
+            printed::see(&mut squares, pictures);
+            printed::boxes(squares, spans, paths)
+        };
+        let boxes = self.with_paths(page, |paths| {
+            let boxes = find(paths, &[]);
+            if boxes.is_empty() && printed.is_empty() {
+                return boxes;
+            }
+            // Few pages have boxes, and only for these it is asked what the list of paths leaves out.
+            let small = self.small_paints(page, printed::PICTURE);
+            let clear = printed::without(paths, &small.faint);
+            match (&clear, &small.pictures[..]) {
+                (None, []) => boxes,
+                (clear, pictures) => find(clear.as_deref().unwrap_or(paths), pictures),
+            }
+        });
+        for square in boxes.unwrap_or_default() {
+            let at = square.place.center();
+            if !fields.iter().any(|field| field.place.contains_point(&at)) {
+                fields.push(Field {
+                    place: square.place,
+                    content: None,
+                    shows: Shows::Button(square.marked),
+                    note: None,
+                });
+            }
+        }
     }
 
     /// Add the tables of boxes to tick that no line divides, where no other table was found.

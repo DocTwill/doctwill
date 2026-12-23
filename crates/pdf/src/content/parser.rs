@@ -498,10 +498,22 @@ fn visit_paths(data: &[u8], mut visit: impl FnMut(Operator) -> bool) {
                         b"B*" => Some(Operator::FillStrokeEvenOdd),
                         b"b*" => Some(Operator::CloseFillStrokeEvenOdd),
                         b"W*" => Some(Operator::ClipEvenOdd),
-                        // Skip text/color-space/shading operators that don't affect paths
+                        // Modified by DocTwill: a colour in a space that the page names
+                        b"cs" => {
+                            last_name(operands).map(|name| Operator::SetFillColorSpace { name })
+                        }
+                        b"CS" => {
+                            last_name(operands).map(|name| Operator::SetStrokeColorSpace { name })
+                        }
+                        b"sc" | b"scn" => Some(Operator::SetFillColor {
+                            components: all_floats(operands),
+                        }),
+                        b"SC" | b"SCN" => Some(Operator::SetStrokeColor {
+                            components: all_floats(operands),
+                        }),
+                        // Skip text/shading operators that don't affect paths
                         b"ET" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Tf" | b"Tr" | b"Ts" | b"Td"
-                        | b"TD" | b"Tm" | b"Tj" | b"TJ" | b"T*" | b"cs" | b"CS" | b"sc" | b"SC"
-                        | b"scn" | b"SCN" | b"ri" | b"sh" | b"EI" => {
+                        | b"TD" | b"Tm" | b"Tj" | b"TJ" | b"T*" | b"ri" | b"sh" | b"EI" => {
                             operand_start = i;
                             continue;
                         }
@@ -2747,6 +2759,22 @@ fn parse_floats<const N: usize>(data: &[u8]) -> Option<[f32; N]> {
         *val = parse_float(iter.next()?)?;
     }
     Some(result)
+}
+
+/// Modified by DocTwill: the name before an operator.
+fn last_name(operands: &[u8]) -> Option<String> {
+    let at = operands.iter().rposition(|&byte| byte == b'/')?;
+    let name = operands[at + 1..].split(u8::is_ascii_whitespace).next()?;
+    Some(String::from_utf8_lossy(name).into_owned())
+}
+
+/// Modified by DocTwill: the numbers before an operator. A colour has 32 parts at most, and a pattern
+/// has none.
+fn all_floats(operands: &[u8]) -> Vec<f32> {
+    let tokens = operands.split(u8::is_ascii_whitespace);
+    let numbers = tokens.filter(|token| !token.is_empty()).map(parse_float);
+    let numbers: Option<Vec<f32>> = numbers.take(33).collect();
+    numbers.unwrap_or_default()
 }
 
 /// The number that `str::parse` gives. A drawing has millions of them, nearly

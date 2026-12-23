@@ -43,6 +43,8 @@ pub(super) struct Mark {
     pub note: Option<usize>,
     /// Where the strokes or blanks begin and end that the page prints for it.
     pub room: Option<(f32, f32)>,
+    /// A box whose height no other one of its column reaches into.
+    pub apart: bool,
 }
 
 impl Mark {
@@ -101,7 +103,7 @@ impl Beside {
     }
 
     /// The runs whose letters can reach a height between two others, the highest first.
-    fn near(&self, low: f32, high: f32) -> impl Iterator<Item = usize> + '_ {
+    pub(super) fn near(&self, low: f32, high: f32) -> impl Iterator<Item = usize> + '_ {
         let from = self.lines.partition_point(|&(y, _)| y < low - self.tallest);
         let to = self.lines.partition_point(|&(y, _)| y <= high);
         let to = to.clamp(from, from + MAX_NEAR);
@@ -134,9 +136,20 @@ impl Beside {
             let mut inside = middles
                 .enumerate()
                 .filter(|(_, x)| (left..right).contains(x));
-            let from = inside.next()?.0;
-            let to = inside.next_back().map_or(from, |(i, _)| i) + 1;
-            Some(Covered { run, from, to })
+            if let Some((from, _)) = inside.next() {
+                let to = inside.next_back().map_or(from, |(i, _)| i) + 1;
+                return Some(Covered { run, from, to });
+            }
+            // A tab can be wider than a field that stands in it.
+            let from = edges
+                .windows(2)
+                .position(|e| e[0] <= left && right <= e[1])?;
+            let blank = span.text.chars().nth(from)?.is_whitespace();
+            blank.then_some(Covered {
+                run,
+                from,
+                to: from + 1,
+            })
         };
         let high = place.y + place.height;
         self.near(place.y, high).filter_map(part).collect()
@@ -186,10 +199,11 @@ impl Beside {
     }
 
     /// The page can print the box of a button itself, or the tick in it. It becomes the sign of
-    /// the button then, for there is one box to be seen.
-    pub fn fill_box(&self, spans: &mut [TextSpan], place: &Rect, sign: char) -> bool {
+    /// the button then, for there is one box to be seen. A tick that is a run of its own is taken
+    /// out: it says how the button stands, whose sign goes to its label.
+    pub fn fill_box(&self, spans: &mut [TextSpan], place: &Rect, sign: &mut char) -> bool {
         let covered = self.covered(spans, place);
-        let mark = covered.iter().find_map(|part| {
+        let mut marks = covered.iter().filter_map(|part| {
             let run = &spans[part.run];
             let signs: Vec<char> = run.text.chars().collect();
             let mut inside = (part.from..part.to).filter(|&at| !signs[at].is_whitespace());
@@ -211,17 +225,33 @@ impl Beside {
                     || apart && (at > 0 || !self.goes_on(spans, part.run, run.bbox.x)));
             (is_box(c) || tick || own()).then_some((part.run, at, c))
         });
-        let Some((run, at, c)) = mark else {
+        let Some((run, at, c)) = marks.next() else {
             return false;
         };
-        let sign = if is_tick(c) { TICKED } else { sign };
-        let run = &mut spans[run];
-        run.text = run
-            .text
-            .chars()
-            .enumerate()
-            .map(|(i, c)| if i == at { sign } else { c })
+        // A tick that is painted over the sign of a box is no sign of its own.
+        let others: Vec<_> = marks
+            .filter(|(_, _, c)| is_box(*c) || is_tick(*c))
             .collect();
+        let ticked = is_tick(c) || others.iter().any(|(_, _, c)| is_tick(*c));
+        *sign = if ticked { TICKED } else { *sign };
+        let lone = |run: usize| spans[run].text.trim().chars().count() == 1;
+        if is_tick(c) && lone(run) && others.is_empty() {
+            spans[run].text.clear();
+            return false;
+        }
+        let mut write = |run: usize, at: usize, sign: char| {
+            let signs = spans[run].text.chars().enumerate();
+            let text: String = signs.map(|(i, c)| if i == at { sign } else { c }).collect();
+            spans[run].text = if text.trim().is_empty() {
+                String::new()
+            } else {
+                text
+            };
+        };
+        write(run, at, *sign);
+        for (run, at, _) in others {
+            write(run, at, ' ');
+        }
         true
     }
 
@@ -365,7 +395,8 @@ impl Beside {
         let beside = |i: usize| {
             let run = &spans[i];
             // The letters of one line are not twice as large as others in it.
-            if mark.side == Side::Field && run.font_size > 2.0 * line.size {
+            let large = mark.side == Side::Field && run.font_size > 2.0 * line.size;
+            if large || run.text.is_empty() {
                 return None;
             }
             let middle = run.bbox.y + 0.3 * run.font_size;
@@ -444,9 +475,23 @@ impl Beside {
             (Some(first), _) => Some(first),
             (None, last) => last,
         };
-        label
-            .or_else(|| near.iter().min_by(nearest))
-            .map(|&(i, ..)| i)
+        let &(mut label, _, before, after) = label.or_else(|| near.iter().min_by(nearest))?;
+        // A box as high as several lines stands beside the middle of its label, which begins with
+        // the highest line beside it.
+        if mark.apart && after > before {
+            let mut above: Vec<_> = near.iter().map(|&(i, ..)| i).collect();
+            above.sort_by(|&a, &b| safe_float_cmp(spans[a].bbox.y, spans[b].bbox.y));
+            for i in above {
+                let (own, next, size) = (&spans[label], &spans[i], spans[label].font_size);
+                let same = (next.bbox.x - own.bbox.x).abs() < 0.3 * size
+                    && (next.font_size - size).abs() < 0.1 * size;
+                let up = next.bbox.y - own.bbox.y;
+                if same && (0.5 * size..1.5 * size).contains(&up) {
+                    label = i;
+                }
+            }
+        }
+        Some(label)
     }
 
     /// The run above or below a field that has none beside it, and whether it follows.
@@ -517,7 +562,7 @@ impl Beside {
         let (mut from, mut to) = (f32::NEG_INFINITY, f32::INFINITY);
         for i in self.near(y - 0.5 * size, y + 0.5 * size) {
             let b = &spans[i].bbox;
-            if stamp || (b.y - y).abs() > 0.5 * size {
+            if stamp || (b.y - y).abs() > 0.5 * size || spans[i].text.is_empty() {
                 continue;
             }
             if b.x + b.width / 2.0 < middle {
@@ -590,10 +635,10 @@ impl Beside {
 }
 
 /// Words farther away from a box, in letter sizes, are not taken for its label.
-const LABEL: f32 = 2.5;
+pub(super) const LABEL: f32 = 2.5;
 
 /// Whether a run is a part of a row of points that leads from some words to a box.
-fn is_leader(text: &str) -> bool {
+pub(super) fn is_leader(text: &str) -> bool {
     let mut signs = text.chars().filter(|c| !c.is_whitespace()).peekable();
     signs.peek().is_some() && signs.all(|c| matches!(c, '.' | '…' | '‥' | '·' | '․'))
 }
@@ -646,7 +691,7 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
         }
         let mut leaders: Vec<&Rect> = Vec::new();
         for j in words.near(sign.bbox.y - half, sign.bbox.y + half) {
-            if !line(&spans[j]) {
+            if !line(&spans[j]) || spans[j].text.is_empty() {
                 continue;
             }
             if leads[j] {

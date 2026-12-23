@@ -65,6 +65,29 @@ def said(path):
     return " ".join(" ".join(own).replace("|", " ").split())
 
 
+def drawn(path, draw, more=None):
+    """A page with a head and with what these operators paint."""
+    head = "BT /F 14 Tf 72 740 Td (Application) Tj ET\n"
+    return lines(form(path, [], [], more={4: stream((head + draw).encode())} | (more or {})))[1:]
+
+
+def said_of(found):
+    return " ".join(" ".join(found).replace("|", " ").split())
+
+
+def word(x, y, words, size=11):
+    return f"BT /F {size} Tf {x} {y} Td ({words}) Tj ET\n"
+
+
+def square(x, y, side=10, paint="S"):
+    return f"{x} {y} {side} {side} re {paint}\n"
+
+
+CROSS = "{x} {y} m {r} {t} l S {x} {t} m {r} {y} l S\n"
+TICK = "{x} {m} m {m2} {y} l {r2} {t2} l S\n"
+PAIR = [("Cats", 700), ("Dogs", 680)]
+
+
 @pytest.mark.parametrize(
     "state, sign",
     [
@@ -588,6 +611,359 @@ def test_a_note_stays_apart_from_the_field_before_it(tmp_path):
     assert "Place: Athens Number: 258" in read
 
 
+@pytest.mark.parametrize(
+    "mark", [CROSS, TICK, "BT /F 10 Tf {x} {y} Td (X) Tj ET\n", "BT /Z 10 Tf {x} {y} Td (4) Tj ET\n"]
+)
+def test_a_square_drawn_beside_a_word_is_a_box(tmp_path, mark):
+    draw = ""
+    for y in (700, 680, 660):
+        draw += (
+            word(72, y, "Question")
+            + square(200, y - 1)
+            + word(215, y, "Yes")
+            + square(260, y - 1)
+            + word(275, y, "No")
+        )
+    at = {"x": 202, "y": 681, "r": 208, "t": 687, "m": 684, "m2": 205, "r2": 212, "t2": 691}
+    drawn(tmp_path / "drawn.pdf", draw + mark.format(**at))
+    empty = "Question ☐ Yes ☐ No"
+    assert said(tmp_path / "drawn.pdf") == f"Application {empty} Question ☒ Yes ☐ No {empty}"
+
+
+@pytest.mark.parametrize(
+    "ground", ["/White cs 1 sc", "/White cs 1 scn", "1 g", "/Ink cs 0 scn", "0 0 0 0 k", "0.9 0.95 1 rg"]
+)
+def test_a_box_with_a_light_ground_is_empty(tmp_path, ground):
+    draw = "".join(
+        f"q {ground} {square(72, y - 1, paint='f')} Q {square(72, y - 1)}{word(88, y, name)}"
+        for name, y in PAIR
+    )
+    page = (
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R/Z 6 0 R>>"
+    )
+    page += "/ColorSpace<</White[/ICCBased 9 0 R]/Ink[/Separation/Own/DeviceGray 11 0 R]>>>>>>"
+    tint = "<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>"
+    more = {100: page, 9: stream(b"", b"/N 1/Alternate/DeviceGray"), 11: tint}
+    assert drawn(tmp_path / "ground.pdf", draw, more) == ["☐ Cats", "☐ Dogs"]
+
+
+def rounded(x, y, side=10):
+    a, b, r = 1, side - 1, side
+    corner = f"{x} {y + a} m {x} {y + b} l {x} {y + r} {x} {y + r} {x + a} {y + r} c {x + b} {y + r} l "
+    corner += f"{x + r} {y + r} {x + r} {y + r} {x + r} {y + b} c {x + r} {y + a} l "
+    return corner + f"{x + r} {y} {x + r} {y} {x + b} {y} c {x + a} {y} l {x} {y} {x} {y} {x} {y + a} c h S\n"
+
+
+def stepped(x, y, side=10):
+    """Each corner is cut by two very short lines."""
+    a, b, r = 0.1, side - 0.1, side
+    steps = [
+        (0, a),
+        (0, b),
+        (0, r),
+        (a, r),
+        (b, r),
+        (r, r),
+        (r, b),
+        (r, a),
+        (r, 0),
+        (b, 0),
+        (a, 0),
+        (0, 0),
+        (0, a),
+    ]
+    ways = " l ".join(f"{x + u} {y + v}" for u, v in steps[1:])
+    return f"1 g {x} {y + a} m {ways} l b 0 g\n"
+
+
+def raised(x, y, side=10):
+    """A line around it, and a light and a dark edge within, as a viewer paints a raised field."""
+    a, b, c, d = 1, 2, side - 1, side - 2
+    dark = [(a, a), (a, c), (c, c), (d, d), (b, d), (b, b)]
+    light = [(c, c), (c, a), (a, a), (b, b), (d, b), (d, d)]
+    edges = ""
+    for tone, points in ((0.5, dark), (0.75, light)):
+        ways = " l ".join(f"{x + u} {y + v}" for u, v in points[1:])
+        edges += f"{tone} g {x + points[0][0]} {y + points[0][1]} m {ways} l f "
+    return f"1 g {square(x, y, side, 'f')}{edges}0 g {x + 0.5} {y + 0.5} {side - 1} {side - 1} re s\n"
+
+
+def sunken(x, y, side=10):
+    """White, with a line of its own for each side, and dark ones within two of them."""
+    end = side - 0.25
+    ways = [
+        (0, end, end, end, 0.5),
+        (0.25, 0, 0.25, end, 0.5),
+        (0.75, 1, 0.75, 9, 0.25),
+        (1, 9.25, 9, 9.25, 0.25),
+    ]
+    ways += [(end, 0, end, side, 0.83), (0, 0.25, side, 0.25, 0.83)]
+    lines_ = "".join(f"{tone} G {x + a} {y + b} m {x + c} {y + d} l S " for a, b, c, d, tone in ways)
+    return f"q 1 g {square(x, y, side, 'f')}0.5 w {lines_}Q\n"
+
+
+@pytest.mark.parametrize("draw_box", [rounded, stepped, raised, sunken])
+def test_a_box_can_have_round_corners_or_edges_of_light_and_shadow(tmp_path, draw_box):
+    draw = "".join(draw_box(72, y - 1) + word(88, y, name) for name, y in PAIR)
+    draw += draw_box(172, 699) + CROSS.format(x=174, y=701, r=180, t=707) + word(188, 700, "Birds")
+    assert said_of(drawn(tmp_path / "shape.pdf", draw)) == "☐ Cats ☒ Birds ☐ Dogs"
+
+
+def test_points_or_a_number_can_stand_between_a_box_and_its_word(tmp_path):
+    points = "".join(word(x, 700, ".") for x in range(202, 480, 12)) + word(482, 700, "\\267")
+    lead = word(72, 700, "Check here if you moved") + points + square(492, 699)
+    items = "".join(
+        square(72, 659 - 20 * n) + word(88, 660 - 20 * n, f"{n}.") + word(104, 660 - 20 * n, name)
+        for n, name in ((1, "Cats"), (2, "Dogs"))
+    )
+    line = (
+        word(72, 580, "Form(s): 1")
+        + square(130, 579)
+        + word(144, 580, "8814")
+        + word(188, 580, "2")
+        + square(198, 579)
+    )
+    line += word(212, 580, "4972") + word(256, 580, "3") + square(266, 579)
+    read = said_of(drawn(tmp_path / "between.pdf", lead + items + line))
+    assert read == "Check here if you moved ☐ ☐ 1. Cats ☐ 2. Dogs Form(s): 1 ☐ 8814 2 ☐ 4972 3 ☐", read
+
+
+def test_a_box_stands_at_the_middle_of_a_label_of_two_lines(tmp_path):
+    draw = ""
+    for y, state in ((700, ""), (660, CROSS.format(x=74, y=657, r=80, t=663)), (620, "")):
+        draw += (
+            square(72, y - 5)
+            + state
+            + word(88, y + 2, "Check here if you used", 8)
+            + word(88, y - 7, f"another way in {y}", 8)
+        )
+    found = drawn(tmp_path / "two.pdf", draw)
+    assert said_of(found) == " ".join(
+        f"{'☒' if y == 660 else '☐'} Check here if you used another way in {y}" for y in (700, 660, 620)
+    )
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_a_high_box_stands_before_the_first_line_of_its_label(tmp_path, own):
+    """A box as high as two lines, drawn or a field of its own, beside three lines of a label."""
+    label = [
+        "Family member: this includes all",
+        "children up to the age of 18 who",
+        "live with their parents.",
+    ]
+    draw, fields, want = "", [], []
+    for n, y in enumerate((700, 645, 590)):
+        draw += "" if own else square(72, y, 20)
+        fields += [box(72, y, "/AS/Off", height=20)] if own else []
+        draw += "".join(word(100, y + 15.4 - 11.5 * k, f"{line} {n}", 10) for k, line in enumerate(label))
+        want.append("☐ " + " ".join(f"{line} {n}" for line in label))
+    head = "BT /F 14 Tf 72 740 Td (Application) Tj ET\n"
+    found = lines(form(tmp_path / "three.pdf", [], fields, more={4: stream((head + draw).encode())}))[1:]
+    assert said_of(found) == " ".join(want)
+
+
+def test_the_last_box_of_a_row_can_stand_farther_from_its_word(tmp_path):
+    draw = word(77.2, 700, "Requested service: ", 9)
+    for x, name, at in ((228, "Standard: ", 296), (330.8, "Priority: ", 399), (432, "Emergency: ", 507)):
+        draw += word(x, 700, name, 9) + square(at, 695, 17)
+    found = said_of(drawn(tmp_path / "row.pdf", draw))
+    assert found == "Requested service: Standard: ☐ Priority: ☐ Emergency: ☐"
+
+
+def test_all_boxes_of_a_page_can_be_drawn_at_once(tmp_path):
+    """One path has the squares of all boxes, and one stroke draws them."""
+    names = [("Cats", 72, 700), ("Dogs", 172, 700), ("Birds", 72, 680), ("Fish", 172, 680)]
+    draw = " ".join(f"{x} {y - 1} 10 10 re" for _, x, y in names) + " S\n"
+    draw += "".join(word(x + 16, y, name) for name, x, y in names)
+    draw += CROSS.format(x=174, y=701, r=180, t=707)
+    drawn(tmp_path / "once.pdf", draw)
+    assert said(tmp_path / "once.pdf") == "Application ☐ Cats ☒ Dogs ☐ Birds ☐ Fish"
+    # Lines that a path draws beside each other are no box.
+    lines_ = "72 699 m 82 699 l 172 699 m 182 699 l S\n"
+    both = lines_ + word(88, 700, "Cats") + word(188, 700, "Dogs")
+    assert said_of(drawn(tmp_path / "lines.pdf", both)) == "Cats Dogs"
+
+
+@pytest.mark.parametrize("far", [False, True])
+def test_a_tick_in_a_drawn_box_goes_to_its_label(tmp_path, far):
+    """The tick is a letter of its own. Far from the words, points lead to it."""
+    x = 320 if far else 190
+    points = "".join(word(at, 700, ".") for at in range(202, 310, 12)) if far else ""
+    draw = word(72, 700, "Check here if you moved") + points + square(x, 699)
+    draw += f"BT /Z 10 Tf {x + 1} 700 Td (4) Tj ET\n"
+    draw += word(72, 670, "Name of the town") + square(190, 669) + word(206, 670, "Oslo")
+    read = said_of(drawn(tmp_path / "tick.pdf", draw))
+    assert read == "Check here if you moved ☒ Name of the town ☐ Oslo", read
+
+
+def test_a_cross_drawn_over_a_printed_box_ticks_it(tmp_path):
+    """The box is a letter of a font for signs, and somebody drew a line over it by hand."""
+    font = "/Resources<</Font<</F 5 0 R/Z 6 0 R>>>>"
+    draw = "".join(f"BT /Z 10 Tf 72 {y} Td (o) Tj ET\n" + word(88, y, name) for name, y in PAIR)
+    page = f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R{font}>>"
+    plain = said_of(drawn(tmp_path / "plain.pdf", draw, {100: page}))
+    ticked = said_of(drawn(tmp_path / "ticked.pdf", draw + "72 699 m 81 708 l S\n", {100: page}))
+    assert plain.count("☒") == 0 and ticked.startswith("☒ Cats") and ticked.count("☒") == 1
+
+
+def test_boxes_wider_than_high_stand_before_their_words(tmp_path):
+    names = ["Petitioner", "Respondent", "Attorney", "Other party", "Nobody"]
+    draw = "".join(
+        f"72 {700 - 20 * n} 18 9 re S {word(95, 701 - 20 * n, name)}" for n, name in enumerate(names)
+    )
+    ticked = draw + CROSS.format(x=77, y=661, r=83, t=667)
+    found = [f"{'☒' if name == 'Attorney' else '☐'} {name}" for name in names]
+    assert drawn(tmp_path / "wide.pdf", ticked) == found
+    # Two of them can be cells for a number.
+    cells = "".join(
+        f"72 {700 - 20 * n} 18 9 re S {word(95, 701 - 20 * n, name)}"
+        for n, name in enumerate(["days", "hours"])
+    )
+    assert not {"☐", "☒"} & set("".join(drawn(tmp_path / "cells.pdf", cells)))
+
+
+def test_nothing_of_a_layer_that_is_switched_off_is_a_box_or_a_tick(tmp_path):
+    draw = "".join(square(72, y - 1) + word(88, y, name) for name, y in PAIR)
+    draw += (
+        "/OC /L BDC "
+        + CROSS.format(x=74, y=701, r=80, t=707)
+        + square(172, 699)
+        + "EMC "
+        + word(188, 700, "Birds")
+    )
+    draw += "/Off Do\n"
+    page = (
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R/Z 6 0 R>>"
+    )
+    page += "/XObject<</Off 71 0 R>>/Properties<</L 70 0 R>>>>>>"
+    hidden = CROSS.format(x=74, y=681, r=80, t=687).encode()
+    more = {
+        1: "<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[70 0 R]/D<</OFF[70 0 R]>>>>>>",
+        70: "<</Type/OCG/Name(Answers)>>",
+        71: stream(hidden, b"/Type/XObject/Subtype/Form/BBox[0 0 612 792]/OC 70 0 R"),
+        100: page,
+    }
+    assert said_of(drawn(tmp_path / "layer.pdf", draw, more)) == "☐ Cats Birds ☐ Dogs"
+
+
+def test_squares_for_another_reason_are_no_boxes(tmp_path):
+    cells = word(72, 700, "Name") + "".join(square(120 + 12 * n, 698, 12) for n in range(9))
+    keys = "".join(
+        square(72, 640 - 20 * n, paint="B") + word(90, 641 - 20 * n, name)
+        for n, name in enumerate(("North", "South"))
+    )
+    keys = f"0.2 0.4 0.8 rg\n{keys}" + square(72, 600) + word(90, 601, "West")
+    points = "".join(square(300 + 31 * n, 400 + 17 * n, 7) for n in range(8)) + word(312, 401, "Growth")
+    numbers = "".join(
+        square(72 + 60 * n, 300, 14) + word(76 + 60 * n, 303, n) + word(92 + 60 * n, 303, "Step")
+        for n in range(1, 4)
+    )
+    for n, draw in enumerate((cells, keys, points, numbers)):
+        assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw)))
+
+
+def test_the_only_square_of_a_page_is_a_box_if_nothing_else_hangs_on_it(tmp_path):
+    alone = square(72, 699) + word(88, 700, "Nothing to report")
+    assert drawn(tmp_path / "alone.pdf", alone) == ["☐ Nothing to report"]
+    wire = "82 704 m 86 704 l 86 760 l S\n"
+    page_number = square(72, 699) + word(88, 700, "230") + word(120, 700, "Journal of old books")
+    coloured = f"0.9 0.6 0.4 rg {square(72, 699, paint='B')} 0 g {word(88, 700, 'These rooms are taken')}"
+    diamond = "0 0.4 0.4 rg 200 704 m 205 709 l 210 704 l 205 699 l h f 0 g\n" + word(216, 700, "This year")
+    sizes = "72 712 20 10 re S\n" + word(98, 714, "Two metres")
+    for n, draw in enumerate((alone + wire, page_number, coloured, alone + diamond, alone + sizes)):
+        assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw))), n
+
+
+def test_a_square_with_a_picture_in_it_is_no_box(tmp_path):
+    draw = ""
+    for n, name in enumerate(("Flat", "Steep", "Very steep")):
+        y = 700 - 20 * n
+        draw += square(72, y - 1) + word(88, y, name)
+        for x0, y0, x1, y1 in ((74, 1, 80, 4 + n), (74, 3, 77, 8), (75, 6, 77, 8)):
+            draw += f"{x0} {y + y0} m {x1} {y + y0} l {x1} {y + y1} l f\n"
+    assert not {"☐", "☒"} & set("".join(drawn(tmp_path / "pictures.pdf", draw)))
+
+
+def many(paint, names=("Cats", "Dogs", "Birds")):
+    """Words below each other with what is painted before each of them."""
+    return "".join(paint(700 - 20 * n) + word(90, 700 - 20 * n, name) for n, name in enumerate(names))
+
+
+SMALL = "/Type/XObject/Subtype/Image/ColorSpace/DeviceGray/BitsPerComponent 8/Width 8/Height 8"
+
+
+def painted(path, draw):
+    """The page can paint a picture, a shading, and what is nearly clear."""
+    names = "/Font<</F 5 0 R/Z 6 0 R>>/XObject<</Picture 9 0 R>>/ExtGState<</Faint<</ca .2/CA .2>>>>"
+    shade = "/Shading<</Blue<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 600 0]/Function 11 0 R>>>>"
+    page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources"
+    more = {
+        100: f"{page}<<{names}{shade}>>>>",
+        9: stream(bytes(range(0, 128, 2)), SMALL.encode()),
+        11: "<</FunctionType 2/Domain[0 1]/C0[0.1 0.4 0.8]/C1[0.2 0.7 0.9]/N 1>>",
+    }
+    return drawn(path, draw, more)
+
+
+def test_parts_of_a_drawing_are_no_boxes(tmp_path):
+    def body(y):
+        return f"1 g 72 {y} m 72 {y + 5} l 72 {y + 7} 74 {y + 7} 75 {y + 7} c 80 {y + 7} l 82 {y + 7} 82 {y + 6} 82 {y + 5} c 82 {y} l b 0 g\n"
+
+    def pin(y):
+        return square(72, y - 1) + f"77 {y + 4} m 60 {y + 4} l 60 500 l S\n"
+
+    def icon(y):
+        dots = "".join(f"{x} {y + up} 1.5 1.5 re f " for x in (74, 78) for up in (1, 5))
+        return square(72, y - 1) + f"0.94 g {dots} 0 g\n"
+
+    def key(y):
+        return f"q 72 {y - 1} 10 10 re W n 40 0 0 40 60 {y - 9} cm /Picture Do Q " + square(72, y - 1)
+
+    bars = "60 600 m 300 600 l S " + "".join(
+        square(80 + 60 * n, 600) + word(76 + 60 * n, 590, name, 8)
+        for n, name in enumerate(("2019", "2020", "2021"))
+    )
+    letter = "{0} 699 m {0} 708 l {1} 708 l {1} 706 l {2} 706 l {2} 704 l {1} 704 l {1} 702 l {2} 702 l {2} 699 l h f "
+    title = (
+        letter.format(60, 62, 69)
+        + square(72, 699, 9)
+        + letter.format(83, 85, 92)
+        + word(100, 700, "of the year")
+    )
+    button = square(72, 699, 14) + "4 w 0.1 w 92 699 60 14 re S\n" + word(96, 703, "Admission")
+    for n, draw in enumerate((many(body), many(pin), many(icon), many(key), bars, title, button)):
+        found = "".join(painted(tmp_path / f"{n}.pdf", draw))
+        assert not {"☐", "☒"} & set(found), (n, found)
+
+
+def test_a_tick_can_be_a_picture_or_a_shading(tmp_path):
+    ticks = {
+        "q 7 0 0 6 74 702 cm /Picture Do Q\n": "☒ Cats ☐ Dogs ☐ Birds",
+        "q 73 703 m 76 700 l 83 708 l 76 702 l h W n /Blue sh Q\n": "☒ Cats ☐ Dogs ☐ Birds",
+        # A letter of a watermark is no mark.
+        "q /Faint gs 73 700 m 77 709 l 81 700 l 79 700 l 77 705 l 75 700 l h f Q\n": "☐ Cats ☐ Dogs ☐ Birds",
+    }
+    for n, (tick, read) in enumerate(ticks.items()):
+        found = said_of(painted(tmp_path / f"{n}.pdf", many(lambda y: square(72, y - 1)) + tick))
+        assert found == read, (n, found)
+
+
+def test_a_small_tick_over_a_printed_box_ticks_it(tmp_path):
+    """The square of the sign is smaller than its letter, and the line of the tick has a width."""
+    signs = many(lambda y: f"BT /Z 10 Tf 72 {y} Td (o) Tj ET\n")
+    found = said_of(painted(tmp_path / "small.pdf", signs + "1 w 74.5 703 m 75.5 702 l 77.3 704.8 l S\n"))
+    assert found.startswith("☒ Cats") and found.count("☒") == 1, found
+
+
+def test_a_field_over_a_drawn_square_is_one_box(tmp_path):
+    draw = "".join(square(72, y - 1) + word(88, y, name) for name, y in PAIR)
+    fields = [box(72, 699, "/AS/Yes"), box(72, 679, "/AS/Off")]
+    assert lines(form(tmp_path / "one.pdf", [], fields, more={4: stream(draw.encode())})) == [
+        "☒ Cats",
+        "☐ Dogs",
+    ]
+
+
 def test_the_word_behind_a_printed_box_goes_on_in_its_line(tmp_path):
     """The blank behind the sign of a box can reach over the next word, as in the files of Word."""
     draw = "".join(f"72 {y} 300 .8 re f " for y in (600, 620, 640))
@@ -684,6 +1060,69 @@ def test_a_list_with_boxes_beside_a_text_stays_a_column(tmp_path):
     read = said(form(tmp_path / "beside.pdf", words, fields))
     assert " ".join(text) in read
     assert " ".join(f"{'☒' if n % 2 else '☐'} {word}" for n, word in enumerate(papers)) in read
+
+
+@pytest.mark.parametrize("above", [False, True])
+def test_a_word_above_or_below_a_box_is_its_label(tmp_path, above):
+    """Two telephone numbers with two boxes each, and the words in one line below or above them."""
+    y = 716 if above else 690
+    words = [(72, 740, 10, "Telephone"), (300, 740, 10, "Second telephone")]
+    words += [
+        (x, y, 7, name)
+        for x, name in ((139, "Mobile"), (171, "Land line"), (469, "Mobile"), (501, "Land line"))
+    ]
+    fields = [
+        box(x, 700, f"/AS/{state}") for x, state in ((145, "Yes"), (180, "Off"), (475, "Off"), (510, "Yes"))
+    ]
+    read = said(form(tmp_path / "row.pdf", words, fields))
+    for part in ("☒ Mobile ☐ Land line", "☐ Mobile ☒ Land line"):
+        assert part in read, read
+
+
+def test_boxes_below_the_words_of_one_run_have_a_word_each(tmp_path):
+    words = [(72, 700, 10, "Currency"), (300, 687, 10, "USD / CAD / YEN / EUR")]
+    fields = [
+        box(x, 698, f"/AS/{state}") for x, state in ((305, "Off"), (334, "Yes"), (362, "Off"), (390, "Off"))
+    ]
+    read = said(form(tmp_path / "one.pdf", words, fields))
+    assert "☐ USD / ☒ CAD / ☐ YEN / ☐ EUR" in read, read
+
+
+def test_drawn_boxes_can_have_their_words_below_them(tmp_path):
+    draw = "".join(
+        square(x, 700) + word(x + at, 690, name, 7)
+        for x, at, name in ((145, -5, "Mobile"), (180, -9, "Land line"))
+    )
+    read = said_of(drawn(tmp_path / "drawn.pdf", draw + CROSS.format(x=182, y=702, r=188, t=708)))
+    assert "☐ Mobile ☒ Land line" in read, read
+
+
+def test_boxes_in_rows_below_each_other_keep_their_columns(tmp_path):
+    words = [(200, 720, 10, "Yes"), (240, 720, 10, "No"), (72, 700, 10, "Smoker"), (72, 680, 10, "Driver")]
+    fields = [
+        box(x, y, f"/AS/{state}")
+        for x, y, state in ((203, 698, "Yes"), (242, 698, "Off"), (203, 678, "Off"), (242, 678, "Yes"))
+    ]
+    read = said(form(tmp_path / "rows.pdf", words, fields))
+    assert "Yes No Smoker ☒ ☐ Driver ☐ ☒" in read, read
+
+
+def test_a_box_within_a_wide_blank_stands_between_the_words(tmp_path):
+    """One tab reaches from the end of a word over the box to the next word."""
+    widths = " ".join("5000" if chr(code) == "~" else "500" for code in range(32, 127))
+    letters = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> "
+        b"endcodespacerange 1 beginbfrange <20> <7A> <0020> endbfrange 1 beginbfchar <7E> <0009> endbfchar "
+        b"endcmap end end"
+    )
+    more = {
+        5: "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 126"
+        f"/Widths[{widths}]/ToUnicode 90 0 R>>",
+        90: stream(letters),
+    }
+    row = [(72, 700, 10, "Insured: Yes~No")]
+    fields = [box(141, 698, "/AS/Yes"), box(195, 698, "/AS/Off")]
+    assert lines(form(tmp_path / "tab.pdf", row, fields, more=more)) == ["Insured: Yes ☒ No ☐"]
 
 
 def test_a_blank_between_a_box_and_its_label_tears_no_line(tmp_path):
