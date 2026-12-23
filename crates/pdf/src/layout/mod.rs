@@ -26,4 +26,4 @@ pub(crate) use slanted::STAMP;
 pub use slanted::{is_slanted, slanted_lines};
 pub use text_block::{Color, FontWeight, PageText, TextBlock, TextChar, TextLine, TextSpan, Word};
 
-pub use crate::text::ideographs::{had_room, line_runs_on, numbered, runs_on};
+pub use crate::text::ideographs::{begins, had_room, line_runs_on, runs_on};

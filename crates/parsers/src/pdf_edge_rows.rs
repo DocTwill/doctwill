@@ -16,6 +16,9 @@ use doctwill_core::Merge;
 use doctwill_pdf::geometry::Rect;
 use std::collections::HashMap;
 
+/// Rows of a table that are looked at from its edge.
+const MAX_ROWS: usize = 64;
+
 /// How many letters more one text has than another.
 #[derive(Default)]
 struct Balance {
@@ -88,7 +91,7 @@ impl Furniture {
         let (mut balance, mut from, mut next) = (Balance::default(), 0, 0);
         let (mut whole, mut held) = (Vec::new(), false);
         let (mut best, all) = ((0, 0), rows.len());
-        for (n, row) in rows.enumerate() {
+        for (n, row) in rows.take(MAX_ROWS).enumerate() {
             let even = balance.uneven == 0;
             let keys = row.iter().map(|cell| Shown::of(cell).key());
             let keys: Vec<String> = keys.filter(|key| !key.is_empty()).collect();

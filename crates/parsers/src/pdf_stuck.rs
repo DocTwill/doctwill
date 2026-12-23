@@ -390,6 +390,7 @@ mod tests {
                 used: false,
                 under: None,
                 sure: false,
+                doubt: false,
                 parts: Vec::new(),
                 first: None,
             });

@@ -104,6 +104,11 @@ const MANY: (usize, f32) = (3, 2. / 3.);
 const PLACE: f32 = 2.5;
 /// Lines that a page needs for its furniture to be told from its text.
 const MIN_ROWS: usize = 4;
+/// Lines that make a text of its own. A label with an address has fewer.
+const OWN_ROWS: usize = 8;
+/// Lines of a page that are looked for on the pages before, and how much of
+/// the end of these.
+const MAX_OWN: (usize, usize) = (64, 100_000);
 /// Lines of a page that are looked at. A page with more keeps its text.
 const MAX_ROWS: usize = 5_000;
 /// Rows of a table that are looked at for text on both sides of a line.
@@ -371,18 +376,9 @@ impl<'a> Row<'a> {
     /// page stays there: a number that the file tags, or that counts one page.
     fn shared(&self, margins: &Margins, page: usize, only: bool) -> Leaves {
         let text = self.text.trim();
-        // One or two numbers without a word are a page number too, as "2* 19"
-        // where the sheet has its number. A year or three numbers are a date.
-        let letters = text.chars().filter(|c| c.is_alphabetic()).count();
-        let mut numbers = text
-            .split(|c: char| !c.is_numeric())
-            .filter(|n| !n.is_empty());
-        let year = |n: &str| n.parse().is_ok_and(|n: usize| (1900..2100).contains(&n));
-        let short = |n: &str| n.len() < 5 && !year(n);
-        let few = letters == 0 && numbers.by_ref().take(2).all(short) && numbers.next().is_none();
-        if alone(text) || few {
+        if alone(text) || brief(text) {
             let number = value(text);
-            let named = letters > 1 && number.is_some();
+            let named = letters(text) > 1 && number.is_some();
             return if !only || named || number == Some(1) || self.marked() {
                 Leaves::Always
             } else {
@@ -408,6 +404,28 @@ impl<'a> Row<'a> {
             at = start + s.text.trim().len();
             start..at
         })
+    }
+
+    /// Whether one number stands in it as that of a page does. Columns can
+    /// have numbers for names.
+    fn counted(&self, page: usize) -> bool {
+        let numbers = || self.spans.iter().filter(|s| alone(s.text.trim())).count();
+        self.paged(page) || self.folio(page).is_some_and(|f| f.apart) && numbers() < 2
+    }
+
+    /// Whether it shows the number of a page, and not one that can be of what
+    /// the page says: "7", "Page 7", "Quay 7 / 32", "Quay - 7 -".
+    fn paged(&self, page: usize) -> bool {
+        // "#7" and "№ 7" are labels.
+        let bare = |c: char| c.is_numeric() || c.is_whitespace() || "|/·•-–—".contains(c);
+        let numbers = brief(&self.text) && self.text.chars().all(bare);
+        let sure = |number: &str| {
+            let signs = number.contains(['/', '-', '–', '—']) && number.chars().all(bare);
+            signs || letters(number) > 1
+        };
+        let folio = || self.folio(page).filter(|f| f.apart);
+        let named = |f: Folio| self.text.get(f.at).is_some_and(sure);
+        numbers || alone(&self.text) || folio().is_some_and(named)
     }
 
     /// The page number at one end of the line, or alone between its cells. A
@@ -823,6 +841,16 @@ fn letters(text: &str) -> usize {
     text.chars().filter(|c| c.is_alphabetic()).count()
 }
 
+/// One or two numbers without a word are a page number too, as "2* 19" where
+/// the sheet has its number. A year or three numbers are a date.
+fn brief(text: &str) -> bool {
+    let numbers = text.split(|c: char| !c.is_numeric());
+    let mut numbers = numbers.filter(|n| !n.is_empty());
+    let year = |n: &str| n.parse().is_ok_and(|n: usize| (1900..2100).contains(&n));
+    let short = |n: &str| n.len() < 5 && !year(n);
+    letters(text) == 0 && numbers.by_ref().take(2).all(short) && numbers.next().is_none()
+}
+
 /// The letters of a key, or its numbers when it has no letter.
 fn named(key: String) -> String {
     let letters: String = key.chars().filter(|c| !c.is_numeric()).collect();
@@ -844,7 +872,7 @@ fn spell(out: &mut String, text: &str) {
             space(out);
         }
         if c.is_alphanumeric() {
-            out.extend(c.to_lowercase());
+            super::pdf_evidence::lower(out, c);
         }
         if sign {
             space(out);
@@ -1146,9 +1174,12 @@ struct Line {
     used: bool,
     /// The size of its letters, if the text of the page is printed over it.
     under: Option<f32>,
-    /// More than its words in the same place shows what it is: the file, or a
-    /// number that counts on.
+    /// More than its words in the same place shows what it is: the number of
+    /// the page. The names of the columns that a table has again on the next
+    /// page can have the tag of a running line.
     sure: bool,
+    /// It can be what the page says.
+    doubt: bool,
     /// The words of its parts, without the page number.
     parts: Vec<String>,
     /// The line can be the first of its kind, which stays in the text.
@@ -1342,6 +1373,8 @@ pub(super) struct Furniture {
     first: Vec<(String, Rect)>,
     printed: Vec<folios::Printed>,
     placed: bool,
+    /// Other lines of the page.
+    own: Vec<String>,
     titles: HashMap<String, Option<Rect>>,
     /// The page that a reader sees.
     visible: Option<Rect>,
@@ -1362,7 +1395,7 @@ impl Furniture {
         let margins = margins.as_ref();
         let labels = Labels::default();
         let mut found = Self::find(spans, (page, visible), margins, text, &labels, None, false);
-        found.settle("", &mut HashSet::new());
+        found.settle("", &mut HashSet::new(), &mut HashSet::new());
         found
     }
 
@@ -1460,9 +1493,10 @@ impl Furniture {
             let header = row.y > middle;
             let first = first(row, (leaves, false), header, &said);
             if let Some(line) = found.add(row, page, header, false, first) {
-                line.sure = true;
+                line.sure = row.counted(page);
             }
         }
+        let titles = found.lines.len();
         for title in standing {
             let leaves = if title.before {
                 Leaves::Always
@@ -1475,6 +1509,7 @@ impl Furniture {
                 line.sure = true;
             }
         }
+        let titles = titles..found.lines.len();
         let Some(body) = dominant(rows.iter().flat_map(|r| r.spans.iter().copied())) else {
             return found;
         };
@@ -1608,10 +1643,29 @@ impl Furniture {
         let said = |words: &str| said.get_or_init(others).contains(words);
         let leaves = |(_, cue): &&(usize, Cue)| cue.leaves != Leaves::Never;
         let before = |row: &Row| again.iter().any(|c| c.before && c.mark.under(row));
+        let going = |i: usize| {
+            let mut lines = head.iter().chain(&foot).filter(leaves);
+            lines.any(|&(j, _)| j == i)
+        };
+        let (gone, own): (Vec<usize>, Vec<usize>) = (0..rows.len()).partition(|&i| going(i));
+        let mut lines = tagged.iter().chain(gone.iter().map(|&i| &rows[i]));
+        let paged = lines.any(|row| row.paged(page));
+        // What a page of a few lines says can be its number, "Ticket No. 7".
+        // The same words on every page are no more than a head where another
+        // line has words of its own, or the number of the page.
+        let sure = |row: &Row, cue: &Cue| cue.counts || cue.said && row.counted(page);
+        let doubt = |row: &Row, cue: &Cue| {
+            let same = !paged && (own.is_empty() || !cue.again);
+            !cue.said && if cue.counts { !row.paged(page) } else { same }
+        };
+        for title in &mut found.lines[titles] {
+            title.doubt = !paged && own.is_empty();
+        }
         for &(i, ref cue) in head.iter().filter(leaves) {
             let first = first(&rows[i], (cue.leaves, cue.counts), true, &said);
             if let Some(line) = found.add(&rows[i], page, true, before(&rows[i]), first) {
-                line.sure = cue.counts || cue.said;
+                line.sure = sure(&rows[i], cue);
+                line.doubt = doubt(&rows[i], cue);
             }
         }
         for &(i, ref cue) in foot.iter().rev().filter(leaves) {
@@ -1625,8 +1679,13 @@ impl Furniture {
             }
             let first = first(&rows[i], (cue.leaves, cue.counts), false, &said);
             if let Some(line) = found.add(&rows[i], page, false, before(&rows[i]), first) {
-                line.sure = cue.counts || cue.said;
+                line.sure = sure(&rows[i], cue);
+                line.doubt = doubt(&rows[i], cue);
             }
+        }
+        if !found.lines.is_empty() {
+            let own = own.iter().take(MAX_OWN.0);
+            found.own = own.map(|&i| rows[i].text.clone()).collect();
         }
         // A distant small copy of a large title may have supplied its
         // position. Keep the actual title box for this ambiguity only.
@@ -1658,26 +1717,53 @@ impl Furniture {
     /// of the pages close before has, or a line of furniture `told` before.
     /// The words of the others stay, but not their page number. A head that
     /// no page before has stays whole or leaves whole.
-    fn settle(&mut self, close: &str, told: &mut HashSet<String>) {
+    ///
+    /// A ticket says little that the one before does not, but for its number.
+    /// There a line in `doubt` leaves only if it is among those that `ran`: a
+    /// page before with a text of its own has it.
+    fn settle(&mut self, close: &str, told: &mut HashSet<String>, ran: &mut HashSet<String>) {
+        let before = OnceCell::new();
+        let before = || {
+            before.get_or_init(|| {
+                let mut words = String::new();
+                spell(&mut words, close);
+                words
+            })
+        };
+        let new = |line: &Line| !ran.contains(&named(line.key.clone()));
+        if self.lines.iter().any(new) {
+            let near = before();
+            let near = &near[near.ceil_char_boundary(near.len().saturating_sub(MAX_OWN.1))..];
+            let own = self.own.iter().filter(|row| {
+                let mut words = String::new();
+                spell(&mut words, row);
+                !near.contains(&words)
+            });
+            if own.take(OWN_ROWS).count() < OWN_ROWS {
+                let lines = std::mem::take(&mut self.lines).into_iter();
+                let (stay, leave): (Vec<Line>, _) = lines.partition(|l| l.doubt && new(l));
+                self.lines = leave;
+                self.printed
+                    .retain(|p| !stay.iter().any(|line| p.within(&line.rect)));
+            } else if !close.is_empty() {
+                ran.extend(self.lines.iter().map(|line| named(line.key.clone())));
+            }
+        }
         let said = |named_alike: bool, part: &str| {
             told.contains(part) || named_alike && told.contains(&named(squeeze(part)))
         };
         let known = |line: &Line, first: &First| {
             said(first.named, &line.key) || line.parts.iter().all(|p| said(first.named, p))
         };
-        let mut before: Option<String> = None;
+        let mut words: Option<String> = None;
         let mut stays = Vec::with_capacity(self.lines.len());
         for line in &self.lines {
             let new = line.first.as_ref().is_some_and(|first| {
-                let before = before.get_or_insert_with(|| {
-                    let mut words = String::new();
-                    spell(&mut words, close);
-                    words
-                });
-                let old = |p: &String| before.contains(p) || said(first.named, p);
+                let words = words.get_or_insert_with(|| before().clone());
+                let old = |p: &String| words.contains(p) || said(first.named, p);
                 let new = !known(line, first) && !first.parts.iter().all(old);
                 if new {
-                    first.parts.iter().for_each(|part| before.push_str(part));
+                    first.parts.iter().for_each(|part| words.push_str(part));
                 }
                 new
             });
@@ -1736,6 +1822,7 @@ impl Furniture {
             used: false,
             under: None,
             sure: false,
+            doubt: false,
             parts: row.parts(page),
             first,
         });
@@ -1951,6 +2038,8 @@ pub(super) struct Desk {
     pub seen: HashSet<(bool, String)>,
     /// What the furniture of the pages before says.
     told: HashSet<String>,
+    /// The lines of furniture of the pages with a text of their own.
+    ran: HashSet<String>,
     page: Furniture,
     kept: Vec<Value>,
 }
@@ -2002,7 +2091,7 @@ impl Desk {
     /// Begin a page with what was found of its furniture. `close` is the text
     /// of the pages close before.
     pub fn start(&mut self, mut page: Furniture, close: &str) {
-        page.settle(close, &mut self.told);
+        page.settle(close, &mut self.told, &mut self.ran);
         self.page = page;
     }
 
@@ -2625,6 +2714,7 @@ mod tests {
                 used: false,
                 under: None,
                 sure: false,
+                doubt: false,
                 parts: Vec::new(),
                 first: None,
             });

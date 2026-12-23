@@ -259,12 +259,32 @@ pub(crate) fn needed(text: &str) -> f32 {
 /// Whether a text that ends a line goes on in the next one without a blank. The
 /// page does not show a blank there that the file writes.
 pub fn line_runs_on(line: &str, next: &str) -> bool {
-    ends(line) && first(next.chars()).is_some_and(ideographic) && !numbered(line, next)
+    ends(line) && first(next.chars()).is_some_and(ideographic) && !begins(line, next)
+}
+
+/// Whether a text of its own begins with a line, by what stands in it: the next item of a list or
+/// a number below another one.
+pub fn begins(line: &str, next: &str) -> bool {
+    numbered(line, next) || values(line, next)
+}
+
+/// Whether a line is nothing but a number, and the next one begins with one: two values stand
+/// below each other then.
+fn values(line: &str, next: &str) -> bool {
+    let digit = |c: char| matches!(c, '０'..='９');
+    let near = || line.chars().rev().take(LOOK);
+    let number = |c: char| digit(c) || matches!(c, '，' | '．' | '％');
+    first(next.chars()).is_some_and(digit)
+        && first(near()).is_some_and(number)
+        && near()
+            .skip_while(|c| !ink(c))
+            .find(|&c| !number(c))
+            .is_none_or(|c| !ink(&c))
 }
 
 /// Whether a line begins with the number of an item, as `（２）` or `三、` does: a
 /// text of its own starts there. A number that the line above begins goes on.
-pub fn numbered(line: &str, next: &str) -> bool {
+fn numbered(line: &str, next: &str) -> bool {
     let numeral = |c: &char| {
         matches!(c, '0'..='9' | '０'..='９')
             || "〇一二三四五六七八九十百壹貳參肆伍陸柒捌玖拾".contains(*c)
