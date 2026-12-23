@@ -130,7 +130,7 @@ from pathlib import Path
 
 import doctwill
 
-for doc in doctwill.ingest("report.docx", extract_images=True):
+for doc in doctwill.ingest("scan.pdf", extract_images=True):
     for image in doc.images:
         Path(f"{image['id']}.png").write_bytes(base64.b64decode(image["data"]))
         print(image["id"], image["passages"], image["places"][0])
@@ -156,16 +156,25 @@ A picture that comes again is in the list once, with all its places. The text ha
 Read the pictures with whatever you have, and give the texts back by their ids:
 
 ~~~python
-texts = {}
-for doc in doctwill.ingest("report.docx", extract_images=True):
-    for image in doc.images:
-        texts[image["id"]] = my_reader(base64.b64decode(image["data"]))
+import base64
 
-for doc in doctwill.ingest("report.docx", readings=texts):
-    print(doc.chunks[0]["text"])
+import doctwill
+
+
+def read(png: bytes) -> str:
+    return "INVENTORY 78421"  # Put your own reader of pictures here.
+
+
+texts = {}
+for doc in doctwill.ingest("scan.pdf", extract_images=True):
+    for image in doc.images:
+        texts[image["id"]] = read(base64.b64decode(image["data"]))
+
+for doc in doctwill.ingest("scan.pdf", readings=texts):
+    print(doc.status, doc.chunks[0]["text"])
 ~~~
 
-`readings` works in `load()`, `ingest()`, `convert()` and `convert_all()`. Each text stands where its picture does, as [one standard result](#one-standard-result) like the answer of a recognizer: Markdown becomes headings, lists and tables, `Document.readings` lists it with the provider `caller`, and the evidence of a passage leads to it. A text can also be a dictionary with `text` and, as you like, `model` and `confidence`. A picture that comes again is told once. A picture without an entry stays as it is. One dictionary can serve many files, since an id that a file does not have changes nothing. With `ocr` as well, the recognizer is asked only for the other pictures.
+`readings` works in `load()`, `ingest()`, `convert()` and `convert_all()`. Each text stands where its picture does, as [one standard result](#one-standard-result) like the answer of a recognizer: Markdown becomes headings, lists and tables, `Document.readings` lists it with the provider `caller`, and the evidence of a passage leads to it. A text can also be a dictionary with `text` and, as you like, `model` and `confidence`. A picture that comes again is told once. The text for a whole page of a PDF takes the place of the page's own text, if OCR would read that page. A picture without an entry stays as it is. One dictionary can serve many files, since an id that a file does not have changes nothing. With `ocr` as well, the recognizer is asked only for the other pictures.
 
 A picture with `skip` has no sign and belongs to no passage. In `load()`, `force_ocr=True` gives small pictures a sign.
 
