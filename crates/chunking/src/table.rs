@@ -12,6 +12,7 @@ use doctwill_core::{
 };
 use std::{
     borrow::Cow,
+    cell::OnceCell,
     collections::{HashMap, HashSet},
     mem,
     ops::Range,
@@ -465,7 +466,43 @@ struct Column {
     whole: usize,
 }
 
-impl Sample<'_> {
+impl<'a> Sample<'a> {
+    /// `texts` are the rows from the one with this number on.
+    fn read(grid: &Grid, mut rows: Rows<'a>, texts: &[&'a str], number: usize) -> Self {
+        let mut sample = Self {
+            columns: vec![Column::default(); grid.places.len()],
+            keys: Vec::new(),
+            words: 0,
+            rows: texts.len(),
+        };
+        for (i, text) in (number..).zip(texts).take(SAMPLE) {
+            let mut cells = rows.read(text);
+            for cell in cells.iter().filter(|cell| cell.filled()) {
+                let chars = match cell.row < i && cell.long {
+                    true => 1,
+                    false => cell.shown().chars().count(),
+                };
+                if grid.spread && !cell.long && grid.headings.has(cell) {
+                    let again = |&c: &usize| grid.own(c) && grid.fresh[grid.places[c]];
+                    for c in (cell.column + 1..=cell.right).filter(again) {
+                        sample.columns[c].chars += chars;
+                    }
+                }
+                let own = (0..=cell.column).rev().find(|&c| grid.own(c));
+                let column = &mut sample.columns[own.unwrap_or(0)];
+                let amount = is_amount(cell.words(), false);
+                column.chars += chars;
+                column.filled += 1;
+                column.words += usize::from(!amount);
+                sample.words += if amount { 0 } else { chars + 1 };
+                column.whole += usize::from(is_number(cell.words()));
+            }
+            cells.truncate(cells.partition_point(|cell| cell.column < LABELS));
+            sample.keys.push(cells);
+        }
+        sample
+    }
+
     /// Whether no two rows have the same cells in the first columns.
     fn apart(&self, columns: usize) -> bool {
         let rows = self.keys.iter().map(|row| {
@@ -855,8 +892,8 @@ struct Filler<'a> {
     over: Vec<String>,
     section: Option<Cell<'static>>,
     opening: Option<Row<'a>>,
-    /// Whether that row holds amounts beside its label.
-    record: bool,
+    /// Whether that row holds amounts beside its label, once somebody asks.
+    record: OnceCell<bool>,
     /// So many titles as wide as the table end with the last row.
     run: usize,
     area: usize,
@@ -885,17 +922,11 @@ impl<'a> Filler<'a> {
         let named = !head.is_empty() || other.is_some() || table.header_table.is_some();
         let names = named.then(|| other.unwrap_or(&table.headers));
         let grid = Grid::read(table, texts, head.end, names, sheet);
-        let mut sample = Sample {
-            columns: vec![Column::default(); table.columns],
-            keys: Vec::new(),
-            words: 0,
-            rows: texts.len().saturating_sub(head.end),
-        };
         let (mut own, mut whole) = (Vec::new(), true);
         let mut tagged = Tagged::default();
         let mut rows = Rows::new(table).once(grid.once);
-        for (i, text) in texts.iter().enumerate().take(head.end + SAMPLE) {
-            let mut cells = rows.read(text);
+        for (i, text) in texts.iter().enumerate().take(head.end) {
+            let cells = rows.read(text);
             if i < head.start {
                 let (title, all) = title(&cells);
                 // A text that reaches down is said once.
@@ -904,32 +935,7 @@ impl<'a> Filler<'a> {
                 let mut filled = cells.iter().filter(|cell| cell.filled());
                 whole &= all && !filled.any(|cell| grid.told(cell));
             }
-            if i < head.end {
-                tagged.read(&cells);
-                continue;
-            }
-            for cell in cells.iter().filter(|cell| cell.filled()) {
-                let chars = match cell.row < i && cell.long {
-                    true => 1,
-                    false => cell.shown().chars().count(),
-                };
-                if grid.spread && !cell.long && grid.headings.has(cell) {
-                    let again = |&c: &usize| grid.own(c) && grid.fresh[grid.places[c]];
-                    for c in (cell.column + 1..=cell.right).filter(again) {
-                        sample.columns[c].chars += chars;
-                    }
-                }
-                let own = (0..=cell.column).rev().find(|&c| grid.own(c));
-                let column = &mut sample.columns[own.unwrap_or(0)];
-                let amount = is_amount(cell.words(), false);
-                column.chars += chars;
-                column.filled += 1;
-                column.words += usize::from(!amount);
-                sample.words += if amount { 0 } else { chars + 1 };
-                column.whole += usize::from(is_number(cell.words()));
-            }
-            cells.truncate(cells.partition_point(|cell| cell.column < LABELS));
-            sample.keys.push(cells);
+            tagged.read(&cells);
         }
         let mut filler = Self {
             doc,
@@ -949,7 +955,7 @@ impl<'a> Filler<'a> {
             over: Vec::new(),
             section: None,
             opening: None,
-            record: false,
+            record: OnceCell::new(),
             run: 0,
             area: 0,
             read: 0,
@@ -966,7 +972,12 @@ impl<'a> Filler<'a> {
             });
             filler.names = names.collect();
             filler.names.resize(table.columns, String::new());
-            groups = filler.arrange(&sample, rule, style.unit);
+            let line = filler.header(&groups[0], rule);
+            let below = &texts[head.end..];
+            if !filler.stands_in_one(table, below, &line, style.unit) {
+                let sample = Sample::read(&filler.grid, rows, below, head.end);
+                groups = filler.arrange(&sample, &line, rule, style.unit);
+            }
             if groups.len() > 1 && doc.metadata.fields.contains_key("ragged_rows") {
                 // A short record need not visit column groups that
                 // only the widest row has. Keep the header once, in
@@ -1079,12 +1090,34 @@ impl<'a> Filler<'a> {
         self.room.line(text, index::labels(names))
     }
 
+    /// Whether `arrange` puts all columns into one group for certain, whatever the rows below the names
+    /// hold. `line` has the names, and `arrange` takes other texts to measure like it. The rows count here
+    /// with all their marks, which is more than `arrange` counts of them: at least four for each row.
+    fn stands_in_one(&self, table: &Table, rows: &[&str], line: &Line, unit: usize) -> bool {
+        // A text that reaches over other cells can count more than once.
+        if rows.len() > SAMPLE || !table.merges.is_empty() {
+            return false;
+        }
+        let bytes: usize = rows.iter().map(|text| text.len() + 5).sum();
+        let scale = line.text.chars().count().max(1);
+        let size = |chars: usize| chars.saturating_mul(line.size).div_ceil(scale);
+        let names = self.names.iter().map(|name| name.chars().count() + 12);
+        let most = self.room.size;
+        size(names.sum::<usize>() + bytes) <= most / 2
+            && (!(1..most).contains(&unit) || line.size + size(bytes) + rows.len() <= unit)
+    }
+
     /// Which columns stand together: all of them if their names take at most half of a passage
     /// and leave room for a usual row, and the same in a search unit, where passages are cut into
     /// such. Long texts make no row wide, since its cells can follow each other.
-    fn arrange(&mut self, sample: &Sample, rule: bool, unit: usize) -> Vec<Range<usize>> {
+    fn arrange(
+        &mut self,
+        sample: &Sample,
+        line: &Line,
+        rule: bool,
+        unit: usize,
+    ) -> Vec<Range<usize>> {
         let all = 0..sample.columns.len();
-        let line = self.header(&all, rule);
         let border = if rule { 9 } else { 3 };
         let scale = (line.size, line.text.chars().count().max(1));
         let own = |c: usize| self.grid.own(c);
@@ -1396,11 +1429,7 @@ impl<'a> Filler<'a> {
                 (self.section, self.opening) = (None, None);
             }
             Some((cell, false)) => (self.section, self.opening) = (Some(cell), None),
-            None if level.is_some() => {
-                let amount = |cell: &Cell| Shown::of(cell.words()) == Shown::Number;
-                self.record = row.filled().skip(1).any(amount);
-                self.opening = Some(row);
-            }
+            None if level.is_some() => (self.opening, self.record) = (Some(row), OnceCell::new()),
             None => {}
         }
     }
@@ -1492,8 +1521,13 @@ impl<'a> Filler<'a> {
                 below |= last.is_some_and(|above| cell.column <= above.right);
             }
         }
-        let enough = if self.record { own } else { own.div_ceil(2) };
-        below && new > 0 && new >= enough
+        let amount = |cell: &Cell| Shown::of(cell.words()) == Shown::Number;
+        let record = || {
+            let mut beside = self.opening.iter().flat_map(|row| row.filled().skip(1));
+            beside.any(amount)
+        };
+        let enough = new == own || new >= own.div_ceil(2) && !self.record.get_or_init(record);
+        below && new > 0 && enough
     }
 
     /// A row as a group of columns shows some of its cells, and its size. The signs of merged cells
@@ -2071,4 +2105,130 @@ fn above(doc: &Document, at: usize, style: &Style) -> Above {
     above.titles.extend(apart.titles);
     above.blocks.extend(apart.blocks);
     above
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doctwill_core::{Builder, Format, Kind, Limits};
+    use std::path::Path;
+
+    const WORDS: [&str; 14] = [
+        "",
+        "Pump",
+        "1,204.5",
+        "2024",
+        "x",
+        "葛城市",
+        "𝒳𝒴",
+        "Flow rate at noon in the lower basin",
+        "10<sup>3</sup>",
+        "m<sup>2</sup><sup>a</sup>",
+        "a\\|b",
+        "\\_\\_",
+        "Zähler<br>von Hand",
+        "[Berth](https://example.org/a/b)",
+    ];
+
+    /// Numbers that are the same in each run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, most: usize) -> usize {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005);
+            self.0 = self.0.wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) as usize % most
+        }
+
+        fn row(&mut self, columns: usize, most: usize) -> Vec<String> {
+            let mut cell = || {
+                let words = (0..self.below(most)).map(|_| WORDS[self.below(WORDS.len())]);
+                words.collect::<Vec<_>>().join(" ").trim().to_owned()
+            };
+            (0..columns).map(|_| cell()).collect()
+        }
+    }
+
+    /// The rows of a table whose first one names the columns.
+    fn document(rows: &[Vec<String>]) -> Document {
+        let limits = Limits::default();
+        let mut out = Builder::new(Path::new("a.md"), Format::Md, b"", limits).unwrap();
+        let names = &rows[0];
+        for (row, cells) in (1..).zip(rows) {
+            let rule = format!("\n|{}", " --- |".repeat(names.len()));
+            let text = format!("| {} |", cells.join(" | "));
+            let text = text + if row == 1 { &rule } else { "" };
+            let source = Source::Row { row };
+            out.block(&text, Kind::Table, source, None).unwrap();
+        }
+        out.doc.tables.push(Table {
+            source: Source::Element { element: 1 },
+            start_block: 0,
+            end_block: rows.len(),
+            rows: rows.len(),
+            columns: names.len(),
+            headers: names.iter().map(|name| index::plain(name)).collect(),
+            header_rows: vec![1],
+            header_table: None,
+            merges: Vec::new(),
+            range: None,
+            cells: None,
+            parent_cell: None,
+        });
+        out.doc
+    }
+
+    /// What is told of a table without a look at its rows is what that look says.
+    #[test]
+    fn a_table_stands_in_one_group_where_that_is_certain() {
+        let mut dice = Dice(11);
+        let (letters, tokens) = (
+            |text: &str| text.chars().count(),
+            |text: &str| text.len().div_ceil(4),
+        );
+        let measures: [&dyn Fn(&str) -> usize; 3] = [&str::len, &letters, &tokens];
+        let mut found = [0; 2];
+        for _ in 0..3000 {
+            let columns = 1 + dice.below(9);
+            let long = 1 + dice.below(4);
+            let rows = 1 + dice.below(if long > 2 { 8 } else { 80 });
+            let rows: Vec<_> = (0..rows).map(|_| dice.row(columns, long + 1)).collect();
+            let doc = document(&rows);
+            let table = &doc.tables[0];
+            let texts: Vec<_> = doc
+                .blocks
+                .iter()
+                .map(|b| doc.block_text(b).unwrap())
+                .collect();
+            for (size, unit) in [(60, 30), (200, 0), (300, 384), (1365, 384), (4000, 384)] {
+                let measure = measures[dice.below(3)];
+                let room = Room {
+                    size,
+                    measure,
+                    bytes: true,
+                };
+                let rule = dice.below(4) > 0;
+                let style = Style {
+                    rule,
+                    unit,
+                    ..Style::default()
+                };
+                let above = Above::default();
+                let mut filler = Filler::new(&doc, 0, &texts, 0..1, &room, style, above);
+                filler.labels = 0;
+                let line = filler.header(&(0..columns), rule);
+                let one = filler.stands_in_one(table, &texts[1..], &line, unit);
+                found[usize::from(one)] += 1;
+                if one {
+                    let mut rows = Rows::new(table);
+                    rows.read(texts[0]);
+                    let sample = Sample::read(&filler.grid, rows, &texts[1..], 1);
+                    let groups = filler.arrange(&sample, &line, rule, unit);
+                    let whole = groups.len() == 1 && groups[0] == (0..columns);
+                    assert!(whole, "{groups:?} {size} {unit}\n{}", texts.join("\n"));
+                }
+            }
+        }
+        assert!(found.iter().all(|&count| count > 2000), "{found:?}");
+    }
 }
