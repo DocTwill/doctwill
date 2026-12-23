@@ -122,9 +122,13 @@ class DocumentGraph:
         return self._tables[index] if self._native is not None and index < len(self._tables) else None
 
     def add(self, kind, text, source, parent=None, **attrs):
+        """Add a text of a second look at the file, which still has the signs that no viewer shows."""
         if text and not text.isascii():
-            # A second look at the file has the signs that no viewer shows. The native document has lost them.
             text = _cleared(text)
+        return self._keep(kind, text, source, parent, attrs)
+
+    def _keep(self, kind, text, source, parent, attrs):
+        """Add a text of the native document, which has lost these signs."""
         node = Block(f"{self.digest}:b{len(self.blocks) + 1}", kind, text, source, parent, attrs)
         self.blocks.append(node)
         return node.id
@@ -958,7 +962,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
             attrs["parent_cell"] = table.get("parent_cell")
             if _unnamed(table):
                 attrs["unnamed"] = True
-        bid = graph.add(kind, text, source, stack[-1][1] if stack else None, **attrs)
+        bid = graph._keep(kind, text, source, stack[-1][1] if stack else None, attrs)
         graph._ids[index] = bid
         if kind == "heading":
             stack.append((level, bid))
@@ -1135,7 +1139,7 @@ def _pages(graph, path, ocr, native=None):
         attrs = {"unnamed": True} if table and _unnamed(table) else {}
         if kind == "heading":
             attrs["level"] = level
-        block = graph.add(kind, text, loc, above[0].id if above else None, **attrs)
+        block = graph._keep(kind, text, loc, above[0].id if above else None, attrs)
         if table and "table_index" not in loc:
             graph._shown[block] = table
         if graph._numbers is not None:

@@ -78,8 +78,12 @@ pub fn cleared(text: &str) -> Cow<'_, str> {
 }
 
 /// Clears a text at its place, and says how many signs that took.
+#[inline]
 pub fn clear_in(text: &mut String) -> usize {
-    clear_around(text, std::iter::empty())
+    match may_have(text) {
+        true => clear_around(text, std::iter::empty()),
+        false => 0,
+    }
 }
 
 /// The same for a text with places in it. They stay at the words that they stand at.
@@ -137,12 +141,14 @@ pub fn without_forms(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// One look at the bytes tells of nearly all texts that they have none of these signs.
+/// One look at the bytes tells of nearly all texts that they have none of these signs. Tables have
+/// thousands of short ones.
+#[inline]
 fn may_have(text: &str) -> bool {
-    if text.is_ascii() {
-        return false;
-    }
-    let bytes = text.as_bytes();
+    !text.is_ascii() && holds_one(text.as_bytes())
+}
+
+fn holds_one(bytes: &[u8]) -> bool {
     let silent = |at: usize| {
         matches!(
             bytes[at..],
