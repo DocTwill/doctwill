@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import re
 from collections.abc import Iterable
 from functools import partial
@@ -22,6 +21,8 @@ _CELL = re.compile(
 
 
 def html_cells(lines):
+    from html import unescape
+
     active = []
     width = None
     for number, row in enumerate(lines, 1):
@@ -46,7 +47,7 @@ def html_cells(lines):
             ):
                 raise ValueError("Invalid merged range")
             active[column:end] = [number + height - 1] * span
-            text = html.unescape(cell[4].replace("<br> ", " ").replace("<br>", " "))
+            text = unescape(cell[4].replace("<br> ", " ").replace("<br>", " "))
             if text or span > 1 or height > 1:
                 yield number, column + 1, height, span, text
             column = end
@@ -382,8 +383,10 @@ def _depth(rows):
 
 def _first_row(row):
     """The texts of the cells of a table's first row, and how many columns they fill."""
+    from html import unescape
+
     cells = [
-        (int(m[3] or 1), html.unescape(m[4].replace("<br> ", " ").replace("<br>", " ")))
+        (int(m[3] or 1), unescape(m[4].replace("<br> ", " ").replace("<br>", " ")))
         for m in _CELL.finditer(row)
     ]
     return [text.strip() for _, text in cells], sum(span for span, _ in cells)

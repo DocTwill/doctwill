@@ -15,6 +15,16 @@ static PAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\W*(?:page\s*)?(?:(?:[a-z]{1,3}-)?\d{1,4}(?:\s*(?:of|/)\s*\d{1,4})?|[ivxlc]{1,7})\W*$").unwrap()
 });
 
+/// Whether a line is such a number. One with more letters than "Page xxxviii",
+/// or with other letters and no digit, needs no pattern.
+fn counts_pages(text: &str) -> bool {
+    let letters = || text.chars().filter(|c| c.is_alphabetic());
+    let roman = || letters().all(|c| "pageivxlc".contains(c.to_ascii_lowercase()));
+    letters().nth(11).is_none()
+        && (text.contains(char::is_numeric) || roman())
+        && PAGE.is_match(text)
+}
+
 /// Boxes of one page that are not the background of the page: no box of
 /// another page has the same place, or continues this one at full height.
 pub fn cells(frame: &Frame, other: &Frame) -> Vec<Area> {
@@ -159,7 +169,7 @@ impl<'a> Side<'a> {
         let line = |i: &usize| &frame.lines[*i];
         if below && let [last, above, ..] = body[..] {
             let (l, gap) = (line(&last), line(&above).y - line(&last).y);
-            if l.cells.len() == 1 && gap > 1.8 * l.size && PAGE.is_match(&l.cells[0].text) {
+            if l.cells.len() == 1 && gap > 1.8 * l.size && counts_pages(&l.cells[0].text) {
                 body.remove(0);
             }
         }
@@ -349,4 +359,36 @@ pub fn shared_walls(a: &[f32], b: &[f32]) -> usize {
     a.iter()
         .filter(|x| b.iter().any(|y| (*y - **x).abs() < 2.))
         .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_number_is_read_as_the_pattern_reads_it() {
+        for text in [
+            "12",
+            "F-38",
+            "– Page 3 of 9 –",
+            "PAGE xxxviii",
+            "Page xxxxxxx",
+            "pageABC-1234OF 5678",
+            "٣",
+            "ſ-3",
+        ] {
+            assert!(counts_pages(text) && PAGE.is_match(text), "{text}");
+        }
+        for text in [
+            "",
+            "12345",
+            "Introduction",
+            "civil",
+            "Page",
+            "pages 3",
+            "Table 3 and what it says",
+        ] {
+            assert_eq!(counts_pages(text), PAGE.is_match(text), "{text}");
+        }
+    }
 }
