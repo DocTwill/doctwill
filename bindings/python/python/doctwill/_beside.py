@@ -193,11 +193,20 @@ def titles(texts):
 
 
 def stands(lookup, above, below):
-    """Whether the heading line of a block stands for the one below it too, both given as (heading line, slide, block).
-    Each slide begins with its title. Behind another heading the same words can name another section, such as two
-    evenings of a programme with the same title, each below its date."""
-    last, first = lookup[above[2]], lookup[below[2]]
-    return above[:2] == below[:2] and (last.kind != "heading" or last.parent == first.parent)
+    """Whether the heading line of a block stands for the one below it too, both given as (heading line, slide, block): it
+    does in one section. Each slide begins with its title. The same words can name another section, such as two evenings of
+    a programme with the same title, or one room of a house after the other."""
+    return above[:2] == below[:2] and _section(lookup, above[2]) == _section(lookup, below[2])
+
+
+def _section(lookup, key):
+    """The heading above a block, or None."""
+    seen = {key}
+    while (key := lookup[key].parent) and key not in seen:
+        if lookup[key].text:
+            return key
+        seen.add(key)
+    return None
 
 
 def cut(chunk, head, texts):
@@ -230,7 +239,7 @@ def headless(text, head):
 
 def _places(lookup, keys, body):
     """Where each block stands in a text: on its own lines, on the line above the rows of a table that joins it with
-    others, such as a caption behind the heading, or in all of it where the text words it otherwise."""
+    others, such as the two lines of a caption, or in all of it where the text words it otherwise."""
     out, at = [], 0
     for key in keys:
         text = lookup[key].line
@@ -259,12 +268,14 @@ def _line_with(body, text):
 def _shared(lookup, chunk, _, head, above, below):
     """The chunk of a table with the texts above and below it, each under its own heading line."""
     own = headless(chunk.text, head)
-    # The table stands with all that its chunk shows of it, such as a caption, which has its own lines there.
+    # The table stands with all that its chunk shows of it, such as a caption, which has its own lines there. Several
+    # charts of a slide stand in one chunk: the first one ends where the next begins.
     others = chunk.block_ids[1:]
+    places = _places(lookup, others, own)
+    charts = (a for key, (a, _) in zip(others, places, strict=True) if a and lookup[key].kind in FIGURES)
+    end = len(own[: min(charts, default=len(own))].rstrip("\n"))
     slide = chunk.sources[0].get("slide")
-    table = _Text(
-        head, slide, own, chunk.block_ids, chunk.sources, [(0, len(own)), *_places(lookup, others, own)]
-    )
+    table = _Text(head, slide, own, chunk.block_ids, chunk.sources, [(0, end), *places])
     lines, places, sources, at, shown = [], {}, [], 0, (None, None, chunk.block_ids[0])
     for text in (*above, table, *below):
         if lines and text.slide != shown[1]:

@@ -1,6 +1,7 @@
-//! Where the rows of a table end their cells. The shared reader counts a column between any two
-//! places at which some row does, and hands on none of them. So the rows are read once more here,
-//! to join the edges that a person takes for one.
+//! Where the rows of a table end their cells, and how the cells are filled. The shared reader counts
+//! a column between any two places at which some row ends a cell, and hands on neither the places
+//! nor the fills. So the rows are read once more here, to join the edges that a person takes for
+//! one, and to tell a row of names on grey from the rows below it.
 use super::records::{self, Part, Text, each, long, part, word};
 use crate::office::columns;
 use office_oxide::{
@@ -15,11 +16,14 @@ const NEAR: i32 = 4;
 /// It puts tables that lie deeper than this one into the last of these levels.
 const DEPTH: usize = 15;
 
-/// The edges of a row, and for each cell what it says about a merge down.
+type Colour = [u8; 3];
+
+/// The edges of a row, and for each cell what it says about a merge down and its fill.
 #[derive(Default)]
 struct Shape {
     edges: Vec<i32>,
     down: Vec<u16>,
+    fills: Vec<Option<Colour>>,
 }
 
 const GOES_ON: u16 = 1;
@@ -39,12 +43,70 @@ impl Shape {
             down: cells
                 .filter_map(|cell| Some(word(cell, 0)? >> 5 & 3))
                 .collect(),
+            fills: vec![],
         })
+    }
+
+    /// Takes the fills of the cells from one of them on.
+    fn fill(&mut self, first: usize, fills: impl Iterator<Item = Option<Colour>>) {
+        self.fills.resize(first, None);
+        self.fills.extend(fills);
     }
 
     /// Whether it says something about each cell. The shared reader takes no other row.
     fn whole(&self) -> bool {
         self.down.len() + 1 == self.edges.len()
+    }
+}
+
+/// The colours that Word 97 knows by their number, from one on.
+const COLOURS: [Colour; 16] = [
+    [0, 0, 0],
+    [0, 0, 255],
+    [0, 255, 255],
+    [0, 255, 0],
+    [255, 0, 255],
+    [255, 0, 0],
+    [255, 255, 0],
+    [255, 255, 255],
+    [0, 0, 128],
+    [0, 128, 128],
+    [0, 128, 0],
+    [128, 0, 128],
+    [128, 0, 0],
+    [128, 128, 0],
+    [128, 128, 128],
+    [192, 192, 192],
+];
+
+/// `Shd` in [MS-DOC]: the two colours of a cell and the pattern in which the first lies on the
+/// second. The fills are only compared, so every pattern is half of both here.
+fn shade(value: &[u8; 10]) -> Option<Colour> {
+    let colour =
+        |at: usize| (value[at + 3] == 0).then(|| [value[at], value[at + 1], value[at + 2]]);
+    mix(colour(0), colour(4), word(value, 8)?)
+}
+
+/// `Shd80`: the same as Word 97 writes it.
+fn old_shade(value: &[u8; 2]) -> Option<Colour> {
+    let value = u16::from_le_bytes(*value);
+    let colour = |number: u16| {
+        let at = usize::from(number & 31).checked_sub(1)?;
+        COLOURS.get(at).copied()
+    };
+    mix(colour(value), colour(value >> 5), value >> 10)
+}
+
+fn mix(front: Option<Colour>, back: Option<Colour>, pattern: u16) -> Option<Colour> {
+    let front = front.unwrap_or_default();
+    match pattern {
+        0 => back,
+        1 => Some(front),
+        2..=0x3e => {
+            let back = back.unwrap_or([255; 3]);
+            Some(std::array::from_fn(|i| front[i].midpoint(back[i])))
+        }
+        _ => None,
     }
 }
 
@@ -70,6 +132,18 @@ impl End {
                     self.row.get_or_insert_default();
                 }
                 0xd608 => self.row = Some(Shape::read(value).unwrap_or_default()),
+                0xd609 | 0xd612 | 0xd616 | 0xd60c => {
+                    let Some(row) = &mut self.row else { return };
+                    let fills = value.as_chunks().0.iter().map(shade);
+                    match code {
+                        0xd612 => row.fill(0, fills),
+                        0xd616 => row.fill(22, fills),
+                        0xd60c => row.fill(44, fills),
+                        // Later versions write this one for Word 97, beside the others.
+                        _ if !row.fills.is_empty() => {}
+                        _ => row.fill(0, value.as_chunks().0.iter().map(old_shade)),
+                    }
+                }
                 0x6645 | 0x6646 => more = long(value, 0),
                 _ => {}
             }
@@ -142,9 +216,11 @@ fn tables<'a>(ends: &'a [End], text: &Text, body: usize) -> Vec<Inner<'a>> {
     tables
 }
 
-/// Where each cell of the table begins and ends, if the rows are those from which the shared
-/// reader made it.
-fn places(table: &Table, rows: &Rows<'_>) -> Option<Vec<Vec<Option<[f64; 2]>>>> {
+/// For the cells of each row where they begin and end, and the fill of each cell of the table.
+type Places = (Vec<Vec<Option<[f64; 2]>>>, Vec<Option<Colour>>);
+
+/// The places and fills of the cells, if the rows are those from which the shared reader made them.
+fn places(table: &Table, rows: &Rows<'_>) -> Option<Places> {
     if table.rows.len() != rows.len() {
         return None;
     }
@@ -155,7 +231,7 @@ fn places(table: &Table, rows: &Rows<'_>) -> Option<Vec<Vec<Option<[f64; 2]>>>> 
     grid.sort_unstable();
     grid.dedup_by(|next, first| *next - *first <= NEAR);
     let below = |edge: i32| grid.partition_point(|&at| at < edge);
-    let mut places = vec![];
+    let (mut places, mut fills) = (vec![], vec![]);
     // The merged cells that go on into the next row.
     let mut above: Vec<[i32; 2]> = vec![];
     for (row, (shape, _)) in table.rows.iter().zip(rows) {
@@ -185,6 +261,7 @@ fn places(table: &Table, rows: &Rows<'_>) -> Option<Vec<Vec<Option<[f64; 2]>>>> 
                 return None;
             }
             here.push(Some([left.into(), right.into()]));
+            fills.push(shape.fills.get(i).copied().flatten());
             if down == BEGINS {
                 above.push([left, right]);
             }
@@ -194,7 +271,7 @@ fn places(table: &Table, rows: &Rows<'_>) -> Option<Vec<Vec<Option<[f64; 2]>>>> 
         }
         places.push(here);
     }
-    Some(places)
+    Some((places, fills))
 }
 
 fn inner(elements: &mut [Element]) -> impl Iterator<Item = &mut Table> {
@@ -205,7 +282,11 @@ fn inner(elements: &mut [Element]) -> impl Iterator<Item = &mut Table> {
 }
 
 fn settle(table: &mut Table, rows: &Rows<'_>) {
-    if let Some(places) = places(table, rows) {
+    if let Some((places, fills)) = places(table, rows) {
+        let cells = table.rows.iter_mut().flat_map(|row| &mut row.cells);
+        cells
+            .zip(fills)
+            .for_each(|(cell, fill)| cell.background_color = fill);
         columns::settle(table, &places);
     }
     for (row, (_, found)) in table.rows.iter_mut().zip(rows) {
@@ -219,20 +300,24 @@ fn settle(table: &mut Table, rows: &Rows<'_>) {
     }
 }
 
-/// Whether a table, or one in its cells, has cells over more than one column.
-fn merged(table: &Table) -> bool {
-    let mut cells = table.rows.iter().flat_map(|row| &row.cells);
-    cells.any(|cell| {
-        let mut content = cell.content.iter();
-        cell.col_span > 1 || content.any(|e| matches!(e, Element::Table(table) if merged(table)))
+/// Whether a table, or one in its cells, has several rows and columns.
+fn grid(table: &Table) -> bool {
+    let several = table.rows.len() > 1;
+    let mut rows = table.rows.iter();
+    rows.any(|row| {
+        let wide = several && row.cells.len() > 1;
+        wide || row.cells.iter().any(|cell| {
+            let mut content = cell.content.iter();
+            cell.col_span > 1 || content.any(|e| matches!(e, Element::Table(table) if grid(table)))
+        })
     })
 }
 
-/// Gives the tables of the body the columns that a person sees.
+/// Gives the tables of the body the columns that a person sees, and their cells the fills.
 pub(super) fn level(ir: &mut DocumentIR, bytes: &[u8]) -> Option<()> {
     let sections = ir.sections.iter_mut();
     let found: Vec<_> = sections.flat_map(|s| inner(&mut s.elements)).collect();
-    if !found.iter().any(|table| merged(table)) {
+    if !found.iter().any(|table| grid(table)) {
         return None;
     }
     let mut file = CfbReader::new(Cursor::new(bytes)).ok()?;
