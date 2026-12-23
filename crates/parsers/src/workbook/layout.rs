@@ -15,7 +15,7 @@ use crate::folders;
 use calamine::Dimensions;
 use doctwill_core::{Merge, Shown, scripts};
 use doctwill_renderers::{Beside, Header, counts_item, fields_beside, names_beside, numbers_above};
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, collections::HashSet, ops::Range};
 
 /// Rows to look at when the first ones and the typical ones are compared.
 const TOP: usize = 12;
@@ -255,6 +255,13 @@ fn is_scale(numbers: impl Iterator<Item = f64>) -> bool {
         .all(|part| part[0] == numbers[0] && part.windows(2).all(even))
 }
 
+/// The words of a title but the short ones, which any two texts can have in common.
+fn words(title: &str) -> HashSet<String> {
+    let words = title.split(|c: char| !c.is_alphabetic());
+    let words = words.filter(|word| word.chars().count() > 3);
+    words.map(str::to_lowercase).collect()
+}
+
 /// Whether a program stored this amount as a text: a number with decimals or with groups of digits, as
 /// `14.549,81` and `5,000` are. `12` and `1.1` are none.
 fn is_amount(sheet: &Sheet, cell: &Cell) -> bool {
@@ -403,8 +410,11 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// The title above the first table of a sheet is that of the sheet. It stands above the tables
-    /// further down too, until a title comes that is not in smaller type. A text right on the first
-    /// table is the title of that table alone where another one stands apart above it.
+    /// further down too, until a title comes that is not in smaller type. So does a text that stands
+    /// alone in the same look and place. It takes over if the two have a word in common, as `Part I` and
+    /// `Part II` do, and can be the line for a signature if not. A text right on the first table is the
+    /// title of that table alone where another one stands apart above it. In the right half of a table
+    /// further down begins a date, the number of an annex or an approval, and no title.
     fn pass_title(&self, tables: &mut [Table<'a>]) {
         let several = |table: &Table<'_>| {
             table.columns.len() > 1 && table.lines.len() > 1 || !table.header.is_empty()
@@ -416,13 +426,27 @@ impl<'a> Reader<'a, '_> {
         };
         let (top, end) = (first.lines[0].row, first.lines[first.lines.len() - 1].row);
         let place = |cell: &Cell| (cell.row, cell.column);
-        let known: Vec<_> = first.titles.iter().map(|cell| place(cell)).collect();
+        let mut known: Vec<_> = first.titles.iter().map(|cell| place(cell)).collect();
         let mut title = first.titles.clone();
         let outer = title.partition_point(|cell| cell.row < top);
         let count = if outer > 0 { outer } else { title.len() };
         title.truncate(count.min(TITLE_LINES));
         let size = |cell: &Cell| self.look(cell).size;
         for table in below {
+            let next = &table.lines[0].cells[0];
+            let like = |old: &&Cell| {
+                self.alike(old, next) && next.column <= old.column && size(next) >= size(old)
+            };
+            if self.stands_out(next) && title.iter().all(like) && self.is_title(table) {
+                let said = words(self.sheet.plain(next));
+                let akin = |old: &&Cell| !words(self.sheet.plain(old)).is_disjoint(&said);
+                if !title.iter().any(akin) {
+                    return;
+                }
+                title = table.lines.iter().flat_map(|line| line.cells).collect();
+                known = title.iter().map(|cell| place(cell)).collect();
+                continue;
+            }
             let same = |cell: &Cell| known.contains(&place(cell));
             let others = table.titles.iter().filter(|cell| !same(cell));
             if let Some(largest) = others.map(|cell| size(cell)).max() {
@@ -436,8 +460,9 @@ impl<'a> Reader<'a, '_> {
             if beside || !several(table) || table.titles.iter().any(|cell| same(cell)) {
                 continue;
             }
-            let right = *table.columns.last().unwrap();
-            let over = title.iter().copied().filter(|cell| cell.column <= right);
+            let (left, right) = (table.columns[0], *table.columns.last().unwrap());
+            let half = left + (right - left).div_ceil(2);
+            let over = title.iter().copied().filter(|cell| cell.column <= half);
             table.over = over.collect();
         }
     }
