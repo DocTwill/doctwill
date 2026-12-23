@@ -539,6 +539,28 @@ fn page_text(
     paragraphs(out, &mut positions, md, tables, place, desk, boxes)
 }
 
+/// The paragraphs of a page. A heading ends with its line: the text right below it is another one.
+fn split(md: &str) -> Vec<&str> {
+    let titled = |text: &str| {
+        let title = text.trim_start_matches('#');
+        title.len() < text.len() && title.starts_with(' ')
+    };
+    let mut out = Vec::new();
+    for paragraph in md.split("\n\n") {
+        let mut paragraph = paragraph.trim();
+        while titled(paragraph)
+            && let Some((title, rest)) = paragraph.split_once('\n')
+        {
+            out.push(title.trim_end());
+            paragraph = rest.trim_start();
+        }
+        if !paragraph.is_empty() {
+            out.push(paragraph);
+        }
+    }
+    out
+}
+
 /// Write some paragraphs of a page.
 fn paragraphs(
     out: &mut Builder,
@@ -549,7 +571,7 @@ fn paragraphs(
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
 ) -> Result<()> {
-    for paragraph in md.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+    for paragraph in split(md) {
         let mut location = positions.locate(paragraph, |key| desk.says(key));
         // Correct a match against the small copy before filtering text.
         if paragraph.starts_with('#') {
