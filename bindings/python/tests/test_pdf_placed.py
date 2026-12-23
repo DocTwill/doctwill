@@ -306,7 +306,7 @@ def test_a_look_at_a_picture_leaves_no_thread_for_each_core(tmp_path):
     run = [sys.executable, "-c", code, str(path)]
     shown = subprocess.run(run, env=many, capture_output=True, text=True, timeout=60, check=True).stdout
     assert shown.startswith("# Harbour")
-    assert int(re.search(r"^Threads:\s+(\d+)", shown, re.M)[1]) < 10
+    assert int(re.search(r"^Threads:\s+(\d+)", shown, re.MULTILINE)[1]) < 10
 
 
 def test_a_picture_is_looked_at_again_where_it_is_larger(tmp_path):

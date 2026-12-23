@@ -9,7 +9,8 @@ WORDS = " ".join(HEBREW)
 LINES = [f"{WORDS} {end}" for end in ("וגם", "ואז", "כמו")] + [HEBREW[0] + "."]
 ITEMS = ["ילדים בבית ספר", "דוח שנתי חדש", "שלום עולם חברה"]
 CELLS = [["שלום", "עולם"], ["חברה", "חדש"]]
-ROW = "| עולם | שלום |"
+ROW = "| שלום | עולם |"
+"""The first row: the table begins at the right, and its cells are painted from there."""
 
 
 def table(chars, top=120):
