@@ -2,8 +2,8 @@
 use super::scan::Scan;
 use super::shape::{corners, on, outline, Area};
 use super::{
-    entry, matrix, number, parts, stands_out, Dict, Drawn, Frame, Ink, Mark, Paint, Scope, Source,
-    State, Walk, PIXELS,
+    entry, matrix, number, parts, stands_out, Dict, Drawn, Frame, Ink, Mark, Paint, Source, State,
+    Walk, PIXELS,
 };
 use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
@@ -347,7 +347,7 @@ impl Walk<'_> {
         state.fill_alpha = opacity.unwrap_or(1.0);
         self.frames.push(Frame {
             content: Arc::new(content.into_bytes()),
-            scope: Rc::new(Scope::new(Object::Null, None)),
+            scope: Rc::default(),
             drawn: Drawn::Made,
         });
         self.read(self.frames.len() - 1, state, 0);

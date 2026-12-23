@@ -16,6 +16,8 @@ mod doc_lists;
 pub(crate) mod encoding;
 #[path = "office_fields.rs"]
 mod fields;
+#[path = "office_frames.rs"]
+mod frames;
 #[path = "office_heads.rs"]
 mod heads;
 #[path = "office_held.rs"]
@@ -85,11 +87,12 @@ use crate::{
 };
 use doctwill_core::marks::{own, parts, trim, words};
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid, scripts};
+use doctwill_renderers::{Header, Look, shows};
 use joined::Joined;
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
     cfb::CfbReader,
-    ir::{Element, Section},
+    ir::{Element, InlineContent, ParagraphAlignment, Section, TableCell, TextSpan},
     pptx::{BulletStyle, TextBody},
 };
 use std::{
@@ -668,6 +671,11 @@ fn read(
     let doc_bytes = (kind == Office::Doc).then(|| package.file.clone());
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| package.file.clone());
+    let plotted = records.as_ref().is_some_and(|records| {
+        let mut sheets = 0..records.sheets.len();
+        sheets.any(|index| records.plotted(index).next().is_some())
+    });
+    let plotted = plotted.then(|| package.file.clone());
     let mut fixed = names::Fixed::default();
     let name = out.doc.metadata.filename.clone();
     let name = name.as_str();
@@ -808,7 +816,9 @@ fn read(
     };
     let mut sheets = records
         .zip((document.as_ref()).and_then(|document| document.one().as_xls()))
-        .map(|(records, book)| crate::xls::Sheets::new(out, records, book, &mut ir.sections));
+        .map(|(records, book)| {
+            crate::xls::Sheets::new(out, records, book, plotted, &mut ir.sections)
+        });
     // The shared reader reports damage it read around only in its metadata.
     for warning in &ir.metadata.warnings {
         out.warn(warning.clone());
@@ -824,6 +834,10 @@ fn read(
     let mut writer = text::Writer::new(matches!(kind, Office::Doc | Office::Docx), marks);
     writer.chunks = chunks;
     if matches!(kind, Office::Doc | Office::Docx) {
+        let drawn = matches!(kind, Office::Docx);
+        for section in &mut ir.sections {
+            frames::open(&mut section.elements, drawn);
+        }
         if let Some(last) = ir.sections.last_mut() {
             writer.set_aside(&mut last.elements);
         }
@@ -999,6 +1013,7 @@ fn read(
         }
         if let Some(sheets) = &mut sheets {
             sheets.shapes(out, index)?;
+            sheets.charts(out, index)?;
             sheets.notes(out, index, session.notes.as_mut());
         }
         margins.end(out, session, &mut writer)?;
@@ -1217,6 +1232,42 @@ fn cell_text(ir: &DocumentIR) -> String {
     ir.plain_text().replace("\n\n", "\n")
 }
 
+/// How a cell of a table and the first text in it look. `header` says whether its row repeats at the
+/// top of each page, or is the first one of a table in which that looks different.
+fn look(cell: &TableCell, header: bool) -> Option<Look> {
+    let fill = (cell.background_color).filter(|colour| *colour != [255; 3]);
+    first_text(&cell.content, &|span, level, place| {
+        let marks = (span.bold, span.italic, span.underline.is_some());
+        let letters = (span.all_caps, span.small_caps, span.font_size_half_pt);
+        let colour = span.color.filter(|colour| *colour != [0; 3]);
+        let place = place.filter(|place| !matches!(place, ParagraphAlignment::Left));
+        let place = place.map(std::mem::discriminant);
+        Look::new((marks, letters, colour, level, place, fill, header))
+    })
+}
+
+/// Gives the first text that one can see, the level of its heading and its place in the line.
+fn first_text<T>(
+    content: &[Element],
+    give: &impl Fn(&TextSpan, Option<u8>, Option<&ParagraphAlignment>) -> T,
+) -> Option<T> {
+    content.iter().find_map(|element| {
+        let (line, level, place) = match element {
+            Element::Paragraph(p) => (&p.content, None, p.alignment.as_ref()),
+            Element::Heading(h) => (&h.content, Some(h.level), None),
+            Element::List(list) => {
+                let mut items = list.items.iter();
+                return items.find_map(|item| first_text(&item.content, give));
+            }
+            _ => return None,
+        };
+        line.iter().find_map(|item| match item {
+            InlineContent::Text(span) if shows(&span.text) => Some(give(span, level, place)),
+            _ => None,
+        })
+    })
+}
+
 fn render_table(
     out: &mut Builder,
     session: &mut Session,
@@ -1238,6 +1289,7 @@ fn render_table(
     let mut occupied = Vec::new();
     let mut grid = Vec::new();
     let mut merges = Vec::new();
+    let mut looks: [Vec<_>; Header::LOOKS] = Default::default();
     for (r, row) in table.rows.iter_mut().enumerate() {
         let mut values = Vec::new();
         for cell in &mut row.cells {
@@ -1260,6 +1312,9 @@ fn render_table(
                 });
                 occupied.resize(occupied.len().max(end), 0);
                 occupied[column..end].fill(r + rowspan);
+            }
+            if let Some(looks) = looks.get_mut(r) {
+                looks.extend(look(cell, row.is_header).map(|look| (column, look)));
             }
             for el in &cell.content {
                 if let Element::Image(image) = el
@@ -1339,7 +1394,8 @@ fn render_table(
         grid.push(values);
     }
     let table_index = out.doc.tables.len();
-    doctwill_renderers::grid(out, &grid, merges, source.clone())?;
+    let mut looks = |row: usize| std::mem::take(&mut looks[row]);
+    doctwill_renderers::shown_grid(out, &grid, merges, source.clone(), 0, Some(&mut looks))?;
     if let Some(table) = out.doc.tables.get_mut(table_index) {
         table.parent_cell = parent;
         if !literals.is_empty()

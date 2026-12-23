@@ -5,7 +5,7 @@
 //! disagree (e.g. a truncated diagram), don't attach speculative locations.
 use office_oxide::{
     ir::{Element, InlineContent, List, Section},
-    pptx::{GraphicContent, Shape, Slide, TextContent},
+    pptx::{AutoShape, GraphicContent, Shape, Slide, TextContent},
 };
 use std::collections::HashSet;
 
@@ -14,7 +14,7 @@ type Id = Option<u32>;
 /// Walk the tree in drawing order. Shapes with a position are read first
 /// in top-to-bottom, left-to-right order by the shared reader. Our earlier
 /// slide pass has already removed the transforms that should not reorder it.
-pub(super) fn ordered(shapes: &[Shape]) -> (Id, Vec<&Shape>) {
+pub(super) fn ordered(shapes: &[Shape]) -> (Option<&AutoShape>, Vec<&Shape>) {
     let mut leaves = Vec::new();
     let mut title = None;
     let mut todo: Vec<_> = shapes.iter().rev().collect();
@@ -35,7 +35,7 @@ pub(super) fn ordered(shapes: &[Shape]) -> (Id, Vec<&Shape>) {
                                 )
                         })
                     {
-                        title = Some(s.id);
+                        title = Some(s);
                     }
                     continue;
                 }
@@ -196,7 +196,13 @@ pub(super) fn for_slide(slide: &Slide, section: &Section) -> Vec<Id> {
     if slide.hidden || slide.parse_error.is_some() {
         return vec![];
     }
-    let (title, shapes) = ordered(&slide.shapes);
+    let (mut head, shapes) = ordered(&slide.shapes);
+    let title = head.map(|shape| shape.id);
+    // The lines below a title in its box became a box of their own, with its number and its name.
+    let below = |head: &AutoShape, shape: &Shape| match shape {
+        Shape::AutoShape(own) => (own.id, &own.name) == (head.id, &head.name),
+        _ => false,
+    };
     let mut flat = Vec::new();
     let mut ends = Vec::new();
     for part in &section.elements {
@@ -229,6 +235,7 @@ pub(super) fn for_slide(slide: &Slide, section: &Section) -> Vec<Id> {
         }
         if let Some(Some(id)) = read.ids.get(start)
             && !seen.insert(*id)
+            && head.take_if(|head| below(head, shape)).is_none()
         {
             duplicate.insert(*id);
         }

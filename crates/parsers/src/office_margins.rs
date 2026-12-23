@@ -12,7 +12,7 @@
 //! the header or footer as their source, split no paragraph and are never
 //! headings.
 use super::{
-    marks,
+    frames, marks,
     numbering::{is_on, next, reader, setting},
     package::{self, Edits, Package},
     pictures, render,
@@ -730,6 +730,7 @@ impl Margins {
             if !self.read.insert(Shows::of(&part.content)) {
                 continue;
             }
+            frames::open(&mut part.content, true);
             pictures::describe(&mut part.content, false);
             plain(&mut part.content);
             if !header {

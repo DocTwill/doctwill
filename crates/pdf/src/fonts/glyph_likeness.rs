@@ -7,7 +7,7 @@
 //! of two common fonts, one with serifs and one without, carried over to the
 //! heights and the width of its own font.
 use super::glyph_forms::FORMS;
-use super::outline_edges::{Ink, Mark};
+use super::outline_edges::{Ink, Lines, Mark};
 use unicode_normalization::UnicodeNormalization;
 
 /// How far an edge may lie from the one of a common font, in heights of an x.
@@ -24,7 +24,10 @@ pub(super) struct Form {
     pub width: Option<f32>,
     pub low: f32,
     pub high: f32,
+    /// How wide the ink is, in heights of its own.
+    pub slim: f32,
     pub mark: Option<Mark>,
+    pub lines: Option<Lines>,
 }
 
 impl Form {
@@ -33,7 +36,9 @@ impl Form {
             width,
             low: ink.low,
             high: ink.high,
+            slim: ink.slim,
             mark: ink.mark,
+            lines: ink.lines,
         }
     }
 }
@@ -247,6 +252,10 @@ pub(super) fn likeness(read: &[(char, Form)]) -> Option<Likeness> {
     both.max_by(|a, b| a.alike.total_cmp(&b.alike))
 }
 
+/// Below this width in thousandths of the em a character is thin. The widths of
+/// thin ones vary more.
+const THIN: f32 = 400.;
+
 /// Whether a character is about as wide as in the common font, measured by the
 /// letters. Its edges alone do not tell a euro from a fraction. In thousands of
 /// fonts nearly all of these are from 0.8 to 1.3 times as wide. Thin characters
@@ -258,8 +267,17 @@ pub(super) fn is_as_wide(c: char, width: f32, likeness: Option<Likeness>) -> boo
     let known = likeness.zip(known_form(c)).filter(|_| is_checked);
     known.is_none_or(|(likeness, known)| {
         let usual = f32::from(known[3 * likeness.font]);
-        let wide = width / likeness.scale / usual;
-        usual < 400. || (0.75..1.5).contains(&wide)
+        usual < THIN || (0.75..1.5).contains(&(width / likeness.scale / usual))
+    })
+}
+
+/// The same for any character, thin ones too, with more room for them.
+pub(super) fn can_be_as_wide(c: char, width: f32, likeness: Option<Likeness>) -> bool {
+    let known = likeness.zip(known_form(c));
+    known.is_none_or(|(likeness, known)| {
+        let usual = f32::from(known[3 * likeness.font]);
+        let widths = if usual < THIN { 0.5..2. } else { 0.75..1.5 };
+        widths.contains(&(width / likeness.scale / usual))
     })
 }
 
