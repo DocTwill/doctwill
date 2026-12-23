@@ -31,6 +31,7 @@ use crate::pipeline::{OrderedTextSpan, TextPipelineConfig};
 use crate::structure::table_extractor::Table;
 use crate::text::ideographs::runs_on;
 use doctwill_core::parts;
+use std::collections::HashSet;
 
 /// Whether `text` is a lone bullet glyph (the whole span is the marker).
 pub(crate) fn is_bullet_span(text: &str) -> bool {
@@ -666,150 +667,238 @@ pub(crate) fn divided(line: &str, next: &str) -> bool {
         && !joint
 }
 
-/// Return the index of the table whose bounding box contains the span's
-/// origin AND that has a cell whose bbox also contains the span — i.e.
-/// the table is actually going to render this span as part of a cell.
+/// The tables of a page, each one gathered once for the question which of them shows a run: the index of
+/// the table that is going to render the run as part of a cell.
 ///
-/// Returning `Some(idx)` causes `convert_semantic_mode` (md/html) to skip
-/// the span from paragraph flow on the assumption that the table render
-/// will emit it.  If the span sits inside the table's *outer* bbox but
-/// the spatial column-clustering missed the column it belongs to (a
-/// sparse / variable-width score column on wide sailing-results grids
-/// — issue 486 / 487), no cell will contain it and the table render
-/// drops the content.  Treating that span as "outside the table" lets
-/// the paragraph flow pick it up so the text is not lost.
-pub(crate) fn span_in_table(span: &OrderedTextSpan, tables: &[Table]) -> Option<usize> {
-    let sx = span.span.bbox.x;
-    let sy = span.span.bbox.y;
+/// `Some(idx)` causes `convert_semantic_mode` (md/html) to skip the span from paragraph flow on the
+/// assumption that the table render will emit it.  If the span sits inside the table's *outer* bbox but
+/// the spatial column-clustering missed the column it belongs to (a sparse / variable-width score column
+/// on wide sailing-results grids — issue 486 / 487), no cell will contain it and the table render drops
+/// the content.  Treating that span as "outside the table" lets the paragraph flow pick it up so the text
+/// is not lost.
+///
+/// Modified by DocTwill: a page can have as many cells as runs, so a run is not asked against each cell.
+pub(crate) struct Owners<'a>(Vec<Owner<'a>>);
 
-    // Two tiers ahead of the geometric fallback, so this predicate answers from
-    // what the table ACTUALLY renders rather than re-deriving ownership from a
-    // different test over a different span population.
-    //
-    // The detector claims a span by its **centre**, with a 3 pt snap, over
-    // *populated* cells. This function historically claimed by the span's
-    // **origin**, with a 2 pt slack, over the *full lattice* — placeholder cells
-    // included. Those disagree at the edges: a span whose centre snaps in from
-    // outside is rendered by the cell AND emitted in prose (duplication, at the
-    // left and bottom edges), while one whose origin lands in an empty lattice
-    // square is suppressed from prose and rendered by nobody (loss, at the top
-    // and right).
-    //
-    // `TableCell::spans` is the bridge: it holds the word spans the cell really
-    // renders, and a placeholder cell has none. That distinction already exists,
-    // so no field and no struct change is needed. Identity matching was tried
-    // before and reverted because the detector consumes
-    // `extract_table_word_spans` while the converters walk flow spans — two
-    // populations whose `sequence` values do not correspond. Geometry against
-    // the cell's own spans works where identity cannot.
-    //
-    // A tier that applies is **decisive** for its table: it answers both ways,
-    // so the span it declines is left to prose rather than falling through to a
-    // rule that would suppress it and leave it rendered by nobody.
-    let mut undecided: Vec<usize> = Vec::with_capacity(tables.len());
-    for (i, table) in tables.iter().enumerate() {
-        // Tier 1 — marked content. Exact for tagged PDFs, and the same test
-        // `extract_text` applies.
-        let table_has_mcids = table
-            .rows
-            .iter()
-            .any(|r| r.cells.iter().any(|c| !c.mcids.is_empty()));
-        if table_has_mcids {
-            if let Some(mcid) = span.span.mcid {
-                if table
-                    .rows
-                    .iter()
-                    .any(|r| r.cells.iter().any(|c| c.mcids.contains(&mcid)))
-                {
+struct Owner<'a> {
+    table: &'a Table,
+    mcids: HashSet<u32>,
+    /// Whether a cell has runs of its own, or a place.
+    spans: bool,
+    placed: bool,
+    inks: Inks,
+}
+
+impl<'a> Owners<'a> {
+    pub(crate) fn of(tables: &'a [Table]) -> Self {
+        let owner = |table: &'a Table| {
+            let cells = || table.rows.iter().flat_map(|row| &row.cells);
+            Owner {
+                table,
+                mcids: cells().flat_map(|c| c.mcids.iter().copied()).collect(),
+                spans: cells().any(|c| !c.spans.is_empty()),
+                placed: cells().any(|c| c.bbox.is_some()),
+                inks: Inks::of(cells().flat_map(|c| &c.spans)),
+            }
+        };
+        Self(tables.iter().map(owner).collect())
+    }
+
+    /// The table that shows a run.
+    pub(crate) fn owner(&self, span: &TextSpan) -> Option<usize> {
+        let sx = span.bbox.x;
+        let sy = span.bbox.y;
+
+        // Two tiers ahead of the geometric fallback, so this predicate answers from
+        // what the table ACTUALLY renders rather than re-deriving ownership from a
+        // different test over a different span population.
+        //
+        // The detector claims a span by its **centre**, with a 3 pt snap, over
+        // *populated* cells. This function historically claimed by the span's
+        // **origin**, with a 2 pt slack, over the *full lattice* — placeholder cells
+        // included. Those disagree at the edges: a span whose centre snaps in from
+        // outside is rendered by the cell AND emitted in prose (duplication, at the
+        // left and bottom edges), while one whose origin lands in an empty lattice
+        // square is suppressed from prose and rendered by nobody (loss, at the top
+        // and right).
+        //
+        // `TableCell::spans` is the bridge: it holds the word spans the cell really
+        // renders, and a placeholder cell has none. That distinction already exists,
+        // so no field and no struct change is needed. Identity matching was tried
+        // before and reverted because the detector consumes
+        // `extract_table_word_spans` while the converters walk flow spans — two
+        // populations whose `sequence` values do not correspond. Geometry against
+        // the cell's own spans works where identity cannot.
+        //
+        // A tier that applies is **decisive** for its table: it answers both ways,
+        // so the span it declines is left to prose rather than falling through to a
+        // rule that would suppress it and leave it rendered by nobody.
+        let mut undecided: Vec<usize> = Vec::new();
+        for (i, table) in self.0.iter().enumerate() {
+            // Tier 1 — marked content. Exact for tagged PDFs, and the same test
+            // `extract_text` applies.
+            if !table.mcids.is_empty() {
+                if let Some(mcid) = span.mcid {
+                    if table.mcids.contains(&mcid) {
+                        return Some(i);
+                    }
+                    continue;
+                }
+            }
+
+            // Tier 2 — the cell's own ink. Claim the span only where the runs the
+            // cell renders actually cover it, on the same line.
+            if table.spans {
+                let sw = span.bbox.width;
+                let band = span.font_size.max(1.0) * 0.5;
+                if sw > 0.0 && table.inks.covered(sx, sx + sw, sy, band) >= sw * 0.5 {
                     return Some(i);
                 }
                 continue;
             }
+
+            // Tier 3 — a table whose cells carry neither MCIDs nor spans
+            // (MCID-built tables and unit-test fixtures). The legacy geometric rule
+            // is all there is.
+            undecided.push(i);
         }
 
-        // Tier 2 — the cell's own ink. Claim the span only where the runs the
-        // cell renders actually cover it, on the same line.
-        let table_has_spans = table
-            .rows
-            .iter()
-            .any(|r| r.cells.iter().any(|c| !c.spans.is_empty()));
-        if table_has_spans {
-            let sw = span.span.bbox.width;
-            let s_end = sx + sw;
-            let band = span.span.font_size.max(1.0) * 0.5;
-            let mut covered = 0.0f32;
-            for row in &table.rows {
-                for cell in &row.cells {
-                    for member in &cell.spans {
-                        if (member.bbox.y - sy).abs() > band {
-                            continue;
-                        }
-                        let m_end = member.bbox.x + member.bbox.width;
-                        let lo = sx.max(member.bbox.x);
-                        let hi = s_end.min(m_end);
-                        if hi > lo {
-                            covered += hi - lo;
-                        }
-                    }
-                }
+        for i in undecided {
+            let Owner { table, placed, .. } = &self.0[i];
+            let Some(ref bbox) = table.bbox else { continue };
+            let tolerance = 2.0;
+            let in_outer_bbox = sx >= bbox.x - tolerance
+                && sx <= bbox.x + bbox.width + tolerance
+                && sy >= bbox.y - tolerance
+                && sy <= bbox.y + bbox.height + tolerance;
+            if !in_outer_bbox {
+                continue;
             }
-            if sw > 0.0 && covered >= sw * 0.5 {
+            // Span is geometrically inside the table — verify a cell will
+            // own it.  Walks all rows / cells once; tables that get through
+            // is_real_grid are typically small enough (≤30 rows × ≤25 cols)
+            // that this is negligible vs. the cost of running the conversion.
+            //
+            // Special case: a Table with no cell bboxes at all (e.g. when
+            // built from MCID-based tagged-PDF extraction, or in unit-test
+            // fixtures) carries the rendering responsibility wholesale —
+            // there is no per-cell layout to consult.  Fall back to the
+            // outer-bbox containment for that case so we don't silently
+            // skip the table rendering.
+            if !placed {
                 return Some(i);
             }
-            continue;
+            let span_owned = table.rows.iter().any(|row| {
+                row.cells.iter().any(|cell| {
+                    let Some(cb) = cell.bbox else { return false };
+                    sx >= cb.x - tolerance
+                        && sx <= cb.x + cb.width + tolerance
+                        && sy >= cb.y - tolerance
+                        && sy <= cb.y + cb.height + tolerance
+                })
+            });
+            if span_owned {
+                return Some(i);
+            }
+            // Span sits in the outer bbox but no cell claims it; fall through
+            // to paragraph flow so the content is not silently dropped.
         }
-
-        // Tier 3 — a table whose cells carry neither MCIDs nor spans
-        // (MCID-built tables and unit-test fixtures). The legacy geometric rule
-        // is all there is.
-        undecided.push(i);
+        None
     }
+}
 
-    for i in undecided {
-        let table = &tables[i];
-        let Some(ref bbox) = table.bbox else { continue };
-        let tolerance = 2.0;
-        let in_outer_bbox = sx >= bbox.x - tolerance
-            && sx <= bbox.x + bbox.width + tolerance
-            && sy >= bbox.y - tolerance
-            && sy <= bbox.y + bbox.height + tolerance;
-        if !in_outer_bbox {
-            continue;
+/// Modified by DocTwill: what the cells of a table show, by line and on a line from left to right.
+#[derive(Default)]
+struct Inks {
+    /// The height, the ends and the turn among the runs of the table.
+    all: Vec<Ink>,
+    /// How far to the right the runs of a line reach, up to each of them.
+    reach: Vec<f32>,
+    /// The height of each line and its first run.
+    lines: Vec<(f32, usize)>,
+    /// Runs without a place that can be compared.
+    odd: Vec<Ink>,
+}
+
+#[derive(Clone, Copy)]
+struct Ink {
+    y: f32,
+    left: f32,
+    right: f32,
+    turn: usize,
+}
+
+impl Ink {
+    /// How much of the way from `left` to `right` it covers, if it stands on the line `y`.
+    fn covers(&self, left: f32, right: f32, y: f32, band: f32) -> Option<f32> {
+        if (self.y - y).abs() > band {
+            return None;
         }
-        // Span is geometrically inside the table — verify a cell will
-        // own it.  Walks all rows / cells once; tables that get through
-        // is_real_grid are typically small enough (≤30 rows × ≤25 cols)
-        // that this is negligible vs. the cost of running the conversion.
-        //
-        // Special case: a Table with no cell bboxes at all (e.g. when
-        // built from MCID-based tagged-PDF extraction, or in unit-test
-        // fixtures) carries the rendering responsibility wholesale —
-        // there is no per-cell layout to consult.  Fall back to the
-        // outer-bbox containment for that case so we don't silently
-        // skip the table rendering.
-        let has_any_cell_bbox = table
-            .rows
-            .iter()
-            .any(|row| row.cells.iter().any(|c| c.bbox.is_some()));
-        if !has_any_cell_bbox {
-            return Some(i);
+        let (lo, hi) = (left.max(self.left), right.min(self.right));
+        (hi > lo).then_some(hi - lo)
+    }
+}
+
+impl Inks {
+    fn of<'a>(spans: impl Iterator<Item = &'a TextSpan>) -> Self {
+        let mut inks = Self::default();
+        for (turn, span) in spans.enumerate() {
+            let (y, left, right) = (span.bbox.y, span.bbox.x, span.bbox.x + span.bbox.width);
+            let ink = Ink {
+                y,
+                left,
+                right,
+                turn,
+            };
+            match y.is_finite() && left.is_finite() && right.is_finite() {
+                true => inks.all.push(ink),
+                false => inks.odd.push(ink),
+            }
         }
-        let span_owned = table.rows.iter().any(|row| {
-            row.cells.iter().any(|cell| {
-                let Some(cb) = cell.bbox else { return false };
-                sx >= cb.x - tolerance
-                    && sx <= cb.x + cb.width + tolerance
-                    && sy >= cb.y - tolerance
-                    && sy <= cb.y + cb.height + tolerance
-            })
+        (inks.all).sort_unstable_by(|a, b| {
+            let line = a.y.total_cmp(&b.y);
+            line.then(a.left.total_cmp(&b.left))
+                .then(a.turn.cmp(&b.turn))
         });
-        if span_owned {
-            return Some(i);
+        for (i, ink) in inks.all.iter().enumerate() {
+            let same = (inks.lines.last()).is_some_and(|line| line.0.total_cmp(&ink.y).is_eq());
+            if !same {
+                inks.lines.push((ink.y, i));
+            }
+            inks.reach.push(match same {
+                true => ink.right.max(inks.reach[i - 1]),
+                false => ink.right,
+            });
         }
-        // Span sits in the outer bbox but no cell claims it; fall through
-        // to paragraph flow so the content is not silently dropped.
+        inks
     }
-    None
+
+    /// How much of the way from `left` to `right` on the line `y` the runs cover, each counted for itself.
+    fn covered(&self, left: f32, right: f32, y: f32, band: f32) -> f32 {
+        let mut found: Vec<(usize, f32)> = Vec::new();
+        let mut add = |ink: &Ink| {
+            found.extend((ink.covers(left, right, y, band)).map(|width| (ink.turn, width)));
+        };
+        self.odd.iter().for_each(&mut add);
+        if left.is_finite() && right.is_finite() && y.is_finite() && band.is_finite() {
+            let far = |line: f32| (line - y).abs() > band;
+            let first = (self.lines).partition_point(|line| line.0 < y && far(line.0));
+            for (n, &(height, from)) in self.lines.iter().enumerate().skip(first) {
+                if height > y && far(height) {
+                    break;
+                }
+                let to = (self.lines.get(n + 1)).map_or(self.all.len(), |next| next.1);
+                let to = from + self.all[from..to].partition_point(|ink| ink.left < right);
+                let from = from + self.reach[from..to].partition_point(|reach| *reach <= left);
+                self.all[from..to].iter().for_each(&mut add);
+            }
+        } else {
+            self.all.iter().for_each(&mut add);
+        }
+        // A sum of parts depends on their order.
+        found.sort_unstable_by_key(|part| part.0);
+        found.iter().fold(0.0, |sum, part| sum + part.1)
+    }
 }
 
 /// Modified by DocTwill: stands before a running head, a running foot or a page
@@ -977,4 +1066,170 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
     }
 
     result
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+    use crate::geometry::Rect;
+    use crate::structure::table_extractor::{TableCell, TableRow};
+
+    /// The answer as it was found before: each run asks each cell.
+    fn asked_of_each_cell(span: &TextSpan, tables: &[Table]) -> Option<usize> {
+        let sx = span.bbox.x;
+        let sy = span.bbox.y;
+
+        let mut undecided: Vec<usize> = Vec::with_capacity(tables.len());
+        for (i, table) in tables.iter().enumerate() {
+            let table_has_mcids = table
+                .rows
+                .iter()
+                .any(|r| r.cells.iter().any(|c| !c.mcids.is_empty()));
+            if table_has_mcids {
+                if let Some(mcid) = span.mcid {
+                    if table
+                        .rows
+                        .iter()
+                        .any(|r| r.cells.iter().any(|c| c.mcids.contains(&mcid)))
+                    {
+                        return Some(i);
+                    }
+                    continue;
+                }
+            }
+
+            let table_has_spans = table
+                .rows
+                .iter()
+                .any(|r| r.cells.iter().any(|c| !c.spans.is_empty()));
+            if table_has_spans {
+                let sw = span.bbox.width;
+                let s_end = sx + sw;
+                let band = span.font_size.max(1.0) * 0.5;
+                let mut covered = 0.0f32;
+                for row in &table.rows {
+                    for cell in &row.cells {
+                        for member in &cell.spans {
+                            if (member.bbox.y - sy).abs() > band {
+                                continue;
+                            }
+                            let m_end = member.bbox.x + member.bbox.width;
+                            let lo = sx.max(member.bbox.x);
+                            let hi = s_end.min(m_end);
+                            if hi > lo {
+                                covered += hi - lo;
+                            }
+                        }
+                    }
+                }
+                if sw > 0.0 && covered >= sw * 0.5 {
+                    return Some(i);
+                }
+                continue;
+            }
+
+            undecided.push(i);
+        }
+
+        for i in undecided {
+            let table = &tables[i];
+            let Some(ref bbox) = table.bbox else { continue };
+            let tolerance = 2.0;
+            let in_outer_bbox = sx >= bbox.x - tolerance
+                && sx <= bbox.x + bbox.width + tolerance
+                && sy >= bbox.y - tolerance
+                && sy <= bbox.y + bbox.height + tolerance;
+            if !in_outer_bbox {
+                continue;
+            }
+            let has_any_cell_bbox = table
+                .rows
+                .iter()
+                .any(|row| row.cells.iter().any(|c| c.bbox.is_some()));
+            if !has_any_cell_bbox {
+                return Some(i);
+            }
+            let span_owned = table.rows.iter().any(|row| {
+                row.cells.iter().any(|cell| {
+                    let Some(cb) = cell.bbox else { return false };
+                    sx >= cb.x - tolerance
+                        && sx <= cb.x + cb.width + tolerance
+                        && sy >= cb.y - tolerance
+                        && sy <= cb.y + cb.height + tolerance
+                })
+            });
+            if span_owned {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_run_has_the_same_table_as_if_each_cell_were_asked() {
+        let mut state = 20261223_u64;
+        let mut below = |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        let mut found = [0; 3];
+        for round in 0..3000 {
+            let odd = round % 10 == 0;
+            let place = |step: f32, below: &mut dyn FnMut(u64) -> u64| match below(60) {
+                0 if odd => f32::NAN,
+                1 if odd => f32::INFINITY,
+                2 => -step,
+                _ => below(30) as f32 * step + below(4) as f32 * 0.7,
+            };
+            let run = |below: &mut dyn FnMut(u64) -> u64| TextSpan {
+                bbox: Rect {
+                    x: place(7.0, below),
+                    y: place(4.0, below),
+                    width: place(1.5, below),
+                    height: 8.0,
+                },
+                font_size: [0.0, 6.0, 9.0, 14.0][below(4) as usize],
+                ..Default::default()
+            };
+            let tables: Vec<Table> = (0..below(4))
+                .map(|_| {
+                    // A table with runs, with marked content, with both or with places only.
+                    let (runs, marks, places) = (below(4) > 0, below(3) == 0, below(3) > 0);
+                    let mut table = Table::new();
+                    for _ in 0..below(6) {
+                        let mut row = TableRow::new(false);
+                        for _ in 0..below(5) {
+                            let mut cell = TableCell::new(String::new(), false);
+                            if runs {
+                                cell.spans = (0..below(4)).map(|_| run(&mut below)).collect();
+                            }
+                            if marks {
+                                cell.mcids = (0..below(3)).map(|_| below(40) as u32).collect();
+                            }
+                            cell.bbox = places.then(|| run(&mut below).bbox);
+                            row.cells.push(cell);
+                        }
+                        table.rows.push(row);
+                    }
+                    table.bbox = (below(4) > 0).then(|| Rect::new(0.0, 0.0, 150.0, 90.0));
+                    table
+                })
+                .collect();
+            let owners = Owners::of(&tables);
+            for _ in 0..12 {
+                let mut span = run(&mut below);
+                span.mcid = (below(3) == 0).then(|| below(40) as u32);
+                let owner = owners.owner(&span);
+                assert_eq!(
+                    owner,
+                    asked_of_each_cell(&span, &tables),
+                    "{span:?} {tables:?}"
+                );
+                found[owner.map_or(0, |i| 1 + i.min(1))] += 1;
+            }
+        }
+        assert!(found.iter().all(|n| *n > 500), "{found:?}");
+    }
 }

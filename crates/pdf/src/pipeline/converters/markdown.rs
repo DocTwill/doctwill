@@ -1518,9 +1518,8 @@ impl MarkdownOutputConverter {
         let in_table: Vec<Option<usize>> = if tables.is_empty() {
             Vec::new()
         } else {
-            (sorted.iter())
-                .map(|s| super::span_in_table(s, tables))
-                .collect()
+            let owners = super::Owners::of(tables);
+            sorted.iter().map(|s| owners.owner(&s.span)).collect()
         };
         let in_table = |idx: usize| in_table.get(idx).copied().flatten();
         let left_out = |i: usize| {
