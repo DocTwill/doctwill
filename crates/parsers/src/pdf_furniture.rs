@@ -2450,7 +2450,19 @@ impl Furniture {
             r.size <= NOT_LARGER * wide && copies.any(|c| margins.pages(c.mark, true) >= all)
         };
         let over = |r: &Row, next: &Row| {
+            // A browser prints the date and the title of the page over a table too. One date alone is no name
+            // of a column.
+            let dates = || {
+                r.cells(true)
+                    .filter(|(text, _)| DATE.is_match(text))
+                    .count()
+            };
             piece(r) && full(next) && most(r, true)
+                || !piece(r)
+                    && r.size < NOT_LARGER * body
+                    && dates() == 1
+                    && everywhere(r)
+                    && text(next)
                 || !piece(r) && lines(next) && most(r, true)
                 || piece(r) && everywhere(r) && text(next) && !margins.labels(next, page)
         };
