@@ -326,14 +326,15 @@ A hidden sheet, slide, row, column or section generally contributes a single cou
 
 The reader follows the drawing of each page and leaves out text that is
 
-- in the colour of what lies under it, such as white on white paper. White letters on a dark bar show, so the colour alone decides nothing.
+- in the colour of what lies under it, such as white on white paper. White letters on a dark bar show, so the colour alone decides nothing. White letters with a drawn outline show too.
 - covered by a shape that is painted later, such as a black bar over a name.
 - cut off by a clipping path or by the visible area of the page (`CropBox`). A word at the edge is read if most of it shows, and otherwise left out as a whole.
 - smaller than one point, without any opacity, or not painted at all. Text that is not painted stays where it can be the text layer of a scan: over a picture, or behind letters that are drawn as lines. The picture must be what a reader sees at the place of the letter, with no box, sheet or note over it, and it must have at least four pixels in the height of the font. For letters that are drawn as lines, a shape is asked for at the place of each letter: one that can be seen and is about as large as the letter. The shapes must also be the letters of the text: the same letter has the same shape where it comes again, and another letter has another one. So the line of a chart, a row of boxes, a barcode or another sentence that is drawn there does not bring the text out.
 - written in a font that draws nothing for it: the letter has no shape, or is not in the font, or its shape is only a speck. The same holds for a shape that is too small for what the font says it means, such as a dot that stands for a sentence.
+- written where no viewer looks for commands: in a comment, before a word that is no operator, behind a string without an end, or in the data of a picture.
 - a replacement text (`/ActualText`) that says something else than the glyphs it stands for, or more. One that mends them is read in their place: up to three letters for a glyph, as for a ligature, and a longer text that has nearly all the letters that are drawn there.
 
-Form fields, notes, stamps and shapes that were laid over the page count as part of its drawing. The value of a field is left out if its appearance does not show it, and so is the text under a black box that somebody only drew over it. Highlights, comment icons and links hide nothing.
+Form fields, notes, stamps and shapes that were laid over the page count as part of its drawing. The value of a field is left out if its appearance does not show it, and so is the text under a black box that somebody only drew over it. Highlights, comment icons and links hide nothing. Text on a layer that is off is left out as well, but not counted.
 
 What the drawing alone does not tell counts as shown. Light text over a photo is read even where the photo is as light as the text, and so is text under a picture, as in a scan that lies over its words. Text that is not painted is read over any picture with so many pixels, whatever the picture shows, and behind drawn signs of which each one stands for the same letter, as in a cipher. A letter whose shape is that of another letter is read as the font says. If a drawing is too large to follow to its end, text that may be hidden is left out, and the warning `Page 3: the drawing is too large to tell which text shows.` says so. A page that cannot be written again without its hidden text is not read, also with a warning.
 

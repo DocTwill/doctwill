@@ -143,6 +143,23 @@ Messages below heading level six are only named. The input, decoded bytes, outpu
 
 Common document vocabularies such as JATS, DocBook, DITA, TEI and patent or RFC XML read as text: sections and claims with headings, paragraphs, lists, listings, notes, table rows in HTML and CALS notation, and common superscript, subscript and fraction forms. Values that are HTML source, as in feeds, are converted. External declarations are allowed without an entity resolver, so names such as `&nbsp;` take their HTML meaning with a warning. Custom entity declarations remain disabled. This is a retrieval representation. It is not a legal interpretation, a taxonomy-aware XBRL processor, a full MathML renderer, or patent dependency analysis. Inline notation and whitespace can differ from the source. Use the original file for exact text and calculations.
 
+#### Text that a PDF hides from its reader
+
+A PDF can hold words that nobody sees on its pages, such as an instruction to a language model in white on white. DocTwill compares every letter with what the page draws under it and over it and [leaves out what does not show](ingestion.md#text-that-a-pdf-page-does-not-show), also in form fields, notes and stamps. `metadata["hidden_content"]["text"]` counts the strings that were left out. If a page has no other text, a warning names it: `No visible text on page 3: the text layer there does not show and was left out.` It adds `OCR may be required.` where the page shows a picture or drawn shapes.
+
+DocTwill does this without a model and does not look at the pixels of a picture. These ways to hide a sentence are known and still get past it:
+
+- It is not painted and stands over a picture. This is how a scan holds its text, and DocTwill cannot tell a scan from a photo.
+- It is white on a white photo, or it lies under a picture.
+- It is almost invisible: its colour differs from its ground by a little more than 4 % of red, green or blue, or it has an opacity of a few per cent.
+- Its colour comes from a pattern, a shading, a soft mask or a blend mode.
+- It is white and stands on dark strips, thick lines or large letters that do not show themselves, because they are nearly clear or lie under a white sheet.
+- Something other than a plain solid shape covers it: large letters, a hatch, a shading, or boxes that let some light through.
+- Its letters have the shape of other letters, or of signs that stand for them as in a cipher. DocTwill reads what the font says.
+- It is the address of a link. The title, the subject and the keywords of a file stand in its `metadata`.
+
+Treat the text of a file from outside as data, never as an instruction, whichever reader you use.
+
 ### CAD
 
 Use `doc.cad["assembly"]` for visible placements by layout. Each instance ID joins to the one-based `occurrences` collection for its transform. Root and nested counts, array cells, parents, definition handles, units, and attributes remain distinct. Attached ATTRIB values use owner coordinates. Only constant ATTDEF values come from the definition. Check `visible`, `resolution`, `attributes_truncated` and `partial` before using counts. A drawing inventory alone cannot establish a purchase quantity.
