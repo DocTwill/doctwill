@@ -824,6 +824,23 @@ def test_the_titles_of_lists_beside_each_other_stay_with_their_names(tmp_path):
     assert block[1] == " | ".join(names)
 
 
+@pytest.mark.parametrize("titles", [0, 2])
+@pytest.mark.parametrize("tall", [False, True])
+def test_a_heading_with_a_colon_stays_with_the_years_below_it(tmp_path, titles, tall):
+    """The usual form of a table of statistics. The table begins in column B, below two titles or none."""
+    years = [2019, 2020, 2021, 2022, 2023, 2024]
+    above = [[None, "Table 1. Income by region, 2019-2024"], [None, "(current prices)"]][:titles]
+    names = [[None, "Region", "Measure: average monthly income"], [None, None, *years]]
+    towns = ["North", "South", "West", "East", "Coast", "Hills"]
+    rows = [[None, town, *(1000 + 37 * r + 11 * c for c in range(6))] for r, town in enumerate(towns)]
+    at = titles + 2
+    merges = [f"B{r}:H{r}" for r in range(2, at)] + [f"C{at}:H{at}"] + [f"B{at}:B{at + 1}"] * tall
+    path = book(tmp_path / "a.xlsx", [[None], *above, *names, *rows], merges, heads=at + 1)
+    ((_, line, first, *_),) = blocks(path)
+    assert line == " | ".join(["Region", *(f"Measure: average monthly income {year}" for year in years)])
+    assert first == "North | 1000 | 1011 | 1022 | 1033 | 1044 | 1055"
+
+
 def test_a_long_text_over_many_names_stands_whole_once_in_each_row(tmp_path):
     """In a wide sheet each value has its names. The first words stand for the text behind its first value."""
     load = "Greatest load that a rope may carry in the harbour, in tons, at this length"

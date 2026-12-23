@@ -1764,7 +1764,8 @@ impl<'a> Lines<'a> {
         words.windows(2).any(|pair| pair[0] == pair[1])
     }
 
-    /// Whether half of a row are notes such as `Unit: kg`, or labels with a value beside them.
+    /// Whether half of a row are notes such as `Unit: kg`, or labels with a value beside them. Names can
+    /// have a colon too.
     fn notes(&self, row: usize) -> bool {
         let line = self.own(row);
         let label = |cell: &Cell| label(self.text(cell));
@@ -1780,7 +1781,42 @@ impl<'a> Lines<'a> {
             },
             what => what.is_some(),
         };
-        line.iter().enumerate().filter(note).count() * 2 >= line.len()
+        line.iter().enumerate().filter(note).count() * 2 >= line.len() && !self.over_names(row)
+    }
+
+    /// Whether the cells of a row belong to the names below them, whatever stands in them. One over
+    /// several names stands beside the only name of the first column, as in `Region | Measure: income`
+    /// above ` | 2019 | 2020`, or only these cells tell the names apart, as `Men: all | Women: all` do
+    /// above `2019 | 2020 | 2019 | 2020`.
+    fn over_names(&self, row: usize) -> bool {
+        let line = self.own(row);
+        let mut below = (row + 1..self.cells.len()).filter(|&row| self.first(row).is_some());
+        let (Some((name, groups)), Some(next)) = (line.split_first(), below.next()) else {
+            return false;
+        };
+        let names = self.own(next);
+        let (Some(first), Some(last), Some(group)) = (names.first(), names.last(), groups.last())
+        else {
+            return false;
+        };
+        let divides = |group: &&Cell| self.divides(group, next..next + 1);
+        // The name ends where the names below end, and is no label of the rows.
+        let grouped = |row: usize| self.own(row).iter().any(|cell| cell.spans());
+        let beside = name.right < first.column
+            && last.right <= group.right
+            && (next..name.bottom).all(grouped);
+        // Numbers of the columns can stand between.
+        let again = |row: usize| {
+            let same = |two: &[&Cell]| self.texts(two[0], row) == self.texts(two[1], row);
+            line.windows(2).all(same)
+        };
+        beside && groups.iter().any(divides)
+            || line.iter().all(divides) && (again(next) || below.next().is_some_and(again))
+    }
+
+    /// The texts that begin in a row below a cell.
+    fn texts(&self, over: &Cell, row: usize) -> Vec<&str> {
+        self.under(over, row).map(|cell| self.text(cell)).collect()
     }
 
     /// Whether this row and most rows below it are the labels of a form, filled in or not.

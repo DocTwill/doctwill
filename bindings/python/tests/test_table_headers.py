@@ -696,6 +696,65 @@ def test_a_form_above_the_names_ends_where_its_cells_and_theirs_cross(tmp_path):
     assert found[1] == [1, 2]
 
 
+INCOME = "Measure: average monthly income"
+
+
+@pytest.mark.parametrize(
+    ("above", "names"),
+    [
+        # Beside the only name of the first column: it reaches down to the years, or none stands below it.
+        (
+            [[("Region", 1, 2), (INCOME, 4, 1)], ["2021", "2022", "2023", "2024"]],
+            ["Region", *(f"{INCOME} / {year}" for year in range(2021, 2025))],
+        ),
+        (
+            [["Region", (INCOME, 4, 1)], ["", "2021", "2022", "2023", "2024"]],
+            ["Region", *(f"{INCOME} / {year}" for year in range(2021, 2025))],
+        ),
+        # Groups can stand between.
+        (
+            [
+                [("Region", 1, 3), (INCOME, 4, 1)],
+                [("Men", 2, 1), ("Women", 2, 1)],
+                ["2023", "2024", "2023", "2024"],
+            ],
+            ["Region", *(f"{INCOME} / {who} / {year}" for who in ("Men", "Women") for year in (2023, 2024))],
+        ),
+        # Without these texts there would be two columns of each year, also below the numbers of the columns.
+        (
+            [["", ("Men: all", 2, 1), ("Women: all", 2, 1)], ["Region", "2023", "2024", "2023", "2024"]],
+            ["Region", *(f"{who}: all / {year}" for who in ("Men", "Women") for year in (2023, 2024))],
+        ),
+        (
+            [
+                ["", ("Men: all", 2, 1), ("Women: all", 2, 1)],
+                ["", "(1)", "(2)", "(3)", "(4)"],
+                ["", "North", "South", "North", "South"],
+            ],
+            [
+                "",
+                *("Men: all / (1) / North", "Men: all / (2) / South"),
+                *("Women: all / (3) / North", "Women: all / (4) / South"),
+            ],
+        ),
+    ],
+)
+def test_a_heading_with_a_colon_stays_above_its_names(tmp_path, above, names):
+    rows = [[f"Town {n}", *(f"{n},{c}50" for c in range(1, 5))] for n in range(1, 7)]
+    assert of_merged(tmp_path, [*above, *rows]) == (names, list(range(1, len(above) + 1)))
+
+
+def test_notes_merged_over_some_names_are_none(tmp_path):
+    names = ["No.", "Goods", "Tons", "Boxes", "Crates", "Bags"]
+    rows = [[f"{n}", f"rope {n}", *(f"{n}{c}" for c in range(4))] for n in range(1, 7)]
+    notes = [("Yard: Aldermouth", 3, 1), ("Day: 12 May", 3, 1)]
+    assert of_merged(tmp_path, [notes, names, *rows]) == (names, [2])
+    # A label that reaches down over the rows is no name.
+    label = [("Yard:", 1, 8), ("Day: 12 May", 5, 1)]
+    _, header = of_merged(tmp_path, [label, names[1:], *(row[1:] for row in rows)])
+    assert header == [2]
+
+
 def test_a_name_that_comes_again_behind_each_group_belongs_to_it(tmp_path):
     """Without the year there would be two totals. The price of all is only one."""
     groups = [("Yard", 1, 2), ("2023", 2, 1), "", ("2024", 2, 1), "", ""]
