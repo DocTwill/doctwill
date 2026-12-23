@@ -12,23 +12,24 @@ pub use doctwill_chunking::{
 pub use doctwill_chunking::{plain_index_rows, plain_index_text, table_values};
 #[doc(hidden)]
 pub use doctwill_core::scripts::{
-    plain as plain_marks, plain_of as plain_scripts, typed_of as typed_scripts, typed_title,
+    costs as costly_signs, held as held_signs, plain as plain_marks, plain_of as plain_scripts,
+    released as released_signs, typed_of as typed_scripts, typed_signs, typed_title,
 };
 pub use doctwill_core::{
     AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,
     ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,
 };
 #[doc(hidden)]
-pub use doctwill_core::{plain::described, quietly, reading, shorter_names};
-#[doc(hidden)]
-pub use doctwill_parsers::route::input as route_input;
+pub use doctwill_core::{plain::described, quietly, reading, shorter_names, silent::cleared};
 pub use doctwill_parsers::route::{archive, describe, guess_encoding, label, route};
+#[doc(hidden)]
+pub use doctwill_parsers::route::{input as route_input, is_workbook};
 pub use doctwill_parsers::{
     Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff, workbooks,
     xls_book,
 };
 #[doc(hidden)]
-pub use doctwill_parsers::{Digest, beside, page_table, picture_titles};
+pub use doctwill_parsers::{Digest, beside, names_contents, page_table, picture_titles};
 pub use doctwill_renderers::{Output, render};
 pub use input::PathError;
 use input::{open_file, read_bytes};

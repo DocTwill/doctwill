@@ -14,7 +14,7 @@ import re
 import unicodedata
 from functools import lru_cache
 
-from ._native import _plain_scripts, _typed_title
+from ._native import _plain_scripts, _typed_scripts, _typed_title
 
 # Words of a title, in any script: a run of two or more letters or digits.
 _WORD = re.compile(r"[^\W_]{2,}")
@@ -140,7 +140,7 @@ def shows(text, name):
     typed, line, words = _sought(name)
     # A passage has tags around raised figures, and its index text has them as people type them.
     # Without the marks of paths most texts are ASCII, whose letters are lowered at once.
-    text = (_typed_title(text, True) if typed else text).replace("›", " ").casefold()
+    text = (_typed_title(text) if typed else text).replace("›", " ").casefold()
     # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text. Most of the
     # others have the title on one line.
     if not all(word in text for word in words):
@@ -152,7 +152,7 @@ def shows(text, name):
 def _sought(name):
     """Whether a title has tags around raised figures, then its words as people type them: on one line, and each of
     them, the longest one first."""
-    typed = _typed_title(name, True)
+    typed = _typed_title(name)
     line = _flat(typed)
     return typed != name, line, sorted(line.split(" "), key=len, reverse=True)
 
@@ -189,5 +189,5 @@ def lead(packet, name, measure, size):
     view = passage(packet)
     if shows(view, name) or len(view.encode()) < _SHARE * len(name.encode()):
         return None
-    text = _typed_title(name, False) + "\n" + view
+    text = _typed_scripts(name) + "\n" + view
     return text if measure(text) <= size else None

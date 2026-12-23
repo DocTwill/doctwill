@@ -180,11 +180,15 @@
     <xs:attribute name="reading" type="xs:nonNegativeInteger"/>
   </xs:complexType>
 
-  <!-- An entry's text, then any lists nested in it. -->
+  <!-- An entry's text, then what stands below it and belongs to it: nested lists, further paragraphs, code, tables. -->
   <xs:complexType name="item" mixed="true">
     <xs:choice minOccurs="0" maxOccurs="unbounded">
       <xs:group ref="inline"/>
+      <xs:element name="heading" type="heading"/>
+      <xs:element name="p" type="paragraph"/>
       <xs:element name="list" type="list"/>
+      <xs:element name="table" type="table"/>
+      <xs:element name="pre" type="code"/>
     </xs:choice>
     <xs:attribute name="number" type="xs:nonNegativeInteger"/>
   </xs:complexType>

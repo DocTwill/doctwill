@@ -1,8 +1,8 @@
 //! Bounded edits of an Office package before the shared reader opens it.
 use super::joined::Zip;
+use crate::tree::Node;
 use doctwill_core::{Result, invalid};
 use quick_xml::events::Event;
-use roxmltree::Node;
 use std::{
     collections::HashMap,
     io::{Cursor, Read, Write},

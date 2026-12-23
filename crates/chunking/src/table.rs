@@ -8,7 +8,7 @@ use crate::{
 };
 use doctwill_core::{
     ABOVE, Document, Error, Merge, Result, SAME, Shown, Source, Table, brief_names, end_name,
-    is_amount, is_number, scripts,
+    is_amount, is_number, marks, scripts,
 };
 use std::{
     borrow::Cow,
@@ -103,23 +103,14 @@ impl Room<'_> {
         if end == text.len() {
             return end;
         }
-        let last = |sign: &str| {
-            let at = text[..end].rfind(sign).filter(|at| *at > end / 2);
-            at.map(|at| at + sign.len())
-        };
+        let line = text[..end].rfind('\n').filter(|at| *at > end / 2);
         let cell = || {
             let at = text[..end].rfind(" | ").filter(|at| *at >= end / 3);
             at.map(|at| at + 3)
         };
-        // A line break in a cell is not cut in two.
-        let whole = || {
-            let tag = text[..end].rfind('<').filter(|at| *at > 0 && at + 4 > end);
-            tag.filter(|at| text[*at..].starts_with("<br>"))
-        };
-        last("\n")
+        line.map(|at| at + 1)
             .or_else(cell)
-            .or_else(|| last(" ").max(last("<br>")))
-            .or_else(whole)
+            .or_else(|| super::word_end(text, end))
             .unwrap_or(end)
     }
 }
@@ -282,7 +273,7 @@ impl Row<'_> {
     /// The labels of the row as the groups after the first one repeat them: the start of a long one.
     fn brief<'r>(&self, labels: &[&'r Cell]) -> Vec<Cell<'r>> {
         let again = |cell: &&'r Cell| match self.below(cell) {
-            true => cell.same(),
+            true => cell.again(),
             false => brief(cell),
         };
         labels.iter().map(again).collect()
@@ -304,12 +295,12 @@ impl Row<'_> {
 
 /// The cell with no more than the start of a long text.
 fn brief<'r>(cell: &'r Cell) -> Cell<'r> {
-    match cell.long && !short(&cell.text) {
+    match cell.long && !short(cell.words()) {
         true => cell.with(index::escape(&shorten(
-            &index::plain(&cell.text),
+            &index::plain(cell.words()),
             LABEL - 1,
         ))),
-        false => cell.same(),
+        false => cell.again(),
     }
 }
 
@@ -739,7 +730,7 @@ impl Grid {
                 if i < head || cell.row < i && cell.long {
                     continue;
                 }
-                let size = cell.text.len() + 3;
+                let size = cell.shown().len() + 3;
                 own += size;
                 let again = !cell.long && headings.has(cell);
                 if cell.right > cell.column && (several || cell.column > 0) && again {
@@ -803,7 +794,7 @@ impl Grid {
         for (i, text) in texts.iter().enumerate() {
             let cells = rows.read(text);
             for cell in cells.iter().filter(|cell| i >= head && cell.filled()) {
-                let size = cell.text.len() + 3;
+                let size = cell.shown().len() + 3;
                 match cell.row < i {
                     true if cell.long => {}
                     true => again += size,
@@ -918,7 +909,7 @@ impl<'a> Filler<'a> {
             for cell in cells.iter().filter(|cell| cell.filled()) {
                 let chars = match cell.row < i && cell.long {
                     true => 1,
-                    false => cell.text.chars().count(),
+                    false => cell.shown().chars().count(),
                 };
                 if grid.spread && !cell.long && grid.headings.has(cell) {
                     let again = |&c: &usize| grid.own(c) && grid.fresh[grid.places[c]];
@@ -928,12 +919,12 @@ impl<'a> Filler<'a> {
                 }
                 let own = (0..=cell.column).rev().find(|&c| grid.own(c));
                 let column = &mut sample.columns[own.unwrap_or(0)];
-                let amount = is_amount(&cell.text, false);
+                let amount = is_amount(cell.words(), false);
                 column.chars += chars;
                 column.filled += 1;
                 column.words += usize::from(!amount);
                 sample.words += if amount { 0 } else { chars + 1 };
-                column.whole += usize::from(is_number(&cell.text));
+                column.whole += usize::from(is_number(cell.words()));
             }
             cells.truncate(cells.partition_point(|cell| cell.column < LABELS));
             sample.keys.push(cells);
@@ -1051,9 +1042,11 @@ impl<'a> Filler<'a> {
     /// As many titles as fit into a quarter of a passage, the outermost first.
     fn path(&self, titles: &[String], lines: bool) -> (usize, Line) {
         let mut best = (0, Line::default());
+        let between = if lines { "\n" } else { " › " };
+        let index: Vec<_> = titles.iter().map(|title| index::line(title)).collect();
         for count in 1..=titles.len() {
-            let text = titles[..count].join(if lines { "\n" } else { " › " });
-            let line = self.room.line(text.clone(), text);
+            let text = titles[..count].join(between);
+            let line = self.room.line(text, index[..count].join(between));
             if line.size > self.room.size / 4 {
                 break;
             }
@@ -1149,7 +1142,7 @@ impl<'a> Filler<'a> {
     fn head(&mut self, row: &Row) {
         let names = self.head.contains(&row.number);
         let inside = |cell: &Cell| {
-            let text = index::plain(&cell.text);
+            let text = index::plain(cell.words());
             let mut names = self.names[cell.column..=cell.right].iter();
             names.any(|name| name.contains(text.trim()))
         };
@@ -1189,7 +1182,10 @@ impl<'a> Filler<'a> {
             };
             let mut index = self.index(row.filled().filter(|cell| whole || !row.below(cell)));
             if names {
-                let cells: Vec<_> = cells.iter().map(|cell| index::plain(&cell.text)).collect();
+                let cells: Vec<_> = cells
+                    .iter()
+                    .map(|cell| index::plain(cell.words()))
+                    .collect();
                 index = index::labels(cells.iter().map(String::as_str));
             }
             if whole && let Some((_, rule)) = self.groups[0].names.text.split_once('\n') {
@@ -1399,7 +1395,7 @@ impl<'a> Filler<'a> {
             }
             Some((cell, false)) => (self.section, self.opening) = (Some(cell), None),
             None if level.is_some() => {
-                let amount = |cell: &Cell| Shown::of(&cell.text) == Shown::Number;
+                let amount = |cell: &Cell| Shown::of(cell.words()) == Shown::Number;
                 self.record = row.filled().skip(1).any(amount);
                 self.opening = Some(row);
             }
@@ -1452,7 +1448,7 @@ impl<'a> Filler<'a> {
     /// Whether a row goes on with the last one that has a label at the left. A row of amounts without a
     /// label is a sum, and not one that belongs to the last label.
     fn goes_on(&self, row: &Row) -> bool {
-        let words = |cell: &Cell| Shown::of(&cell.text) == Shown::Text;
+        let words = |cell: &Cell| Shown::of(cell.words()) == Shown::Text;
         match row.cells.first() {
             Some(cell) if cell.filled() => cell.row < row.number && self.apart(row),
             Some(_) => self.opening.is_some() && row.filled().any(words),
@@ -1562,7 +1558,7 @@ impl<'a> Filler<'a> {
                 false => from,
             };
             out.push_str(&"|  ".repeat(from.saturating_sub(next)));
-            let amount = cell.right > cell.column && Shown::of(&cell.text) == Shown::Number;
+            let amount = cell.right > cell.column && Shown::of(cell.words()) == Shown::Number;
             // A group can begin inside a cell.
             let begins = cell.column < self.labels || cell.column >= first;
             for at in from..=last {
@@ -1574,7 +1570,11 @@ impl<'a> Filler<'a> {
                         if amount && !(begins && at == from) {
                             out.push(SAME);
                         }
-                        out.push_str(cell.shown());
+                        let shown = cell.shown();
+                        match at > from {
+                            true => out.push_str(&marks::unlinked(shown)),
+                            false => out.push_str(shown),
+                        }
                     }
                 }
                 out.push(' ');
@@ -1598,13 +1598,13 @@ impl<'a> Filler<'a> {
         };
         let title = self.grid.whole(cell);
         let label = self.names.len() > 1 && (cell.column == 0 || cell.right > cell.column);
-        let names = match Shown::of(&cell.text) {
+        let names = match Shown::of(cell.words()) {
             Shown::Text => title || label && cell.bottom == cell.row,
             Shown::Year | Shown::Date => title,
             _ => false,
         };
         let own = cell.row == row.number && !cell.long;
-        (own && names).then(|| (cell.with(cell.text.to_string()), title))
+        (own && names).then(|| (cell.with(cell.words().to_owned()), title))
     }
 
     /// A label, or the title of some rows, as the passages after the first one repeat it.
@@ -1652,7 +1652,7 @@ impl<'a> Filler<'a> {
         for (n, cell) in cells.iter().enumerate() {
             let [from, to] = [cell.column, cell.right].map(|column| self.grid.places[column]);
             text += &"|  ".repeat(from.saturating_sub(next));
-            text += &format!("| {} ", cell.text);
+            text += &format!("| {} ", cell.words());
             next = from + 1;
             if self.grid.signs && to > from {
                 let to = if n + 1 < cells.len() { to } else { next };
@@ -1734,13 +1734,14 @@ impl<'a> Filler<'a> {
                 name if name.is_empty() => name,
                 name => name + ": ",
             };
-            let text = index::plain(&cell.text);
-            let amount = is_amount(&text, cell.column == 0);
+            let text = index::plain(cell.shown());
+            let words = index::plain(cell.words());
+            let amount = is_amount(&words, cell.column == 0);
             let line = format!("{name}{text}");
             let size = self.room.of(&line);
             let label = cell.column < self.labels || n == 0;
             let columns = cell.column..cell.right + 1;
-            if label && short(&text) && above.size + size <= self.room.size / 2 {
+            if label && short(&words) && above.size + size <= self.room.size / 2 {
                 above.push(&line, if amount { "" } else { &line }, size);
                 above.columns.push(columns);
             } else {
@@ -1957,7 +1958,7 @@ impl Tagged {
     /// Adds a row of names.
     pub fn read(&mut self, cells: &[Cell]) {
         for cell in cells.iter().filter(|cell| cell.text.contains("<su")) {
-            let text = index::plain(&cell.text);
+            let text = index::plain(cell.words());
             for column in cell.column..=cell.right {
                 self.over.entry(column).or_default().push(self.names.len());
             }
@@ -2011,7 +2012,7 @@ pub(super) fn title(cells: &[Cell]) -> (String, bool) {
     let mut title = String::new();
     let filled = || cells.iter().filter(|cell| cell.filled());
     for cell in filled() {
-        let text = index::plain(&cell.text);
+        let text = index::plain(cell.words());
         if Shown::of(&text) == Shown::Number {
             return (String::new(), false);
         }

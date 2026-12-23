@@ -16,13 +16,15 @@ use crate::{
     },
     ppt_tables::{read_i32, read_u32, shape_is_table, shape_wordart, wordart_paragraph},
     slide_order::{self, Letters, Node, Order, Side, Thing, beside, share},
-    slide_titles::{self, Hand},
+    slide_titles::{self, Hand, LEVEL},
 };
 use office_oxide::{
     ir::{Element, Heading, Paragraph},
     ppt::{SlideText, TextRun},
 };
 use std::ops::Range;
+
+pub(crate) mod ground;
 
 const CLIENT_DATA: u16 = 0xF011;
 const TEXT_BOX: u16 = 0xF00D;
@@ -297,6 +299,8 @@ pub(crate) struct Stage<'a> {
     pub art: bool,
     /// What its master says of its texts.
     pub styles: &'a Styles,
+    /// Which of its shapes are drawings that surely stand on a dark ground, if any are.
+    pub dark: &'a [bool],
 }
 
 impl Stage<'_> {
@@ -331,12 +335,14 @@ impl Stage<'_> {
             return None;
         }
         let size = self.size();
-        let pictures = self.shapes.iter().zip(&holds).filter_map(|(shape, own)| {
+        let shapes = self.shapes.iter().zip(&holds).enumerate();
+        let pictures = shapes.filter_map(|(at, (shape, own))| {
             let (id, number) = own.picture.filter(|_| !shape.hidden)?;
             Some(Picture {
                 id: u32::try_from(id).ok()?,
                 share: shape.frame.map_or(0.0, |frame| share(frame, size)),
                 file: Some((u32::try_from(number).ok()?, 0)),
+                dark: self.dark.get(at) == Some(&true),
             })
         });
         let pictures = pictures.collect();
@@ -381,7 +387,7 @@ impl Stage<'_> {
                     lines,
                     seen,
                     level: level(shape.body),
-                    listed: false,
+                    body: false,
                 });
             };
             if grid(at) {
@@ -719,7 +725,7 @@ impl Page {
             elements.extend(art.map(|mut art| match &mut art {
                 Element::Paragraph(Paragraph { content, .. }) if self.head == Some(at) => {
                     Element::Heading(Heading {
-                        level: 1,
+                        level: LEVEL,
                         content: std::mem::take(content),
                         ..Heading::default()
                     })

@@ -81,6 +81,7 @@ def test_unknown_short_code_does_not_inherit_the_long_spelling(tmp_path):
 def test_only_a_real_blank_advances_to_a_space(tmp_path, advance, expected):
     from struct import pack
 
+    from test_pdf_font_weight import bar
     from test_pdf_mapping import program
 
     enc = (
@@ -89,7 +90,8 @@ def test_only_a_real_blank_advances_to_a_space(tmp_path, advance, expected):
     )
     font = composite(descriptor=b"/FontDescriptor 8 0 R/W[1[%d 600]]" % advance)
     font = font.replace(b"/Identity-H", b" 7 0 R")
-    tables = {b"loca": pack(">HHHH", 0, 0, 0, 1), b"glyf": bytes(2)}
+    letter = bar(400)
+    tables = {b"loca": pack(">HHHH", 0, 0, 0, len(letter) // 2), b"glyf": letter}
     binary = program([(0x0394, 2)], [b"g1", b"g2"], outlines=tables)
     desc = b"<</Type/FontDescriptor/FontName/Orchid/Flags 4/FontFile2 9 0 R>>"
     objects = {7: stream(enc), 8: desc, 9: stream(binary)}

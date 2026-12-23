@@ -9,15 +9,13 @@ use crate::pdf_sheet::Blank;
 use doctwill_core::letters::Letter;
 use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
+    QuickMap,
+    extractors::forms::parted_by_box,
     geometry::{Point, Rect},
     layout::{TextChar, TextSpan, begins, had_room, line_runs_on, runs_on},
     pipeline::converters::{Run, list_sign},
 };
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use std::{borrow::Cow, collections::HashSet, rc::Rc};
 
 #[path = "pdf_beside.rs"]
 mod beside;
@@ -934,6 +932,12 @@ impl Row<'_> {
     pub fn em(&self) -> f32 {
         self.cells.iter().map(Cell::em).fold(0., f32::max)
     }
+    pub fn x0(&self) -> f32 {
+        self.cells.iter().map(|c| c.x0).fold(f32::MAX, f32::min)
+    }
+    pub fn x1(&self) -> f32 {
+        self.cells.iter().map(|c| c.x1).fold(f32::MIN, f32::max)
+    }
 }
 
 impl<'a> Group<'a> {
@@ -960,6 +964,11 @@ impl<'a> Group<'a> {
         let em = row.em().max(p.em);
         let n = row.cells.len();
         let left = if n > 1 { row.cells[n - 2].x1 } else { f32::MAX };
+        // A bullet above a row that begins with one is in the next column of a list.
+        let listed = n > 1
+            && p.y > top + 0.45 * em
+            && lone_bullet(&p.text())
+            && lone_bullet(&row.cells[0].lines[0].text());
         let cell = row.cells.last_mut().unwrap();
         if n.max(cell.lines.len()) > 400 {
             return Some(p);
@@ -989,7 +998,8 @@ impl<'a> Group<'a> {
                 || (-0.85 * em..=-0.2 * em).contains(&drop)
                     && gap.abs() < 0.5 * em
                     && names_note(&p.text()));
-        if p.x0 >= cell.x1 - 0.3 * em && p.y <= top + 3.2 * em && p.y >= low - 0.6 * em {
+        let level = p.y <= top + 3.2 * em && p.y >= low - 0.6 * em;
+        if !listed && p.x0 >= cell.x1 - 0.3 * em && level {
             // Next field of the row. Centred fields may start higher.
             row.cells.push(Cell::of(vec![p.clone()]));
         } else if item {
@@ -1030,6 +1040,12 @@ impl<'a> Group<'a> {
 /// Whether a text can be the sign of a note: "2", "[27]", "*".
 pub(super) fn names_note(text: &str) -> bool {
     text.chars().count() <= 5 && !text.contains(char::is_alphabetic)
+}
+
+/// Whether a text is the bullet of an item and nothing else.
+fn lone_bullet(text: &str) -> bool {
+    let mut signs = text.trim().chars();
+    signs.next().is_some_and(super::compose::bullet) && signs.next().is_none()
 }
 
 /// Whether a text is the sign or the number of an item. Digits alone can be a value.
@@ -1376,6 +1392,9 @@ pub(crate) fn space(a: &Bit, b: &Bit) -> &'static str {
     let (left, right) = (a.text.chars().next_back(), b.text.chars().next());
     let gap = (b.x0 - a.x1) / a.em.max(b.em);
     let ideographs = left.is_some_and(cjk) && right.is_some_and(cjk);
+    if parted_by_box(left, right) {
+        return " ";
+    }
     if let Some(on) = goes_on(a, b) {
         return if on { "" } else { " " };
     }
@@ -1470,12 +1489,12 @@ pub(crate) fn rebase_shared<'a>(
     glyphs: impl FnOnce() -> Option<std::sync::Arc<Vec<TextChar>>>,
 ) -> Cow<'a, [TextSpan]> {
     // The runs on each baseline, by their right ends, and the largest size.
-    let mut ends: HashMap<u32, Vec<(f32, &TextSpan)>> = HashMap::new();
+    let mut ends: QuickMap<u32, Vec<(f32, &TextSpan)>> = QuickMap::default();
     for s in spans {
         let line = ends.entry(s.bbox.y.to_bits()).or_default();
         line.push((s.bbox.x + s.bbox.width, s));
     }
-    let mut largest: HashMap<u32, f32> = HashMap::new();
+    let mut largest: QuickMap<u32, f32> = QuickMap::default();
     for (y, line) in ends.iter_mut() {
         line.sort_by(|a, b| a.0.total_cmp(&b.0));
         largest.insert(*y, line.iter().map(|e| e.1.font_size).fold(0., f32::max));
@@ -1516,7 +1535,7 @@ pub(crate) fn rebase_shared<'a>(
     };
     // The baselines of the glyphs of each character at each place.
     let key = |c: char, x: f32| (c, (x * 8.).round() as i64);
-    let mut at: HashMap<(char, i64), Vec<f32>> = HashMap::new();
+    let mut at: QuickMap<(char, i64), Vec<f32>> = QuickMap::default();
     for g in glyphs.iter() {
         if doctwill_pdf::layout::is_slanted(g.rotation_degrees) {
             continue;
@@ -1796,15 +1815,17 @@ fn flow(mut lines: Vec<Piece>) -> Vec<Piece> {
     lines
 }
 
-/// Text painted in layers, e.g. font by font, leaves holes for a later layer.
-pub(crate) fn layered(groups: &[Group]) -> bool {
-    let mut all: Vec<(i8, f32, f32)> = groups
-        .iter()
-        .flat_map(|g| &g.rows)
-        .flat_map(|r| &r.cells)
-        .flat_map(|c| &c.lines)
-        .map(|l| (l.axis, l.y, (l.x0 + l.x1) * 0.5))
-        .collect();
+/// Text painted in layers, e.g. font by font, leaves holes for a later layer. A field that covers rows
+/// below its own was painted before them and fills none of their holes, if fields `join` these rows.
+pub(crate) fn layered(groups: &[Group], join: bool) -> bool {
+    let mut all: Vec<(i8, f32, f32)> = Vec::new();
+    for g in groups {
+        for (r, beside) in g.rows.iter().zip(super::weave::beside(&g.rows, join)) {
+            let lines = r.cells.iter().flat_map(|c| &c.lines);
+            let own = lines.filter(|l| !beside.contains(&l.y));
+            all.extend(own.map(|l| (l.axis, l.y, (l.x0 + l.x1) * 0.5)));
+        }
+    }
     all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let mut filled = 0;
     for g in groups {
@@ -1920,10 +1941,10 @@ impl Joints {
     }
 
     /// How often the letters around each place stand on the page, and in the other reading.
-    fn found(&mut self, text: &str, rows: bool, grids: bool) -> HashMap<&[char], (usize, usize)> {
+    fn found(&mut self, text: &str, rows: bool, grids: bool) -> QuickMap<&[char], (usize, usize)> {
         self.close();
         if self.windows.is_empty() {
-            return HashMap::new();
+            return QuickMap::default();
         }
         let page: Vec<char> = text
             .chars()
@@ -1935,7 +1956,7 @@ impl Joints {
         let next =
             |key: u64, c: &char| key << 8 ^ u64::from(*c).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut keys = vec![false; 1 << 16];
-        let mut left: HashMap<&[char], (usize, usize)> = HashMap::new();
+        let mut left: QuickMap<&[char], (usize, usize)> = QuickMap::default();
         for &(from, to, _) in self.windows.iter().filter(|w| grids || !w.2) {
             let window = &self.text[from..to];
             keys[(window.iter().fold(0, next) >> 48) as usize] = true;

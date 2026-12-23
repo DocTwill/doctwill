@@ -10,6 +10,7 @@ use super::{
 };
 use crate::bands::{self, Value};
 use calamine::Dimensions;
+use doctwill_renderers::{Head, groups_above, heads_above, numbers_above};
 
 /// Lines below a name that show what its column holds.
 const BELOW: usize = 6;
@@ -121,6 +122,74 @@ fn is_note(lines: &[Line<'_>], at: usize) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a line numbers the columns of a table, as `1 | 2 | 3` below their names does.
+pub(super) fn numbers_columns(sheet: &Sheet, line: &Line<'_>) -> bool {
+    let is = |n: usize, cell: &Cell| match cell.kind {
+        Kind::Number => cell.number == n as f64,
+        _ => sheet.plain(cell).trim().parse() == Ok(n),
+    };
+    line.cells.len() > 2 && (1..).zip(line.cells).all(|(n, cell)| is(n, cell))
+}
+
+/// The cells of a line as the rules of `load()` see them, above a line in that row.
+pub(super) fn heads<'a>(sheet: &'a Sheet, line: &Line<'a>, next: u32) -> Vec<Head<'a>> {
+    let head = |cell: &'a Cell| {
+        let merge = sheet.merge(cell);
+        Head {
+            column: cell.column as usize,
+            right: merge.map_or(cell.column, |merge| merge.end.1) as usize,
+            tall: merge.is_some_and(|merge| merge.end.0 >= next),
+            text: sheet.plain(cell).trim(),
+        }
+    };
+    line.cells.iter().map(head).collect()
+}
+
+/// Whether the line above the last one has groups of the names in that one, though numbers stand in it, or
+/// numbers that count them.
+pub(super) fn above_names(sheet: &Sheet, lines: &[Line<'_>]) -> bool {
+    let [before @ .., above, names] = lines else {
+        return false;
+    };
+    let line = heads(sheet, above, names.row);
+    let names = heads(sheet, names, names.row + 1);
+    let before = before.last().filter(|before| before.at + 1 == above.at);
+    let before = before.map_or_else(Vec::new, |before| heads(sheet, before, above.row));
+    heads_above(&line, &names) || numbers_above(&before, &line, &names)
+}
+
+/// Whether a line of merged cells one empty row above the names divides these into groups.
+pub(super) fn groups_names(sheet: &Sheet, above: &Line<'_>, names: &Line<'_>) -> bool {
+    let line = heads(sheet, above, names.row);
+    names.at == above.at + 2 && groups_above(&line, &heads(sheet, names, names.row + 1))
+}
+
+/// Whether the line above the names is the title of their table with a number at its end, as `Timber |
+/// 1250` is where the title is merged over the names from the first one on and the number stands above the
+/// last one. At the top of a sheet the number can be the merged cell, as in `Day | 1` above the hours.
+pub(super) fn is_counted_title(
+    sheet: &Sheet,
+    above: &Line<'_>,
+    names: &Line<'_>,
+    top: bool,
+) -> bool {
+    let line = heads(sheet, above, names.row);
+    let names = heads(sheet, names, names.row + 1);
+    let ([title, number], [first, .., last]) = (&line[..], &names[..]) else {
+        return false;
+    };
+    let counts = is_label(&above.cells[0]) && above.cells[1].kind == Kind::Number;
+    let over = |head: &Head| {
+        let from = names.partition_point(|name| name.column < head.column);
+        let upto = names.partition_point(|name| name.column <= head.right);
+        (from, upto - from)
+    };
+    let ((_, under), (at, below)) = (over(title), over(number));
+    counts
+        && (title.column, number.right) == (first.column, last.right)
+        && (under > 1 && number.column == last.column || top && (at, under) == (1, 1) && below > 1)
 }
 
 /// How many of the next cells of a column are words, years or dates, and how many there are.
@@ -413,7 +482,7 @@ impl<'a> Cutter<'a, '_> {
 
     /// Whether the line above the last one has the outer names of the same header: all of it is
     /// labels, and one of them is merged over some of the names below it, but not over all. In the
-    /// middle of a table it looks like a name.
+    /// middle of a table it looks like a name. Beside numbers more has to tell.
     fn spans(&self, lines: &[Line<'a>]) -> bool {
         let [before @ .., above, names] = lines else {
             return false;
@@ -421,15 +490,19 @@ impl<'a> Cutter<'a, '_> {
         let merges = &self.block.merges;
         let from = merges.partition_point(|m| m.start.0 < above.row);
         let mut merges = merges[from..].iter().take_while(|m| m.start.0 == above.row);
-        above.cells.iter().all(is_label)
-            && merges.any(|m| {
-                let column = |edge| names.cells.partition_point(|cell| cell.column < edge);
-                let over = column(m.end.1 + 1) - column(m.start.1);
-                (names.at == above.at + 1 || m.end.0 + 1 == names.row)
-                    && (2..names.cells.len()).contains(&over)
-                    && cell_at(above, m.start.1)
-                        .is_some_and(|cell| before.is_empty() || self.proud(cell))
-            })
+        let near = names.at == above.at + 1;
+        near && (above_names(self.sheet, lines)
+            || is_counted_title(self.sheet, above, names, before.is_empty()))
+            || groups_names(self.sheet, above, names)
+            || above.cells.iter().all(is_label)
+                && merges.any(|m| {
+                    let column = |edge| names.cells.partition_point(|cell| cell.column < edge);
+                    let over = column(m.end.1 + 1) - column(m.start.1);
+                    (near || m.end.0 + 1 == names.row)
+                        && (2..names.cells.len()).contains(&over)
+                        && cell_at(above, m.start.1)
+                            .is_some_and(|cell| before.is_empty() || self.proud(cell))
+                })
     }
 
     /// The lines into which a text reaches down that is merged with cells of the line before.
@@ -548,6 +621,18 @@ impl<'a> Cutter<'a, '_> {
             && (top..=bottom).take(64).filter(beside).nth(1).is_some()
     }
 
+    /// Whether cells at both sides of two columns are merged down over the same rows, so that these go
+    /// on from one side to the other.
+    fn level(&self, left: u32, right: u32) -> bool {
+        let merges = &self.block.merges;
+        let beside = |merge: &&Dimensions| {
+            let at = merges.binary_search_by_key(&(merge.start.0, right), |m| m.start);
+            at.is_ok_and(|at| merges[at].end.0 == merge.end.0)
+        };
+        let ends = |m: &&Dimensions| m.end.1 == left && m.end.0 > m.start.0;
+        merges.iter().filter(ends).filter(beside).nth(1).is_some()
+    }
+
     /// Two neighbouring columns that belong to different tables: names end or begin there, nothing
     /// reaches across, no label at the left names some rows at the right, and these have labels of
     /// their own.
@@ -601,15 +686,29 @@ impl<'a> Cutter<'a, '_> {
             let ends = |run: &&&Run| run.right == left && run.right > run.left + 1;
             !behind.is_empty() && runs.iter().filter(ends).any(|run| goes_on(run))
         };
+        // The columns that the line below the names numbers belong to one table.
+        let numbered = |run: &&Run| {
+            let line = lines.get(run.line - top + 1);
+            let line = line.filter(|line| numbers_columns(self.sheet, line))?;
+            Some((
+                line.cells[0].column,
+                line.cells[line.cells.len() - 1].column,
+            ))
+        };
+        let numbered: Vec<_> = runs.iter().filter_map(numbered).collect();
         seams.into_iter().find(|&(left, right)| {
             let crossed = notes(left, right)
                 || runs.iter().any(|r| r.left <= left && r.right >= right)
+                || numbered
+                    .iter()
+                    .any(|&(first, last)| first <= left && last >= right)
                 || self.block.merges.iter().any(|m| {
                     m.start.1 <= left
                         && m.start.0 <= last
                         && m.end.0 >= first
                         && (m.end.1 >= right || m.end.1 + 1 == right && self.reaches(m))
-                });
+                })
+                || self.level(left, right);
             if crossed {
                 return false;
             }

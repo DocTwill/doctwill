@@ -49,9 +49,9 @@ const MAX_UNITS: usize = 4;
 pub struct Raised(Vec<(usize, Arc<Scripts>)>);
 
 /// Letters of the pages, and where each byte of them stands in the content.
-struct Letters {
-    text: String,
-    places: Vec<usize>,
+pub(crate) struct Letters {
+    pub text: String,
+    pub places: Vec<usize>,
 }
 
 /// A run of the content to put between marks, and the space before it that goes:
@@ -67,7 +67,7 @@ struct Mark {
     cut: (usize, usize),
 }
 
-fn end_of(content: &str, at: usize) -> usize {
+pub(crate) fn end_of(content: &str, at: usize) -> usize {
     at + content[at..].chars().next().map_or(0, char::len_utf8)
 }
 
@@ -107,7 +107,7 @@ fn high(c: char) -> bool {
 }
 
 impl Letters {
-    fn of(content: &str, blocks: &[&Block]) -> Self {
+    pub fn of(content: &str, blocks: &[&Block]) -> Self {
         let mut found = Self {
             text: String::new(),
             places: Vec::new(),
@@ -238,6 +238,24 @@ enum Rule {
     Line,
 }
 
+/// Its part of the line with the one before it, with the one behind it, and with
+/// both. The text can have three cells of a line where the page has five.
+fn beside(page: &Scripts, run: &Script) -> Vec<Window> {
+    let Ok(own) = page.parts.binary_search(&run.part.start) else {
+        return Vec::new();
+    };
+    let edge = |part: usize| page.parts.get(part).copied().unwrap_or(page.text.len());
+    let left = own.checked_sub(1).map_or(0, edge).max(run.line.start);
+    let right = edge(own + 2).min(run.line.end);
+    let mut found = vec![left..right, left..run.part.end, run.part.start..right];
+    found.retain(|window| *window != run.part && window.len() - run.at.len() >= TELLING);
+    found.dedup();
+    found
+        .into_iter()
+        .map(|window| (window, Rule::Each))
+        .collect()
+}
+
 /// Where to look for a run, the most telling first: with the letters beside it
 /// in its part of the line, as a whole cell, and with the cells beside its own.
 fn windows(page: &Scripts, run: &Script) -> Vec<Vec<Window>> {
@@ -271,6 +289,7 @@ fn windows(page: &Scripts, run: &Script) -> Vec<Vec<Window>> {
     groups.extend(few.map(|(rule, _)| vec![(run.part.clone(), rule)]));
     if run.line != run.part {
         groups.insert(groups.len().min(2), around(&run.line));
+        groups.push(beside(page, run));
     }
     groups
 }
@@ -336,10 +355,11 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
                     // alike.
                     let clear = clear
                         && (*rule != Rule::Count || seen == places(&page.text, wanted).count());
-                    if clear {
-                        for mark in here {
-                            marks.entry(mark.text.start).or_insert(mark);
-                        }
+                    // A table can have the height of a digit in its text: 1¹⁄16
+                    // beside 11⁄16.
+                    here.retain(|mark| clear || shows(content, mark));
+                    for mark in here {
+                        marks.entry(mark.text.start).or_insert(mark);
                     }
                     (!some).then_some(clear)
                 })
@@ -357,6 +377,13 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
     }
 }
 
+/// Whether the content has all of a run in signs of its own height, as `²` or `₂`.
+fn shows(content: &str, mark: &Mark) -> bool {
+    let low = |c: char| ('\u{2080}'..='\u{208e}').contains(&c);
+    let text = &content[mark.text.clone()];
+    text.chars().all(|c| high(c) && low(c) != mark.raised)
+}
+
 fn places<'a>(text: &'a str, wanted: &'a str) -> impl Iterator<Item = usize> + 'a {
     memchr::memmem::find_iter(text.as_bytes(), wanted.as_bytes())
 }
@@ -370,7 +397,7 @@ fn twin(page: &Scripts, run: &Script, at: usize) -> bool {
 }
 
 /// Whether these letters are all that a cell or a line of the content holds.
-fn whole(content: &str, found: &Letters, range: Range<usize>) -> bool {
+pub(crate) fn whole(content: &str, found: &Letters, range: Range<usize>) -> bool {
     let before = &content[..found.places[range.start]];
     let before = before.trim_end_matches(|c: char| !c.is_alphanumeric() && !"|\n>".contains(c));
     let last = found.places[range.end - 1];
@@ -1255,7 +1282,9 @@ mod tests {
         let lines = ["Area|X (^11^)|Cream|^1^", "(m^2^)|Δ (12)|6"];
         assert_eq!(marked(&lines, &head), [wanted]);
         let lines = ["Area|X (^11^)|Cream2|^1^", "(m^2^)|Δ (12)|6"];
+        // The cell beside it tells the raised 1.
         let wanted = wanted.replace("m<sup>2</sup>", "m2");
+        let wanted = wanted.replace("| 1 6 |", "| <sup>1</sup> 6 |");
         assert_eq!(marked(&lines, &head), [wanted]);
         // The stars of two cells are no marks of emphasis.
         let row = "<tr><td>CB2 (*)</td><td>-0,506**</td><td>0,323**</td><td>[1.02-1.06]*</td></tr>";

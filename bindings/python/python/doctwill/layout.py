@@ -12,7 +12,7 @@ from pathlib import Path
 from ._index import LITERAL, path_line
 from ._line_budget import LineBudget
 from ._merged import chunk_html, pack
-from ._native import UnsupportedFormatError
+from ._native import UnsupportedFormatError, _cleared
 from .layers import EmbeddingLayer, embedding_layers
 
 # A Markdown or HTML table without any text: the second line of the first is a rule, not a row.
@@ -141,6 +141,13 @@ class DocumentGraph:
         return found, blank
 
     def add(self, kind, text, source, parent=None, **attrs):
+        """Add a text of a second look at the file, which still has the signs that no viewer shows."""
+        if text and not text.isascii():
+            text = _cleared(text)
+        return self._keep(kind, text, source, parent, attrs)
+
+    def _keep(self, kind, text, source, parent, attrs):
+        """Add a text of the native document, which has lost these signs."""
         node = Block(f"{self.digest}:b{len(self.blocks) + 1}", kind, text, source, parent, attrs)
         self.blocks.append(node)
         return node.id
@@ -737,11 +744,15 @@ _LONGEST_SCRIPT = 256
 
 
 def _boundary(text, end):
-    """Where to cut `text` so that at most `end` characters stand before the cut: behind the last word there,
-    but before a link and not inside it. The cut stays in the second half, so a longer link is cut. An exponent
-    stays with its number: `10<sup>1` says neither 10 nor 10¹²."""
+    """Where to cut `text` so that at most `end` characters stand before the cut: behind the last word or line of a
+    cell there, but before a link and not inside it. The cut stays in the second half, so a longer link is cut. An
+    exponent stays with its number: `10<sup>1` says neither 10 nor 10¹²."""
     half = end // 2
     space = max(text.rfind(c, half, end) for c in (" ", "\n", "。"))
+    line = text.rfind("<br>", half, end + 3)
+    if line > 0:
+        # The mark behind the last line can reach over the end.
+        space = max(space, line + 3 if line + 4 <= end else line - 1)
     end = space + 1 if space >= 0 else end
     if text.find("](", half, end + _LONGEST_LINK) >= 0:
         for link in _LINK.finditer(text, half, end + _LONGEST_LINK):
@@ -984,7 +995,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
             attrs["parent_cell"] = table.get("parent_cell")
             if _unnamed(table):
                 attrs["unnamed"] = True
-        bid = graph.add(kind, text, source, stack[-1][1] if stack else None, **attrs)
+        bid = graph._keep(kind, text, source, stack[-1][1] if stack else None, attrs)
         graph._ids[index] = bid
         if kind == "heading":
             stack.append((level, bid))
@@ -1161,7 +1172,7 @@ def _pages(graph, path, ocr, native=None):
         attrs = {"unnamed": True} if table and _unnamed(table) else {}
         if kind == "heading":
             attrs["level"] = level
-        block = graph.add(kind, text, loc, above[0].id if above else None, **attrs)
+        block = graph._keep(kind, text, loc, above[0].id if above else None, attrs)
         if table and "table_index" not in loc:
             graph._shown[block] = table
         if graph._numbers is not None:

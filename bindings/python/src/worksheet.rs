@@ -276,6 +276,9 @@ pub(crate) fn text_package(
     let format = match format {
         "xml" => doctwill::Format::Xml,
         "eml" => doctwill::Format::Eml,
+        "slk" => doctwill::Format::Slk,
+        "dif" => doctwill::Format::Dif,
+        "gnumeric" => doctwill::Format::Gnumeric,
         _ => doctwill::Format::Html,
     };
     package(py, || {

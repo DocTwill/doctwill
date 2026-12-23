@@ -14,6 +14,7 @@ use crate::picture_signs::Picture;
 use crate::slide_order::Order;
 use crate::symbol_fonts::{self, Font};
 use crate::threads;
+use crate::tree::Node;
 use crate::visibility::truth;
 use doctwill_core::{Error, Result, invalid};
 use memchr::memmem;
@@ -22,7 +23,6 @@ use quick_xml::{
     escape::escape,
     events::{BytesStart, Event},
 };
-use roxmltree::Node;
 use std::{
     cmp::Reverse,
     collections::HashMap,

@@ -23,10 +23,12 @@ mod shown;
 #[doc(hidden)]
 pub mod signs;
 #[doc(hidden)]
+pub mod silent;
+#[doc(hidden)]
 pub mod titles;
 pub use agent::AgentView;
 #[doc(hidden)]
-pub use names::{brief_names, end_name, shorter_names};
+pub use names::{brief_names, end_name, shorter_names, sought_names};
 #[doc(hidden)]
 pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};
@@ -81,6 +83,9 @@ pub enum Format {
     Ppt,
     Pps,
     Xls,
+    Slk,
+    Dif,
+    Gnumeric,
     Dxf,
     Dwg,
     Html,
@@ -163,6 +168,9 @@ impl Format {
             "jsonl" | "ndjson" => Self::Jsonl,
             "pdf" => Self::Pdf,
             "xls" => Self::Xls,
+            "slk" | "sylk" => Self::Slk,
+            "dif" => Self::Dif,
+            "gnumeric" => Self::Gnumeric,
             "dxf" | "dxfb" => Self::Dxf,
             "dwg" => Self::Dwg,
             "htm" | "html" | "xhtml" => Self::Html,

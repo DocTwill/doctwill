@@ -261,25 +261,29 @@ impl FontInfo {
 
     /// The closed lines of the glyph of a CID or a byte and its width, both in em.
     pub(super) fn path_of(&self, key: u16, outlines: &mut Outlines) -> Option<(Path, f32)> {
-        let (place, width) = if self.subtype == "Type0" {
-            let place = self.glyph_place(key).filter(|place| *place != 0)?;
-            (
-                place,
-                self.told_width(key).or_else(|| outlines.width(place))?,
-            )
+        let place = self.place_of(key)?;
+        let width = if self.subtype == "Type0" {
+            self.told_width(key).or_else(|| outlines.width(place))?
         } else {
-            let byte = u8::try_from(key).ok()?;
-            // The program is opened again only where no table tells the place.
-            let place = self.place_of_byte(byte, None).or_else(|| {
-                if self.cff_gid_map.is_some() {
-                    return None;
-                }
-                let face = Face::parse(self.embedded_font_data.as_deref()?, 0).ok()?;
-                self.place_of_byte(byte, Some(&face))
-            })?;
-            (place, self.width_for_code(key, 1))
+            self.width_for_code(key, 1)
         };
         Some((outlines.path(place)?, width / 1000.))
+    }
+
+    /// The place of the glyph of a CID or a byte in the font program.
+    pub(super) fn place_of(&self, key: u16) -> Option<u16> {
+        if self.subtype == "Type0" {
+            return self.glyph_place(key).filter(|place| *place != 0);
+        }
+        let byte = u8::try_from(key).ok()?;
+        // The program is opened again only where no table tells the place.
+        self.place_of_byte(byte, None).or_else(|| {
+            if self.cff_gid_map.is_some() {
+                return None;
+            }
+            let face = Face::parse(self.embedded_font_data.as_deref()?, 0).ok()?;
+            self.place_of_byte(byte, Some(&face))
+        })
     }
 
     /// The CIDs or the bytes that can show a glyph of the font program.

@@ -24,6 +24,8 @@ pub(crate) struct NamedGlyphs {
     pub(crate) monospace: bool,
     /// They are the signs of this font of Office.
     pub(crate) signs: Option<super::symbol_fonts::Font>,
+    /// They may be the letters of this code, which is older than Unicode.
+    pub(crate) old: Option<super::old_codes::Code>,
 }
 
 const MONOSPACE_NAMES: [&str; 17] = [
@@ -515,6 +517,8 @@ pub struct FontInfo {
     signs_by_name: std::sync::OnceLock<HashMap<u8, String>>,
     /// The letters that the font tells, by their pictures.
     pub(super) pictures: std::sync::OnceLock<Option<super::letter_pictures::Pictures>>,
+    /// Whether the name is that of a font of signs.
+    pub(super) is_pictures: bool,
     /// The steps that the document has left to look at the forms of glyphs.
     pub(super) glyph_steps: super::Allowance,
     pub(super) type1_low_slots: u32,
@@ -634,6 +638,8 @@ pub struct FontInfo {
     pub std14_memo: std::sync::OnceLock<Option<Std14Flags>>,
     /// See [`FontInfo::usual_blank`].
     blank_memo: std::sync::OnceLock<Option<f32>>,
+    /// What its glyphs show of their text, for [`Self::ink`].
+    pub(crate) known_ink: std::sync::Arc<super::ink::KnownInk>,
     pub(super) letter_scale_memo: std::sync::OnceLock<f32>,
     pub(super) letter_codes_memo: std::sync::OnceLock<bool>,
     /// Raw `/Differences` glyph names retained by character code (simple fonts).
@@ -1987,12 +1993,23 @@ impl FontInfo {
 
         let cff_gid_map = if subtype != "Type0" {
             embedded_font_data.as_ref().and_then(|data| {
-                super::cff_encoding::parse_cff_gid_mapping_with_pdf_encoding(
+                let mut places = super::cff_encoding::parse_cff_gid_mapping_with_pdf_encoding(
                     data,
                     &encoding,
                     &diff_glyph_names,
-                )
-                .inspect(|map| {
+                );
+                // Modified by DocTwill: a list without a base encoding changes the
+                // program's own one (table 114). The codes that it does not name keep
+                // the glyphs that they have there.
+                if let Some(places) = places.as_mut().filter(|_| inherit_program) {
+                    let own = super::cff_encoding::parse_cff_gid_mapping(data);
+                    for (byte, place) in own.into_iter().flatten() {
+                        if !diff_glyph_names.contains_key(&byte) {
+                            places.entry(byte).or_insert(place);
+                        }
+                    }
+                }
+                places.inspect(|map| {
                     log::debug!(
                         "Font '{}': parsed CFF GID mapping via PDF /Encoding ({} entries)",
                         base_font,
@@ -2187,6 +2204,7 @@ impl FontInfo {
             glyph_order: std::sync::OnceLock::new(),
             signs_by_name: std::sync::OnceLock::new(),
             pictures: std::sync::OnceLock::new(),
+            is_pictures: super::glyph_order::is_pictures(&base_font),
             glyph_steps: doc.glyph_steps.clone(),
             tex_slots,
             standard_tt_gids: StandardTrueTypeGids::None,
@@ -2231,6 +2249,7 @@ impl FontInfo {
             glyphs_memo: std::sync::OnceLock::new(),
             std14_memo: std::sync::OnceLock::new(),
             blank_memo: std::sync::OnceLock::new(),
+            known_ink: Default::default(),
             letter_scale_memo: std::sync::OnceLock::new(),
             letter_codes_memo: std::sync::OnceLock::new(),
             diff_glyph_names,
@@ -2733,23 +2752,50 @@ impl FontInfo {
     }
 }
 
+/// Whether these are the first bytes of a TrueType or OpenType program.
+fn is_sfnt(program: &[u8]) -> bool {
+    let starts: [&[u8]; 3] = [&[0, 1, 0, 0], b"true", b"OTTO"];
+    starts.iter().any(|start| program.starts_with(start))
+}
+
 /// Put the list of the tables of a TrueType or OpenType program in the order of
 /// their names. The format asks for this order (OpenType 1.9, "Table Directory"),
 /// and a reader that looks for a table by halving the list finds none without it.
 /// Some writers leave the tables as they come.
 pub(crate) fn sort_tables(program: &mut [u8]) {
-    let is_font = |start: &[u8]| matches!(start, [0, 1, 0, 0] | b"true" | b"OTTO");
     let Some((start, rest)) = program.split_at_mut_checked(12) else {
         return;
     };
     let count = usize::from(u16::from_be_bytes([start[4], start[5]]));
-    let Some(list) = rest.get_mut(..16 * count).filter(|_| is_font(&start[..4])) else {
+    let Some(list) = rest.get_mut(..16 * count).filter(|_| is_sfnt(start)) else {
         return;
     };
     let (records, _) = list.as_chunks_mut::<16>();
     if !records.is_sorted_by_key(|record| [record[0], record[1], record[2], record[3]]) {
         records.sort_by_key(|record| [record[0], record[1], record[2], record[3]]);
     }
+}
+
+/// The most tables of a font program, and the most lists of codes in its `cmap`. Of the
+/// 40,000 programs in 10,000 files none has more than 25 and 10.
+const MOST_TABLES: u16 = 64;
+
+/// Whether a font program has no more tables than fonts need. They are looked through
+/// for each glyph of each font that shares the program, and it can list 65,535.
+pub(crate) fn lists_few_tables(program: &[u8]) -> bool {
+    let is_few = |at: usize| {
+        let count = program.get(at..).and_then(|rest| rest.first_chunk());
+        count.is_none_or(|count| u16::from_be_bytes(*count) <= MOST_TABLES)
+    };
+    let Ok(face) = ttf_parser::RawFace::parse(program, 0) else {
+        // The list can also be longer than the program.
+        return !is_sfnt(program) || is_few(4);
+    };
+    let tables = face.table_records;
+    let codes = ttf_parser::Tag::from_bytes(b"cmap");
+    let mut codes = tables.into_iter().filter(|table| table.tag == codes);
+    tables.len() <= MOST_TABLES
+        && codes.all(|table| is_few((table.offset as usize).saturating_add(2)))
 }
 
 /// Wrap raw CFF font data in a minimal OpenType container so ttf-parser can parse it.
@@ -5044,19 +5090,22 @@ impl FontInfo {
         }
         let result = match self.char_to_unicode_uncached(char_code, width) {
             // A list can also tell that it knows no letter for a glyph.
-            Some(none) if none == "\u{fffd}" => {
-                self.text_by_picture(char_code, width).or(Some(none))
-            }
+            Some(none) if none == "\u{fffd}" => self
+                .sign_at_place(char_code, width)
+                .or_else(|| self.text_by_picture(char_code, width))
+                .or(Some(none)),
             Some(text) => Some(text),
             None => self
                 .blank_for_width(char_code, width)
+                .or_else(|| self.sign_at_place(char_code, width))
                 .or_else(|| self.text_by_order(char_code, width))
                 .or_else(|| self.text_by_picture(char_code, width)),
         };
         let result = result
             .map(|s| normalize_cjk_radical_forms(&s))
             .map(one_hyphen)
-            .map(|s| self.sign_drawn(char_code, s));
+            .map(|s| self.sign_drawn(char_code, width, s));
+        let result = self.box_drawn(char_code, width, result);
         if let Ok(mut memo) = self.type0_unicode_memo.lock() {
             memo.insert(key, result.clone());
         }
@@ -5077,7 +5126,7 @@ impl FontInfo {
     /// Added by DocTwill: the sign that a symbol font draws where the file names only its
     /// code in the font, U+F0B7 for the bullet of Symbol. A font without letters draws none
     /// where the file has a letter either: an "o" of Wingdings is the key of an empty box.
-    fn sign_drawn(&self, code: u32, text: String) -> String {
+    fn sign_drawn(&self, code: u32, width: usize, text: String) -> String {
         let mut chars = text.chars();
         let (Some(c), None) = (chars.next(), chars.next()) else {
             return text;
@@ -5097,13 +5146,22 @@ impl FontInfo {
             };
         }
         let private = super::symbol_fonts::is_code(c);
-        if !private && !matches!(c, '!'..='~' | '\u{a1}'..='\u{3ff}') {
+        // Some tables tell the number of a glyph in place of its character.
+        let number = u32::from(c) == code;
+        if !private && !number && !matches!(c, '!'..='~' | '\u{a1}'..='\u{3ff}') {
             return text;
         }
         let Some(font) = self.named_glyphs().signs else {
             let letter = if private { self.letter_at(c) } else { None };
             return letter.unwrap_or(text);
         };
+        // A point and a cross are also what a font without letters can draw.
+        let letter = !private && font.signs_only() && !matches!(c, '·' | '×' | '+');
+        if number || letter {
+            if let Some(sign) = self.sign_at_place(code, width) {
+                return sign;
+            }
+        }
         let key = if private {
             Some(u32::from(c) - 0xF000)
         } else if font.signs_only() {
@@ -5114,14 +5172,27 @@ impl FontInfo {
                 let of = |name| standard_encoding_lookup(name, *byte);
                 letters.into_iter().filter_map(of).any(|own| own == text)
             };
-            // A point and a cross are also what such a font can draw.
-            let key = (!matches!(c, '·' | '×' | '+')).then_some(u32::from(c));
+            let key = letter.then_some(u32::from(c));
             byte.filter(own).map(u32::from).or(key)
         } else {
             None
         };
         let sign = key.and_then(|key| font.sign(key));
         sign.map_or(text, String::from)
+    }
+
+    /// Added by DocTwill: the sign that a glyph of a composite font is by its place in the
+    /// program, for a font of signs with a known order.
+    fn sign_at_place(&self, code: u32, width: usize) -> Option<String> {
+        let font = self.named_glyphs().signs?;
+        if self.cid_font_type.as_deref() != Some("CIDFontType2") {
+            return None;
+        }
+        let program = ttf_parser::RawFace::parse(self.embedded_font_data.as_deref()?, 0).ok()?;
+        let sizes = program.table(ttf_parser::Tag::from_bytes(b"maxp"))?;
+        let places = u16::from_be_bytes(*sizes.get(4..)?.first_chunk()?);
+        let sign = font.sign_at(self.place_of_code(code, width)?, places);
+        sign.map(String::from)
     }
 
     /// Added by DocTwill: the sign of a formula that a glyph of a Type 1 font is by its
@@ -5437,14 +5508,19 @@ impl FontInfo {
 
     fn glyph_spelling(&self, code: u32, width: usize) -> Option<char> {
         self.embedded_font_data.as_ref()?;
+        let gid = self.place_of_code(code, width)?;
+        self.truetype_cmap()?.get_unicode(gid)
+    }
+
+    /// The glyph of a composite font that a code shows, by its place in the program.
+    fn place_of_code(&self, code: u32, width: usize) -> Option<u16> {
         let code = u16::try_from(code).ok()?;
         let cid = match &self.code_to_cid {
             Some(m) => m.cid_for_width(code, width),
             None if matches!(self.encoding, Encoding::Identity) => Some(code),
             None => None,
         };
-        let gid = self.cid_gid(cid?).filter(|&g| g != 0)?;
-        self.truetype_cmap()?.get_unicode(gid)
+        self.cid_gid(cid?).filter(|&g| g != 0)
     }
 
     fn program_text(&self, gid: u16) -> Option<String> {
@@ -5542,6 +5618,7 @@ impl FontInfo {
                 none: has(&"GLYPHLESS"),
                 monospace: MONOSPACE_NAMES.iter().any(has),
                 signs: super::symbol_fonts::Font::in_pdf(&self.base_font),
+                old: super::old_codes::Code::in_pdf(&self.base_font),
             }
         })
     }

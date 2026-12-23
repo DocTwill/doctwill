@@ -27,11 +27,11 @@ use super::{
 use doctwill_core::letters::Letter;
 use doctwill_core::{Builder, Kind, Result, Source};
 use doctwill_pdf::{
-    BandRuns,
+    BandRuns, QuickMap, QuickSet,
     extractors::forms::{is_field, is_note},
     extractors::text::{ArtifactType, PaginationSubtype},
     geometry::Rect,
-    layout::TextSpan,
+    layout::{TextSpan, TurnedLine, is_slanted},
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -47,12 +47,15 @@ mod edge_rows;
 mod folios;
 #[path = "pdf_page_numbers.rs"]
 mod numbers;
+#[path = "pdf_stamps.rs"]
+mod stamps;
 #[path = "pdf_standing.rs"]
 mod standing;
 #[path = "pdf_stuck.rs"]
 mod stuck;
 pub(super) use folios::Labels;
 use numbers::{alone, parted, phrase, single, value};
+pub(super) use stamps::Stamps;
 use standing::Standing;
 
 /// The margins of a page: the top and the bottom 12 % of its height, a
@@ -149,7 +152,7 @@ fn same_line(a: &Rect, b: &Rect) -> bool {
 
 /// The size of the most letters among these runs, to half a point.
 fn dominant<'a>(spans: impl Iterator<Item = &'a TextSpan>) -> Option<f32> {
-    let mut weight: HashMap<i32, usize> = HashMap::new();
+    let mut weight: QuickMap<i32, usize> = QuickMap::default();
     for s in spans {
         let letters = s.text.chars().filter(|c| !c.is_whitespace()).count();
         *weight.entry((s.font_size * 2.).round() as i32).or_default() += letters;
@@ -799,9 +802,24 @@ struct Mark {
     key: String,
     /// Its words and numbers, each apart.
     words: Vec<String>,
+    /// A number at one end of it stands apart from the words, as that of a page.
+    apart: bool,
 }
 
 impl Mark {
+    /// Words without a place.
+    fn of(words: Vec<String>) -> Self {
+        Self {
+            y: 0.,
+            tall: 0.,
+            x0: 0.,
+            x1: 0.,
+            key: words.concat(),
+            words,
+            apart: false,
+        }
+    }
+
     /// The line of a page that stands where this mark stands.
     fn under(&self, row: &Row) -> bool {
         (self.y - row.y).abs() <= PLACE
@@ -829,7 +847,15 @@ fn marks_of(runs: &[(Rect, String)]) -> Vec<Mark> {
     let mark = |(core, mut line): (Rect, Vec<&(Rect, String)>)| {
         line.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
         let text: Vec<&str> = line.iter().map(|r| r.1.as_str()).collect();
+        let far = |at: usize| {
+            let (a, b) = (&line[at].0, &line[at + 1].0);
+            b.x - (a.x + a.width) >= QUAD * core.height
+        };
+        let last = line.len() - 1;
+        let apart = parted(&text.join(" ")).is_some()
+            || last > 0 && (alone(text[0]) && far(0) || alone(text[last]) && far(last - 1));
         Mark {
+            apart,
             y: core.y,
             tall: core.height,
             x0: line.iter().map(|r| r.0.x).fold(f32::INFINITY, f32::min),
@@ -986,6 +1012,19 @@ enum Step {
     Other,
 }
 
+/// The number of a page is another one on the next page. One that goes with the
+/// pages on no more than half of the steps is one of the words of its line.
+fn of_words(steps: &[Step]) -> bool {
+    let many = |step: Step| steps.iter().filter(|s| **s == step).count();
+    2 * many(Step::Counts).max(many(Step::Back)) <= steps.len()
+}
+
+/// Whether a text has a time of day, "10:31".
+fn timed(text: &str) -> bool {
+    let mut four = text.as_bytes().windows(4);
+    four.any(|b| b[1] == b':' && [b[0], b[2], b[3]].iter().all(u8::is_ascii_digit))
+}
+
 /// The step between two lines with the same words, `pages` apart.
 fn step(early: &Mark, late: &Mark, pages: usize) -> Option<Step> {
     if early.key == late.key {
@@ -1019,7 +1058,7 @@ pub(super) struct Margins {
     marks: Vec<OnceCell<Vec<Mark>>>,
     /// On how many pages a line stands, by its key and its place, and the
     /// same for keys without their digits.
-    pages: OnceCell<[HashMap<(String, i32), usize>; 2]>,
+    pages: OnceCell<[QuickMap<(String, i32), usize>; 2]>,
     /// The words of their lines and of each run, and how tall they stand on
     /// the page with the tallest of them and on the others.
     words: OnceCell<HashMap<String, Tallest>>,
@@ -1090,10 +1129,11 @@ impl Margins {
         };
         let pages = self.pages.get_or_init(|| {
             [true, false].map(|exact| {
-                let mut pages: HashMap<(String, i32), usize> = HashMap::new();
+                let mut pages: QuickMap<(String, i32), usize> = QuickMap::default();
                 for page in 0..self.marks.len() {
                     let marks = self.page(page).unwrap_or_default();
-                    let own: HashSet<_> = marks.iter().map(|m| (key(m, exact), place(m))).collect();
+                    let own: QuickSet<_> =
+                        marks.iter().map(|m| (key(m, exact), place(m))).collect();
                     for line in own {
                         *pages.entry(line).or_default() += 1;
                     }
@@ -1133,55 +1173,77 @@ impl Margins {
         row.names().iter().any(|keys| keys.iter().all(copied))
     }
 
-    /// Whether the numbers of a line that the file tags are some of its words,
-    /// as in "Attachment 2": another page has the same ones, or the page shows
-    /// its number in a line of its own, and they go with the pages on no more
-    /// than half of the steps from one page to the next.
-    fn titled(&self, row: &Row, page: usize) -> bool {
+    /// How the numbers of a line go on over the pages around that have its words,
+    /// but for the number of the page, which stands at `folio`. None if the line
+    /// has no other one.
+    fn steps(&self, row: &Row, page: usize, folio: Range<usize>) -> Option<Vec<Step>> {
         let digit = |word: &&String| word.starts_with(|c: char| c.is_ascii_digit());
-        let own = Mark {
-            y: row.y,
-            tall: row.tall,
-            x0: row.rect.x,
-            x1: row.rect.x + row.rect.width,
-            key: squeeze(&row.text),
-            words: words(&row.text),
+        let number = words(&row.text[folio.clone()]);
+        let all = words(&row.text);
+        // A line of page `j` without the number of that page.
+        let without = |line: &[String], j: usize| {
+            let mut words = line.to_vec();
+            let pages = j as i64 - page as i64;
+            for n in number.iter().filter(digit) {
+                let n: i64 = n.parse().ok()?;
+                let same = |n: i64| words.iter().position(|w| w.parse() == Ok(n));
+                let next = same(n + pages).or_else(|| same(n));
+                words.remove(next.or_else(|| same(n - pages))?);
+            }
+            Some(Mark::of(words))
         };
+        let own = without(&all, page)?;
         // The word for a page says what its number is.
-        let said = || own.words.windows(2).any(|w| alone(&w.join(" ")));
-        if !own.words.iter().any(|w| digit(&w)) || said() {
-            return false;
+        let mut pairs = own.words.windows(2);
+        if !own.words.iter().any(|w| digit(&w)) || pairs.any(|w| alone(&w.join(" "))) {
+            return None;
         }
         let alike = |j: usize| {
             if j == page {
-                return Some((j, &own));
+                return Some((j, without(&all, j)?));
             }
-            let marks = self.page(j)?.iter();
-            let marks = marks.filter(|o| {
-                let [a, b] = [*o, &own].map(|m| m.words.iter().filter(|w| !digit(w)));
+            let marks = self.page(j)?.iter().filter(|o| {
+                let [a, b] = [&o.words, &all].map(|line| line.iter().filter(|w| !digit(w)));
                 a.eq(b)
             });
             let steps = marks.filter_map(|o| {
+                let o = without(&o.words, j)?;
                 let step = match j < page {
-                    true => step(o, &own, page - j),
-                    false => step(&own, o, j - page),
+                    true => step(&o, &own, page - j),
+                    false => step(&own, &o, j - page),
                 };
                 Some((step?, o))
             });
             steps.min_by_key(|(step, _)| *step).map(|(_, o)| (j, o))
         };
         let around = page.saturating_sub(AROUND)..=page.saturating_add(AROUND);
-        let lines: Vec<(usize, &Mark)> = around.filter_map(alike).collect();
+        let lines: Vec<(usize, Mark)> = around.filter_map(alike).collect();
         let steps = lines.windows(2).map(|pair| {
-            let [(i, a), (j, b)] = [pair[0], pair[1]];
+            let [(i, a), (j, b)] = [&pair[0], &pair[1]];
             step(a, b, j - i).unwrap_or(Step::Other)
         });
-        let steps: Vec<Step> = steps.collect();
-        let many = |step: Step| steps.iter().filter(|s| **s == step).count();
-        let on = many(Step::Counts).max(many(Step::Back));
+        Some(steps.collect())
+    }
+
+    /// Whether the numbers of a line that the file tags are some of its words,
+    /// as in "Attachment 2": another page has the same ones, or the page shows
+    /// its own number apart from them.
+    fn titled(&self, row: &Row, page: usize) -> bool {
+        let all = words(&row.text);
+        let folio = row.folio(page).filter(|f| f.apart);
+        let beside = folio.and_then(|f| self.steps(row, page, f.at));
+        let beside = beside.filter(|steps| !steps.is_empty());
+        let lone = |m: &Mark| alone(&m.key) && !m.words.iter().any(|w| all.contains(w));
         let marks = self.page(page).unwrap_or_default();
-        let other = |m: &Mark| alone(&m.key) && !m.words.iter().any(|w| own.words.contains(w));
-        2 * on <= steps.len() && (many(Step::Stays) > 0 || marks.iter().any(other))
+        let shown = beside.is_some() || marks.iter().any(lone);
+        let steps = beside.or_else(|| self.steps(row, page, 0..0));
+        steps.is_some_and(|steps| {
+            let stays = steps.iter().filter(|s| **s == Step::Stays).count();
+            // The same number on all of them makes no other line, nor does the
+            // time of the print.
+            let other = steps.is_empty() || stays < steps.len();
+            other && (shown || stays > 0) && of_words(&steps) && !timed(&row.text)
+        })
     }
 
     /// The pages that a line larger than the text must stand on.
@@ -1324,6 +1386,27 @@ fn repeated<'a>(
                     || same_words(&o.words, &mark.words, distance)))
             .then_some(true)
         };
+        // The lines around with the same words, one for each page, and how the
+        // number goes on between them.
+        let series = || {
+            let alike = |&(j, marks): &(usize, &'a [Mark])| {
+                let step = |o: &Mark| match j < page {
+                    true => step(o, mark, page - j),
+                    false => step(mark, o, j - page),
+                };
+                let there = marks.iter().filter(|o| there(o));
+                let alike = there.filter_map(|o| Some((step(o)?, o)));
+                alike.min_by_key(|(step, _)| *step).map(|(_, o)| (j, o))
+            };
+            let mut lines: Vec<(usize, &Mark)> = around.iter().filter_map(alike).collect();
+            let at = lines.partition_point(|(j, _)| *j < page);
+            lines.insert(at, (page, mark));
+            let steps = lines.windows(2).map(|pair| {
+                let [(i, a), (j, b)] = [pair[0], pair[1]];
+                step(a, b, j - i).unwrap_or(Step::Other)
+            });
+            (at, steps.collect::<Vec<Step>>())
+        };
         let copy = |&(j, marks): &(usize, &[Mark])| {
             let distance = page.abs_diff(j);
             marks
@@ -1338,8 +1421,20 @@ fn repeated<'a>(
         if copies.is_empty() {
             return None;
         }
-        let before = copies.iter().any(|&(j, _)| j < page);
-        let counts = copies.iter().any(|&(_, counts)| counts);
+        let words = letters(&mark.key) > 0 && mark.key.contains(|c: char| c.is_ascii_digit());
+        // The word for a page says what its number is.
+        let said = || mark.words.windows(2).any(|w| alone(&w.join(" ")));
+        let numbered = words && !said();
+        let (at, steps) = if numbered { series() } else { (0, Vec::new()) };
+        // The number of a part, "Annex 3", stays on two of three steps or more,
+        // and with another number the line is new. That of a slide can stay as
+        // often, apart from the words.
+        let stays = steps.iter().filter(|s| **s == Step::Stays).count();
+        let part = stays > 0 && 3 * stays >= 2 * steps.len() && !mark.apart;
+        let before = copies
+            .iter()
+            .any(|&(j, counts)| j < page && !(part && counts));
+        let counts = !part && copies.iter().any(|&(_, counts)| counts);
         copies.extend(
             around
                 .iter()
@@ -1365,28 +1460,8 @@ fn repeated<'a>(
         // Beside an insert few pages close by have it. The name of a speaker
         // stands at the top of many pages too, where others have text.
         let runs = many || !text && margins.pages(mark, true) >= 2 * AROUND;
-        let words = letters(&mark.key) > 0 && mark.key.contains(|c: char| c.is_ascii_digit());
-        // The word for a page says what its number is.
-        let said = || mark.words.windows(2).any(|w| alone(&w.join(" ")));
         let (mut label, mut beside) = (false, false);
-        if words && !said() {
-            let alike = |&(j, marks): &(usize, &'a [Mark])| {
-                let step = |o: &Mark| match j < page {
-                    true => step(o, mark, page - j),
-                    false => step(mark, o, j - page),
-                };
-                let there = marks.iter().filter(|o| there(o));
-                let alike = there.filter_map(|o| Some((step(o)?, o)));
-                alike.min_by_key(|(step, _)| *step).map(|(_, o)| (j, o))
-            };
-            let mut lines: Vec<(usize, &Mark)> = around.iter().filter_map(alike).collect();
-            let at = lines.partition_point(|(j, _)| *j < page);
-            lines.insert(at, (page, mark));
-            let steps = lines.windows(2).map(|pair| {
-                let [(i, a), (j, b)] = [pair[0], pair[1]];
-                step(a, b, j - i).unwrap_or(Step::Other)
-            });
-            let steps: Vec<Step> = steps.collect();
+        if numbered {
             let dense = 3 * steps.len() >= 2 * around.len();
             label = labelled(&steps, at, dense, false);
             // The number of the page stands alone or nearer to its edge.
@@ -1480,7 +1555,7 @@ fn holds(area: &Rect, r: &Rect) -> bool {
 
 /// Every letter and digit of a text is one of the furniture.
 fn within<'a>(key: &str, keys: impl Iterator<Item = &'a str>) -> bool {
-    let mut left: HashMap<char, isize> = HashMap::new();
+    let mut left: QuickMap<char, isize> = QuickMap::default();
     for c in keys.flat_map(str::chars) {
         *left.entry(c).or_default() += 1;
     }
@@ -1651,6 +1726,8 @@ pub(super) struct Furniture {
     titles: HashMap<String, Option<Rect>>,
     /// The page that a reader sees.
     visible: Option<Rect>,
+    /// Marks on the sheet that the pages around have too.
+    stamps: Vec<TurnedLine>,
     /// What was taken out of the text: the place, and the words.
     taken: Vec<(bool, String)>,
 }
@@ -2047,6 +2124,20 @@ impl Furniture {
                 ran.extend(self.lines.iter().map(|line| named(line.key.clone())));
             }
         }
+        // The first copy of a mark on the sheet stays too, whatever its numbers.
+        self.stamps.retain(|line| {
+            let mut words = String::new();
+            spell(&mut words, &line.text);
+            let ends = |rest: &str| rest.starts_with(|c: char| c == ' ' || c.is_ascii_digit());
+            let mut parts = words.split(|c: char| c.is_ascii_digit()).map(str::trim_end);
+            let mut shown = || {
+                parts.all(|part| {
+                    let mut found = before().match_indices(part);
+                    found.any(|(at, _)| ends(&before()[at + part.len()..]))
+                })
+            };
+            !told.insert(named(squeeze(&line.text))) || shown()
+        });
         let said = |named_alike: bool, part: &str| {
             told.contains(part) || named_alike && told.contains(&named(squeeze(part)))
         };
@@ -2137,10 +2228,77 @@ impl Furniture {
         })
     }
 
+    /// Keep the marks on the sheet that the pages around have too.
+    pub fn stamped(&mut self, stamps: Vec<TurnedLine>) {
+        self.stamps = stamps;
+    }
+
+    /// Whether a text has the words of such marks and no other ones, so that it
+    /// leaves the page.
+    fn stamp(&mut self, text: &str, at: Option<&Rect>) -> bool {
+        if self.stamps.is_empty() {
+            return false;
+        }
+        // The box of a paragraph that goes up the page begins at the foot of its
+        // first letter, and is as wide as its line is long.
+        let there = |line: &TurnedLine| {
+            let (b, space) = (&line.bbox, line.size);
+            let area = Rect::new(
+                b.x - space,
+                b.y - space,
+                b.width + 2. * space,
+                b.height + 2. * space,
+            );
+            at.is_none_or(|at| area.intersects(at))
+        };
+        let near = self
+            .stamps
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| there(line));
+        let mut near: Vec<(usize, String)> =
+            near.map(|(i, line)| (i, squeeze(&line.text))).collect();
+        let key = squeeze(&plain(text));
+        // Nothing else stands up the side of the page, so that pieces of a mark are the mark.
+        let upright = |(i, _): &(usize, String)| !is_slanted(self.stamps[*i].degrees);
+        let pieces = at.is_some() && letters(&key) >= MIN_LETTERS && near.iter().all(upright);
+        let mut gone = Vec::new();
+        if pieces && within(&key, near.iter().map(|(_, line)| line.as_str())) {
+            gone.extend(near.iter().map(|(i, _)| *i));
+        } else {
+            let mut rest = &*key;
+            while !rest.is_empty() {
+                let first =
+                    |(_, line): &(usize, String)| !line.is_empty() && rest.starts_with(&**line);
+                let Some(next) = near.iter().position(first) else {
+                    return false;
+                };
+                let (i, line) = near.swap_remove(next);
+                rest = &rest[line.len()..];
+                gone.push(i);
+            }
+        }
+        let middle = |r: &Rect| r.y + r.height / 2.;
+        for line in gone.iter().map(|i| &self.stamps[*i]) {
+            let header = self
+                .visible
+                .is_some_and(|v| middle(&line.bbox) > middle(&v));
+            let kept = (header, line.text.clone());
+            // A page can show a mark a second time.
+            if !self.taken.contains(&kept) {
+                self.taken.push(kept);
+            }
+        }
+        !gone.is_empty()
+    }
+
     /// Take the furniture out of a paragraph of the page that stands at
     /// `rect`, if known. Returns the rest of the paragraph, which can be
     /// empty, or nothing when the paragraph holds no furniture.
     pub fn take(&mut self, text: &str, rect: Option<Rect>) -> Option<String> {
+        if self.stamp(text, rect.as_ref()) {
+            return Some(String::new());
+        }
         if text.trim_start().starts_with(['|', '<']) {
             return self.take_table(text, &rect?);
         }
@@ -2416,6 +2574,11 @@ impl Desk {
     /// Whether a line that leaves the page stands in this box.
     pub fn crosses(&self, r: &Rect) -> bool {
         self.page.lines.iter().any(|line| r.intersects(&line.rect))
+    }
+
+    /// Take a line that is not level out of the page, if the pages around have it too.
+    pub fn stamp(&mut self, line: &str, at: Option<&Rect>) -> bool {
+        self.page.stamp(line, at)
     }
 
     pub fn stands(&self, run: &Rect) -> bool {

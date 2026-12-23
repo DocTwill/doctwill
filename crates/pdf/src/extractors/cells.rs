@@ -116,6 +116,58 @@ fn even(glyphs: &[Glyph], at: usize) -> usize {
     at + 1 + more.count()
 }
 
+/// Of each word in even gaps, the width of a cell for both ways to leave room.
+fn asked(glyphs: &[Glyph]) -> Vec<[f32; 2]> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at + 1 < glyphs.len() {
+        let word = &glyphs[at..even(glyphs, at)];
+        // The last glyph may be the first one of the next word. A gap without an end, as a damaged file has it, is
+        // even with none: the glyph before it stands alone.
+        at += (word.len() - 1).max(1);
+        let [_, second, _, ..] = word else {
+            continue;
+        };
+        let gap = second.gap;
+        if gap < SPREAD || !word.iter().all(|glyph| glyph.letter) {
+            continue;
+        }
+        let count = word.len() as f32;
+        let wide: f32 = word.iter().map(|glyph| glyph.width).sum();
+        found.push([1.0, 0.0].map(|more| (wide + (count + more) * gap) / count));
+    }
+    found
+}
+
+/// The cells on whose width many words agree.
+fn agreed(words: &[[f32; 2]]) -> Option<Cells> {
+    // The most words that agree on a width, and that width.
+    let agree = |kind: usize| {
+        // Letters of a damaged font can be narrower than nothing, but no cell is.
+        let own = words.iter().map(|word| word[kind]);
+        let mut widths: Vec<f32> = own.filter(|width| *width > 0.0).collect();
+        widths.sort_by(f32::total_cmp);
+        let (mut start, mut best) = (0, (0, 0.0));
+        for (end, width) in widths.iter().enumerate() {
+            while widths[start] < width * (1.0 - EXACT / 2.0) {
+                start += 1;
+            }
+            let count = end + 1 - start;
+            if count > best.0 {
+                best = (count, widths[start + count / 2]);
+            }
+        }
+        best
+    };
+    let (around, one) = (agree(0), agree(1));
+    let ((count, width), room) = match around.0 >= one.0 {
+        true => (around, Room::Around),
+        false => (one, Room::After),
+    };
+    let enough = count >= WORDS && 2 * count > words.len() && width > 0.0;
+    enough.then_some(Cells { width, room })
+}
+
 /// Glyphs that may stand in one box.
 #[derive(Clone, Copy)]
 struct Word {
@@ -129,8 +181,7 @@ struct Word {
 impl Columns {
     /// Look for cells in a content stream.
     pub fn find(content: &[u8], fonts: &FontSet) -> Self {
-        // Of each word in even gaps, the width of a cell for both ways to
-        // leave room, by the size of the font.
+        // The widths of cells that the words of one size ask for.
         let mut sizes: Vec<(f32, Vec<[f32; 2]>)> = Vec::new();
         let (mut font, mut size) = (None, 0.0);
         let _ = execute_with_recovery(content, |op| {
@@ -141,58 +192,20 @@ impl Columns {
                 } => (font, size) = (fonts.get(name), to.abs()),
                 Operator::TJ { array } if array.len() >= 5 => {
                     let Some(font) = &font else { return Ok(()) };
-                    let glyphs = glyphs(array, font);
-                    let mut at = 0;
-                    while at + 1 < glyphs.len() {
-                        let end = even(&glyphs, at);
-                        let word = &glyphs[at..end];
-                        // The last glyph may be the first one of the next word.
-                        at = end - 1;
-                        let gap = word[1].gap;
-                        let letters = word.iter().all(|glyph| glyph.letter);
-                        if word.len() < 3 || gap < SPREAD || !letters {
-                            continue;
-                        }
-                        let count = word.len() as f32;
-                        let wide: f32 = word.iter().map(|glyph| glyph.width).sum();
-                        let widths = [1.0, 0.0].map(|more| (wide + (count + more) * gap) / count);
-                        let known = sizes.iter().position(|(known, _)| *known == size);
-                        match known {
-                            Some(at) => sizes[at].1.push(widths),
-                            None if sizes.len() < SIZES => sizes.push((size, vec![widths])),
-                            None => {}
-                        }
+                    let words = asked(&glyphs(array, font));
+                    let known = sizes.iter().position(|(known, _)| *known == size);
+                    match known {
+                        _ if words.is_empty() => {}
+                        Some(at) => sizes[at].1.extend(words),
+                        None if sizes.len() < SIZES => sizes.push((size, words)),
+                        None => {}
                     }
                 }
                 _ => {}
             }
             Ok(())
         });
-        let cells = |(size, words): &(f32, Vec<[f32; 2]>)| {
-            // The most words that agree on a width, and that width.
-            let agree = |kind: usize| {
-                let mut widths: Vec<f32> = words.iter().map(|word| word[kind]).collect();
-                widths.sort_by(f32::total_cmp);
-                let (mut start, mut best) = (0, (0, 0.0));
-                for (end, width) in widths.iter().enumerate() {
-                    while widths[start] < width * (1.0 - EXACT / 2.0) {
-                        start += 1;
-                    }
-                    let count = end + 1 - start;
-                    if count > best.0 {
-                        best = (count, widths[start + count / 2]);
-                    }
-                }
-                best
-            };
-            let (around, one) = (agree(0), agree(1));
-            let ((count, width), room) = match around.0 >= one.0 {
-                true => (around, Room::Around),
-                false => (one, Room::After),
-            };
-            let enough = count >= WORDS && 2 * count > words.len() && width > 0.0;
-            enough.then_some((*size, Cells { width, room }))
-        };
+        let cells = |(size, words): &(f32, Vec<[f32; 2]>)| Some((*size, agreed(words)?));
         Self(sizes.iter().filter_map(cells).collect())
     }
 
@@ -291,5 +304,35 @@ impl Cells {
             }
         }
         (right > 2 * wrong).then_some(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(gaps: &[f32], width: f32) -> Vec<Glyph> {
+        let glyph = |&gap: &f32| Glyph {
+            moves: 0..0,
+            gap,
+            width,
+            letter: true,
+        };
+        gaps.iter().map(glyph).collect()
+    }
+
+    #[test]
+    fn a_damaged_gap_or_width_makes_no_cell() {
+        // Such a gap is not even with itself. The glyphs behind it are a word all the same.
+        for gap in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            let glyphs = word(&[0.0, gap, gap, 100.0, 100.0, 100.0, gap], 500.0);
+            assert_eq!(asked(&glyphs), [[625.0, 600.0]], "{gap}");
+        }
+        let narrow = asked(&word(&[0.0, 100.0, 100.0, 100.0], -500.0));
+        assert_eq!(narrow, [[-375.0, -400.0]]);
+        assert!(agreed(&narrow).is_none());
+        assert!(agreed(&narrow.repeat(WORDS)).is_none());
+        let sound = asked(&word(&[0.0, 100.0, 100.0, 100.0], 500.0));
+        assert!(agreed(&sound.repeat(WORDS)).is_some());
     }
 }

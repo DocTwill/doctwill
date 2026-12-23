@@ -9,12 +9,12 @@ use super::{
     symbol_fonts::{Font, drawn, exists},
     without_text::{Shows, WithoutText},
 };
+use crate::tree::{Node, NodeId};
 use doctwill_core::{
     Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, invalid, marks,
     scripts::Script,
 };
 use doctwill_renderers::{Grid, Look, shows};
-use roxmltree::{Node, NodeId};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -1412,7 +1412,7 @@ impl<'a> Styles<'a> {
                     None => line.text,
                 });
                 for node in inside {
-                    self.lines(node, lines, aside, depth + 1)?;
+                    self.placed_lines(node, None, lines, aside, depth + 1, links)?;
                 }
             }
             "list" | "list-item" | "list-header" if !self.gone(node) => {
@@ -1444,17 +1444,27 @@ impl<'a> Styles<'a> {
 
 /// Whether the shared styles have a say in what shows. They can be large, and most of them do not.
 fn can_hide(styles: &str) -> bool {
-    styles.split('<').any(|set| {
-        let name = set.split([' ', '\t', '\r', '\n']).next();
-        let value = match name.and_then(|name| name.rsplit(':').next()) {
-            Some("text-properties" | "layer") => "none",
-            Some("table-properties") => "false",
-            _ => return false,
+    const KEY: &str = "display=";
+    // The place that was reached, and the tag there with its name.
+    let (mut reached, mut tag, mut name) = (0, 0, None);
+    memchr::memmem::find_iter(styles.as_bytes(), KEY).any(|at| {
+        if let Some(start) = styles[reached..at].rfind('<') {
+            (tag, name) = (reached + start + 1, None);
+        }
+        reached = at;
+        let given = styles[at + KEY.len()..].trim_start_matches(['"', '\'']);
+        let sets: &[&str] = if given.starts_with("none") {
+            &["text-properties", "layer"]
+        } else if given.starts_with("false") {
+            &["table-properties"]
+        } else {
+            return false;
         };
-        set.match_indices("display=").any(|(at, key)| {
-            let given = set[at + key.len()..].trim_start_matches(['"', '\'']);
-            given.starts_with(value)
-        })
+        let read = || {
+            let name = styles[tag..at].split([' ', '\t', '\r', '\n']).next();
+            name.and_then(|name| name.rsplit(':').next())
+        };
+        sets.contains(name.get_or_insert_with(|| read().unwrap_or_default()))
     })
 }
 
@@ -2954,7 +2964,7 @@ impl<'a> Layout<'a> {
                         inside.extend(aside);
                         continue;
                     }
-                    styles.lines(child, &mut lines, &mut inside, depth + 1)?;
+                    styles.placed_lines(child, None, &mut lines, &mut inside, depth + 1, true)?;
                 }
                 lines.retain(|line| !line.trim().is_empty());
                 let text = lines.join("\n").trim().to_owned();
@@ -3095,7 +3105,8 @@ impl<'a> Layout<'a> {
             let mut line = Vec::new();
             for (start, end, text, _) in row.cells.iter().filter(|cell| !cell.2.is_empty()) {
                 let columns = self.hidden.1.index(*start)..self.hidden.1.index(*end);
-                size = size.saturating_add((text.len() + 1) * columns.len() * repeat);
+                let words = marks::words(text).len();
+                size = size.saturating_add((words + 1) * columns.len() * repeat);
                 if size > LONG {
                     return None;
                 }
@@ -3156,6 +3167,42 @@ mod tests {
     }
 
     #[test]
+    fn styles_say_whether_they_can_hide_something() {
+        for text in [
+            "<s:text-properties t:display=\"none\"/>",
+            "<s:text-properties\nfo:color='#000000' t:display='none'/>",
+            "<s:text-properties t:display=\"true\" t:display=\"none\"/>",
+            "<s:table-properties t:display=\"false\"/>",
+            "<d:layer d:name=\"a\" d:display=\"none\">",
+            "<a display=\"none\"/><s:layer/><text-properties display=\"none\"/>",
+        ] {
+            assert!(can_hide(text), "{text}");
+        }
+        for text in [
+            "",
+            "display=\"none\"",
+            "<s:text-properties t:display=\"true\"/>",
+            "<s:text-properties t:display=\"false\"/>",
+            "<s:table-properties t:display=\"none\"/>",
+            "<s:text-properties/><s:style s:display=\"none\"/>",
+            "<s:text-properties/> t:layer display=\"none\"",
+        ] {
+            assert!(!can_hide(text), "{text}");
+        }
+        for text in [
+            "display=",
+            "display=\"none\" ",
+            "<a display=\"none\"",
+            "<a ",
+        ] {
+            let growth = crate::effort::growth(20_000, |times| {
+                assert!(!can_hide(&format!("<a {}", text.repeat(times))));
+            });
+            assert!(growth < 10.0, "{text}: {growth}");
+        }
+    }
+
+    #[test]
     fn a_format_tells_a_value_or_words_in_its_place() {
         let map = |condition: &str, name: &str| {
             format!("<map condition=\"{condition}\" apply-style-name=\"{name}\"/>")
@@ -3198,7 +3245,7 @@ mod tests {
         .chain(["<style family=\"table-cell\" name=\"heir\" parent-style-name=\"words\"/>".into()])
         .chain(["</automatic-styles></doc>".into()])
         .collect::<String>();
-        let tree = roxmltree::Document::parse(&xml).unwrap();
+        let tree = crate::tree::Document::parse(&xml).unwrap();
         let styles = Styles::new(tree.root_element(), None);
         for (style, number, tells) in [
             ("plain", Some(5.0), Some(true)),

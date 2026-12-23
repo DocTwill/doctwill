@@ -13,6 +13,7 @@ use super::{
     tables::Chart,
 };
 use crate::{
+    media_files::names,
     office::{
         held::{Places, places},
         joined::Zip,
@@ -187,7 +188,7 @@ impl StandIns {
         size: usize,
     ) -> Result<Option<Exchange>> {
         let types = part_text(&mut zip, "[Content_Types].xml")?;
-        if !types.contains(CHART) && !types.contains(EXTENDED) {
+        if !names(&types, &[CHART, EXTENDED]) {
             return Ok(None);
         }
         let types = crate::tree::parse(&types)?;

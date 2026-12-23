@@ -10,6 +10,7 @@ that the page also shows on the line stay as they are.
 import doctwill
 import pytest
 import test_raised_text as common
+from test_pdf_characters import to_unicode
 from test_pdf_paint import canvas
 from test_pdf_scripts import DESCRIPTOR, FONT, stream, w, write
 
@@ -288,6 +289,48 @@ def test_a_fraction_is_parted_from_the_whole_number_before_it(tmp_path, size):
         runs(72, 660, *number(b"A pipe of 2", b"7", b"16"), body(b" inches, or 7/16 of them")),
     )
     assert "exceed 33 1/3% of the sum" in text and "of 2 7/16 inches, or 7/16 of" in text, text
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # The lower number and the text behind it are one run in height and size.
+        [body(b"Posters of 19"), up(b"1/"), (b"2", 10, 0), body(b"x39 inches")],
+        [body(b"Posters of 19"), up(b"1"), body(b"/"), (b"2", 10, 0), body(b"x39 inches")],
+        # The slash stands between the heights of its numbers.
+        [body(b"Posters of 19"), up(b"1", rise=5), (b"/", 11, 2), down(b"2", rise=0), body(b"x39 inches")],
+    ],
+    ids=["one run", "two runs", "slash"],
+)
+def test_a_fraction_before_other_text_and_around_a_raised_slash(tmp_path, line):
+    text = read(tmp_path, runs(72, 700, *line))
+    assert text == "Posters of 19 1/2x39 inches"
+
+
+def test_a_font_can_have_digits_of_its_own_for_fractions(tmp_path):
+    """They stand on the line in the size of the text, and only their width tells 1 7/8 from 17/8. Or one glyph is
+    all of the fraction."""
+    own = {97 + i: (sign, 340) for i, sign in enumerate("0123456789")}
+    own |= {107: ("/", 160), 108: ("1/8", 760)}
+    signs = {code: (chr(code), 500) for code in range(32, 91)} | own
+    letters = [(code, sign.encode("utf-16-be").hex().encode()) for code, (sign, _) in signs.items()]
+    rows = b"".join(b"<%02X><%s>" % letter for letter in letters)
+    widths = b" ".join(b"%d" % signs.get(code, ("", 0))[1] for code in range(32, 109))
+    small = bytes.maketrans(b"0123456789/", b"abcdefghijk")
+    line = b"BALLS OF 1" + b"7/8".translate(small) + b" AND 12" + b"15/16".translate(small)
+    line += b" INCHES, 8l LONG, l THICK, 17/8 OF 60"
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+        4: stream(b"BT /F1 10 Tf 72 700 Td (" + line + b") Tj ET"),
+        5: b"<</Type/Font/Subtype/TrueType/BaseFont/Olive/FirstChar 32/LastChar 108/Widths[" + widths + b"]"
+        b"/Encoding<</Differences[108/oneeighth]>>/FontDescriptor 6 0 R/ToUnicode 7 0 R>>",
+        6: DESCRIPTOR,
+        7: stream(to_unicode(b"%d beginbfchar" % len(signs) + rows + b"endbfchar")),
+    }
+    text = doctwill.load(str(write(tmp_path / "own.pdf", objects))).content.strip()
+    assert text == "BALLS OF 1 7/8 AND 12 15/16 INCHES, 8 1/8 LONG, 1/8 THICK, 17/8 OF 60"
 
 
 def test_a_fraction_behind_a_whole_number_in_a_cell(tmp_path):

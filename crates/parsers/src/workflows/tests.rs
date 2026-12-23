@@ -1883,6 +1883,106 @@ fn words_for_a_password_count_in_any_language() {
 }
 
 #[test]
+fn passwords_inside_of_texts_and_formulas() {
+    let told = |code: &str| {
+        let code = format!("Sub Runs()\n{code}\nEnd Sub");
+        read(&code).unwrap().remove(0).description
+    };
+    for shape in [
+        "MsgBox \"{}: LEAK\"",
+        "MsgBox \"{} = LEAK\"",
+        "MsgBox \"The {} is LEAK.\"",
+        "MsgBox \"Dein {} lautet: LEAK\"",
+        "MsgBox \"{}: \" & \"LEAK\"",
+        "Const Start = \"LEAK\"\nMsgBox \"{}: \" & Start",
+        "start = \"LEAK\"\nMsgBox \"Your {} is \" & start & \".\"",
+        "MsgBox \"User: maria\" & vbCrLf & \"{}: LEAK\"",
+        "Range(\"A1\").Value = \"{}: LEAK\"",
+        "Err.Raise 513, , \"{} 90210 is wrong\"",
+        "x = InputBox(\"Enter the {} (default 90210)\")",
+        "x = InputBox(\"Enter the {}\", \"Start\", \"LEAK\")",
+        "If x = \"{}: LEAK\" Then MsgBox \"SEEN\"",
+        "Range(\"A1\").Formula = \"=IF({}=\"\"LEAK\"\",1,2)\"",
+        "Range(\"A1\").Formula = \"=IF(\"\"LEAK\"\"={},1,2)\"",
+        "Range(\"A1\").Formula = \"=IF({}=90210,1,2)\"",
+        "x = Evaluate(\"=EXACT({},\"\"LEAK\"\")\")",
+        "ThisWorkbook.Names.Add Name:=\"{}\", RefersTo:=\"=\"\"LEAK\"\"\"",
+        "ThisWorkbook.Names(\"{}\").RefersTo = \"=\"\"LEAK\"\"\"",
+    ] {
+        for name in ["gmailPw", "strUserPin", "pw", "user_pass", "HasloAdmin"] {
+            let code = shape.replace("{}", name);
+            let text = told(&code);
+            let leaks = text.contains("LEAK") || text.contains("90210");
+            assert!(!leaks, "{code}: {text}");
+            assert!(
+                !shape.contains("SEEN") || text.contains("SEEN"),
+                "{code}: {text}"
+            );
+        }
+    }
+    for text in [
+        "PIN: 4711",
+        "PIN code is 4711",
+        "Your PIN 4711 is new",
+        "4711 is your PIN",
+        "PIN: x7!kQ",
+        "PIN: hunTer",
+        "Pass: ab12cd",
+        "Clave: 4711",
+    ] {
+        assert!(!values::safe(text), "{text}");
+    }
+    for text in [
+        "Enter your PIN",
+        "PIN: wrong",
+        "The PIN must have 4 digits",
+        "Pin 13 of the plug",
+        "Pins: 4711",
+        "Pass: 12 of 15 rows",
+        "Pass 1: 4711 rows",
+        "Login: please wait",
+        "Login 2026",
+        "KW: 2026",
+        "Opinion: 4711",
+        "Mapping: 4711",
+        "Kwota: 4711",
+        "=VLOOKUP(PIN,List,2,0)",
+        "=VLOOKUP(PIN,A2:D1200,2,0)",
+        "=IF(A1=\"yes\",1,2)",
+    ] {
+        assert!(values::safe(text), "{text}");
+    }
+    for text in [
+        "PIN: ",
+        "Your PIN is ",
+        "Kennwort = '",
+        "PIN code: ",
+        "user_pw=",
+        "비밀번호: ",
+    ] {
+        assert!(values::leads(text), "{text}");
+    }
+    for text in [
+        "Enter the password",
+        "Password attempts: ",
+        "Login: ",
+        "Clave: ",
+        ": ",
+        "",
+        "is ",
+    ] {
+        assert!(!values::leads(text), "{text}");
+    }
+    // A variable that counts keeps its words, and so does a list.
+    let text = told("For i = 1 To 5\nMsgBox \"Pin: \" & i\nCells(i, 1).Value = 12\nNext i");
+    assert!(text.contains("12"), "{text}");
+    let text = told(
+        "Dim ws As Worksheet, failed As String\nFor Each ws In ThisWorkbook.Worksheets\nIf ws.ProtectContents Then failed = failed & \"; \" & ws.Name\nNext\nIf failed = \"\" Then MsgBox \"done\"\nMsgBox \"No password: \" & failed",
+    );
+    assert!(text.contains("behind failed"), "{text}");
+}
+
+#[test]
 fn names_that_speak_of_a_password_by_their_capitals() {
     for name in [
         "gmailPw",

@@ -15,7 +15,7 @@ import test_office_text as office
 import test_opendocument as opendocument
 import test_ppt_hidden_shapes as old_deck
 import test_word_2003 as word_2003
-from doctwill._native import _plain_scripts
+from doctwill._native import _plain_scripts, count_tokens
 from doctwill._units import widen
 from doctwill.layout import _split
 from test_hidden_pictures import ppt_holder, ppt_record, ppt_shape
@@ -86,12 +86,14 @@ def tagged(text):
 def html(rows, before=""):
     lines = ("".join(f"<td>{tagged(text)}</td>" for text in row) for row in rows)
     table = "<table>" + "".join(f"<tr>{line}</tr>" for line in lines) + "</table>"
-    return "a.html", f"<html><body>{before}{table if rows else ''}</body></html>".encode()
+    page = f"<html><body>{before}{table if rows else ''}</body></html>"
+    return "a.html", page.encode("ascii", "xmlcharrefreplace")
 
 
 def controls(text):
     signs = {"sup": r"{{\super {}}}", "sub": r"{{\sub {}}}", None: "{}"}
-    return "".join(signs[kind].format(part) for part, kind in pieces(text))
+    text = "".join(signs[kind].format(part) for part, kind in pieces(text))
+    return "".join(c if c.isascii() else rf"\u{ord(c)}?" for c in text)
 
 
 def rtf(rows, before=""):
@@ -170,7 +172,7 @@ def xlsx(rows, inline=False, **more):
 
     def cell(name, text):
         number = next(place)
-        if text.isdigit():
+        if text.isdecimal():
             return f'<c r="{name}"><v>{text}</v></c>'
         if text.startswith("="):
             formula, result = text[1:].split("=")
@@ -203,7 +205,7 @@ def xls(rows, merges=()):
     fonts["sub"].escapement = xlwt.Font.ESCAPEMENT_SUBSCRIPT
     for r, row in enumerate(rows):
         for c, text in enumerate(row):
-            if text.isdigit():
+            if text.isdecimal():
                 sheet.write(r, c, int(text))
             elif text:
                 sheet.write_rich_text(r, c, [(part, fonts[kind]) for part, kind in pieces(text)])
@@ -222,7 +224,7 @@ def excel_2003(rows):
         texts = [tagged(text).replace("su", "Su") if "<" in tagged(text) else text for text in row]
         cells = [
             f'<Cell><Data ss:Type="Number">{text}</Data></Cell>'
-            if text.isdigit()
+            if text.isdecimal()
             else f'<Cell><ss:Data ss:Type="String" xmlns="{words}"><B>{text}</B></ss:Data></Cell>'
             for text in texts
         ]
@@ -664,7 +666,7 @@ def test_conversions_of_a_workbook_with_raised_text(tmp_path):
     assert "m<sup>2</sup> *a*\t10³ <br> &lt;" in doctwill.convert(path, to="text")
     text = doctwill.convert(path, to="html")
     assert ">m&lt;sup&gt;2&lt;/sup&gt; *a*</td>" in text
-    assert ">10<sup>3</sup> &lt;br&gt;<br>&amp;lt;</td>" in text
+    assert ">10<sup>3</sup> &lt;br&gt;<br>\n&amp;lt;</td>" in text
 
 
 def test_raised_text_in_a_workbook_with_a_long_list_of_texts():
@@ -1129,9 +1131,9 @@ def test_a_wide_table_says_its_raised_names_once_and_beside_each_value_plain(wor
     texts = [packet["text"] for packet in raised.chunks]
     # A row that takes several passages has no line of names above it.
     line = "Part<sup>[0]</sup> 0, m<sup>2</sup> | Part<sup>[1]</sup> 1, m<sup>2</sup> | "
-    assert texts[0].split("\n")[1].startswith(line if words == "b" else "Part^([0]) 0, m²: a0")
+    assert texts[0].split("\n")[1].startswith(line if words == "b" else "Part^[0] 0, m²: a0")
     assert sum(text.count("<sup>[7]</sup>") for text in texts) == (words == "b")
-    assert sum(text.count("Part^([7]) 7, m²: ") for text in texts) >= 8
+    assert sum(text.count("Part^[7] 7, m²: ") for text in texts) >= 8
     for packet in raised.chunks:
         fields = [cell["field"] for cell in packet["data"]["cells"] if "field" in cell]
         assert all(f"{field}: " in packet["text"] for field in fields)
@@ -1264,3 +1266,115 @@ def test_raised_text_in_the_title_of_a_chart_of_an_old_workbook(tmp_path):
     assert any(shown in packet["text"] for packet in result.chunks)
     assert any("Flow, 10^3 m3/s as CO2" in packet["index_text"] for packet in result.chunks)
     assert "Flow, 10³ m³/s as CO₂" in doctwill.convert(path, to="text")
+
+
+def characters(text):
+    """The same text with the characters of Unicode in place of its raised and lowered digits."""
+    kinds = {
+        "sup": str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻"),
+        "sub": str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉"),
+        None: {},
+    }
+    return "".join(part.translate(kinds[kind]) for part, kind in pieces(text))
+
+
+def searched(name, data, folder):
+    """The passages of a file and what a search reads for each of them and for its units."""
+    path = folder / name
+    path.write_bytes(data)
+    [result] = doctwill.ingest(path)
+    texts = [(text, *(unit["text"] for unit in packet.units)) for text, packet in result.records()]
+    assert texts and all(packet["index_text"] == text for text, packet in result.records())
+    return [packet["text"] for packet in result.chunks], texts
+
+
+@pytest.mark.parametrize(
+    "make", [*FORMATS, lambda rows: ("a.xlsx", xlsx(rows)), lambda rows: ("a.xls", xls(rows))]
+)
+def test_a_search_finds_a_character_like_a_raised_digit(make, tmp_path):
+    """`m²` is typed in one file, and the next one raises the 2 of `m2`. Who asks for `m2` finds both."""
+    rows = [
+        ["Quantity^1^", "Area, m^2^", "Note"],
+        ["CO~2~ in air", "10^3^", "per km^2^ and W/m^2^K"],
+        ["SO~4~^2-^", "10^-6^", "E^2^PROM"],
+        ["Sales", "1,234^2^", "^1^ Source: DocTwill^3^"],
+    ]
+    raised = searched(*make(rows), tmp_path)
+    typed = searched(*make([[characters(text) for text in row] for row in rows]), tmp_path)
+    assert raised[1] == typed[1] and "m²" in typed[0][0] and "m²" not in raised[0][0]
+    [(text, *_)] = typed[1]
+    for words in ("Quantity^1", "Area, m2", "CO2 in air", "10^3", "per km2 and W/m2K", "SO42-", "10^-6"):
+        assert words in text
+    assert "E2PROM" in text and "1 Source: DocTwill^3" in text
+    assert "1,234" not in text or "1,234^2" in text
+
+
+@pytest.mark.parametrize("make", [docx, html])
+def test_a_search_finds_the_characters_of_running_text(make, tmp_path):
+    head, words = "Halls by m^2^", "The area is 5 m^2^, CO~2~ is low, and Revenue^1^ rose. " * 400
+
+    def body(change):
+        if make is html:
+            return f"<h1>{tagged(change(head))}</h1><p>{tagged(change(words))}</p>"
+        title = office.paragraph(runs(change(head)), '<w:outlineLvl w:val="0"/>')
+        return title + office.paragraph(runs(change(words)))
+
+    for change, text in ((str, "5 m<sup>2</sup>, CO<sub>2</sub>"), (characters, "5 m², CO₂")):
+        passages, texts = searched(*make([], body(change)), tmp_path)
+        assert all(text in passage for passage in passages)
+        limits = [4096 if n == 0 else 384 for passage in texts for n, _ in enumerate(passage)]
+        texts = [text for passage in texts for text in passage]
+        assert all(count_tokens(text) <= limit for text, limit in zip(texts, limits, strict=True))
+        # Each unit of a long passage has them, too.
+        assert len(texts) > 5 and all("Halls by m2" in text and "5 m2, CO2" in text for text in texts)
+        assert not any(re.search("[²₂<]", text) for text in texts)
+        # A full passage has no room for the sign in front of each of its notes.
+        assert all("Revenue^1 rose" in text or "Revenue¹ rose" in text for text in texts)
+
+
+def test_the_characters_of_code_stay():
+    text = "Use `x² + m<sup>2</sup>` for m² and CO₂.\n\n```\ny = x²\n```\n\nIt is 10⁻⁶ m."
+    assert doctwill.index_text(text) == text.replace("for m² and CO₂", "for m2 and CO2").replace(
+        "10⁻⁶", "10^-6"
+    )
+
+
+@pytest.mark.parametrize(
+    "make", [*FORMATS, lambda rows: ("a.xlsx", xlsx(rows)), lambda rows: ("a.xls", xls(rows))]
+)
+def test_a_search_finds_a_unit_in_one_character(make, tmp_path):
+    """East Asian fonts have `㎡`, `㎏` and `℃` as one character. People type `m2`, `kg` and `°C`."""
+    rows = [["建坪", "重さ", "温度"], ["100㎡以上", "5㎏", "15℃"], ["面積m^2^", "3㎏/㎝", "10㌔"]]
+    passages, [(text, *_)] = searched(*make(rows), tmp_path)
+    for words in ("m2以上", "kg", "°C", "面積m2", "kg/cm", "キロ"):
+        assert words in text
+    assert not re.search("[㎡㎏℃㎝㌔]", text)
+    # The passage has them as the file does.
+    assert all(words in passages[0] for words in ("㎡以上", "㎏/㎝", "15℃", "10㌔"))
+
+
+def test_a_full_table_is_searched_by_its_units(tmp_path):
+    """`m2` can take more than the character `㎡`. No text for a search is longer for it than it may be."""
+    rows = [["Lot", "Site", "Built"], *([f"Lot {n}", f"{n}.5 ㎡", f"{n * 7} ㎡"] for n in range(1, 500))]
+    for name, data in (docx(rows), html(rows), ("a.xlsx", xlsx(rows))):
+        _, texts = searched(name, data, tmp_path)
+        assert len(texts) > 2 and all(count_tokens(text) <= 4096 for text, *_ in texts)
+        units = [unit for _, *units in texts for unit in units]
+        assert len(units) > 9 and all(count_tokens(unit) <= 384 for unit in units)
+        found = [text for passage in texts for text in passage]
+        assert all("m2" in text for text in found), name
+        assert not any("㎡" in text for text in found), name
+
+
+@pytest.mark.parametrize("name", ["a.txt", "a.html"])
+def test_a_full_text_types_as_many_units_as_fit(name, tmp_path):
+    """Where not all of them fit as `m2` and `10^2`, the first ones do, and only the others stay `㎡` and `10²`."""
+    text = " ".join(f"Site {n} has {n}7 ㎡ and {n}0² lots." for n in range(10, 700))
+    _, texts = searched(name, f"<meta charset=utf-8><p>{text}</p>".encode(), tmp_path)
+    units = [unit for _, *units in texts for unit in units]
+    assert len(units) > 9 and all(count_tokens(unit) <= 384 for unit in units)
+    kept = [re.search("[㎡²]", unit) for unit in units]
+    assert any(kept)
+    for unit, sign in zip(units, kept):
+        words = unit[: sign and sign.start()]
+        assert "7 m2" in words and "0^2" in words
