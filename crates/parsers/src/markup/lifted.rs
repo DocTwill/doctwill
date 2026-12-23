@@ -70,6 +70,12 @@ fn named(text: &str) -> bool {
     })
 }
 
+/// Whether a page can raise or lower text, by a tag or by a style.
+pub(super) fn may(text: &str) -> bool {
+    let tag = |name: &str| memmem::find(text.as_bytes(), name.as_bytes()).is_some();
+    ["<sup", "<sub", "<SUP", "<SUB"].into_iter().any(tag) || named(text)
+}
+
 /// Whether a text says something raised: digits or letters, the mark of a note or a charge. An icon
 /// does not.
 fn says(text: &str) -> bool {

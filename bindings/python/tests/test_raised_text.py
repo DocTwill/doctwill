@@ -8,6 +8,7 @@ import re
 import struct
 import time
 import zipfile
+from email.message import EmailMessage
 
 import doctwill
 import pytest
@@ -456,6 +457,52 @@ def test_a_cell_in_small_print_is_not_raised(make):
 def test_a_style_raises_an_exponent_and_no_label(rules, body, expected):
     page = f"<html><head><style>{rules}</style></head><body><p>{body}</p></body></html>"
     assert doctwill.load_bytes("a.html", page.encode()).content == expected
+
+
+@pytest.mark.parametrize(
+    ("plain", "rich"),
+    [
+        # What programs write for those who cannot read the other version
+        ("Load: 103 kg for 5 m2.\nCosts: 1,2342 (10-6 lost)", True),
+        ("Load: kg for 5 m2.\nCosts: *1,2342*.", True),
+        # The plain text says it right, or no number is wrong in it.
+        ("Load: 10^3 kg for 5 m2.\nCosts: 1,234 (2), 10^-6 lost", False),
+        ("Load: 10³ kg for 5 m².\nCosts: 1,234² (10⁻⁶ lost)", False),
+        ("Load: see below, for 5 m2.\nCosts: 1,234", False),
+        # It says much that the other version leaves out.
+        (
+            "Load: 103 kg\nThe meeting moves to Tuesday. Bring your notes and a drawing of the old bridge.",
+            False,
+        ),
+    ],
+)
+@pytest.mark.parametrize("make", PAGES)
+def test_a_mail_is_read_from_the_version_with_the_right_numbers(make, plain, rich):
+    _, page = make(
+        [],
+        f"<p>Load: {tagged('10^3^')} kg for 5 {tagged('m^2^')}.</p><p>Costs: <b>{tagged('1,234^2^')}</b> ({tagged('10^-6^')} lost)</p>",
+    )
+    message = EmailMessage()
+    message["Subject"], message["From"] = "Bridge", "mia@example.com"
+    message.set_content(plain)
+    message.add_alternative(page.decode(), subtype="html")
+    doc = doctwill.load_bytes("a.eml", message.as_bytes())
+    right = (
+        "Load: 10<sup>3</sup> kg for 5 m<sup>2</sup>.\n\nCosts: **1,234<sup>2</sup>** (10<sup>-6</sup> lost)"
+    )
+    assert (right in doc.content) == rich, doc.content
+    assert (plain.split("\n")[0] in doc.content) != rich
+    # A number that the plain text has wrong is no word that is missing.
+    assert "hidden_content" not in doc.metadata
+
+
+def test_a_mail_with_units_and_ordinals_stays_plain():
+    message = EmailMessage()
+    message.set_content("The hall has 500 m2. We meet on the 7th.")
+    message.add_alternative(
+        "<p>The <b>hall</b> has 500 m<sup>2</sup>. We meet on the 7<sup>th</sup>.</p>", subtype="html"
+    )
+    assert "The hall has 500 m2" in doctwill.load_bytes("a.eml", message.as_bytes()).content
 
 
 def test_a_power_in_a_power():
