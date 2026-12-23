@@ -76,6 +76,28 @@ def test_numbers_give_the_levels():
     assert not headings(MORE, "12.5 2025 to 14.5 2025", TEXT, "4.50 euros", TEXT)
 
 
+def test_numbers_below_the_same_number_have_one_level():
+    """Authors set one heading larger than the next one, and `1.2` still stands beside `1.1`."""
+    small, larger = BOLD, BOLD + LARGE
+    rows = [
+        ("Quay", BOLD + '<w:sz w:val="40"/>'),
+        ("1. Piles", larger),
+        ("1.1 Wood", larger),
+        ("1.2 Iron", small),
+        ("1.2.1 Rust", small),
+        ("1.3 Stone", ITALIC + BOLD),
+        ("2. Cranes", larger),
+        ("2.1 Ropes", small),
+        ("2.2 Hooks", larger),
+    ]
+    found = headings(*[part for row in rows for part in (row, TEXT)])
+    depths = {line.lstrip("# "): line.count("#") for line in found}
+    assert len(depths) == len(rows)
+    for beside in [("1.1 Wood", "1.2 Iron", "1.3 Stone"), ("2.1 Ropes", "2.2 Hooks")]:
+        assert len({depths[name] for name in beside}) == 1, depths
+    assert depths["1. Piles"] < depths["1.1 Wood"] < depths["1.2.1 Rust"]
+
+
 def test_the_look_gives_the_levels_below_the_headings_that_a_style_names():
     styles = '<w:style w:type="paragraph" w:styleId="H"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
     rows = [

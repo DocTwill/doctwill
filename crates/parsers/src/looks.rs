@@ -1414,8 +1414,13 @@ impl<'a> Page<'a> {
             } else if let Some(known) = stated.level(seen.depth) {
                 level = known;
             } else if seen.depth > 1 {
-                while open.pop_if(|(depth, _)| *depth >= seen.depth).is_some() {}
-                level = open.last().map_or(level, |(_, up)| level.max(up + 1));
+                // `3.2` stands beside `3.1`, too.
+                let mut beside = None;
+                while let Some((depth, level)) = open.pop_if(|(depth, _)| *depth >= seen.depth) {
+                    beside = (depth == seen.depth).then_some(level);
+                }
+                let below = |(_, up): &(usize, usize)| level.max(up + 1);
+                level = beside.unwrap_or(open.last().map_or(level, below));
             }
             if seen.depth > 0 {
                 open.push((seen.depth, level));
