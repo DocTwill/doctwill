@@ -336,14 +336,15 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     with the first search were known, for every reader, and before any request of the second one was built. The point on
     files left out, and the numbers that follow from it, were added at 23:05, and at 23:10 the owner of DocTwill decided
     that all six sets are asked again, not set F alone, with the answering model of the first search. For the time that
-    this takes, the reranker reads 30 passages and not 50, and the model gets 8,000 characters and not 16,000. All of
-    this was entered before any request of the second search was built.* The question test of these rules finds its
-    passages with a small encoder of 256 numbers a passage and hands the model three passages of at most 1,600
-    characters. That is no longer how such a search is built, and it holds the scores of all readers down: in at least
-    354 of the 409 questions that `ingest()` missed over all files, the answer did not stand in the three passages. So
-    the questions of all six sets are asked a second time, with the search below. When all of it is graded, the second
-    result takes the place of the first in the README, on the web page and in the report. The first stays in the
-    repository with its rows, and the results page gives both.
+    this takes, the reranker reads 30 passages and not 50, and the model gets 8,000 characters and not 16,000. The
+    engine of the answering model and the number of questions were entered at 23:35. All of this was entered before a
+    request of the second search was answered, but for the trials on set D that are named below.* The question test of
+    these rules finds its passages with a small encoder of 256 numbers a passage and hands the model three passages of
+    at most 1,600 characters. That is no longer how such a search is built, and it holds the scores of all readers down:
+    in at least 354 of the 409 questions that `ingest()` missed over all files, the answer did not stand in the three
+    passages. So the questions of all six sets are asked a second time, with the search below. When all of it is graded,
+    the second result takes the place of the first in the README, on the web page and in the report. The first stays in
+    the repository with its rows, and the results page gives both.
     - **What was known.** We knew every score of every set with the first search when we chose this one, so the choice
       to ask again is not blind. From a trial on other questions (18 December) we also knew that a stronger encoder
       raises every reader, and `load()` and `ingest()` more than the others. On the same evening gemini-4-hydrogen had
@@ -355,13 +356,13 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       F these are 97: 67 hold private data of people, 6 have an address that names a person, 21 one that holds a key,
       and 3 are spam or copied books. They are neither in the index nor in the questions, for any reader, so none of
       their text goes to a machine that is not ours. With them 57 of the 1,120 questions of set F's main list fall away
-      and 8 of the 98 on merged cells. The same holds for the lists of the other sets; the results give the numbers.
-      Where the two searches stand side by side, the first is counted on the same questions; it had looked through all
-      files.
+      and 8 of the 98 on merged cells. The same holds for the lists of the other sets, 250 files in all six together. 50
+      questions that our public lists do not hold, because they ask about private people or account numbers, are left
+      out as well. So 5,993 questions stay: A 1,271, B 591, C 920, D 1,044, E 1,014, F 1,063 and 90. Where the two
+      searches stand side by side, the first is counted on the same questions; it had looked through all files.
     - **What stays:** the other questions, the seven rows, the texts of the measurement of 0.4.0 (no file is read
       again), the windows of 256 words and the units of `ingest()`, both ways to search (the right file; all files of
-      the index), the answering model with its settings, the instruction to it, and the grader. So nothing but the
-      search differs between the two results.
+      the index), the answering model with its settings, the instruction to it, and the grader.
     - **Vectors:** harrier-oss-v1-0.6b of Microsoft (MIT licence, March 2026; commit `f9b9dc8d`), as its page says: its
       instruction for searches in front of a question, nothing in front of a passage, the last token, all 1,024 numbers.
       We chose it from public tables: 69.0 on the multilingual MTEB v2, by its own page. A larger encoder
@@ -383,8 +384,14 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     - **Blanks.** A run of blanks becomes one blank and a run of four or more dashes becomes three, for every reader, in
       what is searched and in what the model gets. **This helps Docling and nobody else:** it draws its tables to an
       even width, and 79 % of the characters of its passages are such runs, against 0 to 3 % for the others. Without
-      this rule they would have filled its 8,000 characters. The first search has no such rule.
+      this rule they would have filled its 8,000 characters. The first search has no such rule. - **The engine of the
+      answering model changes, too.** It is Qwen3.8 Flash Next in four bits, as before, but in the version that NVIDIA
+      has published (`nvidia/Qwen3.8-Flash-Next-NVFP4`, commit `fc694b54`) on vLLM 0.35.0. The engine of the first
+      search takes one request after the other, 0.8 a second; this one answers 6.3 a second on one rented machine. On
+      200 requests of set D the grader gave the same outcome (right, wrong, refused) to 194 replies of the two engines;
+      right were 123 with the first and 126 with this one. The weights of the first search in a third engine agreed with
+      the first in 193. So the two results differ by the search and, much less, by the engine.
     - **Where it ran.** Texts of files with a public address were encoded on a rented graphics card and on others that
-      are not ours alone, those of the others on our own machine only. The answering model runs on servers of our own
-      set-up, as in the first search.
+      are not ours alone, those of the others on our own machine only. The answering model runs on rented servers of our
+      own set-up, as in the first search.
     - **The result is published whatever it is,** for all six sets, all seven rows and both ways.
