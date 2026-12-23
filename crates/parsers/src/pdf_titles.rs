@@ -150,9 +150,16 @@ pub struct Titles {
     heads: HashMap<usize, Look>,
     /// Those that are the first copy of a running line.
     running: HashSet<usize>,
+    /// Lines of the page that is read next that are no titles.
+    left: HashSet<usize>,
 }
 
 impl Titles {
+    /// Take some lines of the next page for no titles, such as those between entries of contents.
+    pub fn leave(&mut self, lines: HashSet<usize>) {
+        self.left = lines;
+    }
+
     /// Look at the headings of a page, and for titles among its other blocks. `boxes` are measured like
     /// those of its sheet.
     pub fn read(
@@ -199,6 +206,9 @@ impl Titles {
         for block in blocks.start..blocks.end.saturating_sub(1) {
             if self.found.len() >= MAX_TITLES || count >= BOLD {
                 break;
+            }
+            if self.left.contains(&block) {
+                continue;
             }
             // The first view of a page gives numbered titles in bold type a level by their number.
             let known = numbered(doc, block);

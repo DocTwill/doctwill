@@ -40,6 +40,8 @@ mod compose;
 mod contents;
 #[path = "pdf_covers.rs"]
 mod covers;
+#[path = "pdf_entries.rs"]
+mod entries;
 #[path = "pdf_figure.rs"]
 mod figure;
 #[path = "pdf_fragments.rs"]
@@ -1913,8 +1915,9 @@ fn write<'p>(
                 )?;
             }
         }
+        let blocks = first_block..out.doc.blocks.len();
+        titles.leave(entries::settle(&mut out.doc, blocks.clone(), &|| pages));
         if let Some(current) = sheet.as_ref().filter(|_| !read) {
-            let blocks = first_block..out.doc.blocks.len();
             titles.read(&out.doc, &boxes, (current, height, &desk), blocks);
         }
         if let Some(turn) = upright.get(&i) {

@@ -227,3 +227,32 @@ def test_a_part_of_an_entry_is_no_heading(tmp_path):
     name, *rest = tagged(tmp_path, [("H1", line) for line in ["Contents", *parts, *titles]])
     assert name == "# Contents"
     assert rest == [parts[0], "The Flood\tD", *(f"# {title}" for title in titles)]
+
+
+def headed(path, *pages):
+    """Pages of contents: a line in larger type is a string, an entry has its title and its number."""
+    canvas = Canvas(str(path / "a.pdf"), invariant=1)
+    for lines in pages:
+        y = 760
+        for line in lines:
+            canvas.setFont(*(FONT, SIZE) if isinstance(line, tuple) else ("Times-Bold", 15))
+            canvas.drawString(LEFT, y, entry(*line) if isinstance(line, tuple) else line)
+            y -= 14 if isinstance(line, tuple) else 24
+        canvas.showPage()
+    canvas.save()
+    return blocks(path)
+
+
+def test_the_title_of_a_part_between_entries_is_no_heading(tmp_path):
+    # It is one where the part begins.
+    first, second = list(zip(TITLES, (2, 5, 9))), list(zip(TITLES, (14, 20, 21)))
+    found = headed(tmp_path, ["Contents", "Part I", *first, "Part II", *second], ["Part I", ("The Mill", 2)])
+    want = [[f"{title}\t{number}" for title, number in part] for part in (first, second)]
+    assert found[:9] == ["# Contents", "**Part I**", *want[0], "**Part II**", *want[1]]
+    assert found[9].lstrip("# ") == "Part I" and found[9].startswith("#")
+
+
+def test_a_heading_between_prices_stays(tmp_path):
+    bread, cakes = list(zip(TITLES, (14, 9, 21))), list(zip(TITLES, (5, 17, 8)))
+    found = headed(tmp_path, ["Bread", *bread, "Cakes", *cakes])
+    assert [line.lstrip("# ") for line in found if line.startswith("#")] == ["Bread", "Cakes"]
