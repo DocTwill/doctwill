@@ -138,7 +138,7 @@ impl Columns {
                 Operator::Tf {
                     font: name,
                     size: to,
-                } => (font, size) = (fonts.get(name), *to),
+                } => (font, size) = (fonts.get(name), to.abs()),
                 Operator::TJ { array } if array.len() >= 5 => {
                     let Some(font) = &font else { return Ok(()) };
                     let glyphs = glyphs(array, font);

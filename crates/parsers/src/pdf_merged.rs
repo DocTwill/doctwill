@@ -145,11 +145,15 @@ fn runs(names: &[String], below: &[usize], over: &[usize]) -> Option<usize> {
 /// The cells of each row of a table in Markdown. Its second line is the rule below the names. A row
 /// further down can look like one, as where `---` stands for each value that nobody measured.
 pub(crate) fn fields(text: &str) -> Vec<Vec<String>> {
-    let rule = |line: &str| line.contains("---") && line.trim_matches(['|', '-', ' ']).is_empty();
     let rows = text.lines().enumerate();
     rows.filter(|&(n, line)| n != 1 || !rule(line))
         .map(|(_, line)| cells(line))
         .collect()
+}
+
+/// Whether a line is the rule below the names of a table, or looks like it.
+pub(super) fn rule(line: &str) -> bool {
+    line.contains("---") && line.trim_matches(['|', '-', ' ']).is_empty()
 }
 
 pub(super) fn cells(line: &str) -> Vec<String> {

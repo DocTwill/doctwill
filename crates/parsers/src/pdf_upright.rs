@@ -599,7 +599,7 @@ impl Scan<'_> {
         let _ = parse_and_execute_text_only(&content.data, |operator| {
             let mut step = |x, y| line = Matrix::translation(x, y).multiply(&line);
             match operator {
-                Operator::SaveState => saved.save(&(matrix, leading)),
+                Operator::SaveState => saved.compare_and_save(&(matrix, leading)),
                 Operator::RestoreState => {
                     (matrix, leading) = saved.restore().unwrap_or((matrix, leading));
                 }

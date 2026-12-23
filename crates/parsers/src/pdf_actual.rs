@@ -390,7 +390,7 @@ impl<'a> State<'a> {
         piece: &'a [u8],
     ) -> Option<Drawn<'a>> {
         match op {
-            b"q" => self.saved.save(&(self.mode, self.font)),
+            b"q" => self.saved.compare_and_save(&(self.mode, self.font)),
             b"Q" => {
                 (self.mode, self.font) = self.saved.restore().unwrap_or((self.mode, self.font));
             }
