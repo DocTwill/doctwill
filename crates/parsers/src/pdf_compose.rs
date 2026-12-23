@@ -299,7 +299,7 @@ pub(super) fn marker(text: &str) -> bool {
             || t.len() <= 5 && t.bytes().all(|b| b"ivxIVX".contains(&b)))
 }
 
-fn ends_sentence(text: &str) -> bool {
+pub(super) fn ends_sentence(text: &str) -> bool {
     let t = text.trim_end_matches(['"', '”', '’', ')', ']', '」', '）']);
     t.ends_with(['.', '!', '?', ':', '。', '！', '？', '：', '；', ';'])
 }

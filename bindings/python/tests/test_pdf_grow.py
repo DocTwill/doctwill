@@ -445,6 +445,23 @@ def test_names_in_large_letters_are_the_head_of_the_table_below(tmp_path):
     assert [tuple(row) for row in rows(doctwill.load(path).content)] == [names, *funds]
 
 
+def test_the_end_of_a_sentence_is_no_row_of_the_table_below(tmp_path):
+    path = tmp_path / "note.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    page.drawString(72, 716, "(9)")
+    said = "The dues that all harbours of the north had from their members in these two years"
+    page.drawString(100, 716, said)
+    page.drawString(72, 702, "were as follows:")
+    account = [("", "2020", "2019"), *ACCOUNT]
+    for i, row in enumerate(account):
+        fields(page, 688 - 14 * i, row, [430, 520])
+    page.save()
+    content = doctwill.load(path).content
+    assert [tuple(row) for row in rows(content)] == account
+    assert f"{said} were as follows:" in content
+
+
 def framed(page, top, caption, table):
     """A table within lines whose first row holds the caption."""
     xs, step = [72, 200, 320, 440], 18

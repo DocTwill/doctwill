@@ -6,7 +6,7 @@
 //! goes to the place of these lines.
 use super::{
     columns::enumerator,
-    compose::{Body, Part, displayed},
+    compose::{Body, Part, displayed, ends_sentence},
     merged::{cells, fields, rule},
     paint::{Cell, Piece, Row, cell_text},
 };
@@ -233,6 +233,15 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
         _ => false,
     };
     let over = |r: &Row| r.cells.last().is_some_and(|c| c.x1 > edge);
+    // The sentence before the table ends there: its last line goes on in small letters.
+    let tail = |r: &Row| match &r.cells[..] {
+        [text] if text.x0 < left + em(r) => {
+            let words = cell_text(text);
+            let first = words.chars().find(|c| c.is_alphanumeric());
+            first.is_some_and(char::is_lowercase) && ends_sentence(&words)
+        }
+        _ => false,
+    };
     // Lines of text over the columns, one for every third row of values or more, tell about the
     // entries, as in a list of prices. Then those at the ends do too.
     let told = |r: &&Row| prose(r) && over(r);
@@ -241,7 +250,7 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
     }
     let (mut from, mut head) = (0, false);
     for (n, row) in rows[..first].iter().enumerate() {
-        if !head && title(row) || prose(row) && (!head || over(row)) {
+        if !head && (title(row) || tail(row)) || prose(row) && (!head || over(row)) {
             (from, head) = (n + 1, false);
         } else {
             head |= row.cells.len() > 1 && over(row);
