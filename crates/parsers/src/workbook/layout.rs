@@ -15,9 +15,14 @@ use crate::folders;
 use calamine::Dimensions;
 use doctwill_core::{Merge, Shown, scripts};
 use doctwill_renderers::{
-    Beside, Header, are_digits, counts_item, fields_beside, names_beside, numbers_above,
+    Behind, Beside, Header, are_digits, counts_item, fields_beside, form_above, names_beside,
+    numbers_above,
 };
-use std::{borrow::Cow, collections::HashSet, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet},
+    ops::Range,
+};
 
 /// Rows to look at when the first ones and the typical ones are compared.
 const TOP: usize = 12;
@@ -40,6 +45,8 @@ const LONG: usize = 80;
 pub(crate) struct Marks {
     /// The range of an Excel table or a filter whose first row is its header.
     pub tables: Vec<Dimensions>,
+    /// The ranges of Excel tables and pivot tables, in the order of their first columns.
+    pub lists: Vec<Dimensions>,
     /// The first and last row that repeat on every printed page.
     pub printed: Option<(u32, u32)>,
     pub frozen: u32,
@@ -348,7 +355,7 @@ pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec
         while waiting.first().is_some_and(|t| top - last(t) > TITLE_GAP) {
             found.push(waiting.remove(0));
         }
-        let parts = parts(book, sheet, block);
+        let parts = parts(book, sheet, &marks.lists, block);
         let alone = parts.len() == 1;
         let mut tables = Vec::new();
         let read = parts
@@ -553,7 +560,7 @@ impl<'a> Reader<'a, '_> {
     /// value is the line with the names, if other lines than titles stand above it.
     fn table(&self, part: Part<'a>, merges: &[Dimensions]) -> (Table<'a>, Option<usize>) {
         let lines = part.lines;
-        let mut filled = std::collections::BTreeSet::new();
+        let mut filled = BTreeSet::new();
         for line in &lines {
             let mut last = None;
             for cell in line.cells {
@@ -698,8 +705,9 @@ impl<'a> Reader<'a, '_> {
                 |m: &&Dimensions| rows.contains(&m.start.0) && m.end.0 - m.start.0 < NAMES as u32;
             let names = table.merges.iter().filter(tall);
             let reach = names.map(|m| m.end.0).max().unwrap_or(0);
-            let below = lines[last + 1..].iter();
-            let more = below.take_while(|line| line.row <= reach && header_like(line));
+            let more = (last + 1..lines.len()).take_while(|&at| {
+                lines[at].row <= reach && header_like(&lines[at]) && !only_named(table, at)
+            });
             end = last + 1 + more.count();
             if end == lines.len() {
                 end = last + 1;
@@ -723,8 +731,13 @@ impl<'a> Reader<'a, '_> {
             end = self.above_labels(table, first, end);
         }
         let mut below = None;
+        let empty = self.nothing_but_names(table, first);
+        if empty.is_some() {
+            end = first;
+        }
         if end == first
-            && let Some(names) = (self.names_by_words(table, first))
+            && let Some(names) = empty
+                .or_else(|| self.names_by_words(table, first))
                 .or_else(|| self.names_above_names(table, first))
                 .or_else(|| self.names_down(table, first))
         {
@@ -732,6 +745,19 @@ impl<'a> Reader<'a, '_> {
                 end = names.end;
             } else {
                 below = Some(names.start);
+            }
+        }
+        // Lines of a form above the names can look like these or stand in the frozen rows.
+        let mut first = first;
+        if below.is_none()
+            && let Some(names) = self.names_below(table, first, end)
+        {
+            let alone = |line: &&Line<'_>| line.cells.len() == 1;
+            first += lines[first..names.start].iter().take_while(alone).count();
+            end = names.end;
+            if first < names.start {
+                let titles = lines[first..names.start].iter().rev().take_while(alone);
+                below = Some(names.start - titles.count());
             }
         }
         let names = if end > first {
@@ -985,6 +1011,27 @@ impl<'a> Reader<'a, '_> {
             || cells.iter().all(marked) && below().flat_map(|line| line.cells).all(named)
     }
 
+    /// The lines of names below those of a form that look like names, as the rules of `load()` find them.
+    fn names_below(&self, table: &Table<'_>, first: usize, end: usize) -> Option<Range<usize>> {
+        let (lines, left) = (&table.lines, table.columns[0] as usize);
+        let form = |at: usize| {
+            let above = lines[first..at].iter().rfind(|line| line.cells.len() > 1);
+            above.is_some_and(|above| {
+                let names = heads(self.sheet, &lines[at], lines[at].row + 1);
+                form_above(&heads(self.sheet, above, lines[at].row), &names, left)
+            })
+        };
+        let forms = || (end..lines.len().min(first + NAMES)).any(form);
+        if end < first + 2 && (table.merges.is_empty() || !forms()) {
+            return None;
+        }
+        let (header, merges) = self.as_loaded(table, first);
+        let (texts, rows) = header.read(&merges, 0, None);
+        let names = first + rows.first()? - 1..first + rows.last()?;
+        let found = names.start > first && names.end >= end && form(names.start);
+        (found && !divides(table, first..names.start, names.end, &texts)).then_some(names)
+    }
+
     /// The lines from this one on and their merged cells as the rules of `load()` see them.
     fn as_loaded(&self, table: &Table<'_>, first: usize) -> (Header, Vec<Merge>) {
         let lines = &table.lines[first..];
@@ -1008,6 +1055,36 @@ impl<'a> Reader<'a, '_> {
             })
         });
         (header, merges.collect())
+    }
+
+    /// The lines of names in a table that nobody has filled in yet, by the rules of `load()`: they are all of
+    /// its lines, and each cell above the last one stands over several names, goes down to that line or
+    /// stands at the left. The labels of a form have a colon or empty cells beside them.
+    fn nothing_but_names(&self, table: &Table<'_>, first: usize) -> Option<Range<usize>> {
+        let (lines, all) = (&table.lines, table.lines.len());
+        if table.merges.is_empty() || !(first + 2..=first + NAMES).contains(&all) {
+            return None;
+        }
+        let (header, merges) = self.as_loaded(table, first);
+        let (_, rows) = header.read(&merges, 0, None);
+        let names = first + rows.first()? - 1..first + rows.last()?;
+        let last = lines[all - 1].row;
+        let mut groups = 0;
+        let mut stands = |at: usize, cell: &Cell| {
+            let area = self.sheet.merge(cell);
+            let bottom = area.map_or(cell.row, |area| area.end.0);
+            let places = area.map_or(0..1, |area| table.places(area));
+            let named = |i: usize| covered(table, at + 1, all, table.columns[i]).is_some();
+            let divides = bottom < last && places.len() > 1 && places.clone().all(named);
+            groups += usize::from(divides);
+            divides || bottom >= last || cell.column == table.columns[0]
+        };
+        let label = |cell: &Cell| self.sheet.plain(cell).trim_end().ends_with([':', '：']);
+        let mut cells = names
+            .clone()
+            .flat_map(|at| lines[at].cells.iter().map(move |cell| (at, cell)));
+        let names_all = cells.all(|(at, cell)| is_label(cell) && !label(cell) && stands(at, cell));
+        (names == (first..all) && names_all && groups > 0).then_some(names)
     }
 
     /// The lines that name columns of values by the rules of `load()`, which know no looks.
@@ -1252,7 +1329,7 @@ impl<'a> Reader<'a, '_> {
         if numbers(at) || header_like(line) && numbers(at - 1) {
             return true;
         }
-        if !header_like(line) || values || self.is_parted(table, at) {
+        if !header_like(line) || values || self.is_parted(table, at) || only_named(table, at) {
             return false;
         }
         if self.tied(table, first, at - 1, at) {
@@ -1376,7 +1453,7 @@ impl<'a> Reader<'a, '_> {
             .flat_map(|line| line.cells)
             .filter(|c| covered(table, first, end, c.column).is_none())
             .map(|c| c.column)
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
             .len()
             <= 1;
         if over_numbers > 0 && covers {
@@ -1572,8 +1649,68 @@ impl<'a> Reader<'a, '_> {
                 }
                 name.push_str(&text);
             }
+            for (group, position) in self.behind(table, &header[depth..]) {
+                let cell = merged(table, line.row, table.columns[group]);
+                let words = cell.map(|cell| self.sheet.shown(cell).split_whitespace());
+                for word in words.into_iter().flatten() {
+                    let name = &mut names[position];
+                    if !name.is_empty() {
+                        name.push(' ');
+                    }
+                    name.push_str(word);
+                }
+            }
         }
         table.set_names(names);
+    }
+
+    /// The names behind a merged one in the first of these lines that belong to it, by the places of both.
+    fn behind(&self, table: &Table<'a>, lines: &[Line<'a>]) -> Vec<(usize, usize)> {
+        let [line, below @ .., last] = lines else {
+            return Vec::new();
+        };
+        let own = |line: &Line<'a>, column: u32| {
+            cell_at(line, column).or_else(|| merged(table, line.row, column))
+        };
+        let cells = |column: u32| {
+            let below = below.iter().chain([last]);
+            below.filter_map(move |line| own(line, column))
+        };
+        let texts = |column: u32| -> Vec<_> {
+            let texts = cells(column).map(|cell| self.sheet.shown(cell));
+            texts.collect()
+        };
+        let right = |start: (u32, u32)| {
+            let at = table.merges.binary_search_by_key(&start, |m| m.start);
+            at.map_or(start.1, |at| table.merges[at].end.1)
+        };
+        let mut behind = Behind::default();
+        let (mut names, mut group) = (Vec::new(), None);
+        for (position, &column) in table.columns.iter().enumerate() {
+            let over = table.spans.over(line.row, column);
+            if over.is_some() || cell_at(line, column).is_some() {
+                let across = over.filter(|&start| start.0 == line.row && start.1 < column);
+                if let Some(start) = across.filter(|_| across != group) {
+                    let first = table.position(start.1);
+                    behind.group(first, texts(table.columns[first]));
+                }
+                group = across;
+            } else if let Some(start) = group
+                && own(last, column).is_some()
+            {
+                // A name that begins below the group belongs to it, also where it reaches a little further.
+                let belongs = cells(column).next().is_some_and(|name| {
+                    let covered = (right(start) + 1).saturating_sub(name.column);
+                    2 * covered > right((name.row, name.column)) - name.column
+                });
+                names.extend(belongs.then(|| (table.position(start.1), position)));
+                behind.name(position, texts(column));
+            }
+        }
+        names.extend(behind.again());
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     /// The columns at the left up to the last one of the first three that holds mostly text.
@@ -1620,6 +1757,57 @@ fn parted(table: &Table<'_>, at: usize) -> bool {
 fn merged<'a>(table: &Table<'a>, row: u32, column: u32) -> Option<&'a Cell> {
     let (row, column) = table.spans.over(row, column)?;
     table.sheet.at(row, column)
+}
+
+/// Whether this line and the next one stand beside a label that is merged down and have nothing but a name
+/// each, in the same column, as rows without values do.
+fn only_named(table: &Table<'_>, at: usize) -> bool {
+    let name = |at: usize| {
+        let line = table.lines.get(at)?;
+        let [only] = line.cells else { return None };
+        let mut over = (table.columns.iter()).map(|&column| merged(table, line.row, column));
+        let label = over.next().flatten().is_some();
+        (label && !over.any(|cell| cell.is_some())).then_some(only.column)
+    };
+    name(at).is_some() && name(at) == name(at + 1)
+}
+
+/// Whether these lines group the columns below them: one of their texts begins between two columns whose
+/// names are the same, down to the line `end`, or one is merged over some groups of the next line and not
+/// over all. A form or a title does neither.
+fn divides(table: &Table<'_>, above: Range<usize>, end: usize, names: &[String]) -> bool {
+    let row = table.lines[end - 1].row;
+    let lines = &table.lines[above];
+    let cells = lines.iter().flat_map(|line| line.cells);
+    let begins: BTreeSet<_> = cells.map(|cell| table.position(cell.column)).collect();
+    // A merged cell gives its name to all of its columns.
+    let one = |before: usize, at: usize| {
+        let [before, own] = [before, at].map(|at| table.spans.over(row, table.columns[at]));
+        own.is_some() && own == before
+    };
+    let mut last = HashMap::new();
+    let mut names = names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| !name.is_empty());
+    let apart = names.any(|(at, name)| {
+        let before = last.insert(name, at).filter(|&before| !one(before, at));
+        before.is_some_and(|before| begins.range(before + 1..=at).next().is_some())
+    });
+    let wide = |m: &Dimensions| m.end.1 > m.start.1;
+    let below = |row, column| (table.merges).partition_point(|m| m.start < (row, column));
+    let groups = |m: &Dimensions| {
+        let row = m.end.0 + 1;
+        let next = below(row, m.start.1)..below(row, m.end.1 + 1);
+        let all = next == (below(row, 0)..below(row + 1, 0));
+        let next = &table.merges[next];
+        !all && next.iter().filter(|m| wide(m)).nth(1).is_some()
+            && next.first().is_some_and(|first| first.start.1 == m.start.1)
+            && next.last().is_some_and(|last| last.end.1 == m.end.1)
+    };
+    let rows = lines.first().map_or(0, |line| line.row)..=lines.last().map_or(0, |line| line.row);
+    let mut merges = table.merges.iter().filter(|m| rows.contains(&m.start.0));
+    apart || merges.any(|m| wide(m) && groups(m))
 }
 
 /// The header cell of a column, its own or a merged one.

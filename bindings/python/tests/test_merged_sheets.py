@@ -8,11 +8,12 @@ import pytest
 writer = pytest.importorskip("xlsxwriter")
 
 
-def book(path, rows, merges=(), sheet="Yard", heads=2):
+def book(path, rows, merges=(), sheet="Yard", heads=2, frozen=0):
     """Rows as texts and numbers, None for an empty cell, the first ones in bold. A merged range shows the
     value of its first cell."""
     with writer.Workbook(path) as wb:
         page = wb.add_worksheet(sheet)
+        page.freeze_panes(frozen, 0)
         bold = wb.add_format({"bold": True})
         for r, row in enumerate(rows):
             page.write_row(r, 0, row, bold if r < heads else None)
@@ -693,3 +694,215 @@ def test_long_questions_above_answers_are_names(tmp_path):
     ]
     ((_, *lines),) = blocks(book(tmp_path / "b.xlsx", rows, heads=0))
     assert len(lines) == 9
+
+
+def test_a_name_that_comes_again_behind_each_group_belongs_to_it(tmp_path):
+    groups = ["Yard", "Year 2023", None, None, "Year 2024", None, None, None]
+    names = [None, "Boats", "Ropes", "Total", "Boats", "Ropes", "Total", "Price"]
+    path = book(tmp_path / "a.xlsx", [groups, names, *below(8)], ["A1:A2", "B1:C1", "E1:F1"])
+    (block,) = blocks(path)
+    years = [[f"Year {year} {name}" for name in ("Boats", "Ropes", "Total")] for year in (2023, 2024)]
+    assert block[1] == " | ".join(["Yard", *years[0], *years[1], "Price"])
+    # Behind groups that divide in other ways it is a name of its own.
+    names = [None, "Low", "High", "Total", "Boats", "Ropes", "Total", "Price"]
+    path = book(tmp_path / "b.xlsx", [groups, names, *below(8)], ["A1:A2", "B1:C1", "E1:F1"])
+    ((_, names, *_),) = blocks(path)
+    assert names.split(" | ")[3:] == ["Total", *years[1][:2], "Total", "Price"]
+    # One cell has one name, also where it reaches further than the group.
+    groups, names = (
+        ["Yard", "Boats", None, None, "Ropes", None],
+        [None, "Sign", "Price", None, "Length", "Price"],
+    )
+    path = book(tmp_path / "c.xlsx", [groups, names, *below(6)], ["A1:A2", "B1:C1", "C2:D2", "E1:F1"])
+    ((_, names, *_),) = blocks(path)
+    assert names == "Yard | Boats Sign | Boats Price | Boats Price | Ropes Length | Ropes Price"
+
+
+@pytest.mark.parametrize("frozen", [0, 1])
+def test_a_label_over_rows_without_values_makes_no_names_of_them(tmp_path, frozen):
+    rows = [["Goals 1 and 2", "Metric", "Overall", "Small yards", "New yards"]]
+    rows += [[None, metric, None, None, None] for metric in ("Bidders", "Winners", "Visitors")]
+    rows += [["Goal 3", "Spend", 900, 300, 80], ["Goal 3", "Loans", 70, 40, 20]]
+    (block,) = blocks(book(tmp_path / "a.xlsx", rows, ["A1:A4"], heads=1, frozen=frozen))
+    assert block[1] == "Goals 1 and 2 | Metric | Overall | Small yards | New yards"
+    assert [line.split(" | ")[1] for line in block[2:5]] == ["Bidders", "Winners", "Visitors"]
+    # One name over three lines, beside others that are merged down as far.
+    rows = [["Yard", "Loss at a", "Price"], [None, "distance of", None], [None, "10 km", None]]
+    path = book(tmp_path / "b.xlsx", rows + below(3), ["A1:A3", "C1:C3"], heads=3, frozen=3 * frozen)
+    ((_, names, *_),) = blocks(path)
+    assert names == "Yard | Loss at a distance of 10 km | Price"
+
+
+GOODS = ["Code", "Goods", "Brand", "Lot", "Count", "Price"]
+
+
+@pytest.mark.parametrize(
+    ("above", "merges", "names"),
+    [
+        (
+            ["Address: 4 Quay Road", None, None, "The paper mill", None, None],
+            ["A1:C1", "D1:F1"],
+            [
+                *(f"Address: 4 Quay Road {name}" for name in GOODS[:3]),
+                *(f"The paper mill {name}" for name in GOODS[3:]),
+            ],
+        ),
+        # One name alone
+        ([*[None] * 4, "Seen in May", None], [], [*GOODS[:4], "Seen in May Count", "Price"]),
+        (
+            [*[None] * 3, "Kept in: tons", None, None],
+            ["D1:F1"],
+            [*GOODS[:3], *(f"Kept in: tons {name}" for name in GOODS[3:])],
+        ),
+    ],
+)
+def test_a_text_over_some_of_the_columns_stands_at_each_of_their_names(tmp_path, above, merges, names):
+    """Each passage of a long table says it, for it tells about these columns alone."""
+    rows = [[f"C{n}", f"rope {n}", f"brand {n}", n, n * 3, n * 7] for n in range(60)]
+    path = book(tmp_path / "a.xlsx", [above, GOODS, *rows], merges, heads=2, frozen=2)
+    found = blocks(path, 300)
+    assert len(found) > 1
+    assert {line for _, line, *_ in found} == {" | ".join(names)}
+
+
+@pytest.mark.parametrize("bold", [0, 4])
+@pytest.mark.parametrize("wide", [False, True])
+def test_a_form_of_merged_cells_above_names_in_two_lines_does_not_join_them(tmp_path, bold, wide):
+    """Its cells end where no name does. A name can cover two columns itself, on both sides of such an end."""
+    form = [["Harbour", None, "Aldermouth", *[None] * 3, "Inspector", None, "Ada Lund", None]]
+    form += [["Carrier", None, "The paper mill", *[None] * 3, "Office", None, "Dock Street 4", None]]
+    names = ["No.", "Loads of the day", None, None, "Results", None, None, None, "Remark", "Kind"]
+    parts = [None, "Berth", None if wide else "Day", "Tons", "Strength", "Needed", "Found", "Seen by"]
+    merges = [f"{left}{row}:{right}{row}" for row in (1, 2) for left, right in ("AB", "CF", "GH", "IJ")]
+    merges += ["A3:A4", "B3:D3", "E3:H3", "I3:I4", "J3:J4"]
+    merges += [f"B{row}:C{row}" for row in range(4, 12) if wide]
+    rows = [[n, f"Berth {n}", f"{n} May", 30 + n, 21, 20 + n, 25, "Bo", "dry", "Sand"] for n in range(1, 8)]
+    found = blocks(book(tmp_path / "a.xlsx", [*form, names, parts, *rows], merges, heads=bold))
+    loads = [f"Loads of the day {name}" for name in parts[1:4] if name]
+    line = " | ".join(["No.", *loads, *(f"Results {name}" for name in parts[4:]), "Remark", "Kind"])
+    (block,) = (block for block in found if line in block)
+    assert sum(row.endswith("| 25 | Bo | dry | Sand") for row in block) == 7
+    texts = "\n".join(line for block in found for line in block)
+    assert all(texts.count(text) == 1 for text in ("Aldermouth", "Ada Lund", "The paper mill", "Dock Street"))
+
+
+def test_a_line_that_tells_equal_names_apart_stays_above_them(tmp_path):
+    """The numbers in this line make it look like one of a form."""
+    above = [None, 1250, "Sum", None, "Boats", None, None, "Ropes", None, None]
+    names = ["Yard", "Sign", "Sort", "Size", *["2022", "2023", "2024"] * 2]
+    rows = [[f"Yard {n}", f"S{n}", f"T{n}", f"U{n}", *(n * 10 + c for c in range(6))] for n in range(1, 8)]
+    path = book(tmp_path / "a.xlsx", [above, names, *rows], [], heads=2, frozen=2)
+    ((_, line, *_),) = blocks(path)
+    assert "Boats 2022" in line and "Ropes 2022" in line
+
+
+def test_a_note_over_groups_of_columns_stays_above_them(tmp_path):
+    note = ["Day", "Set against: Ulm", *[None] * 3, "Set against: Bonn", *[None] * 3]
+    groups = [None, "Boats", None, "Ropes", None, "Nets", None, "Sails", None]
+    names = [
+        None,
+        "Boats low",
+        "Boats high",
+        "Ropes low",
+        "Ropes high",
+        "Nets low",
+        "Nets high",
+        "Sails low",
+        "Sails high",
+    ]
+    merges = ["A1:A3", "B1:E1", "F1:I1", "B2:C2", "D2:E2", "F2:G2", "H2:I2"]
+    rows = [note, groups, names, *([f"May {n}", *(n * 10 + c for c in range(8))] for n in range(1, 6))]
+    ((_, line, *_),) = blocks(book(tmp_path / "a.xlsx", rows, merges, heads=3, frozen=3))
+    found = line.split(" | ")
+    assert "Ulm" in found[1] and "Ulm" in found[4] and "Bonn" in found[5] and "Bonn" in found[8]
+
+
+def test_the_titles_of_lists_beside_each_other_stay_with_their_names(tmp_path):
+    rows = [["Kinds of yards", None, "Kinds of boats", None], ["Code", "Kind", "Code", "Kind"]]
+    rows += [[f"Y{n}", f"yard {n}", f"B{n}", f"boat {n}"] for n in range(5)]
+    path = book(tmp_path / "a.xlsx", rows, ["A1:B1", "C1:D1"], frozen=2)
+    (block,) = blocks(path)
+    names = ("Kinds of yards Code", "Kinds of yards Kind", "Kinds of boats Code", "Kinds of boats Kind")
+    assert block[1] == " | ".join(names)
+
+
+@pytest.mark.parametrize("titles", [0, 2])
+@pytest.mark.parametrize("tall", [False, True])
+def test_a_heading_with_a_colon_stays_with_the_years_below_it(tmp_path, titles, tall):
+    """The usual form of a table of statistics. The table begins in column B, below two titles or none."""
+    years = [2019, 2020, 2021, 2022, 2023, 2024]
+    above = [[None, "Table 1. Income by region, 2019-2024"], [None, "(current prices)"]][:titles]
+    names = [[None, "Region", "Measure: average monthly income"], [None, None, *years]]
+    towns = ["North", "South", "West", "East", "Coast", "Hills"]
+    rows = [[None, town, *(1000 + 37 * r + 11 * c for c in range(6))] for r, town in enumerate(towns)]
+    at = titles + 2
+    merges = [f"B{r}:H{r}" for r in range(2, at)] + [f"C{at}:H{at}"] + [f"B{at}:B{at + 1}"] * tall
+    path = book(tmp_path / "a.xlsx", [[None], *above, *names, *rows], merges, heads=at + 1)
+    ((_, line, first, *_),) = blocks(path)
+    assert line == " | ".join(["Region", *(f"Measure: average monthly income {year}" for year in years)])
+    assert first == "North | 1000 | 1011 | 1022 | 1033 | 1044 | 1055"
+
+
+PLATE = [["Place on the plate", None, None, "First look", *[None] * 14, "Second look", *[None] * 14]]
+PLATE += [["Row", "Column", "Field", *(f"{volt / 100:.2f} V" for volt in range(120, 90, -1))]]
+
+
+@pytest.mark.parametrize("title", [False, True])
+@pytest.mark.parametrize("size", [4096, 256])
+def test_a_table_that_nobody_has_filled_in_says_the_groups_at_its_names(tmp_path, title, size):
+    """With empty cells behind each group nobody could tell in a wide sheet where the next one begins."""
+    rows, merges = PLATE, ["A1:C1", "D1:R1", "S1:AG1"]
+    if title:
+        rows, merges = [["Plates of June"], *rows], ["A2:C2", "D2:R2", "S2:AG2"]
+    (item,) = doctwill.ingest(book(tmp_path / "a.xlsx", rows, merges, heads=len(rows)), chunk_size=size)
+    texts = [text for p in item.chunks if p["kind"] == "row" for text in p["text"].split("\n\n")]
+    places, names = zip(*(text.split("\n") for text in texts), strict=True)
+    assert all(("Plates of June" in place) == title for place in places)
+    groups = ["Place on the plate"] * 3 + ["First look"] * 15 + ["Second look"] * 15
+    # A small passage has a part of the columns, and the first one again.
+    said = dict.fromkeys(name for line in names for name in line.split(" | "))
+    assert list(said) == [f"{group} {name}" for group, name in zip(groups, PLATE[1], strict=True)]
+    assert (len(texts) > 1) == (size < 512)
+    evidence = [e for p in item.chunks if p["kind"] == "row" for e in p["evidence"] if "role" not in e]
+    ranges = [e["range"] for e in evidence]
+    assert all(e["header_rows"] == [1 + title, 2 + title] for e in evidence)
+    assert ranges == [place.partition(" ")[0].rpartition("!")[2] for place in places]
+    assert ranges[0].startswith(f"A{1 + title}:")
+
+
+@pytest.mark.parametrize(
+    ("rows", "merges"),
+    [
+        # A title above the fields of a filter
+        (
+            [
+                [None, "Loads by the time they took", None, None, None],
+                ["Berth", None, "From", "To", "Clear it"],
+            ],
+            ["B1:E1"],
+        ),
+        # The labels of a form
+        (
+            [
+                ["Sender (name and address)", None, "Receiver (name and address)", None],
+                ["Name:", "Phone:"] * 2,
+            ],
+            ["A1:B1", "C1:D1"],
+        ),
+        # Fields with their values above the names
+        (
+            [
+                [None, None, None, "Kind of bill", None, None, "Due on"],
+                [None, None, None, "Credit", None, None, "22 Dec"],
+                ["Goods", "Count", "Unit", "Price", "Sum", "Discount", "To pay"],
+            ],
+            ["D1:F1", "D2:F2"],
+        ),
+    ],
+)
+def test_a_form_that_nobody_has_filled_in_keeps_its_lines(tmp_path, rows, merges):
+    """What stands above does not belong to what stands below."""
+    found = blocks(book(tmp_path / "a.xlsx", rows, merges, heads=0))
+    lines = [line for block in found for line in block]
+    texts = [text for row in rows[:-1] for text in row if text]
+    assert not any(f"{text} {name}" in line for line in lines for text in texts for name in rows[-1] if name)
