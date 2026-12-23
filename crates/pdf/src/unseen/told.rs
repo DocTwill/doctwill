@@ -8,8 +8,8 @@
 //! the picture in the way of a text layer, so that every reader of the page finds
 //! it.
 use super::{
-    cells, entry, name, near, on, Area, Colour, Drawn, Frame, Grid, Ink, Paint, Picture, Pixels,
-    Scope, Sequence, Source, State, Walk, ROOM as MEMORY,
+    cells, entry, name, near, on, Area, Blend, Colour, Drawn, Frame, Grid, Ink, Paint, Picture,
+    Pixels, Scope, Sequence, Source, State, Walk, ROOM as MEMORY,
 };
 use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
@@ -469,7 +469,8 @@ impl Walk<'_> {
         let count = text.chars().count() as f32;
         let plain = |c: char| u32::from(c) < 0x10000 && !c.is_control();
         // The colour of a mix with the ground is not known.
-        let can = !(state.mixed || state.mixed_group)
+        let can = state.blend == Blend::Normal
+            && !state.around.mixed
             && matrix.a * matrix.d > matrix.b * matrix.c
             && ROOM.contains(&(count * WIDE * wide(matrix)))
             && text.chars().all(plain)
@@ -687,7 +688,7 @@ impl Walk<'_> {
             _ => false,
         };
         let covers = |paint: &Paint| {
-            paint.mark.0 == Ink::Unknown
+            (paint.mark.ink == Ink::Unknown || paint.mark.partly)
                 && !paint.picture.as_ref().is_some_and(letters)
                 && paint.meets(core)
         };

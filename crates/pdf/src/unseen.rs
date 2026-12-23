@@ -40,6 +40,7 @@ use crate::optional_content::{
 use crate::rendering::resolution::color::ColorResolver;
 use crate::rendering::resolution::{LogicalColor, ResolutionContext, ResolvedColor};
 use crate::replacement::Glyphs;
+use light::{Blend, Mark, Shade};
 use memchr::memmem;
 use notes::{drawings, Note};
 use scan::{all_numbers, matrix_of, name, numbers, one, pieces, plain, Piece, Scan};
@@ -48,22 +49,27 @@ use shape::{
     Point, Shape,
 };
 use smallvec::SmallVec;
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use tiles::Tile;
 pub use told::TOLD_FONT;
 use told::{Shapes, Stencil, Told};
 use traced::{broad, Traced};
 
 mod alphabet;
+mod light;
 mod notes;
 mod pictures;
 mod rims;
 pub(crate) mod scan;
 mod shape;
+mod tiles;
 mod told;
 mod traced;
 
@@ -128,6 +134,13 @@ const SIDE: f32 = 3000.0;
 const ALIKE: f32 = 0.1;
 /// An outline with more points is first reduced to those near a text.
 const LONG: usize = 64;
+/// How much larger than a text the letters are that it can stand on.
+const LARGER: f32 = 1.2;
+/// The height in points of a font whose letters reach far beyond the middle of their
+/// line.
+const LARGE: f32 = 24.0;
+/// So many letters of one string are looked at as a ground.
+const SIGNS: usize = 256;
 
 /// A page without the text that it does not show.
 pub struct ShownPage {
@@ -235,22 +248,13 @@ fn near(a: Colour, b: Colour) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ink {
     Colour(Colour),
+    /// The only colour of a pattern, which may leave places free.
+    Dots(Colour),
     /// A colour that the drawing alone does not tell: a picture, a shading, a
-    /// pattern, or a mix with what lies under it.
+    /// pattern of more colours, or a mix with what lies under it.
     Unknown,
     /// The colorant that marks nothing (8.6.6.4).
     Nothing,
-}
-
-/// An ink and its opacity.
-type Mark = (Ink, f32);
-
-fn stands_out((ink, alpha): Mark, under: Colour) -> bool {
-    match ink {
-        Ink::Colour(colour) => (0..3).any(|i| (colour[i] - under[i]).abs() * alpha > SAME),
-        Ink::Unknown => true,
-        Ink::Nothing => false,
-    }
 }
 
 fn gray(operands: &[u8]) -> Option<Ink> {
@@ -278,6 +282,28 @@ struct Paint {
     clip: Clip,
     mark: Mark,
     picture: Option<Picture>,
+}
+
+/// Something too thin to hide a letter or to carry one. Side by side, many of them can.
+struct Strip {
+    /// Its area is that of the strip.
+    clip: Clip,
+    mark: Mark,
+    /// How many paints lie under it.
+    above: usize,
+}
+
+impl Strip {
+    /// It as a paint, for the points of an area.
+    fn paint(&self, area: &Area) -> Paint {
+        Paint {
+            area: self.clip.area,
+            shape: Shape::plain(self.clip.area),
+            clip: self.clip.near(area),
+            mark: self.mark,
+            picture: None,
+        }
+    }
 }
 
 /// A picture, which may be a scan.
@@ -377,22 +403,23 @@ impl Paint {
 
     /// Whether a place under it may have a colour in the end.
     fn may_give(&self, colour: Colour) -> bool {
-        let (Ink::Colour(own), alpha) = self.mark else {
-            return false;
-        };
-        (0..3).all(|i| {
-            // What lies below can add this much light.
-            let least = own[i] * alpha;
-            (least - SAME..=least + 1.0 - alpha + SAME).contains(&colour[i])
-        })
+        let Mark {
+            ink, alpha, blend, ..
+        } = self.mark;
+        match (ink, blend) {
+            (Ink::Colour(own), Blend::Normal) => (0..3).all(|i| {
+                // What lies below can add this much light.
+                let least = own[i] * alpha;
+                (least - SAME..=least + 1.0 - alpha + SAME).contains(&colour[i])
+            }),
+            (Ink::Colour(_), blend) => blend != Blend::Unknown,
+            _ => false,
+        }
     }
 
     /// Its colour, if nothing shows through.
     fn opaque(&self) -> Option<Colour> {
-        match self.mark {
-            (Ink::Colour(colour), alpha) if alpha > 0.99 => Some(colour),
-            _ => None,
-        }
+        self.mark.colour()
     }
 }
 
@@ -401,56 +428,68 @@ enum Space {
     Gray,
     Rgb,
     Cmyk,
-    Pattern,
+    /// Patterns, and the colours of those that bring none.
+    Pattern(Option<Rc<Space>>),
     Other(Rc<Object>),
 }
 
-/// What is painted under a text, the last one first.
-struct Ground<'a>(Vec<(&'a Paint, Option<Paint>)>);
+/// What is painted under a text, the last one first, with its turn on the page.
+struct Ground<'a>(Vec<(usize, Near<'a>)>);
+
+/// A paint, or what there is of it near a text.
+enum Near<'a> {
+    Whole(&'a Paint),
+    Part(Box<Paint>),
+}
+
+impl<'a> Near<'a> {
+    fn of(paint: &'a Paint, area: &Area) -> Self {
+        let near = paint.near(area).map(Box::new);
+        near.map_or(Self::Whole(paint), Self::Part)
+    }
+}
 
 impl Ground<'_> {
     fn paints(&self) -> impl Iterator<Item = &Paint> {
-        self.0
-            .iter()
-            .map(|(paint, near)| near.as_ref().unwrap_or(paint))
+        self.0.iter().map(|(_, near)| match near {
+            Near::Whole(paint) => paint,
+            Near::Part(paint) => &**paint,
+        })
     }
 
-    /// The colour at a point, if the drawing tells it.
-    fn colour(&self, point: Point) -> Option<Colour> {
-        self.colour_with(point, |_| None)
+    /// The turn of a paint, and that of what is drawn after so many paints.
+    const fn turn(paint: usize) -> usize {
+        2 * paint + 1
+    }
+
+    const fn after(paints: usize) -> usize {
+        2 * paints
+    }
+
+    /// The colours that a point may have.
+    fn shade(&self, point: Point) -> Shade {
+        self.shade_with(point, |_| None)
     }
 
     /// The same, where `known` may tell what a picture shows at the point.
-    fn colour_with(
-        &self,
-        point: Point,
-        known: impl Fn(&Paint) -> Option<Colour>,
-    ) -> Option<Colour> {
-        let mut over: SmallVec<[(Colour, f32); 4]> = SmallVec::new();
-        let (mut base, mut light) = (WHITE, 1.0);
+    fn shade_with(&self, point: Point, known: impl Fn(&Paint) -> Option<Colour>) -> Shade {
+        let mut over: SmallVec<[Mark; 4]> = SmallVec::new();
+        let (mut shade, mut light) = (Shade::PAPER, 1.0);
         for paint in self.paints().filter(|paint| paint.holds(point)) {
-            match (paint.opaque().or_else(|| known(paint)), paint.mark) {
-                (Some(colour), _) => {
-                    base = colour;
-                    break;
-                }
-                (None, (Ink::Colour(colour), alpha)) => {
-                    over.push((colour, alpha));
-                    light *= 1.0 - alpha;
-                }
-                _ => return None,
+            let known = known(paint).map(Shade::of);
+            if let Some(alone) = known.or_else(|| paint.mark.alone()) {
+                shade = alone;
+                break;
             }
+            over.push(paint.mark);
+            light *= paint.mark.through();
             // What lies below makes no difference any more.
             if light < 0.01 {
                 break;
             }
         }
-        for (colour, alpha) in over.into_iter().rev() {
-            for (base, colour) in base.iter_mut().zip(colour) {
-                *base += (colour - *base) * alpha;
-            }
-        }
-        Some(base)
+        let over = over.iter().rev();
+        over.fold(shade, |shade, mark| shade.under(mark))
     }
 }
 
@@ -459,7 +498,7 @@ impl Ground<'_> {
 struct Look {
     fill: Option<f32>,
     stroke: Option<f32>,
-    mixed: Option<bool>,
+    blend: Option<Blend>,
     masked: Option<bool>,
     width: Option<f32>,
     /// Where its font has the empty name, and the size.
@@ -510,6 +549,7 @@ struct Names {
     procedures: RefCell<HashMap<String, Rc<Object>>>,
     spaces: RefCell<HashMap<String, Space>>,
     looks: RefCell<HashMap<String, Look>>,
+    tiles: RefCell<HashMap<String, Tile>>,
     properties: RefCell<HashMap<Vec<u8>, Property>>,
 }
 
@@ -597,16 +637,30 @@ impl Names {
             "DeviceGray" | "CalGray" => Space::Gray,
             "DeviceRGB" | "CalRGB" => Space::Rgb,
             "DeviceCMYK" => Space::Cmyk,
-            "Pattern" => Space::Pattern,
+            "Pattern" => Space::Pattern(None),
             _ => {
                 let spaces = self.part(doc, "ColorSpace");
                 let given = spaces.as_dict().and_then(|spaces| spaces.get(name));
                 given
-                    .and_then(|given| space(doc, given, may))
+                    .and_then(|given| space(doc, given, &may))
                     .unwrap_or(Space::Gray)
             }
         };
         self.spaces.borrow_mut().insert(name.into(), found.clone());
+        found
+    }
+
+    /// What a pattern paints.
+    fn tile(&self, doc: &PdfDocument, name: &str, may: impl Fn(usize) -> bool) -> Tile {
+        if let Some(known) = self.tiles.borrow().get(name) {
+            return *known;
+        }
+        let patterns = self.part(doc, "Pattern");
+        let pattern = patterns.as_dict().and_then(|patterns| patterns.get(name));
+        let id = pattern.and_then(Object::as_reference);
+        let found = id.and_then(|id| Tile::of(doc, id, may));
+        let found = found.unwrap_or(Tile::UNKNOWN);
+        self.tiles.borrow_mut().insert(name.into(), found);
         found
     }
 
@@ -616,15 +670,11 @@ impl Names {
         }
         let state = entry(doc, &self.part(doc, "ExtGState"), name);
         let value = |key| entry(doc, state.as_ref()?, key);
-        let mode = value("BM").and_then(|mode| match mode {
-            Object::Array(modes) => modes.first()?.as_name().map(str::to_owned),
-            mode => mode.as_name().map(str::to_owned),
-        });
         let font = value("Font").and_then(|font| of_state(&font));
         let look = Look {
             fill: value("ca").as_ref().and_then(number),
             stroke: value("CA").as_ref().and_then(number),
-            mixed: mode.map(|mode| !matches!(mode.as_str(), "Normal" | "Compatible")),
+            blend: value("BM").as_ref().map(Blend::of),
             masked: value("SMask").map(|mask| mask.as_name() != Some("None")),
             width: value("LW").as_ref().and_then(number),
             font: font.map(|(font, size)| {
@@ -719,7 +769,7 @@ fn matrix(doc: &PdfDocument, form: &Object) -> Option<Matrix> {
     Some(Matrix { a, b, c, d, e, f })
 }
 
-fn space(doc: &PdfDocument, object: &Object, may: impl Fn(usize) -> bool) -> Option<Space> {
+fn space(doc: &PdfDocument, object: &Object, may: &dyn Fn(usize) -> bool) -> Option<Space> {
     let object = doc.resolve_object(object).ok()?;
     let part = |i: usize| object.as_array().and_then(|parts| parts.get(i));
     let family = part(0).unwrap_or(&object).as_name()?;
@@ -727,7 +777,18 @@ fn space(doc: &PdfDocument, object: &Object, may: impl Fn(usize) -> bool) -> Opt
         "DeviceGray" | "CalGray" => Space::Gray,
         "DeviceRGB" | "CalRGB" => Space::Rgb,
         "DeviceCMYK" => Space::Cmyk,
-        "Pattern" => Space::Pattern,
+        "Pattern" => {
+            // Its colours are no patterns (8.6.6.2).
+            let under = part(1).and_then(|under| doc.resolve_object(under).ok());
+            let family = |under: &Object| {
+                let first = under.as_array().and_then(|parts| parts.first());
+                first.unwrap_or(under).as_name() != Some("Pattern")
+            };
+            let under = under
+                .filter(family)
+                .and_then(|under| space(doc, &under, may));
+            Space::Pattern(under.map(Rc::new))
+        }
         // The profile gives its components a shade, not another colour.
         "ICCBased" => {
             let profile = doc.resolve_object(part(1)?).ok()?;
@@ -1131,12 +1192,10 @@ struct State {
     stroke_space: Space,
     fill_alpha: f32,
     stroke_alpha: f32,
-    /// Another blend mode than the normal one, and a soft mask.
-    mixed: bool,
+    blend: Blend,
+    /// Whether it has a soft mask.
     masked: bool,
-    /// The opacity of the groups around, and whether one of them is mixed.
-    group: f32,
-    mixed_group: bool,
+    around: Around,
     width: f32,
     dashed: bool,
     clip: Clip,
@@ -1169,10 +1228,9 @@ impl State {
             stroke_space: Space::Gray,
             fill_alpha: 1.0,
             stroke_alpha: 1.0,
-            mixed: false,
+            blend: Blend::Normal,
             masked: false,
-            group: 1.0,
-            mixed_group: false,
+            around: Around::default(),
             width: 1.0,
             dashed: false,
             clip: Clip::new(page),
@@ -1187,21 +1245,47 @@ impl State {
 
     /// The marks of fills and of lines.
     fn marks(&self) -> [Mark; 2] {
+        let Around {
+            clear,
+            mixed,
+            partly,
+            any,
+        } = self.around;
+        let mark = |ink, alpha: f32| {
+            let (ink, dots) = match ink {
+                Ink::Dots(own) => (Ink::Colour(own), true),
+                ink => (ink, false),
+            };
+            Mark {
+                ink,
+                alpha: alpha * (1.0 - clear),
+                blend: if mixed { Blend::Unknown } else { self.blend },
+                partly: partly || self.masked || dots,
+                apart: any,
+            }
+        };
         [
-            (self.fill, self.fill_alpha * self.group),
-            (self.stroke, self.stroke_alpha * self.group),
+            mark(self.fill, self.fill_alpha),
+            mark(self.stroke, self.stroke_alpha),
         ]
     }
 
-    /// A mark as it is painted, which a mix with its ground can change.
-    fn mix(&self, (ink, alpha): Mark) -> Mark {
-        match ink {
-            Ink::Colour(_) if self.mixed || self.masked || self.mixed_group => {
-                (Ink::Unknown, alpha)
-            }
-            _ => (ink, alpha),
-        }
+    /// What paints a picture, a shading or a pattern.
+    fn unknown(&self) -> Mark {
+        self.marks()[0].unknown()
     }
+}
+
+/// The groups around what is painted, each of which is painted as a whole.
+#[derive(Clone, Copy, Default)]
+struct Around {
+    /// How much light they let through.
+    clear: f32,
+    /// Whether one of them has a blend mode, and whether one has a soft mask.
+    mixed: bool,
+    partly: bool,
+    /// Whether there is any.
+    any: bool,
 }
 
 /// The place of a picture.
@@ -1286,8 +1370,10 @@ struct Run {
     core: Area,
     /// How many glyphs it has.
     count: usize,
-    /// What paints it.
+    /// What paints it, how many paints lie under it, and the clip if it cuts it.
     mark: Option<Mark>,
+    above: usize,
+    clip: Option<Box<Clip>>,
     /// Of each glyph, which of its nine points show. None for all.
     points: Option<Vec<u16>>,
     /// The same as the clip leaves it, before words are made whole. None for
@@ -1509,10 +1595,17 @@ struct Walk<'d> {
     /// Colours of text, the paints looked at for each, and whether one of
     /// these may give the colour.
     met: SmallVec<[(Colour, usize, bool); 8]>,
-    /// Strips too thin to be a paint.
-    strips: Vec<(Area, Mark)>,
+    /// Strips too thin to be a paint, and which lie in each cell of the page. They
+    /// come in when they are asked for, so many of them so far.
+    strips: Vec<Strip>,
+    hatched: Grid,
+    known_strips: usize,
     /// The last line that was drawn alone.
     line: Area,
+    /// The letters of some runs as paints, with the number of those under each,
+    /// and which of them are those of a run.
+    signs: Vec<(usize, Paint)>,
+    lettered: HashMap<usize, Range<usize>>,
     /// The paints and the runs that lie in each cell of the page. The runs come
     /// in when they are asked for, `known` of them so far.
     painted: Grid,
@@ -1598,7 +1691,11 @@ impl<'d> Walk<'d> {
             paints: Vec::new(),
             met: SmallVec::new(),
             strips: Vec::new(),
+            hatched: Grid::default(),
+            known_strips: 0,
             line: Area::NONE,
+            signs: Vec::new(),
+            lettered: HashMap::new(),
             painted: Grid::default(),
             written: Grid::default(),
             runs: Vec::new(),
@@ -1736,8 +1833,7 @@ impl<'d> Walk<'d> {
                 }
                 b"sh" if scope.shades(doc, &name(args).unwrap_or_default()) => {
                     let area = vec![corners(state.clip.area)];
-                    let mark = (Ink::Unknown, state.marks()[0].1);
-                    self.paint(Shape::new(area, false), mark, &state);
+                    self.paint(Shape::new(area, false), state.unknown(), &state);
                     self.painted();
                 }
                 // A number that is not there is 0 to a viewer that goes on.
@@ -1757,13 +1853,13 @@ impl<'d> Walk<'d> {
                     state.stroke_space = scope.space(doc, &name(args).unwrap_or_default(), may);
                     state.stroke = self.first_ink(&state.stroke_space);
                 }
-                b"sc" | b"scn" => state.fill = self.ink(&state.fill_space, args),
-                b"SC" | b"SCN" => state.stroke = self.ink(&state.stroke_space, args),
+                b"sc" | b"scn" => state.fill = self.brush(&scope, &state.fill_space, args),
+                b"SC" | b"SCN" => state.stroke = self.brush(&scope, &state.stroke_space, args),
                 b"gs" => {
                     let look = scope.look(doc, &name(args).unwrap_or_default());
                     state.fill_alpha = look.fill.unwrap_or(state.fill_alpha);
                     state.stroke_alpha = look.stroke.unwrap_or(state.stroke_alpha);
-                    state.mixed = look.mixed.unwrap_or(state.mixed);
+                    state.blend = look.blend.unwrap_or(state.blend);
                     state.masked = look.masked.unwrap_or(state.masked);
                     state.width = look.width.unwrap_or(state.width);
                     if let Some((scope, size)) = look.font {
@@ -1911,7 +2007,7 @@ impl<'d> Walk<'d> {
     fn first_ink(&self, space: &Space) -> Ink {
         let Space::Other(object) = space else {
             return match space {
-                Space::Pattern => Ink::Unknown,
+                Space::Pattern(_) => Ink::Unknown,
                 _ => BLACK,
             };
         };
@@ -1926,6 +2022,22 @@ impl<'d> Walk<'d> {
             _ => (1, 0.0),
         };
         self.mixed_ink(object, SmallVec::from_elem(value, count))
+    }
+
+    /// What paints after operands were given: a colour or a pattern.
+    fn brush(&self, scope: &Scope, space: &Space, operands: &[u8]) -> Ink {
+        let Space::Pattern(under) = space else {
+            return self.ink(space, operands);
+        };
+        let tile = |name: Cow<str>| scope.tile(self.doc, &name, |count| self.may(count));
+        match name(operands).map_or(Tile::UNKNOWN, tile) {
+            Tile::Own(ink) => ink,
+            Tile::Given => match under.as_deref().map(|under| self.ink(under, operands)) {
+                Some(Ink::Colour(own)) => Ink::Dots(own),
+                Some(Ink::Nothing) => Ink::Nothing,
+                _ => Ink::Unknown,
+            },
+        }
     }
 
     fn ink(&self, space: &Space, operands: &[u8]) -> Ink {
@@ -1999,7 +2111,6 @@ impl<'d> Walk<'d> {
             });
             if self.traced.is_some() && (fills || strokes) && state.letters.is_empty() {
                 let lines = outline(path, &matrix);
-                let marks = marks.map(|mark| state.mix(mark));
                 let marks = &marks[usize::from(!fills)..=usize::from(strokes)];
                 let lines = lines.iter().map(|line| &line[..]);
                 self.trace(lines, marks, !fills, &state.clip);
@@ -2014,9 +2125,9 @@ impl<'d> Walk<'d> {
                         line.push(line[0]);
                     }
                 }
-                let mark = match state.dashed {
-                    true => (Ink::Unknown, marks[1].1),
-                    false => marks[1],
+                let mark = Mark {
+                    partly: state.dashed || marks[1].partly,
+                    ..marks[1]
                 };
                 self.paint(Shape::new(bands(&lines, width), false), mark, state);
             } else if strokes && !state.dashed && path.len() < 80 {
@@ -2040,15 +2151,10 @@ impl<'d> Walk<'d> {
             source,
             place: *at,
             sides: [at.a.hypot(at.b), at.c.hypot(at.d)],
-            mixed: state.mixed || state.masked || state.mixed_group,
+            mixed: state.unknown().is_mixed(),
         };
         let shape = Shape::new(vec![on_square(at)], false);
-        self.put(
-            shape,
-            (Ink::Unknown, state.marks()[0].1),
-            Some(picture),
-            state,
-        );
+        self.put(shape, state.unknown(), Some(picture), state);
         self.painted();
     }
 
@@ -2063,11 +2169,10 @@ impl<'d> Walk<'d> {
     }
 
     fn put(&mut self, mut shape: Shape, mark: Mark, picture: Option<Picture>, state: &State) {
-        if self.off > 0 || mark.1 <= 0.0 || mark.0 == Ink::Nothing {
+        if self.off > 0 || !mark.paints() {
             return;
         }
-        let mark = state.mix(mark);
-        shape.thicken(|strip| self.strips.push((strip.common(&state.clip.area), mark)));
+        shape.thicken(|strip| self.strip(strip, mark, &state.clip));
         let area = shape.area.common(&state.clip.area);
         if !area.spans(1.0) {
             return;
@@ -2099,7 +2204,7 @@ impl<'d> Walk<'d> {
         }
         if !self.may(0) {
             // It may cover text, and text may have its colour.
-            if mark.0 != Ink::Unknown {
+            if mark.ink != Ink::Unknown {
                 self.unclear = self.unclear.join(&area);
             }
             return;
@@ -2196,9 +2301,7 @@ impl<'d> Walk<'d> {
             let (spots, ground) = (self.spots(index), self.ground(&run.core));
             self.may(spots.len() * 9 * near.points());
             let work: usize = ground.paints().map(|below| 1 + below.points()).sum();
-            let differ =
-                |own: Colour, under: Colour| (0..3).any(|i| (own[i] - under[i]).abs() > ALIKE);
-            let known = paint.mark.0 != Ink::Unknown;
+            let known = paint.mark.is_told();
             let own = self.picture_of(paint);
             // The same picture at the same place is alike without a look at it.
             let again = |spot| {
@@ -2219,11 +2322,14 @@ impl<'d> Walk<'d> {
                 if !self.may(work) || again(spot) {
                     return false;
                 }
-                let under = ground.colour_with(spot, |paint| self.pixel(paint, spot));
-                under.is_none_or(|under| match known {
-                    true => stands_out(paint.mark, under),
-                    false => self.pixel(paint, spot).is_none_or(|own| differ(own, under)),
-                })
+                let under = ground.shade_with(spot, |paint| self.pixel(paint, spot));
+                match known {
+                    true => under.shows(&paint.mark),
+                    false => {
+                        let own = self.pixel(paint, spot);
+                        own.is_none_or(|own| under.is_far(own, ALIKE))
+                    }
+                }
             };
             let shines: Vec<_> = spots.iter().map(|spots| bits(spots, shines)).collect();
             if let Some(points) = &mut self.runs[index].points {
@@ -2250,10 +2356,15 @@ impl<'d> Walk<'d> {
     /// Bring the runs since the last call into the grid.
     fn note_runs(&mut self) {
         for (index, run) in self.runs.iter().enumerate().skip(self.known) {
+            // Small letters can stand on all of a large one.
+            let area = match run.size() > LARGE {
+                true => run.core.wider(run.size() / 2.0),
+                false => run.core,
+            };
             // Text that is not painted cannot be covered.
-            let count = || count_cells(self.page, run.core);
+            let count = || count_cells(self.page, area);
             if !run.layer && self.may(count().saturating_sub(16)) {
-                cells(self.page, run.core).for_each(|(cell, _)| self.written.add(cell, index));
+                cells(self.page, area).for_each(|(cell, _)| self.written.add(cell, index));
             }
         }
         self.known = self.runs.len();
@@ -2337,9 +2448,39 @@ impl<'d> Walk<'d> {
         }
         found.sort_unstable_by(|a, b| b.cmp(a));
         found.dedup();
-        let paints = found.into_iter().map(|index| &self.paints[index]);
-        let paints = paints.take_while(|paint| self.may(paint.points() + 1));
-        Ground(paints.map(|paint| (paint, paint.near(area))).collect())
+        let paints = found.into_iter().map(|index| (index, &self.paints[index]));
+        let paints = paints.take_while(|(_, paint)| self.may(paint.points() + 1));
+        let near = paints.map(|(index, paint)| (Ground::turn(index), Near::of(paint, area)));
+        Ground(near.collect())
+    }
+
+    /// The same with what is too thin to hide a letter, and with larger letters.
+    fn fine_ground(&self, run: &Run, signs: &[Range<usize>]) -> Ground<'_> {
+        let core = &run.core;
+        let Ground(mut all) = self.ground(core);
+        let mut thin: Vec<usize> = Vec::new();
+        for (cell, _) in cells(self.page, *core) {
+            thin.extend(self.hatched.at(cell).take_while(|_| self.may(1)));
+        }
+        thin.sort_unstable();
+        thin.dedup();
+        for strip in thin.into_iter().map(|index| &self.strips[index]) {
+            if strip.clip.area.meets(core) && self.may(strip.clip.points + 1) {
+                all.push((
+                    Ground::after(strip.above),
+                    Near::Part(Box::new(strip.paint(core))),
+                ));
+            }
+        }
+        for (above, paint) in signs.iter().cloned().flat_map(|signs| &self.signs[signs]) {
+            if paint.meets(core) && self.may(paint.points() + 1) {
+                all.push((Ground::after(*above), Near::of(paint, core)));
+            }
+        }
+        // What was drawn later lies above, also after the same paint.
+        all.reverse();
+        all.sort_by_key(|(turn, _)| Reverse(*turn));
+        Ground(all)
     }
 
     /// `text` is where the string or the array begins in the content.
@@ -2406,7 +2547,7 @@ impl<'d> Walk<'d> {
             2 | 6 => SmallVec::from_slice(&[fill, stroke]),
             _ => SmallVec::new(),
         };
-        marks.retain(|(ink, alpha)| *ink != Ink::Nothing && *alpha > 0.0);
+        marks.retain(|mark| mark.paints());
         // The outlines of a text layer do not matter. Text that is painted and
         // draws nothing is one too.
         let layer = state.mode < 4 && marks.is_empty();
@@ -2418,9 +2559,6 @@ impl<'d> Walk<'d> {
         if state.mode < 4 && bare.as_ref().is_some_and(|bare| !bare.contains(&false)) {
             marks.clear();
             bare = None;
-        }
-        if state.mixed || state.mixed_group {
-            marks.iter_mut().for_each(|mark| mark.0 = Ink::Unknown);
         }
         let clips = state.mode >= 4;
         let index = self.runs.len();
@@ -2435,6 +2573,8 @@ impl<'d> Walk<'d> {
             core,
             count,
             mark: marks.first().copied(),
+            above: self.paints.len(),
+            clip: None,
             points: None,
             cut: None,
             bare,
@@ -2445,11 +2585,13 @@ impl<'d> Walk<'d> {
             clips,
             continued: false,
         };
+        let mut clip = None;
         let (points, cut, pale) = if self.too_small(&run) || clips && marks.is_empty() {
             (Some(vec![0; count]), None, None)
         } else {
             let inside = self.may(state.clip.points) && state.clip.covers(&core);
-            let clip = (!inside).then_some(&state.clip);
+            clip = (!inside).then(|| Box::new(state.clip.clone()));
+            let clip = clip.as_deref();
             let faint =
                 !marks.is_empty() && self.faint(&marks, &core) && !run.kind.coloured(self.doc);
             let compare = clip.is_some() || faint;
@@ -2465,6 +2607,7 @@ impl<'d> Walk<'d> {
             points,
             cut,
             pale,
+            clip,
             ..run
         });
         self.last = Some(index);
@@ -2553,11 +2696,12 @@ impl<'d> Walk<'d> {
 
     /// Whether text may have the colour of what lies under it.
     fn faint(&mut self, marks: &[Mark], core: &Area) -> bool {
-        marks.iter().all(|&(ink, alpha)| {
-            let Ink::Colour(colour) = ink else {
-                return false;
+        marks.iter().all(|mark| {
+            let colour = match mark.ink {
+                Ink::Colour(colour) if mark.is_told() => colour,
+                _ => return false,
             };
-            if alpha < 0.99 || near(colour, WHITE) {
+            if mark.alpha < 0.99 || mark.blend != Blend::Normal || near(colour, WHITE) {
                 return true;
             }
             self.met(colour)
@@ -2621,24 +2765,24 @@ impl<'d> Walk<'d> {
         }
         if faint {
             let ground = self.ground(&run.core);
-            let shows = |under: Option<Colour>| {
-                under.is_none_or(|under| marks.iter().any(|mark| stands_out(*mark, under)))
-            };
+            let shows = |under: Shade| marks.iter().any(|mark| under.shows(mark));
             let points: usize = ground.paints().map(|paint| 1 + paint.points()).sum();
             let top = ground.paints().next();
-            let stand_out: Vec<_> = match top.filter(|top| top.covers(&run.core)) {
+            let top = top.filter(|top| top.covers(&run.core));
+            let mut stand_out: Vec<_> = match top.and_then(|top| top.mark.alone()) {
                 // One paint under all of the text decides for all of it.
-                Some(top) if top.opaque().is_some() || top.mark.0 == Ink::Unknown => {
-                    vec![if shows(top.opaque()) { ALL } else { 0 }; run.count]
-                }
-                _ if self.may(run.count * 9 * points) => {
-                    let shows = |spots| bits(spots, |spot| shows(ground.colour(spot)));
+                Some(under) => vec![if shows(under) { ALL } else { 0 }; run.count],
+                None if self.may(run.count * 9 * points) => {
+                    let shows = |spots| bits(spots, |spot| shows(ground.shade(spot)));
                     spots.iter().map(shows).collect()
                 }
-                _ => Vec::new(),
+                None => Vec::new(),
             };
-            let all = stand_out.iter().all(|points| *points == ALL);
-            if !(all || self.striped(&run.core, marks) || self.on_sign(&run.core, marks)) {
+            let all = |points: &[u16]| points.iter().all(|points| *points == ALL);
+            if !all(&stand_out) {
+                stand_out = self.look_again(run, &spots, marks, stand_out);
+            }
+            if !all(&stand_out) {
                 pale = (!run.clips).then(|| Box::new((cut.clone(), found.clone())));
                 for points in cut.iter_mut().chain([&mut found]) {
                     let pairs = points.iter_mut().zip(&stand_out);
@@ -2653,21 +2797,126 @@ impl<'d> Walk<'d> {
         (found, cut, pale)
     }
 
-    /// Whether text stands out from a larger sign, such as the triangle of a
-    /// warning in a font of symbols.
-    fn on_sign(&mut self, core: &Area, marks: &[Mark]) -> bool {
+    /// The points of a text that stand out from all that is under it, also from
+    /// larger letters and from strips. Old printer drivers draw a shading as
+    /// strips, which leave some of the points free, so a part of them speaks for
+    /// all of the text.
+    fn look_again(
+        &mut self,
+        run: &Run,
+        spots: &[[Point; 9]],
+        marks: &[Mark],
+        before: Vec<u16>,
+    ) -> Vec<u16> {
+        self.note_strips();
+        let signs = self.larger(run);
+        let ground = self.fine_ground(run, &signs);
+        let points: usize = ground.paints().map(|paint| 1 + paint.points()).sum();
+        if !self.may(9 * spots.len() * points) {
+            return before;
+        }
+        let shows = |spot| {
+            let under = ground.shade(spot);
+            marks.iter().any(|mark| under.shows(mark))
+        };
+        let found: Vec<_> = spots.iter().map(|spots| bits(spots, shows)).collect();
+        let count: u32 = found.iter().map(|points| points.count_ones()).sum();
+        let striped = ground.paints().any(|paint| !paint.area.spans(1.0));
+        match striped && count >= ENOUGH * spots.len() as u32 {
+            true => vec![ALL; found.len()],
+            false => found,
+        }
+    }
+
+    /// Bring the strips since the last call into their grid.
+    fn note_strips(&mut self) {
+        for (index, strip) in self.strips.iter().enumerate().skip(self.known_strips) {
+            for (cell, _) in cells(self.page, strip.clip.area) {
+                self.hatched.add(cell, index);
+            }
+        }
+        self.known_strips = self.strips.len();
+    }
+
+    /// Look at the larger letters near a text, such as the triangle of a warning in
+    /// a font of symbols, as paints. Gives those of each.
+    fn larger(&mut self, run: &Run) -> Vec<Range<usize>> {
         self.note_runs();
-        let near = cells(self.page, *core).flat_map(|(cell, _)| self.written.at(cell));
-        let mut signs = near.take_while(|_| self.may(1)).map(|run| &self.runs[run]);
-        signs.any(|sign| {
-            sign.core.covers(core)
-                && match sign.mark {
-                    Some((Ink::Colour(under), _)) => {
-                        marks.iter().any(|mark| stands_out(*mark, under))
-                    }
-                    mark => mark.is_some(),
+        let mut near: Vec<usize> = Vec::new();
+        for (cell, _) in cells(self.page, run.core.wider(LARGE / 2.0)) {
+            near.extend(self.written.at(cell).take_while(|_| self.may(1)));
+        }
+        near.sort_unstable();
+        near.dedup();
+        near.retain(|sign| {
+            let sign = &self.runs[*sign];
+            sign.mark.is_some() && sign.size() >= LARGER * run.size()
+        });
+        let signs = near.into_iter().map(|index| {
+            if let Some(known) = self.lettered.get(&index) {
+                return known.clone();
+            }
+            let first = self.signs.len();
+            let new = self.painted_letters(index);
+            self.signs.extend(new);
+            let new = first..self.signs.len();
+            self.lettered.insert(index, new.clone());
+            new
+        });
+        signs.collect()
+    }
+
+    /// The letters of a run as paints, and how many paints lie under them. One
+    /// without an outline in the file may be anywhere in its place.
+    fn painted_letters(&self, index: usize) -> Vec<(usize, Paint)> {
+        let run = &self.runs[index];
+        let (Some(mark), true) = (run.mark, self.may(run.count * GLYPH)) else {
+            return Vec::new();
+        };
+        let clip = || run.clip.as_deref().cloned().unwrap_or(Clip::new(self.page));
+        let font = run.kind.font.as_deref().filter(|_| !run.kind.vertical());
+        let letter = |glyph: &Glyph| {
+            let text = run.kind.text(glyph);
+            text.is_some_and(|text| text.contains(char::is_alphanumeric))
+        };
+        let mut found = Vec::new();
+        run.kind.write(self.operands(run), |glyph| {
+            if run.kind.blank(&glyph) || found.len() == SIGNS {
+                return;
+            }
+            let place = |[x, y]: Point| {
+                let x = glyph.pen + x * run.em * run.kind.stretch;
+                on(&run.matrix, [x, run.kind.rise + y * run.em])
+            };
+            let outline = font.filter(|_| self.may(LOOK));
+            let outline = outline.and_then(|font| font.outline(glyph.value, glyph.code.len()));
+            let (lines, partly) = match outline {
+                Some(lines) => (lines, false),
+                // Most of the place of a letter is free.
+                None if letter(&glyph) => return,
+                None => {
+                    let wide = glyph.width / (run.em * run.kind.stretch);
+                    (vec![corners(Area([0.0, -0.3, wide, 1.0]))], true)
                 }
-        })
+            };
+            let lines = lines
+                .into_iter()
+                .map(|line| line.into_iter().map(place).collect());
+            let shape = Shape::new(lines.collect(), false);
+            let clip = clip();
+            let paint = Paint {
+                area: shape.area.common(&clip.area),
+                shape,
+                clip,
+                mark: Mark {
+                    partly: partly || mark.partly,
+                    ..mark
+                },
+                picture: None,
+            };
+            found.push((run.above, paint));
+        });
+        found
     }
 
     /// Lines that lie side by side from one height to another, or from one side
@@ -2684,7 +2933,22 @@ impl<'d> Walk<'d> {
         let near = |i: usize| (area.0[i] - last.0[i]).abs();
         let moved = near(across);
         if near(1 - across) < 1.0 && near(3 - across) < 1.0 && moved > 0.0 && moved <= width + 0.1 {
-            self.strips.push((area.common(&state.clip.area), mark));
+            self.strip(area, mark, &state.clip);
+        }
+    }
+
+    fn strip(&mut self, area: Area, mark: Mark, clip: &Clip) {
+        let area = area.common(&clip.area);
+        let cells = count_cells(self.page, area);
+        if cells > 0 && self.may(cells) {
+            self.strips.push(Strip {
+                clip: Clip {
+                    area,
+                    ..clip.clone()
+                },
+                mark,
+                above: self.paints.len(),
+            });
         }
     }
 
@@ -2700,9 +2964,9 @@ impl<'d> Walk<'d> {
     /// producers write it in white, also under the scan of a cutting that fills
     /// most of its page. The colour of so many letters then says nothing.
     fn uncover(&mut self, state: &State, id: ObjectRef) {
-        let through = state.mixed || state.masked || state.mixed_group;
         let none = self.sheet.is_empty() && self.pale.is_empty();
-        if none || self.off > 0 || through || state.marks()[0].1 < 1.0 {
+        let mark = state.unknown();
+        if none || self.off > 0 || mark.is_mixed() || mark.alpha < 1.0 {
             return;
         }
         let shape = Shape::new(vec![on_square(&state.matrix)], false);
@@ -2749,18 +3013,6 @@ impl<'d> Walk<'d> {
                 (run.cut, run.points) = (cut.clone(), Some(points.clone()));
             }
         }
-    }
-
-    /// Whether text stands out from strips that cover most of its place. Old
-    /// printer drivers draw a shading in this way.
-    fn striped(&self, core: &Area, marks: &[Mark]) -> bool {
-        let strips = self.strips.iter().take_while(|_| self.may(1));
-        let strips = strips.filter(|(_, under)| match under.0 {
-            Ink::Colour(under) => marks.iter().any(|mark| stands_out(*mark, under)),
-            _ => true,
-        });
-        let under = strips.map(|(strip, _)| strip.common(core).size());
-        under.sum::<f32>() * 2.0 > core.size()
     }
 
     fn draw(&mut self, frame: usize, state: &State, operands: Range<usize>, depth: usize) {
@@ -2836,10 +3088,20 @@ impl<'d> Walk<'d> {
         }
         // A group is painted as a whole, in the way set around it (11.6.6).
         if dict.contains_key("Group") {
-            inner.group *= inner.fill_alpha;
-            inner.mixed_group |= inner.mixed || inner.masked;
+            let Around {
+                clear,
+                mixed,
+                partly,
+                ..
+            } = inner.around;
+            inner.around = Around {
+                clear: 1.0 - (1.0 - clear) * inner.fill_alpha,
+                mixed: mixed || inner.blend != Blend::Normal,
+                partly: partly || inner.masked,
+                any: true,
+            };
             (inner.fill_alpha, inner.stroke_alpha) = (1.0, 1.0);
-            (inner.mixed, inner.masked) = (false, false);
+            (inner.blend, inner.masked) = (Blend::Normal, false);
         }
         // A form that was drawn before has the same resources at each place.
         let known = self.scopes.get(&id).map(Rc::clone);
@@ -2898,7 +3160,7 @@ impl<'d> Walk<'d> {
     /// Whether nothing shows through a paint: a colour, or a picture without a mask.
     fn is_dense(&self, paint: &Paint) -> bool {
         let dense = |picture: &Picture| !picture.mixed && !self.pixels(picture.source).masked;
-        let picture = paint.picture.as_ref().filter(|_| paint.mark.1 > 0.99);
+        let picture = paint.picture.as_ref().filter(|_| paint.mark.alpha > 0.99);
         paint.opaque().is_some() || picture.is_some_and(dense)
     }
 
@@ -2911,7 +3173,7 @@ impl<'d> Walk<'d> {
         let count = self.pixels(picture.source).count;
         let fine = |count: [f32; 2]| (0..2).all(|i| picture.sides[i] * PIXELS <= size * count[i]);
         match count.is_none_or(fine) {
-            true => (paint.mark.1 > SAME).then_some(Seen::Picture),
+            true => (paint.mark.alpha > SAME).then_some(Seen::Picture),
             false => self.is_dense(paint).then_some(Seen::Cover),
         }
     }
