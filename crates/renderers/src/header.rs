@@ -764,10 +764,11 @@ impl<'a> Lines<'a> {
     }
 
     /// How many of these rows have one value for a whole group of columns beside others, and how many
-    /// begin a value below it.
+    /// begin a value below it. A text from the left edge on covers the labels too, as a note does.
     fn below(&self, group: &Cell, rows: impl Iterator<Item = usize>) -> (usize, usize) {
         rows.fold((0, 0), |(whole, parts), row| {
-            let covers = |cell: &Cell| cell.top == row && cell.right >= group.right;
+            let covers =
+                |cell: &Cell| cell.top == row && cell.column > 0 && cell.right >= group.right;
             let covered = over(&self.cells[row], group.column).is_some_and(covers);
             (
                 whole + usize::from(covered && self.own(row).len() > 1),
