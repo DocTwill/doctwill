@@ -1119,6 +1119,7 @@ impl<'a> Walker<'a> {
                                 marks if marks.markdown() && block.reading.is_none() => {
                                     inline::cell(body)
                                 }
+                                Marks::Scripts if names_address(body) => inline::cell(body),
                                 marks => self.cell(html_text(body, marks)),
                             };
                             cells.push((column, rowspan, colspan, spans));
@@ -1155,7 +1156,15 @@ impl<'a> Walker<'a> {
                             }
                             let (rowspan, colspan) = merge.unwrap_or((1, 1));
                             reached = reached.max(column + colspan.max(1) - 1);
-                            let spans = self.cell(pipe_text(field, self.marks));
+                            let spans = match self.marks {
+                                // The link on a cell of a worksheet. Its writer puts a backslash before
+                                // each sign of the cell itself that would be Markdown.
+                                Marks::Scripts if field.contains("](") => {
+                                    let text = pipe_text(field, Marks::Markdown);
+                                    cell_spans(text, Marks::Markdown, None)
+                                }
+                                marks => self.cell(pipe_text(field, marks)),
+                            };
                             cells.push((column, rowspan, colspan, spans));
                         }
                     }
@@ -1496,6 +1505,14 @@ enum Written<'t> {
     /// Cells of an HTML row: row span, column span and escaped text.
     Html(Vec<(usize, usize, &'t str)>),
     Pipes(Vec<&'t str>),
+}
+
+/// Whether a cell in HTML has a link with a whole address. Nothing tells the signs of the cell itself from
+/// ours there, and `f[i](x)` is none.
+fn names_address(body: &str) -> bool {
+    const BEGINS: [&str; 4] = ["http", "mailto:", "ftp", "tel:"];
+    let mut links = body.match_indices("](");
+    links.any(|(at, _)| BEGINS.iter().any(|begin| body[at + 2..].starts_with(begin)))
 }
 
 /// The rows a table block writes: one HTML row, or pipe rows without the rule below the names. A
