@@ -232,6 +232,8 @@ pub(crate) struct Line<'a> {
     pub other: bool,
     /// Its style is the one for the title of a document.
     pub title: bool,
+    /// Nobody knows how its style looks, only what its letters say themselves.
+    pub unsure: bool,
     text: Cow<'a, str>,
     size: Most<u32>,
     color: Most<Option<[u8; 3]>>,
@@ -622,6 +624,12 @@ impl Look {
     fn with(mut self, depth: usize) -> (Self, usize) {
         self.color = self.color.filter(|color| *color != [0, 0, 0]);
         (self, depth.max(1))
+    }
+
+    /// Whether the letters say how they look. Capitals can be typed.
+    fn says(self) -> bool {
+        let color = self.with(0).0.color;
+        self.size != 0 || self.bold || self.underlined || self.italic || color.is_some()
     }
 
     /// How loud a line is beside others at the beginning of a document.
@@ -1602,9 +1610,10 @@ impl Stated {
                 let level = usize::from(level.max(1));
                 least = Some(least.map_or(level, |least: usize| least.min(level)));
                 let depth = number_of(line).map_or(0, |(number, words)| depth(number, words));
-                if !title.contains(&at) && !line.title {
-                    let look = line.look().with(depth);
-                    looks.entry(look).or_default().add(level, 1);
+                let look = line.look();
+                let known = !line.unsure || look.says();
+                if known && !title.contains(&at) && !line.title {
+                    looks.entry(look.with(depth)).or_default().add(level, 1);
                 }
                 if depth > 1 {
                     depths.entry(depth).or_default().add(level, 1);
