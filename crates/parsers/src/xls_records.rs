@@ -19,7 +19,7 @@ use shapes::{Art, Caption, TEXTBOX, TXO};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    io::Cursor,
+    io::{Cursor, Seek, SeekFrom, Write},
 };
 
 const BOF: u16 = 0x0809;
@@ -55,6 +55,17 @@ pub(super) fn whole<'a>(stream: &'a [u8], at: &mut usize, data: &'a [u8]) -> Cow
         data.to_mut().extend_from_slice(more);
     }
     data
+}
+
+/// The same compound file with other bytes at a place of one stream.
+fn changed(file: Vec<u8>, name: &str, at: usize, bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut file = cfb::CompoundFile::open(Cursor::new(file)).ok()?;
+    let mut stream = file.open_stream(name).ok()?;
+    stream.seek(SeekFrom::Start(at as u64)).ok()?;
+    stream.write_all(bytes).ok()?;
+    stream.flush().ok()?;
+    drop(stream);
+    Some(file.into_inner().into_inner())
 }
 
 /// Excel 2–4 have a single sheet, Excel 5 and 95 a workbook with byte strings and Excel 97
@@ -593,6 +604,8 @@ pub(super) struct Shown {
     pub code_name: Option<String>,
     /// The row and column of each cell with a text in `Records::raised`, and its number there.
     raised: Vec<(u16, u16, u32)>,
+    /// How many of the texts that cells share there are at least, for its cells name so many.
+    texts: u32,
 }
 
 /// What somebody wrote about a cell.
@@ -717,6 +730,11 @@ impl Shown {
                     sheet.short_cells |= short;
                     if !short && biff != Biff::Single {
                         sheet.note_cells(tag, data);
+                    }
+                    if tag == 0x00fd
+                        && let Some(text) = long(data, 6)
+                    {
+                        sheet.texts = sheet.texts.max(text.saturating_add(1));
                     }
                     continue;
                 }
@@ -1016,6 +1034,8 @@ pub(super) struct Records {
     /// The texts of cells that have raised or lowered letters, by the numbers under which the cells
     /// name them, with marks around these letters.
     raised: HashMap<u32, String>,
+    /// Where the record with the texts that cells share begins.
+    table: Option<usize>,
     /// The names in the directory of a workbook, each with the place of its sheet among `sheets`.
     /// Nothing when the directory cannot be read.
     names: Option<Vec<(Option<String>, Option<usize>)>>,
@@ -1037,6 +1057,7 @@ impl Records {
 
     /// A standalone workbook can supply the clear input to the value
     /// reader too. Leave embedded chart sources on their original path.
+    /// The same input has the number of its texts, which some programs do not write.
     pub fn workbook(bytes: &[u8], pictures: bool, standalone: bool) -> (Self, Option<Vec<u8>>) {
         let mut records = Self::default();
         // Before Excel 5 a file is one sheet and nothing else.
@@ -1055,14 +1076,29 @@ impl Records {
         let Some((name, mut stream)) = stream else {
             return (records, None);
         };
-        let clear = if standalone {
+        let mut clear = if standalone {
             super::xls_filepass::open(bytes, &mut stream, name)
         } else {
             None
         };
         records.cut = records.follow(&stream, pictures, clear.is_some()).is_none();
         records.collect(pictures);
+        if standalone && let Some((at, texts)) = records.uncounted(&stream) {
+            let file = clear.as_deref().unwrap_or(bytes).to_vec();
+            clear = changed(file, name, at, &texts.to_le_bytes()).or(clear);
+        }
         (records, clear)
+    }
+
+    /// How many texts the cells share, and where the stream says it, when they name more of them.
+    fn uncounted(&self, stream: &[u8]) -> Option<(usize, u32)> {
+        let mut at = self.table?;
+        let place = at + 8;
+        let said = long(stream, place)?;
+        self.sheets.iter().find(|sheet| sheet.texts > said)?;
+        let (_, data) = record(stream, &mut at)?;
+        let texts = Pieces::new(stream, &mut at, data).texts();
+        (texts > said).then_some((place, texts))
     }
 
     /// Puts the pictures that stand with their objects behind those that the workbook keeps for all
@@ -1161,6 +1197,7 @@ impl Records {
                 }
                 // SST
                 0x00fc if wide => {
+                    self.table = Some(at - data.len() - 4);
                     self.raised = raised.shared(Pieces::new(stream, &mut at, data));
                 }
                 // XF

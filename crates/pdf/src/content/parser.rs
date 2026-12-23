@@ -452,7 +452,19 @@ fn visit_paths(data: &[u8], mut visit: impl FnMut(Operator) -> bool) {
 
                 // Skip BT/ET text blocks
                 if op == b"BT" {
-                    match scan_to_et(&data[i..]) {
+                    // Modified by DocTwill: a colour that is set in one goes on to be that of
+                    // the paths behind it.
+                    let (most, mut goes_on) = (effective_max_operators(), true);
+                    let rest = scan_text(&data[i..], |name, operands| {
+                        if let Some(op) = lasting_operator(name, operands) {
+                            goes_on = goes_on && emitted < most && visit(op);
+                            emitted += 1;
+                        }
+                    });
+                    if !goes_on {
+                        return;
+                    }
+                    match rest {
                         Some(rest) => {
                             i = len - rest.len();
                             operand_start = i;
@@ -2111,48 +2123,86 @@ pub fn parse_content_stream_images_only(data: &[u8]) -> Result<Vec<Operator>> {
 /// Skip forward until we find the ET operator (end text).
 /// Returns the remaining input after ET, or None if not found.
 fn scan_to_et(data: &[u8]) -> Option<&[u8]> {
-    let mut i = 0;
+    scan_text(data, |_, _| ())
+}
+
+/// Modified by DocTwill: the same. `see` gets the name of each operator on the way, and what stands
+/// between it and the operator or the string before it.
+fn scan_text<'a>(data: &'a [u8], mut see: impl FnMut(&'a [u8], &'a [u8])) -> Option<&'a [u8]> {
+    let (mut i, mut operands) = (0, 0);
     while i + 1 < data.len() {
-        if data[i] == b'E' && data[i + 1] == b'T' {
-            // Verify it's a real ET operator (not part of a string)
-            let before_ok = i == 0
-                || data[i - 1].is_ascii_whitespace()
-                || data[i - 1] == b')'
-                || data[i - 1] == b'>';
-            let after_ok =
-                i + 2 >= data.len() || data[i + 2].is_ascii_whitespace() || data[i + 2] == b'%';
-            if before_ok && after_ok {
-                return Some(&data[i + 2..]);
-            }
-        }
-        // Skip strings to avoid false matches inside text
-        if data[i] == b'(' {
-            i += 1;
-            let mut depth = 1;
-            while i < data.len() && depth > 0 {
-                match data[i] {
-                    b'(' => depth += 1,
-                    b')' => depth -= 1,
-                    b'\\' => i += 1, // skip escaped char
-                    _ => {}
+        match data[i] {
+            // Skip strings to avoid false matches inside text
+            b'(' => {
+                i += 1;
+                let mut depth = 1;
+                while i < data.len() && depth > 0 {
+                    match data[i] {
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        b'\\' => i += 1, // skip escaped char
+                        _ => {}
+                    }
+                    i += 1;
                 }
-                i += 1;
+                operands = i;
             }
-            continue;
+            b'<' if data[i + 1] != b'<' => {
+                let close = memchr::memchr(b'>', &data[i..]);
+                i = close.map_or(data.len(), |close| i + close + 1);
+                operands = i;
+            }
+            b'/' => i = skip_name_raw(data, i),
+            first if first.is_ascii_alphabetic() => {
+                let name = data[i..]
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_alphabetic());
+                let end = i + name.count();
+                // Verify it's a real ET operator (not part of a string)
+                let before_ok = i == 0
+                    || data[i - 1].is_ascii_whitespace()
+                    || data[i - 1] == b')'
+                    || data[i - 1] == b'>';
+                let after_ok =
+                    end >= data.len() || data[end].is_ascii_whitespace() || data[end] == b'%';
+                if &data[i..end] == b"ET" && before_ok && after_ok {
+                    return Some(&data[end..]);
+                }
+                see(&data[i..end], data.get(operands..i).unwrap_or_default());
+                (i, operands) = (end, end);
+            }
+            _ => i += 1,
         }
-        if data[i] == b'<' && (i + 1 >= data.len() || data[i + 1] != b'<') {
-            i += 1;
-            while i < data.len() && data[i] != b'>' {
-                i += 1;
-            }
-            if i < data.len() {
-                i += 1;
-            }
-            continue;
-        }
-        i += 1;
     }
     None
+}
+
+/// Modified by DocTwill: an operator of a text object that holds behind it as well, for it says with
+/// what paths are drawn, or where.
+fn lasting_operator(name: &[u8], operands: &[u8]) -> Option<Operator> {
+    match name {
+        b"q" => Some(Operator::SaveState),
+        b"Q" => Some(Operator::RestoreState),
+        b"cm" => {
+            parse_six_floats(operands).map(|(a, b, c, d, e, f)| Operator::Cm { a, b, c, d, e, f })
+        }
+        b"w" => parse_floats(operands).map(|[width]| Operator::SetLineWidth { width }),
+        b"g" => parse_floats(operands).map(|[gray]| Operator::SetFillGray { gray }),
+        b"G" => parse_floats(operands).map(|[gray]| Operator::SetStrokeGray { gray }),
+        b"rg" => parse_floats(operands).map(|[r, g, b]| Operator::SetFillRgb { r, g, b }),
+        b"RG" => parse_floats(operands).map(|[r, g, b]| Operator::SetStrokeRgb { r, g, b }),
+        b"k" => parse_floats(operands).map(|[c, m, y, k]| Operator::SetFillCmyk { c, m, y, k }),
+        b"K" => parse_floats(operands).map(|[c, m, y, k]| Operator::SetStrokeCmyk { c, m, y, k }),
+        b"cs" => last_name(operands).map(|name| Operator::SetFillColorSpace { name }),
+        b"CS" => last_name(operands).map(|name| Operator::SetStrokeColorSpace { name }),
+        b"sc" | b"scn" => Some(Operator::SetFillColor {
+            components: all_floats(operands),
+        }),
+        b"SC" | b"SCN" => Some(Operator::SetStrokeColor {
+            components: all_floats(operands),
+        }),
+        _ => None,
+    }
 }
 
 /// Parse a single operator with its operands.
@@ -2875,17 +2925,20 @@ fn parse_float(token: &[u8]) -> Option<f32> {
 }
 
 /// The number that `str::parse` gives for the token at the start, and the length of this. A
-/// drawing has millions of them, nearly all with few digits. Their digits and the power of ten are
-/// exact numbers then, so that one division gives the nearest number, as `parse` does.
-#[inline]
+/// drawing has millions of them, nearly all with less than 16 digits. Their digits and the power
+/// of ten are exact numbers of 64 bits then, so that one division gives the nearest one of these,
+/// and that lies on the same side of each half between two numbers of 32 bits as the token does.
+#[inline(always)]
 fn first_float(data: &[u8]) -> Option<(f32, usize)> {
-    const TENS: [f32; 8] = [1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7];
+    const TENS: [f64; 16] = [
+        1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
     let start = usize::from(data.first() == Some(&b'-'));
-    let (mut at, mut point, mut value) = (start, None, 0u32);
+    let (mut at, mut point, mut value) = (start, None, 0i64);
     while let Some(&byte) = data.get(at) {
         match byte {
             b'0'..=b'9' => {
-                let digit = u32::from(byte - b'0');
+                let digit = i64::from(byte - b'0');
                 value = value.wrapping_mul(10).wrapping_add(digit);
             }
             b'.' if point.is_none() => point = Some(at),
@@ -2895,11 +2948,15 @@ fn first_float(data: &[u8]) -> Option<(f32, usize)> {
         at += 1;
     }
     let digits = at - start - usize::from(point.is_some());
-    // With more signs than that the value is not the one of the digits.
-    if at - start > TENS.len() || digits == 0 || digits == TENS.len() {
+    if digits == 0 || digits >= TENS.len() {
         return any_float(data);
     }
-    let number = value as f32 / TENS[point.map_or(0, |point| at - point - 1)];
+    let number = value as f64 / TENS[point.map_or(0, |point| at - point - 1)];
+    // The digits say to which side of the half the token belongs.
+    if number.to_bits() << (u64::BITS - 29) == 1 << 63 {
+        return any_float(data);
+    }
+    let number = number as f32;
     Some((if start > 0 { -number } else { number }, at))
 }
 
@@ -2975,6 +3032,11 @@ struct LiteralRecovery {
     // Where the next '>' stands, counted from the end.
     angle: usize,
     pictures: InlinePictures,
+}
+
+/// How many blanks stand at the start of some bytes.
+fn blanks(input: &[u8]) -> usize {
+    input.iter().take_while(|b| is_whitespace(**b)).count()
 }
 
 impl LiteralRecovery {
@@ -3072,7 +3134,9 @@ impl LiteralRecovery {
             nom::Err::Incomplete(_) => input.len(),
         };
         let next = self.retry(input, error);
-        let advanced = input.len() - next.len();
+        // The blanks that `retry` skips are no progress. Bad bytes with zeros between them would else
+        // renew the budget each time, and strings inside each other be read again from each of theirs.
+        let advanced = input.len() - blanks(input) - next.len();
         if advanced > 1 && scanned <= advanced.saturating_mul(64).max(4096) {
             *consecutive_errors = 1;
         }
@@ -3099,9 +3163,7 @@ impl LiteralRecovery {
         // Every try skips the blanks before the operator, zeros among them.
         // Going on behind the first one only would read a long run of them,
         // such as a picture has, again from each of its bytes.
-        let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0 | 12);
-        let blanks = input.iter().take_while(|b| blank(b)).count();
-        let input = &input[blanks..];
+        let input = &input[blanks(input)..];
         let mut rest = input;
         let mut count = 0;
         while rest.len() > failed.len() {
@@ -4714,6 +4776,20 @@ mod literal_tests {
             }
             same::<1>(&token);
         }
+        // Long numbers, and those near the half between two numbers of 32 bits.
+        for step in 0..100_000u32 {
+            let bits = step.wrapping_mul(2_654_435_761);
+            let number = f32::from_bits(0x3b00_0000 + bits % 0x1000_0000);
+            let next = f32::from_bits(number.to_bits() + 1);
+            let half = (f64::from(number) + f64::from(next)) / 2.0;
+            let whole = format!("{half:.0}").len();
+            for digits in [8, 9, 14, 15, 16] {
+                let places = usize::saturating_sub(digits, whole);
+                same::<1>(format!("{half:.places$}").as_bytes());
+                same::<1>(format!("-{number:.places$}").as_bytes());
+            }
+            same::<1>(half.to_string().as_bytes());
+        }
     }
 
     #[test]
@@ -5094,6 +5170,19 @@ mod literal_tests {
         .unwrap();
         check(&ops);
         assert!(parse_content_stream_paths_only(&bytes).unwrap().is_empty());
+    }
+
+    /// The zeros between bad bytes are skipped at once, and are no progress.
+    #[test]
+    fn blanks_between_bad_bytes_keep_the_error_budget() {
+        for bad in [&b"}\0"[..], b"}\x0c", b"}\0\0\0"] {
+            let mut bytes = b"BT (a) Tj ".to_vec();
+            bytes.extend_from_slice(&bad.repeat(2 * MAX_CONSECUTIVE_ERRORS));
+            bytes.extend_from_slice(b" (b) Tj ET");
+            let shown = parse_content_stream(&bytes).unwrap().into_iter();
+            let shown = shown.filter(|op| matches!(op, Operator::Tj { .. }));
+            assert_eq!(shown.count(), 1);
+        }
     }
 
     #[test]
