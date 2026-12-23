@@ -449,6 +449,7 @@ def _one(
     include_macro_source=False,
     limits=None,
     extract_images=False,
+    readings=None,
 ):
     path = Path(name)
     # The content decides the format, the name only helps: the same routing as load().
@@ -461,6 +462,7 @@ def _one(
         "include_formulas": True,
         "image_references": fmt == "pdf" and not extract_images,
         "extract_images": extract_images,
+        "readings": readings,
         "ocr": ocr,
         "video": video,
         "max_video_seconds": max_video_seconds,
@@ -478,6 +480,7 @@ def _one(
             max_video_calls=max_video_calls,
             include_macro_source=include_macro_source,
             extract_images=extract_images,
+            readings=readings,
             **(limits or {}),
         )
         doc, packets, lost = loader._workbook(reader_name.name, data, size)
@@ -577,6 +580,7 @@ def ingest(
     max_batch_bytes: int | None = None,
     include_macro_source: bool = False,
     extract_images: bool = False,
+    readings: dict[str, str | dict] | None = None,
     limits: Mapping[str, int] | None = None,
 ) -> Iterator[IngestedDocument]:
     """Yield one IngestedDocument per input, in order.
@@ -602,6 +606,10 @@ def ingest(
     extract_images gives the pictures of each document in `images`, as OCR
     would get them, for a reader of your own. The passages then have a sign
     such as ![a pump](img-3f9c2a81b04d.png) where a picture stands.
+
+    readings gives back what you have read in these pictures, as a string or a
+    dictionary with `text` for each id. The text stands where its picture does,
+    like that of OCR. One dictionary can serve many documents.
     """
     chunk_size = _least(chunk_size, "chunk_size")
     workers = _workers(ocr, workers, video)
@@ -616,6 +624,7 @@ def ingest(
                 max_video_calls=max_video_calls,
                 include_macro_source=include_macro_source,
                 extract_images=extract_images,
+                readings=readings,
                 **limits,
             ),
             workers,

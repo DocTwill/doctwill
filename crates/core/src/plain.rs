@@ -99,9 +99,14 @@ pub fn sign(id: &str, description: &str) -> String {
 
 /// Whether an address is that in a [`sign`]: the file name under which a page finds the picture.
 pub fn is_sign(address: &str) -> bool {
-    let name = address.strip_prefix("img-");
-    let digits = name.and_then(|name| name.strip_suffix(".png"));
-    digits.is_some_and(|digits| digits.len() == 12 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+    address.strip_suffix(".png").is_some_and(is_picture)
+}
+
+/// Whether a name is the id of a picture: `img-` and twelve hexadecimal digits.
+pub fn is_picture(id: &str) -> bool {
+    let digit = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    let digits = id.strip_prefix("img-");
+    digits.is_some_and(|digits| digits.len() == 12 && digits.bytes().all(digit))
 }
 
 /// The description in the sign of a picture, which is empty when nobody wrote one. `None` for any other

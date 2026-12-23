@@ -27,6 +27,7 @@ def test_unchanged_single_vector_path_and_serializable_groups(tmp_path):
         "max_batch_bytes",
         "include_macro_source",
         "extract_images",
+        "readings",
         "limits",
     ]
     for (text, p), record in zip(d.records(), d.layered_records(), strict=True):

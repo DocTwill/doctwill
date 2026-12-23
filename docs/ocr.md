@@ -153,6 +153,20 @@ for doc in doctwill.ingest("report.docx", extract_images=True):
 
 A picture that comes again is in the list once, with all its places. The text has a sign where it stands, `![a red pump](img-3f9c2a81b04d.png)`, with the description that the file gives. Save each picture under its id beside the Markdown, or beside the HTML of `Document.render("html")`, and a viewer shows it there. Passages have the signs too. Search texts keep the description and leave out the id. On a worksheet the rows beside a picture say what it shows, so their passage names it as well. No passage holds a picture itself.
 
+Read the pictures with whatever you have, and give the texts back by their ids:
+
+~~~python
+texts = {}
+for doc in doctwill.ingest("report.docx", extract_images=True):
+    for image in doc.images:
+        texts[image["id"]] = my_reader(base64.b64decode(image["data"]))
+
+for doc in doctwill.ingest("report.docx", readings=texts):
+    print(doc.chunks[0]["text"])
+~~~
+
+`readings` works in `load()`, `ingest()`, `convert()` and `convert_all()`. Each text stands where its picture does, as [one standard result](#one-standard-result) like the answer of a recognizer: Markdown becomes headings, lists and tables, `Document.readings` lists it with the provider `caller`, and the evidence of a passage leads to it. A text can also be a dictionary with `text` and, as you like, `model` and `confidence`. A picture that comes again is told once. A picture without an entry stays as it is. One dictionary can serve many files, since an id that a file does not have changes nothing. With `ocr` as well, the recognizer is asked only for the other pictures.
+
 A picture with `skip` has no sign and belongs to no passage. In `load()`, `force_ocr=True` gives small pictures a sign.
 
 What [OCR does not read](#every-picture-like-object) is not given either: hidden and deleted pictures, those that fill a shape, and files that the document only links to. A warning names those that a reader of the document sees: `Left out 1 picture: slide 3 (it fills a shape).` The limits `max_pixels` and `max_media_bytes` apply as in [Loader options](loaders.md#loader-options). Pictures of DOCX and PPTX files share the part of `max_archive_bytes` that the text leaves.

@@ -20,7 +20,11 @@ pub use doctwill_core::{
     Picture, PicturePlace, ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,
 };
 #[doc(hidden)]
-pub use doctwill_core::{plain::described, quietly, reading, shorter_names, silent::cleared};
+pub use doctwill_core::{
+    plain::{described, is_picture},
+    quietly, reading, shorter_names,
+    silent::cleared,
+};
 pub use doctwill_parsers::route::{archive, describe, guess_encoding, label, route};
 #[doc(hidden)]
 pub use doctwill_parsers::route::{input as route_input, is_workbook};

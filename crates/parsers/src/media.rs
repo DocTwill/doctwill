@@ -43,7 +43,7 @@ fn process(
     bytes: &[u8],
     standalone: bool,
 ) -> Result<()> {
-    if !standalone && session.scope == Scope::Pages && !session.options.extract_images {
+    if !standalone && session.scope == Scope::Pages && !session.hands() {
         return Ok(());
     }
     let seen = match session.hands() {
@@ -158,7 +158,7 @@ fn present(out: &mut Builder, session: &mut Session, page: Page, mut place: Plac
         let said = session.scope != session.services.scope && session.scope == Scope::Pages;
         let skip = said.then_some("the text has what it shows");
         let skip = skip.or_else(|| idle(&image, all));
-        let blocks = out.doc.blocks.len();
+        let (blocks, readings) = (out.doc.blocks.len(), out.doc.readings.len());
         if !session.hand(out, &image, &place, skip)? && !session.ocr() {
             // A document stands without a picture. A file that is one does not.
             let most = out.limits.max_media_bytes;
@@ -171,7 +171,9 @@ fn present(out: &mut Builder, session: &mut Session, page: Page, mut place: Plac
             if out.doc.blocks.len() == blocks {
                 file(out, place.source)?;
             }
-            out.warn(unread.into());
+            if out.doc.readings.len() == readings {
+                out.warn(unread.into());
+            }
             return Ok(());
         }
     }
@@ -289,11 +291,11 @@ pub(crate) fn given(
     words: Option<&str>,
     bytes: &[u8],
 ) -> Result<bool> {
-    let blocks = out.doc.blocks.len();
     session.handed.words = words.map(str::to_owned);
+    session.handed.signed = false;
     embedded(out, session, source.clone(), bytes)?;
     session.handed.words = None;
-    Ok(out.doc.blocks.len() > blocks)
+    Ok(session.handed.signed)
 }
 
 pub fn embedded(

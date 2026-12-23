@@ -301,6 +301,9 @@ impl std::str::FromStr for Scope {
 pub struct Services {
     /// Recognizer for selected pages and pictures. It receives the image bytes.
     pub ocr: Option<Arc<dyn Recognizer>>,
+    /// What the caller has read in pictures, by their ids in [`Document::images`]. Each text stands
+    /// where its picture does, like the answer of a recognizer, and nobody else is asked for it.
+    pub readings: Option<Arc<HashMap<String, Answer>>>,
     /// Optional reader for embedded recordings. Credentials alone do not enable it.
     pub video: Option<Arc<dyn crate::VideoReader>>,
     /// Maximum duration sent per document. Defaults to ten minutes.
@@ -520,6 +523,7 @@ impl Services {
         // The operator's external converter can change independently of DocTwill, and the cache
         // keeps no notes.
         let key = if notes
+            || self.readings.is_some()
             || (out.doc.metadata.format == doctwill_core::Format::Dwg
                 && super::legacy_cad::pre_r10(&bytes))
         {
@@ -763,8 +767,19 @@ struct Stats {
     skipped: u64,
     /// Pictures a page shows from an address, which are never downloaded.
     linked: u64,
+    /// Pictures whose text the caller gives.
+    supplied: u64,
     images: usize,
     bytes: usize,
+}
+
+impl Stats {
+    /// What the metadata of a document says of its pictures and who read them.
+    fn told(&self, who: &str, model: &str) -> serde_json::Value {
+        json!({"calls":self.calls,"cached":self.hits,"failed":self.failed,"refused":self.refused,
+            "empty":self.empty,"cut":self.cut,"no_text":self.no_text,"repeats":self.repeats,
+            "skipped":self.skipped,"linked":self.linked,"provider":who,"model":model})
+    }
 }
 
 /// Runs of text that metafile pictures left out, and the pictures that had such runs.
@@ -889,7 +904,7 @@ impl<'a> Session<'a> {
         self.services.ocr.is_some()
     }
     pub fn media(&self) -> bool {
-        self.ocr() || self.options.extract_images
+        self.ocr() || self.options.extract_images || self.services.readings.is_some()
     }
     /// A picture that could not be decoded. With OCR it is a failed reading
     /// at its place, which the report names, up to `max_entries` readings;
@@ -996,9 +1011,11 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Whether the caller gets the pictures. The pass that only gathers what OCR is asked for gives none.
+    /// Whether the caller gets the pictures, or has read some of them. The pass that only gathers what OCR
+    /// is asked for gives none.
     pub(crate) fn hands(&self) -> bool {
-        self.options.extract_images && self.gathered.is_none()
+        let wanted = self.options.extract_images || self.services.readings.is_some();
+        wanted && self.gathered.is_none()
     }
 
     /// Whether small pictures are asked for too.
@@ -1059,12 +1076,11 @@ impl<'a> Session<'a> {
                 out.field("ocr_review_count", s.needs_review);
             }
             let (who, model) = callback(|| provider.reader());
-            out.field(
-                "ocr",
-                json!({"calls":s.calls,"cached":s.hits,"failed":s.failed,"refused":s.refused,
-                "empty":s.empty,"cut":s.cut,"no_text":s.no_text,"repeats":s.repeats,
-                "skipped":s.skipped,"linked":s.linked,"provider":who,"model":model}),
-            );
+            let mut told = s.told(&who, &model);
+            if self.services.readings.is_some() {
+                told["supplied"] = s.supplied.into();
+            }
+            out.field("ocr", told);
             unread(out);
             if s.linked > 0 {
                 out.warn(format!(
@@ -1081,6 +1097,11 @@ impl<'a> Session<'a> {
             if self.cache_failed {
                 out.warn("OCR cache write failed".into());
             }
+        }
+        if self.services.ocr.is_none() && s.supplied > 0 {
+            let mut told = s.told(reading::CALLER, "");
+            told["supplied"] = s.supplied.into();
+            out.field("ocr", told);
         }
         let pictures = |count| match count {
             1 => "1 picture".into(),
