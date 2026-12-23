@@ -1028,6 +1028,9 @@ fn letters_of_text(looks: &BTreeMap<(i32, bool), usize>) -> (f32, bool) {
     })
 }
 
+/// The full stops of scripts that have one of their own. It is nothing but the end of a sentence.
+const STOPS: [char; 6] = ['。', '｡', '।', '॥', '۔', '։'];
+
 fn title(text: &str, large: bool) -> bool {
     // The number of a section is neither a value nor the end of a sentence.
     let text = numbered_title(text).unwrap_or(text);
@@ -1043,6 +1046,7 @@ fn title(text: &str, large: bool) -> bool {
         && !heads_nothing(text)
         && !text.starts_with(|c: char| c.is_ascii_digit() || "+-$€£¥%<>=".contains(c))
         && !text.ends_with(['-', ',', ';'])
+        && !(text.contains(STOPS) || pauses(text))
         && !goes_on(text)
         && !text.contains("....")
         && !(has_box(text) || is_labels(text))
@@ -5206,6 +5210,18 @@ pub(super) mod tests {
         assert!(!title("The bidder is not on the list;", false));
         assert!(title("Costs of item 110 a) of the account", false));
         assert!(title("Prices for measuring1)", false));
+        // The full stop of Chinese and Japanese, and that of Hindi and Punjabi, only ends a sentence.
+        for text in [
+            "監測点の位置は付図を参照する。",
+            "सावधानी बरतनी चाहिए ।",
+            "管理士会、",
+        ] {
+            assert!(!title(text, true) && !title(text, false), "{text}");
+        }
+        for text in ["監測点の位置", "सावधानी", "読者の98%がスマホ所有者"]
+        {
+            assert!(title(text, true) && title(text, false), "{text}");
+        }
     }
 
     #[test]
