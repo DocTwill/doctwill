@@ -175,7 +175,7 @@ Placed objects and tables carry their layout, layer and handles, so a person can
 Words are counted on 26,351 PDFs (almost all others are scans or have no words), merged cells on tables cut out of scientific papers; Tika
 writes no tables for a PDF. PyMuPDF4LLM and Xberg mark merged cells of a PDF only when asked for tables as HTML or as data; then they keep
 50.6 % and 33.4 %. On merged cells Docling is first, but not surely ahead of DocTwill; it is also first when empty cells are read as part
-of the heading before them. By the rule of 0.3.2, which does not know the arrow, `ingest()` keeps 83.0 %. Most right answers: `ingest()`
+of the heading before them. By the earlier rule, which does not know the arrow, `ingest()` keeps 83.0 %. Most right answers: `ingest()`
 over all files, Tika in the right file; blind set: `ingest()` (35.6 %), Xberg (53.7 %). No lead is clear. DocTwill is behind Docling on
 page layout (41.3 against 47.4 on [olmOCR-bench](docs/results.md#layout-of-pdf-pages-olmocr-bench)) and behind Tika on the words of a PDF:
 Tika gives more on 12,143 files, `load()` on 3,809. On two [public PDF benchmarks made by
@@ -192,7 +192,7 @@ others](benchmarks/independent/PUBLIC-BENCHMARKS.md), DocTwill is level with Doc
 | MarkItDown | 98.2 % | 97.5 % | 1.0 % | 47.7 % | 69.2 % | 51 |
 | Docling † | 97.8 % | 93.2 % | 97.6 % | 44.6 % | 59.9 % | 79 |
 
-`load()` leads on merged cells; Docling's tables as data come close (99.1 %). By the rule of 0.3.2, `ingest()` keeps 75.2 %. Most right
+`load()` leads on merged cells; Docling's tables as data come close (99.1 %). By the earlier rule, `ingest()` keeps 75.2 %. Most right
 answers: `ingest()` over all files and in the right file (blind set: 59.4 % and 75.5 %). Clear: over all files on all six sets together and
 on the blind one.
 
@@ -207,7 +207,7 @@ on the blind one.
 | MarkItDown | 97.2 % | 86.5 % | 0.4 % | 38.7 % | 67.8 % | 34 |
 | Docling † | 96.0 % | **98.6 %** | 98.6 % | 44.3 % | 65.2 % | 35 |
 
-By the rules of 0.3.2 `load()` and Tika find the most words: 99.6 %. `load()` leads on merged cells. By the rule of 0.3.2, `ingest()` keeps
+By the earlier rules `load()` and Tika find the most words: 99.6 %. `load()` leads on merged cells. By the earlier rule, `ingest()` keeps
 89.6 %. Most right answers: `ingest()` over all files (blind set: 59.9 %), Tika in the right file (80.9 %). Clear: over all files on all
 six sets together. Xberg fails least; Docling leads on words really there.
 
@@ -222,7 +222,7 @@ six sets together. Xberg fails least; Docling leads on words really there.
 | MarkItDown | 92.6 % | 68.7 % | 1.9 % | 12.3 % | 50.9 % | 349 |
 | Docling † | 94.3 % | 75.3 % | 94.4 % | 16.0 % | 34.7 % | 295 |
 
-`load()` leads on merged cells, `ingest()` is behind Docling. By the rule of 0.3.2, `ingest()` keeps 73.4 %. Most right answers: `ingest()`
+`load()` leads on merged cells, `ingest()` is behind Docling. By the earlier rule, `ingest()` keeps 73.4 %. Most right answers: `ingest()`
 over all files, Tika in the right file; blind set: Tika (34.5 %), `ingest()` (67.6 %). No lead is clear.
 
 ### Excel with macros
@@ -236,7 +236,7 @@ over all files, Tika in the right file; blind set: Tika (34.5 %), `ingest()` (6
 | MarkItDown | 88.7 % | 35.2 % | 0.1 % | 2.4 % | 23.5 % | 406 |
 | Docling † | 93.2 % | 55.4 % | 93.0 % | 10.9 % | 22.9 % | 185 |
 
-`load()` leads on merged cells, `ingest()` is behind Docling. By the rule of 0.3.2, `ingest()` keeps 65.6 %. Most right answers: `ingest()`
+`load()` leads on merged cells, `ingest()` is behind Docling. By the earlier rule, `ingest()` keeps 65.6 %. Most right answers: `ingest()`
 over all files (blind set, mean over 57 makers: 28.1 %), `load()` in the right file (60.8 %). Clear: over all files and in the right file,
 on all six sets together and on the blind one.
 
@@ -253,9 +253,9 @@ on all six sets together and on the blind one.
 
 - Against Tika, `load()` has fewer failures and fewer files without a visible word.
 - On the blind set `ingest()` gives 6.1 points more than Tika over all files, beyond the measuring error, and 1.1 more in the right file,
-  which may be chance. On the other five sets, beyond the error: ahead on four over all files. Leads in single formats are [a first
-  look](docs/results.md#the-five-formats-together). No second judge has graded these answers, so under our own rules we claim no advantage
-  from these leads.
+  which may be chance. On four of the other five sets `ingest()` is ahead over all files, beyond the error. Leads in single formats are [a
+  first look](docs/results.md#the-five-formats-together). No second judge has graded these answers, so under our own rules we claim no
+  advantage from these leads.
 
 ### Before you trust these numbers
 
