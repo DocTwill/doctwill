@@ -406,6 +406,24 @@ def test_words_below_merged_headings_are_names(tmp_path):
     assert len(found) > 1 and all(block[1] == names for block in found)
 
 
+def test_a_heading_in_each_of_its_cells_names_the_columns(tmp_path):
+    """Where a workbook has no merged cells, a heading can stand in each cell that it is about."""
+    rows = [["Quay", "Open", "Price an hour", "Price an hour ", "Price a day"]]
+    rows += [[None, None, "Mon - Fri", "Sat - Sun"]]
+    rows += [[f"Quay {n}", "9 to 5", f"{n} crowns", f"{n + 1} crowns", f"{n + 5} crowns"] for n in range(20)]
+    found = blocks(book(tmp_path / "a.xlsx", rows, heads=0), 96)
+    names = "Quay | Open | Price an hour | Price an hour | Price a day"
+    assert len(found) > 1 and all(block[1] == names for block in found)
+    assert found[0][2] == " | | Mon - Fri | Sat - Sun"
+    # The first row of a list says a word twice as well, and one word in every cell is no name.
+    rows = [[f"Quay {n}", "open", "open" if n % 2 == 0 else "shut", f"Berth {n}"] for n in range(9)]
+    ((_, *lines),) = blocks(book(tmp_path / "b.xlsx", rows, heads=0))
+    assert len(lines) == 9
+    rows = [["Tool off"] * 4, *([None, f"T{n}", f"G{n}"] for n in range(5))]
+    ((_, *lines),) = blocks(book(tmp_path / "c.xlsx", rows, heads=0))
+    assert not any(":" in line for line in lines)
+
+
 def test_amounts_that_are_stored_as_texts_are_no_names(tmp_path):
     """A program that writes its report into a workbook often stores all of it as texts. Merged cells tie its
     first sums to the names above them."""

@@ -1039,9 +1039,21 @@ impl<'a> Reader<'a, '_> {
         if end > first + 1 {
             return self.names_below_groups(table, first, end, &body);
         }
+        // The same word in cells side by side is one heading over them where the next line has nothing but
+        // other words below these cells.
+        let (cells, next) = (last.cells, body[0].cells);
+        let twice =
+            |at: usize| at > 0 && at < cells.len() && shown(&cells[at - 1]) == shown(&cells[at]);
+        let below = |cell: &Cell| {
+            let at = cells.partition_point(|name| name.column < cell.column);
+            is_label(cell) && (twice(at) || twice(at + 1)) && cells[at].column == cell.column
+        };
+        let other = |pair: &'a [Cell]| shown(&pair[0]) != shown(&pair[1]);
+        let divided = next.len() > 1 && next.iter().all(below) && next.windows(2).all(other);
         // One row is a header by convention where its words are short, or where most of them are
         // questions and none of the answers is one.
-        let mut words: Vec<_> = last.cells.iter().map(shown).collect();
+        let one = (0..cells.len()).filter(|&at| !(divided && twice(at)));
+        let mut words: Vec<_> = one.map(|at| shown(&cells[at])).collect();
         words.sort_unstable();
         let asks = |cell: &&'a Cell| shown(cell).ends_with(['?', '？']);
         let questions = || {
@@ -1058,6 +1070,7 @@ impl<'a> Reader<'a, '_> {
             header.starts_with_values(&merges)
         };
         named == columns
+            && words.len() > 1
             && words.windows(2).all(|pair| pair[0] != pair[1])
             && (short || questions())
             && (last.cells.iter().any(down) || !values())
