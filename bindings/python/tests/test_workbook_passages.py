@@ -1,6 +1,7 @@
 """Rows of a worksheet share passages, and each value keeps its sheet, title, column name and address."""
 
 import json
+import re
 
 import doctwill
 import pytest
@@ -434,6 +435,168 @@ def test_a_question_above_its_answers_names_no_columns(tmp_path, look):
     assert "header_rows" not in packet["evidence"][0]
 
 
+@pytest.mark.parametrize("high, wide", [(2, 1), (3, 1), (3, 4)])
+def test_names_in_several_rows_stay_names_where_they_look_like_the_values(tmp_path, high, wide):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        sheet.merge_range(0, 0, high - 1, wide - 1, "V0101")
+        sheet.merge_range(0, wide, 0, wide + 1, "V0102")
+        for r in range(1, high):
+            sheet.write_row(r, wide, [f"V0{r + 1}03", f"V0{r + 1}04"])
+        for r in range(high, high + 9):
+            sheet.write_row(r, 0, [f"V{r + 1:02}{c + 1:02}" for c in range(wide + 2)])
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    assert packet["evidence"][0]["header_rows"] == list(range(1, high + 1))
+
+
+def ask(sheet, top, number, form, answers):
+    """Writes a question with its number at the left and its answers below, and returns the texts of both."""
+    question = f"Which rope of shed s{top} holds the boat?"
+    if form == "down":
+        sheet.merge_range(top, 0, top + answers, 0, number)
+    else:
+        sheet.write(top, 0, number)
+    if form == "alone":
+        sheet.write(top, 1, question)
+    else:
+        sheet.merge_range(top, 1, top, 2, question)
+    said = [f"The rope r{top + k} of the yard" for k in range(answers)]
+    for k, answer in enumerate(said):
+        sheet.write_row(top + k + 1, 1, ["ABCDE"[k % 5], answer])
+    return question, said
+
+
+@pytest.mark.parametrize("form", ["down", "across", "alone"])
+def test_the_first_of_many_questions_names_no_columns(tmp_path, form):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        asked = [ask(sheet, 6 * q, f"{q + 1}.", form, 5) for q in range(60)]
+        first, _ = asked[0]
+    (doc,) = doctwill.ingest(f, chunk_size=1000)
+    found = rows(doc)
+    assert len(found) > 3
+    assert not any("header_rows" in packet["evidence"][0] for packet in found)
+    assert ["shed s0 " in packet["text"] for packet in found] == [True] + [False] * (len(found) - 1), first
+
+
+@pytest.mark.parametrize("number", ["{}.", 7])
+@pytest.mark.parametrize("form", ["down", "across", "alone"])
+def test_a_question_stays_with_its_answers_where_a_sheet_is_cut(tmp_path, form, number):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        numbers = [number.format(q) if isinstance(number, str) else number + q for q in range(120)]
+        asked = [ask(sheet, 6 * q, name, form, 5) for q, name in enumerate(numbers)]
+    (doc,) = doctwill.ingest(f, chunk_size=2000)
+    found = rows(doc)
+    passages, excerpts = [p["text"] for p in found], [u["excerpt"] for p in found for u in p.units]
+    assert len(passages) > 3
+    for question, said in asked:
+        (part,) = [text for text in passages if question in text]
+        assert all(answer in part for answer in said)
+        # An excerpt can show lines from around its unit.
+        assert any(question in text and all(answer in text for answer in said) for text in excerpts)
+
+
+@pytest.mark.parametrize("number", ["7.", 7])
+@pytest.mark.parametrize("form", ["down", "across", "alone"])
+def test_each_part_of_a_question_with_many_answers_says_the_question(tmp_path, form, number):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        question, said = ask(sheet, 0, number, form, 400)
+    (doc,) = doctwill.ingest(f, chunk_size=1000)
+    found = rows(doc)
+    assert len(found) > 3 and found[-1]["text"].endswith(said[-1])
+    for packet in found:
+        assert f"{number} | {question}" in packet["text"]
+        assert all(f"{number} | {question}" in unit["text"] for unit in packet.units)
+
+
+def test_answers_stand_below_their_own_question_where_a_topic_has_several(tmp_path):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        for topic in range(12):
+            top = 4 * 13 * topic
+            sheet.merge_range(top, 0, top + 4 * 13 - 1, 0, f"Topic {topic}")
+            for q in range(4):
+                first = top + 13 * q
+                sheet.merge_range(first, 1, first, 2, f"Question {topic}{q}: which rope holds the boat?")
+                sheet.write(first, 3, "to be read aloud")
+                for k in range(12):
+                    answer = (
+                        f"Answer {topic}{q}, the rope r{k} of the yard, "
+                        + "with the long knot at its end " * 5
+                    )
+                    sheet.write_row(first + k + 1, 1, ["ABCDE"[k % 5], answer])
+    (doc,) = doctwill.ingest(f, chunk_size=1000)
+    seen = 0
+    for packet in rows(doc):
+        for text in (packet["text"], *(unit["text"] for unit in packet.units)):
+            asked = None
+            for line in re.split(r"\n| › ", text):
+                if found := re.search(r"Question (\d+):", line):
+                    asked = found[1]
+                    assert f"Topic {asked[0]}" in text
+                elif found := re.search(r"Answer (\d+),", line):
+                    assert asked == found[1], text
+                    seen += 1
+        assert all(unit["text"].splitlines()[0].count("Topic") <= 1 for unit in packet.units)
+    assert seen > 500
+
+
+def test_a_record_says_nothing_about_the_ones_below_it(tmp_path):
+    """Also where these lack their first value, and have another one that it lacks."""
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        for r in range(600):
+            key, more = "C" if r % 2 else None, r * 10 + 1 if r % 4 else None
+            sheet.write_row(
+                r, 0, [f"A{r}" if r % 40 == 0 else None, key, f"Substance {r} of the list", r + 1000, more]
+            )
+    (doc,) = doctwill.ingest(f, chunk_size=1000)
+    found = rows(doc)
+    assert len(found) > 3
+    text = "\n".join(packet["text"] for packet in found)
+    assert [text.count(f"Substance {r} of") for r in range(600)] == [1] * 600
+
+
+def test_a_whole_stands_above_each_part_of_the_rows_about_its_parts(tmp_path):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        for n in range(6):
+            sheet.write_row(101 * n, 0, [f"Road {n}", f"from the quay {n} to the gate", 1000 + n])
+            for k in range(100):
+                sheet.write_row(101 * n + k + 1, 3, [f"Field {n}-{k} of the harbour", 9000 + k])
+    (doc,) = doctwill.ingest(f, chunk_size=1000)
+    found = rows(doc)
+    assert len(found) > 8
+    for packet in found:
+        n = re.search(r"Field (\d+)-", packet["text"])[1]
+        whole = packet["text"].index(f"Road {n} | from the quay {n} to the gate | {1000 + int(n)}")
+        assert whole < packet["text"].index(f"Field {n}-")
+
+
+def test_a_missing_number_at_the_left_makes_no_group(tmp_path):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        sheet.write_row(0, 0, ["Weight", "Yard", "Depth"], book.add_format({"bold": True}))
+        for r in range(1, 600):
+            sheet.write_row(r, 0, [None if r % 3 else 1000 + r, f"Yard y{r}", r])
+    (doc,) = doctwill.ingest(f, chunk_size=1000)
+    found = rows(doc)
+    assert len(found) > 3
+    heads = {packet["text"].splitlines()[0].partition(" › ")[2] for packet in found}
+    assert heads == {""}
+
+
 def test_a_line_between_blank_ones_keeps_the_label_merged_down_beside_it(tmp_path):
     f = tmp_path / "t.xlsx"
     with writer.Workbook(f) as book:
@@ -527,6 +690,46 @@ def test_an_empty_row_beside_a_taller_name_parts_no_names(tmp_path, bold):
     assert len(units) > 2
     for unit in units:
         assert "Site | Line | Persons Met | Persons Counted" in unit["text"], unit["text"][:300]
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_the_fields_of_a_form_beside_its_label_are_no_names(tmp_path, full):
+    f = tmp_path / "t.xlsx"
+    fields = [("File number", "YARD-18"), ("Short name", ""), ("Partners", "one"), ("Language", "English")]
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Form")
+        sheet.merge_range("A1:A5", "Call for yards")
+        sheet.merge_range("B1:C1" if full else "B1:D1", "Only for the office")
+        for r, (field, value) in enumerate(fields, 1):
+            sheet.write_row(r, 1, [field, value or "Heron" if full else value])
+        sheet.write_row("A6", ["Papers for the bank", "Edition of spring", "second round"])
+        sheet.write_row("A7", ["Papers for the town", "Edition of autumn", "first round"])
+    (doc,) = doctwill.ingest(f)
+    lines = [line for packet in rows(doc) for line in packet["text"].split("\n")]
+    assert "Call for yards | File number | YARD-18" in lines
+    assert "Call for yards | Language | English" in lines
+
+
+@pytest.mark.parametrize("deep", [4, 6])
+def test_names_of_words_beside_a_label_stand_out_by_their_look(tmp_path, deep):
+    f = tmp_path / "t.xlsx"
+    boats = [
+        ("Heron", "Ann Moe", "at sea"),
+        ("Plover", "Ben Oak", "in the yard"),
+        ("Teal", "Cleo Ash", "at sea"),
+    ]
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Boats"), book.add_format({"bold": True})
+        sheet.merge_range(0, 0, deep - 1, 0, "Coast")
+        sheet.merge_range("B1:D1", "Boats of the week", bold)
+        sheet.write_row("B2", ["Boat", "Captain", "State"], bold)
+        for r in range(2, 9):
+            sheet.write_row(r, 1, boats[r % 3])
+        sheet.merge_range(deep, 0, 8, 0, "Lake")
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    assert packet["evidence"][0]["header_rows"] == [1, 2]
+    assert "Coast | Heron | Ann Moe | at sea" in packet["text"].split("\n")
 
 
 def test_hidden_content_stays_out(tmp_path):

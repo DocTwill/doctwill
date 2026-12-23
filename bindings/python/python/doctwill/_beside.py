@@ -110,9 +110,11 @@ def beside(parts, lookup, max_size, measure):
         shown = parts[i][2], parts[i][0].sources[0].get("slide"), parts[i][0].block_ids[0]
         if side:
             shown = side[0].first if step < 0 else side[-1].last
-        size = sizes[i]
+        size, last = sizes[i], side[-1].text if side else parts[i][0].text
         for text in chosen[::step]:
             above, below = (text.last, shown) if step < 0 else (shown, text.first)
+            size += parted(text.text if step < 0 else last, above, below)
+            last = text.text
             if text.head is not None and not stands(lookup, above, below):
                 size += count(text.head) + 1
             shown = text.first if step < 0 else text.last
@@ -199,6 +201,12 @@ def stands(lookup, above, below):
     return above[:2] == below[:2] and _section(lookup, above[2]) == _section(lookup, below[2])
 
 
+def parted(text, above, below):
+    """Whether an empty line stands below a text: where another slide begins, both given as (heading line, slide, block),
+    and below a row of a table. Markdown reads a line right below a row as one more row, whatever it says."""
+    return above[1] != below[1] or text.startswith("|", text.rfind("\n") + 1)
+
+
 def _section(lookup, key):
     """The heading above a block, or None."""
     seen = {key}
@@ -278,7 +286,7 @@ def _shared(lookup, chunk, _, head, above, below):
     table = _Text(head, slide, own, chunk.block_ids, chunk.sources, [(0, end), *places])
     lines, places, sources, at, shown = [], {}, [], 0, (None, None, chunk.block_ids[0])
     for text in (*above, table, *below):
-        if lines and text.slide != shown[1]:
+        if lines and parted(lines[-1], shown, text.first):
             lines.append("")
             at += 1
         if text.head is not None and not stands(lookup, shown, text.first):
@@ -318,9 +326,13 @@ def apart(chunk, table):
         lines = []
         for key, _ in cited:
             a, b = chunk.places[key]
-            if a > at:
-                head = chunk.text[at : a - 1]
-            if head and (a > at or not lines):
+            # What stands between two blocks: an empty line, a heading line, or one below the other.
+            gap = chunk.text[at:a]
+            named = gap.strip("\n")
+            head = named or head
+            if lines and gap.startswith("\n"):
+                lines.append("")
+            if head and (named or not lines):
                 lines.append(head)
             if a >= at:
                 lines.append(chunk.text[a:b])

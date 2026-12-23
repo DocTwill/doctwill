@@ -267,3 +267,13 @@ def test_a_box_before_an_amount_is_shown_once(tmp_path: Path):
     lines = [[BEFORE], [0, "  Flour from the mill"], [0, "  $10.00 for the school"], [BEFORE]]
     text = document(tmp_path, lines, "ABCDEF+Garamond", "❏")
     assert "\n* $10.00 for the school\n" in text
+
+
+@pytest.mark.parametrize("sign", "•–")
+def test_the_sign_behind_painted_blanks_begins_its_line(tmp_path: Path, sign):
+    """The blanks stand for the space before an item, and say nothing about the line."""
+    runs = body(72, BEFORE)
+    for n, words in enumerate(GOODS):
+        y = 90 + 14 * n
+        runs += [(72, y, "Helvetica-Bold", 11, " " * 5), (87, y, "Helvetica", 11, f"{sign} {words}")]
+    assert LIST in page(tmp_path, runs)

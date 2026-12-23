@@ -120,7 +120,9 @@ def test_an_index_under_an_exponent_that_begins_with_the_same_letter_stays(tmp_p
 def test_a_word_on_the_end_of_one_that_is_set_too_wide_stays(tmp_path):
     """The widths of the font of a scanned page are too large, and "arthritis" ends over "is"."""
     at = 72 + width("believes that ")
-    words = [(at, "arthritis "), (at + width("arthrit"), "is "), (at + width("arthritis"), "painful ")]
+    # The next word does not begin where the blank does: such a blank would be covered by it.
+    end = at + width("arthritis") + 0.4
+    words = [(at, "arthritis "), (at + width("arthrit"), "is "), (end, "painful ")]
     text, _ = read(
         tmp_path / "wide.pdf",
         t(72, 200, "believes that ") + b"".join(t(x, 200, word) for x, word in words),

@@ -809,6 +809,7 @@ dependencies = [
  "doctwill-renderers",
  "encoding_rs",
  "flate2",
+ "foldhash",
  "fontdb",
  "hayro-ccitt",
  "hayro-jpeg2000",
