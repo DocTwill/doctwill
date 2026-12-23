@@ -1987,12 +1987,23 @@ impl FontInfo {
 
         let cff_gid_map = if subtype != "Type0" {
             embedded_font_data.as_ref().and_then(|data| {
-                super::cff_encoding::parse_cff_gid_mapping_with_pdf_encoding(
+                let mut places = super::cff_encoding::parse_cff_gid_mapping_with_pdf_encoding(
                     data,
                     &encoding,
                     &diff_glyph_names,
-                )
-                .inspect(|map| {
+                );
+                // Modified by DocTwill: a list without a base encoding changes the
+                // program's own one (table 114). The codes that it does not name keep
+                // the glyphs that they have there.
+                if let Some(places) = places.as_mut().filter(|_| inherit_program) {
+                    let own = super::cff_encoding::parse_cff_gid_mapping(data);
+                    for (byte, place) in own.into_iter().flatten() {
+                        if !diff_glyph_names.contains_key(&byte) {
+                            places.entry(byte).or_insert(place);
+                        }
+                    }
+                }
+                places.inspect(|map| {
                     log::debug!(
                         "Font '{}': parsed CFF GID mapping via PDF /Encoding ({} entries)",
                         base_font,

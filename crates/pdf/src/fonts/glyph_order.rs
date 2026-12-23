@@ -120,11 +120,23 @@ impl Reading {
             likeness: self.likeness,
         };
         let is_low = |(_, c): &(u16, char)| *c < 'A';
-        let (mut low, mut text): (Vec<_>, Vec<_>) = self.text.into_iter().partition(is_low);
+        let is_spare = |(_, c): &(u16, char)| matches!(c, '['..='`' | '{'..='~');
+        let (mut low, text): (Vec<_>, Vec<_>) = self.text.into_iter().partition(is_low);
         let (low_misfits, misfits): (Vec<_>, Vec<_>) = self.misfits.into_iter().partition(is_low);
         low.extend(low_misfits);
+        let (spare, mut text): (Vec<_>, Vec<_>) = text.into_iter().partition(is_spare);
+        let (spare_misfits, misfits): (Vec<_>, Vec<_>) = misfits.into_iter().partition(is_spare);
         if is_sure {
             text.extend(misfits);
+        }
+        // An alphabet with more letters than the English one has them in the places
+        // of these signs, as in the national forms of ISO 646. A letter can have the
+        // edges of the sign, so most of them must fit.
+        if spare_misfits.len() < spare.len() {
+            text.extend(spare);
+            if is_sure {
+                text.extend(spare_misfits);
+            }
         }
         let guesses: HashMap<u16, char> = low.into_iter().collect();
         let low = glyphs
