@@ -540,6 +540,27 @@ pub(crate) fn baseline_distance(prev: &TextSpan, current: &TextSpan) -> f32 {
     (-sin * dx + cos * dy).abs()
 }
 
+/// Whether two numbers stand on one line and one of them is set twice as large, such as the number of a page
+/// beside a telephone number. The cents of a price and an exponent stand higher.
+///
+/// Modified by DocTwill: this function is new.
+fn beside_large_number(prev: &TextSpan, current: &TextSpan) -> bool {
+    let small = prev.font_size.min(current.font_size);
+    let amount = |text: &str| {
+        text.chars().filter(char::is_ascii_digit).count() > 1
+            && text
+                .chars()
+                .all(|c| c.is_ascii_digit() || c.is_whitespace() || ".,".contains(c))
+    };
+    small > 0.
+        && prev.font_size.max(current.font_size) >= 2. * small
+        && prev.text.ends_with(|c: char| c.is_ascii_digit())
+        && current.text.starts_with(|c: char| c.is_ascii_digit())
+        && amount(&prev.text)
+        && amount(&current.text)
+        && baseline_distance(prev, current) < 0.3 * small
+}
+
 /// Whether a run begins where the last word of the run before it begins, or earlier. Then it is no
 /// part of that word, and the two are painted over each other, as by programs that break the line
 /// too late behind a phrase in bold type. Only for scripts whose letters stand side by side.
@@ -660,6 +681,7 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
             && (prev.text.chars().any(is_strong_ltr_char)
                 || current.text.chars().any(is_strong_ltr_char))
     };
+    let steps_backward = steps_backward || beside_large_number(prev, current);
     if gap <= threshold && !steps_backward {
         // Modified by DocTwill: a box to tick is a word of its own, however near its label is.
         let (last, next) = (prev.text.chars().next_back(), current.text.chars().next());
