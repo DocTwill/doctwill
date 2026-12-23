@@ -581,3 +581,20 @@ def test_paragraphs_beside_each_other_in_two_of_three_columns_are_no_cells(tmp_p
     content = b"".join(spaced(x, top, room, line) for top, x, line in sorted(parts))
     text = doctwill.load(page(tmp_path / "a.pdf", content + b"0 Tw\n")).content
     assert order(*texts) in key(text), text
+
+
+def test_a_label_before_its_paragraph_is_no_heading_though_a_tag_calls_it_one(tmp_path):
+    names, (left, right) = ["Aims:", "Methods:", "Results:"], prose(2, 14, 30)
+    data, tag, roles = b"", 0, {}
+    for n, (a, b) in enumerate(zip(left, right, strict=True)):
+        start, top, runs = 60, 90 + 11 * n, []
+        if n % 10 == 0:
+            name, a = names[n // 10], " ".join(a.split()[:-2])
+            left[n], start, roles[tag] = f"{name} {a}", 66 + width(name), b"H2"
+            runs.append(t(60, top, name, 9, b"F2"))
+        for run in [*runs, one_run(top, [(start, 299 - start, a), (313, 239, b)])]:
+            data += b"/P <</MCID %d>> BDC %sEMC\n" % (tag, run)
+            tag += 1
+    doc = doctwill.load(tagged_page(tmp_path / "a.pdf", data, range(tag), roles=roles))
+    assert order(left, right) in key(doc.content), doc.content
+    assert not [line for line in doc.content.splitlines() if line.startswith("#")], doc.content
