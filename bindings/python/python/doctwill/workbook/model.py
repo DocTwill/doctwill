@@ -393,11 +393,12 @@ class Workbook:
     # formula. A sheet without any is left out. Whoever shows values asks, and stops when this fails.
     _unseen: Callable[[], dict] = field(default=dict, repr=False, compare=False)
     warnings: tuple[str, ...] = ()
+    _salvaged: bool = field(default=False, repr=False, compare=False)
 
     @property
     def incomplete(self) -> bool:
         """Whether the reader needed to salvage a damaged package."""
-        return bool(self.warnings)
+        return self._salvaged
 
     def close(self) -> None:
         """Release the file. Reading rows or pictures afterwards raises :class:`WorkbookError`."""

@@ -7,6 +7,7 @@ use super::{
 };
 use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
+use crate::extractors::forms::MAX_LOOKS;
 use crate::object::{Object, ObjectRef};
 use std::ops::Range;
 use std::rc::Rc;
@@ -109,6 +110,8 @@ pub(super) struct Note {
     /// Whether it is hidden only if nothing of it shows. A list shows what was
     /// not chosen as well, and often not all of it.
     pub whole: bool,
+    /// Whether it says what its appearance does not show.
+    pub apart: bool,
 }
 
 /// An annotation that a viewer draws.
@@ -319,6 +322,7 @@ impl Walk<'_> {
     /// Draw annotations over the content of the page, the first one first.
     pub(super) fn annotate(&mut self, drawings: &[Drawing]) {
         let doc = self.doc;
+        let (mut stale, mut looks) = (None, MAX_LOOKS);
         for drawing in drawings {
             self.last = None;
             let first = self.runs.len();
@@ -342,7 +346,17 @@ impl Walk<'_> {
             }
             // The mark of a button is a drawing.
             let text = read && (bare || field != Some("Btn"));
-            let lacks = text && self.runs.len() == first && drawing.says(doc);
+            let empty = text && self.runs.len() == first;
+            // A field shows its appearance, whatever its value is, unless the form
+            // asks for new ones. A value can be drawn as lines. The reader of
+            // notes looks at theirs.
+            let apart = empty
+                && !bare
+                && drawing.kind == "widget"
+                && doc.is_filled(&drawing.note)
+                && !*stale.get_or_insert_with(|| doc.looks_are_stale())
+                && !doc.draws_value(&drawing.note, drawing.place.0, &mut looks);
+            let lacks = empty && !apart && drawing.says(doc);
             if lacks {
                 made.push_str(&drawing.letters(doc));
             }
@@ -352,12 +366,13 @@ impl Walk<'_> {
                 self.make(made, drawing, !bare && drawing.kind != "widget");
             }
             let runs = first..self.runs.len();
-            if read && !runs.is_empty() {
+            if read && (apart || !runs.is_empty()) {
                 self.notes.push(Note {
                     index: drawing.index,
                     frame,
                     runs,
                     whole: lacks || field == Some("Ch"),
+                    apart,
                 });
             } else {
                 // Text that nobody reads needs no answer.

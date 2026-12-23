@@ -192,15 +192,17 @@ fn textual(format: Format) -> bool {
 
 /// Whether data under the name of an old Office format has nothing of one: neither a compound file
 /// nor the first number of a file from before those. What is left of a cut file is still told apart
-/// by its reader.
+/// by its reader. The workbooks that are text are known by their first words.
 fn unknown(said: Format, data: &[u8]) -> bool {
-    matches!(said, Format::Doc | Format::Xls | Format::Ppt | Format::Pps)
-        && data.len() >= 8
-        && !data.starts_with(b"\xd0\xcf\x11\xe0")
-        && !matches!(
-            u16_at(data, 0),
-            Some(0x0009 | 0x0209 | 0x0409 | 0x0809 | 0xa59b | 0xa5db)
-        )
+    use Format::*;
+    matches!(said, Slk | Dif | Gnumeric)
+        || matches!(said, Doc | Xls | Ppt | Pps)
+            && data.len() >= 8
+            && !data.starts_with(b"\xd0\xcf\x11\xe0")
+            && !matches!(
+                u16_at(data, 0),
+                Some(0x0009 | 0x0209 | 0x0409 | 0x0809 | 0xa59b | 0xa5db)
+            )
 }
 
 /// Whether this is for the reader of RTF: with the start of its text, or with its words alone, as in
@@ -239,6 +241,13 @@ fn family(format: Format) -> Format {
     }
 }
 
+/// Whether a file of this format is read as a workbook, whose passages name the places of their cells.
+#[doc(hidden)]
+pub fn is_workbook(format: Format) -> bool {
+    use Format::*;
+    matches!(format, Xlsx | Xlsm | Slk | Dif | Gnumeric)
+}
+
 /// The short name of a format, as `Document.metadata` spells it.
 pub fn label(format: Format) -> &'static str {
     use Format::*;
@@ -264,6 +273,9 @@ pub fn label(format: Format) -> &'static str {
         Ppt => "ppt",
         Pps => "pps",
         Xls => "xls",
+        Slk => "slk",
+        Dif => "dif",
+        Gnumeric => "gnumeric",
         Dxf => "dxf",
         Dwg => "dwg",
         Html => "html",
@@ -323,6 +335,9 @@ pub fn describe(format: Format) -> &'static str {
         Ppt => "a PowerPoint 97-2003 presentation (PPT)",
         Pps => "a PowerPoint 97-2003 show (PPS)",
         Xls => "an Excel 97-2003 workbook (XLS)",
+        Slk => "a SYLK workbook (SLK)",
+        Dif => "a DIF table",
+        Gnumeric => "a Gnumeric workbook",
         Dxf => "a DXF drawing",
         Dwg => "a DWG drawing",
         Html => "HTML",
@@ -402,6 +417,9 @@ fn signature(data: &[u8], named: Option<Format>) -> Content {
     if drawing(data) {
         return Content::Proven(Dwg);
     }
+    if data.starts_with(b"\x1f\x8b") && crate::markup::workbooks::packed(data) {
+        return Content::Proven(Gnumeric);
+    }
     for (magic, kind) in [
         (&b"\x1f\x8b"[..], "gzip"),
         (b"7z\xbc\xaf\x27\x1c", "7-Zip"),
@@ -416,7 +434,7 @@ fn signature(data: &[u8], named: Option<Format>) -> Content {
         return Content::Archive("TAR");
     }
     // Readers accept a header after up to 1,024 bytes of other data.
-    if head.windows(5).any(|w| w == b"%PDF-") {
+    if memchr::memmem::find(head, b"%PDF-").is_some() {
         return Content::Proven(Pdf);
     }
     // Short or offset signatures cannot displace an archive, a PDF
@@ -974,7 +992,8 @@ fn looks_like_text(sample: &[u8]) -> bool {
 /// UTF-16 without a byte order mark: most ASCII characters leave one byte of a pair zero.
 fn utf16_without_mark(sample: &[u8]) -> Option<&'static Encoding> {
     let pairs = sample.len() / 2;
-    if pairs < 8 {
+    // Most texts have no zero at all.
+    if pairs < 8 || memchr::memchr(0, sample).is_none() {
         return None;
     }
     let zero = |parity: usize| {
@@ -1090,6 +1109,8 @@ fn text_format(data: &[u8], named: Option<Format>, recover: bool) -> Option<Form
     Some(if head.is_empty() {
         Format::Txt
     } else if let Some(format) = crate::powerbi::definition(head) {
+        format
+    } else if let Some(format) = crate::markup::workbooks::told(head, named) {
         format
     } else if dxf_text(head) {
         Format::Dxf

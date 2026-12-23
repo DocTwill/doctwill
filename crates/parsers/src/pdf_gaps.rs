@@ -4,7 +4,7 @@ use super::{apart::goes_on, clean_key, contents, paint};
 use crate::pdf_sheet::Area;
 use doctwill_pdf::{
     layout::TextSpan,
-    pipeline::converters::{brief, depth, number, written},
+    pipeline::converters::{brief, depth, number, values, written},
 };
 use paint::{Bit, Cell, Group, Piece, Row};
 use std::{
@@ -537,6 +537,131 @@ pub(super) fn beside<'a>(mut groups: Vec<Group<'a>>, page: &Page) -> Vec<Group<'
     groups
 }
 
+/// A line by its group, its row there, and its place in the first field of the row.
+type At = (usize, usize, usize);
+
+/// The lines of a row that are nothing but labels, as "Tabel 4" and "SECTION 1." are.
+fn labels<'r, 'a>(row: &'r Row<'a>) -> impl Iterator<Item = (usize, &'r Piece<'a>)> {
+    let short = |line: &Piece| {
+        let bytes: usize = line.bits.iter().map(|b| b.text.len()).sum();
+        bytes <= 4 * contents::LABEL
+    };
+    let lines = match &row.cells[..] {
+        [cell] => &cell.lines[..],
+        _ => &[],
+    };
+    let lines = lines.iter().enumerate();
+    lines.filter(move |(_, line)| short(line) && contents::label(&line.text()).is_some())
+}
+
+/// Puts labels that the producer has painted as a column of their own in front of the titles on
+/// whose baselines they stand, if these lead to the numbers of pages.
+pub(super) fn ahead<'a>(mut groups: Vec<Group<'a>>, page: &Page) -> Vec<Group<'a>> {
+    let rows = || {
+        let groups = groups.iter().enumerate();
+        groups.flat_map(|(g, group)| {
+            let rows = group.rows.iter().enumerate();
+            rows.map(move |(r, row)| ((g, r), group.axis, row))
+        })
+    };
+    let own = rows()
+        .flat_map(|((g, r), axis, row)| labels(row).map(move |(i, line)| (axis, (g, r, i), line)));
+    let own: Vec<(i8, At, &Piece)> = own.collect();
+    if own.len() < NAMED {
+        return groups;
+    }
+    // All other lines, and whether they stand in the first field of their row.
+    let apart: HashSet<At> = own.iter().map(|label| label.1).collect();
+    let mut lines: Vec<(i8, At, bool, &Piece)> = Vec::new();
+    for ((g, r), axis, row) in rows() {
+        for (c, cell) in row.cells.iter().enumerate() {
+            let all = cell.lines.iter().enumerate();
+            let all = all.map(|(i, line)| (axis, (g, r, i), c == 0, line));
+            lines.extend(all.filter(|line| !line.2 || !apart.contains(&line.1)));
+        }
+    }
+    lines.sort_by(|a, b| a.0.cmp(&b.0).then(a.3.y.total_cmp(&b.3.y)));
+    let mut taken = HashSet::new();
+    let title = |&(axis, at, label): &(i8, At, &Piece<'a>)| {
+        let (y, near) = (label.y, 0.35 * label.em);
+        let from = lines.partition_point(|l| (l.0, l.3.y) < (axis, y - near));
+        let level = lines[from..].iter().take(LOOKS);
+        let level = level.take_while(|l| l.0 == axis && l.3.y < y + near);
+        let behind = level.filter(|l| l.3.x0 > label.x1);
+        let title = behind.min_by(|a, b| a.3.x0.total_cmp(&b.3.x0))?;
+        let first = title.2 && letters(&title.3.text());
+        (first && taken.insert(title.1)).then(|| (at, title.1, label.clone()))
+    };
+    let found: Vec<(At, At, Piece)> = own.iter().filter_map(title).collect();
+    // Others can stand on lines of their own, such as the names of parts.
+    if found.len() < NAMED || 2 * found.len() < own.len() {
+        return groups;
+    }
+    let (mut order, mut seen) = (contents::Order::default(), HashSet::new());
+    for &(_, (g, r, _), _) in &found {
+        if !seen.insert((g, r)) {
+            continue;
+        }
+        let fields: Vec<String> = groups[g].rows[r]
+            .cells
+            .iter()
+            .map(paint::cell_text)
+            .collect();
+        // Leaders can stand in the field of the title and in that of the number.
+        let text = fields.join("\t");
+        let number = match values(&text).last() {
+            Some(at) => paged(&text[at..]),
+            None => fields.last().and_then(|text| paged(text)),
+        };
+        if let Some((part, value)) = number {
+            order.add(part, value, false);
+        }
+    }
+    if !page.lists(&order) {
+        return groups;
+    }
+    let gone: HashSet<At> = found.iter().map(|label| label.0).collect();
+    let mut found: HashMap<At, Piece> = found
+        .into_iter()
+        .map(|(_, to, label)| (to, label))
+        .collect();
+    let changed: HashSet<usize> = gone.iter().chain(found.keys()).map(|at| at.0).collect();
+    for (g, group) in groups
+        .iter_mut()
+        .enumerate()
+        .filter(|(g, _)| changed.contains(g))
+    {
+        let mut rows = Vec::with_capacity(group.rows.len());
+        for (r, mut row) in std::mem::take(&mut group.rows).into_iter().enumerate() {
+            // The lines of one field can be entries as well: each of them begins a row. The fields
+            // behind it belong to the last one.
+            let mut parts: Vec<(Option<Piece>, Vec<Piece>)> = Vec::new();
+            let first = row.cells.drain(..1.min(row.cells.len()));
+            for (i, line) in first.flat_map(|cell| cell.lines).enumerate() {
+                if gone.contains(&(g, r, i)) {
+                    continue;
+                }
+                let label = found.remove(&(g, r, i));
+                match parts.last_mut().filter(|_| label.is_none()) {
+                    Some(part) => part.1.push(line),
+                    None => parts.push((label, vec![line])),
+                }
+            }
+            rows.extend(parts.into_iter().map(|(label, lines)| {
+                let label = label.map(|label| Cell::of(vec![label]));
+                let cells = label.into_iter().chain([Cell::of(lines)]).collect();
+                Row { cells }
+            }));
+            if let Some(last) = rows.last_mut() {
+                last.cells.append(&mut row.cells);
+            }
+        }
+        *group = Group::of(group.axis, rows);
+    }
+    groups.retain(|group| !group.rows.is_empty());
+    groups
+}
+
 /// An entry: the lines of its title, and the number of its page if it has one.
 pub(super) struct Entry<'r, 'a> {
     pub title: Vec<Vec<&'r Piece<'a>>>,
@@ -1052,7 +1177,7 @@ pub(super) fn named(view: &str) -> bool {
 }
 
 /// Whether a line of a page names contents, or a list of its figures and tables.
-pub(super) fn name(line: &str) -> bool {
+pub fn name(line: &str) -> bool {
     let line = line.trim_matches(|c: char| "#*_|".contains(c) || c.is_whitespace());
     if line.len() > 120 {
         return false;
@@ -1125,7 +1250,8 @@ static PAGES: LazyLock<HashSet<&str>> = LazyLock::new(|| {
 
 #[cfg(test)]
 mod tests {
-    use super::{Page, name, paged, table};
+    use super::{Page, Row, TextSpan, ahead, name, paged, paint, table};
+    use paint::tests::run;
 
     #[test]
     fn contents_have_a_name() {
@@ -1220,6 +1346,53 @@ mod tests {
             "iv. The second wheel\t18",
         ];
         assert_eq!(lines, want);
+    }
+
+    /// The rows of a page with labels that are painted before their titles, and a part without a page.
+    fn labelled(labels: [&str; 5], numbers: [&str; 5]) -> Vec<String> {
+        let titles = ["The Mill by the River", "Flour and Water", "The Flood"];
+        let titles = [&titles[..], &["The Second Wheel", "The Oven"]].concat();
+        let line = |i: usize| 700. - 16. * i as f32;
+        let mut spans: Vec<TextSpan> = vec![run("Contents", 72., 730., 8., 0)];
+        for (i, label) in labels.into_iter().enumerate() {
+            spans.push(run(label, 72., line(i), 5., spans.len()));
+        }
+        spans.push(run("Part II", 72., line(5), 5., spans.len()));
+        for (i, (title, number)) in titles.into_iter().zip(numbers).enumerate() {
+            spans.push(run(title, 140., line(i), 5., spans.len()));
+            spans.push(run(number, 420., line(i), 5., spans.len()));
+        }
+        let groups = paint::groups(paint::pieces(&spans).unwrap());
+        let groups = ahead(groups, &Page::new("Contents", &|| 40, &[]));
+        let text = |row: &Row| {
+            let fields: Vec<String> = row.cells.iter().map(paint::cell_text).collect();
+            fields.join(" | ")
+        };
+        groups.iter().flat_map(|g| &g.rows).map(text).collect()
+    }
+
+    #[test]
+    fn labels_painted_apart_stand_in_front_of_their_titles() {
+        let pages = ["3", "5", "9", "12", "17"];
+        let want = [
+            "Contents",
+            "Part II",
+            "ITEM 1. | The Mill by the River | 3",
+            "ITEM 1A. | Flour and Water | 5",
+            "ITEM 2. | The Flood | 9",
+            "ITEM 3. | The Second Wheel | 12",
+            "ITEM 4. | The Oven | 17",
+        ];
+        let items = ["ITEM 1.", "ITEM 1A.", "ITEM 2.", "ITEM 3.", "ITEM 4."];
+        assert_eq!(labelled(items, pages), want);
+        let leaders = pages.map(|page| format!(".......... {page}"));
+        let found = labelled(items, leaders.each_ref().map(String::as_str));
+        assert_eq!(found[2], "ITEM 1. | The Mill by the River | .......... 3");
+        // Amounts are no pages, and names are no labels.
+        let amounts = labelled(items, ["3.50", "1,204", "7.10", "8.25", "9.00"]);
+        assert!(amounts.contains(&"The Flood | 7.10".to_owned()));
+        let names = labelled(["Anna", "Peter", "Paul", "Eva", "Hans"], pages);
+        assert!(names.contains(&"The Flood | 9".to_owned()));
     }
 
     #[test]

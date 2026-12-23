@@ -8,6 +8,7 @@
 //! headers/footers, footnotes, endnotes, and comments — while excluding `<w:vanish/>`, tracked
 //! deletions, and field instruction text.
 use crate::symbol_fonts::{self, Font};
+use crate::tree::Node;
 use crate::visibility::truth;
 use doctwill_core::{
     Builder, Error, Kind, Merge, ParentCell, Result, Source,
@@ -15,7 +16,6 @@ use doctwill_core::{
     marks,
     scripts::Script,
 };
-use roxmltree::Node;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(crate) const WORDML_NS: &str = "http://schemas.microsoft.com/office/word/2003/wordml";

@@ -200,7 +200,7 @@ pub(super) fn rewrite(text: &str, prefixes: &[&str]) -> Option<String> {
 }
 
 /// The prefixes bound to HTML, SVG and MathML at this element.
-pub(super) fn prefixes<'a>(node: roxmltree::Node<'a, 'a>) -> Vec<&'a str> {
+pub(super) fn prefixes<'a>(node: crate::tree::Node<'a, 'a>) -> Vec<&'a str> {
     KNOWN
         .into_iter()
         .filter_map(|uri| node.lookup_prefix(uri))
