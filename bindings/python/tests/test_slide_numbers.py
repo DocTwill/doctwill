@@ -71,7 +71,7 @@ def test_a_binary_deck_shows_the_number_of_each_slide(tmp_path, border):
     path.write_bytes(data)
     doc = doctwill.load(str(path))
     shown = lines(doc)
-    assert shown[:4] == ["# Part 9", "9", "5 * 3 = 15 on page 9, printed", "Only words *"]
+    assert shown[:4] == ["## Part 9", "9", "5 * 3 = 15 on page 9, printed", "Only words *"]
     assert sorted(shown[4:-1]) == sorted(
         ["| Page | Yield |", "| --- | --- |", "| 11 | 12 * |", "Page 11", "today"]
     )

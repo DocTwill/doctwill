@@ -23,16 +23,27 @@ pub(crate) enum Shows {
 
 /// The page or slide numbers found for each kind.
 #[derive(Default)]
-pub(crate) struct WithoutText(BTreeMap<Shows, Vec<usize>>);
+pub(crate) struct WithoutText {
+    kinds: BTreeMap<Shows, Vec<usize>>,
+    /// Those with a text that they do not show, and whether they may show
+    /// something else.
+    unseen: BTreeMap<bool, Vec<usize>>,
+}
 
 impl WithoutText {
     pub(crate) fn add(&mut self, number: usize, shows: Shows) {
-        self.0.entry(shows).or_default().push(number);
+        self.kinds.entry(shows).or_default().push(number);
+    }
+
+    /// Like `add`, where all text was left out because nobody sees it.
+    pub(crate) fn add_unseen(&mut self, number: usize, shows: Shows) {
+        let more = shows != Shows::Nothing;
+        self.unseen.entry(more).or_default().push(number);
     }
 
     /// The numbers counted as one kind.
     pub(crate) fn of(&self, shows: Shows) -> &[usize] {
-        self.0.get(&shows).map_or(&[], Vec::as_slice)
+        self.kinds.get(&shows).map_or(&[], Vec::as_slice)
     }
 
     /// Count these numbers as another kind.
@@ -42,13 +53,13 @@ impl WithoutText {
         }
         let mut numbers = numbers.to_vec();
         numbers.sort_unstable();
-        if let Some(list) = self.0.get_mut(&from) {
+        if let Some(list) = self.kinds.get_mut(&from) {
             list.retain(|n| numbers.binary_search(n).is_err());
             if list.is_empty() {
-                self.0.remove(&from);
+                self.kinds.remove(&from);
             }
         }
-        let list = self.0.entry(to).or_default();
+        let list = self.kinds.entry(to).or_default();
         list.extend_from_slice(&numbers);
         list.sort_unstable();
         list.dedup();
@@ -60,7 +71,15 @@ impl WithoutText {
     pub(crate) fn report(&self, out: &mut Builder, place: &str, unit: &str, ocr: bool) {
         let hint = if ocr { " OCR may be required." } else { "" };
         let silent = silent(&out.doc.content);
-        for (shows, numbers) in &self.0 {
+        for (more, numbers) in &self.unseen {
+            let hint = if *more { hint } else { "" };
+            let plural = if numbers.len() > 1 { "s" } else { "" };
+            let at = format!("{unit}{plural} {}", ranges(numbers));
+            out.warn(format!(
+                "No visible text on {at}: the text layer there does not show and was left out.{hint}"
+            ));
+        }
+        for (shows, numbers) in &self.kinds {
             let plural = if numbers.len() > 1 { "s" } else { "" };
             let at = format!("{unit}{plural} {}", ranges(numbers));
             out.warn(match shows {
@@ -247,6 +266,27 @@ mod tests {
         assert!(
             text.ends_with("38, 40 and 40 more. OCR may be required."),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn pages_whose_text_was_left_out_say_so() {
+        let mut pages = WithoutText::default();
+        pages.add(1, Shows::Pictures);
+        for page in [2, 3, 5] {
+            pages.add_unseen(page, Shows::Pictures);
+        }
+        pages.add_unseen(9, Shows::Nothing);
+        let mut out = builder();
+        pages.report(&mut out, "layer on", "page", true);
+        assert_eq!(
+            out.doc.warnings,
+            [
+                "No visible text on page 9: the text layer there does not show and was left out.",
+                "No visible text on pages 2-3, 5: the text layer there does not show and was left out. \
+                 OCR may be required.",
+                "No text layer on page 1: only pictures. OCR may be required.",
+            ]
         );
     }
 

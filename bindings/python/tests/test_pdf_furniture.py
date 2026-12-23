@@ -2559,7 +2559,9 @@ def test_the_text_of_a_placed_graphic_is_that_of_its_page(tmp_path):
     page.save()
     doc = doctwill.load(path)
     assert doc.content.count("Harbour Office") == 1
-    assert [p for p, _, words in furniture(doc) if str(p + 30) in words] == list(range(2, 7))
+    # The number at the foot of the first page is none of the title that stands above it.
+    assert "# Siskin Merlin Bittern\n" in doc.content
+    assert [p for p, _, words in furniture(doc) if str(p + 30) in words] == list(range(1, 7))
 
 
 def test_a_page_with_a_picture_alone_loses_the_head_that_the_pages_of_text_have(tmp_path):

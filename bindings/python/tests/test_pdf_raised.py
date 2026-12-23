@@ -10,10 +10,16 @@ that the page also shows on the line stay as they are.
 import doctwill
 import pytest
 import test_raised_text as common
+from test_pdf_characters import to_unicode
 from test_pdf_paint import canvas
 from test_pdf_scripts import DESCRIPTOR, FONT, stream, w, write
 
 BODY = 12
+
+
+def paint(run, colour):
+    """A run in a colour, and the text after it black."""
+    return b"%s\n%s\n0 g" % (colour, run)
 
 
 def runs(x, y, *parts, size=BODY):
@@ -145,6 +151,91 @@ def test_a_rise_that_the_file_sets_is_marked_at_any_size(tmp_path):
             b"/F1 12 Tf 0 Ts ( cells were seen) Tj ET" % size,
         )
         assert "about 10<sup>3</sup> cells" in text, text
+
+
+@pytest.mark.parametrize(
+    ("line", "wanted"),
+    [
+        # The blank behind the word, as wide as justified lines have them, lies under the index.
+        (
+            [body(b"diluted \\(OD  "), down(b"600", gap=-w(b"  ", BODY)), body(b" = 0.01\\) with cells")],
+            "diluted (OD<sub>600</sub> = 0.01) with cells",
+        ),
+        # The index has a little less than half the size of its word.
+        (
+            [body(b"the BOD"), down(b"5", 5.9), body(b", the COD and the pH")],
+            "the BOD<sub>5</sub>, the COD and the pH",
+        ),
+    ],
+)
+def test_an_index_stands_at_its_word_and_not_behind_the_line(tmp_path, line, wanted):
+    assert read(tmp_path, runs(60, 700, *line)) == wanted
+
+
+def test_an_index_in_another_black_stands_at_its_letter(tmp_path):
+    # Many files set their text in two blacks, 0 and #231F20.
+    black = b"0.137 0.122 0.125 rg"
+    index = 60 + w(b"with H", BODY)
+    line = [
+        runs(60, 700, body(b"with H")),
+        paint(runs(index, 700, down(b"2", 5.8)), black),
+        runs(index + w(b"2", 5.8), 700, body(b"O at last")),
+    ]
+    assert read(tmp_path, *line) == "with H<sub>2</sub>O at last"
+
+
+def test_a_word_beside_a_large_letter_stays_a_word(tmp_path):
+    # Two lines of a heading in smaller capitals begin beside its first letter.
+    lines = [
+        runs(60, 600, (b"M", 72, 0), (b"ISCELLANEOUS", 50, 11), (b"S", 72, 0)),
+        runs(60 + w(b"M", 72), 600, (b"NOTICES/HEARINGS", 36, -30)),
+        runs(60, 540, body(b"Notice of abandoned property, received by the State Comptroller")),
+    ]
+    text = read(tmp_path, *lines)
+    assert "NOTICES/HEARINGS" in text and "ISCELLANEOUS" in text, text
+    assert "<su" not in text, text
+
+
+@pytest.mark.parametrize(
+    ("rise", "tab"),
+    [
+        (3.2, 22),  # a tab of two and a half em, as Word sets it
+        (3.2, 11),  # the addresses of a paper
+        (4.6, 14),  # so high that the number stood in a paragraph of its own
+    ],
+)
+def test_the_number_of_a_note_stands_a_tab_before_it(tmp_path, rise, tab):
+    notes = [
+        (b"28", b"17 CFR 240.17Ad-22\\(e\\)\\(2\\)."),
+        (b"29", b"See Notice of Filing, 86 Fed. Reg. at 12058-59."),
+    ]
+    lines = [
+        runs(60, 120 - 14 * at, (number, 6, rise), (text, 9, 0, tab))
+        for at, (number, text) in enumerate(notes)
+    ]
+    page = runs(60, 700, body(b"The rule says so and the notes below give the source."))
+    text = read(tmp_path, page, *lines)
+    assert "<sup>28</sup> 17 CFR 240.17Ad-22(e)(2)." in text, text
+    assert "<sup>29</sup> See Notice of Filing, 86 Fed. Reg." in text, text
+
+
+def test_a_raised_number_sign_begins_a_note(tmp_path):
+    # At the start of a line it would begin a heading, so it stood behind a backslash, or was gone.
+    page = runs(60, 700, body(b"The rule says so and the notes below give the source."))
+    note = runs(60, 120, (b"#", 6, 3.2), (b"Compared to the untreated group.", 9, 0, 11))
+    text = read(tmp_path, page, note)
+    assert "the source. <sup>#</sup> Compared to the untreated group." in text, text
+
+
+def test_a_small_number_beside_the_middle_of_its_line_is_no_note(tmp_path):
+    # A list or the legend of a map, whose numbers stand in boxes.
+    names = [b"Hawke Bay Today", b"Baker Tilly Staples Rodway", b"Bramwell Bate Lawyers"]
+    lines = [
+        runs(60, 700 - 20 * at, (b"%d" % (at + 5), 7, 1.4), (name, 11, 0, 24))
+        for at, name in enumerate(names)
+    ]
+    text = read(tmp_path, *lines)
+    assert "Baker Tilly Staples Rodway" in text and "<su" not in text, text
 
 
 def test_an_index_and_the_exponent_behind_it_are_two_runs(tmp_path):
@@ -288,6 +379,48 @@ def test_a_fraction_is_parted_from_the_whole_number_before_it(tmp_path, size):
         runs(72, 660, *number(b"A pipe of 2", b"7", b"16"), body(b" inches, or 7/16 of them")),
     )
     assert "exceed 33 1/3% of the sum" in text and "of 2 7/16 inches, or 7/16 of" in text, text
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # The lower number and the text behind it are one run in height and size.
+        [body(b"Posters of 19"), up(b"1/"), (b"2", 10, 0), body(b"x39 inches")],
+        [body(b"Posters of 19"), up(b"1"), body(b"/"), (b"2", 10, 0), body(b"x39 inches")],
+        # The slash stands between the heights of its numbers.
+        [body(b"Posters of 19"), up(b"1", rise=5), (b"/", 11, 2), down(b"2", rise=0), body(b"x39 inches")],
+    ],
+    ids=["one run", "two runs", "slash"],
+)
+def test_a_fraction_before_other_text_and_around_a_raised_slash(tmp_path, line):
+    text = read(tmp_path, runs(72, 700, *line))
+    assert text == "Posters of 19 1/2x39 inches"
+
+
+def test_a_font_can_have_digits_of_its_own_for_fractions(tmp_path):
+    """They stand on the line in the size of the text, and only their width tells 1 7/8 from 17/8. Or one glyph is
+    all of the fraction."""
+    own = {97 + i: (sign, 340) for i, sign in enumerate("0123456789")}
+    own |= {107: ("/", 160), 108: ("1/8", 760)}
+    signs = {code: (chr(code), 500) for code in range(32, 91)} | own
+    letters = [(code, sign.encode("utf-16-be").hex().encode()) for code, (sign, _) in signs.items()]
+    rows = b"".join(b"<%02X><%s>" % letter for letter in letters)
+    widths = b" ".join(b"%d" % signs.get(code, ("", 0))[1] for code in range(32, 109))
+    small = bytes.maketrans(b"0123456789/", b"abcdefghijk")
+    line = b"BALLS OF 1" + b"7/8".translate(small) + b" AND 12" + b"15/16".translate(small)
+    line += b" INCHES, 8l LONG, l THICK, 17/8 OF 60"
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+        4: stream(b"BT /F1 10 Tf 72 700 Td (" + line + b") Tj ET"),
+        5: b"<</Type/Font/Subtype/TrueType/BaseFont/Olive/FirstChar 32/LastChar 108/Widths[" + widths + b"]"
+        b"/Encoding<</Differences[108/oneeighth]>>/FontDescriptor 6 0 R/ToUnicode 7 0 R>>",
+        6: DESCRIPTOR,
+        7: stream(to_unicode(b"%d beginbfchar" % len(signs) + rows + b"endbfchar")),
+    }
+    text = doctwill.load(str(write(tmp_path / "own.pdf", objects))).content.strip()
+    assert text == "BALLS OF 1 7/8 AND 12 15/16 INCHES, 8 1/8 LONG, 1/8 THICK, 17/8 OF 60"
 
 
 def test_a_fraction_behind_a_whole_number_in_a_cell(tmp_path):

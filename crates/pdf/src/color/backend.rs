@@ -165,6 +165,12 @@ mod noop_impl {
 
 pub type ActiveIccBackend = NoOpBackend;
 
+/// Whether a profile can change a colour. Without a backend it is not worth
+/// unpacking: many are larger than the picture that names them.
+pub const fn has_backend() -> bool {
+    false
+}
+
 /// Backend-name diagnostic for `Debug` output and the
 /// `BACKEND_NAME` reporting hook the round-7 probes consume.
 pub const fn active_backend_name() -> &'static str {
