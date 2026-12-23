@@ -71,6 +71,18 @@ def test_a_description_stands_in_the_sign():
 
 
 @pytest.mark.parametrize(
+    "description",
+    [
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+        "Ein Bild, das Text enthält.&#10;&#10;Beschreibung automatisch generiert.",
+        "Imagen que contiene texto&#10;&#10;Descripción generada con confianza alta",
+    ],
+)
+def test_what_no_person_wrote_is_no_description(description):
+    assert lines(album(words() + photo(3, description=description))) == ["Pumps", SIGN]
+
+
+@pytest.mark.parametrize(
     "case, signs",
     {
         "small": (photo(3, SMALL), 0),

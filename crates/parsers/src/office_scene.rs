@@ -712,9 +712,9 @@ impl<'a> Scene<'a> {
         };
         let side = self.side;
         // The frame of a text says little about its place, unless one sees the frame.
-        let seen = |at: usize| {
+        let letters = |at: usize| {
             let (shape, spot) = (&shapes[at], spots[at]?);
-            if shape.kind != Kind::Text || !shape.filled || !spot.upright || shape.framed() {
+            if shape.kind != Kind::Text || !shape.filled || !spot.upright {
                 return None;
             }
             if let Some(seen) = texts.seen(at) {
@@ -724,7 +724,7 @@ impl<'a> Scene<'a> {
             let markup = &xml[shape.span.clone()];
             Some(letters::seen(markup, &usual, spot.sides))
         };
-        slide_order::order(&nodes, size, side, single, seen)
+        slide_order::order(&nodes, size, side, single, letters)
     }
 
     /// The file of the picture in a shape.
@@ -981,6 +981,8 @@ fn thing(shape: &Shape, spot: &Spot, size: [f64; 2]) -> Option<Thing> {
     Some(Thing {
         frame: spot.sides,
         seen: spot.sides,
+        letters: spot.sides,
+        framed: shape.framed(),
         words: shape.filled || shape.kind == Kind::Other,
         picture,
         title: shape.titled(),
