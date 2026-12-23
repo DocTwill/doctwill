@@ -906,14 +906,15 @@ impl<'a> Cell<'a> {
         self.x1 = self.x1.max(p.x1);
         self.lines.push(p);
     }
+    // All lines of a field can have gone to the ones beside it. It counts for no row then.
     pub fn top(&self) -> f32 {
-        self.lines[0].y
+        self.lines.first().map_or(f32::MIN, |line| line.y)
     }
     pub fn low(&self) -> f32 {
         self.lines.iter().map(|l| l.y).fold(f32::MAX, f32::min)
     }
     pub fn em(&self) -> f32 {
-        self.lines[0].em
+        self.lines.first().map_or(0., |line| line.em)
     }
     /// Characters in the field, wherever they are.
     pub fn length(&self) -> usize {
@@ -2040,6 +2041,22 @@ pub(crate) mod tests {
             char_widths: vec![w; n],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_field_without_lines_counts_for_no_row() {
+        let spans = [run("Area", 50., 700., 5., 0), run("Size", 50., 688., 5., 1)];
+        let pieces = pieces(&spans).unwrap();
+        let row = |n: usize| Row {
+            cells: vec![Cell::of(vec![pieces[n].clone()]), Cell::of(Vec::new())],
+        };
+        let rows = [row(0), row(1)];
+        assert_eq!(
+            (rows[0].top(), rows[0].low(), rows[0].em()),
+            (700., 700., 10.)
+        );
+        let beside = super::super::weave::beside(&rows, true);
+        assert_eq!(beside, [695.5..695.5, 683.5..683.5]);
     }
 
     /// The places of the letters, with a list of those that are no blanks.
