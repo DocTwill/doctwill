@@ -64,8 +64,11 @@ _LETTER = re.compile(r"[^\W\d_]")
 # Raised or lowered text whose tag has no end, or is cut in two itself.
 _TORN = re.compile(r"<(?:s(?:u(?:[bp](?:>(?:(?!</su[bp]>).)*)?)?)?)?$")
 # The end of a sentence. A number or a small letter behind the sign goes on with it, as in "No. 7" or "e.g. a pump", and
-# a point behind one letter or a short number is no end, as in "J. Doe" or "2. Pumps".
-_SENTENCE = re.compile(r"(?:(?<!\b\w)(?<!\b\d\d)\.|[!?…])[\"'”’»)\]*_]*\s+(?=(\S))|[。！？][”’」』）]*")
+# a point behind one letter or a short number is no end, as in "J. Doe" or "2. Pumps". The sign stands first and the
+# looks behind follow it, so that a search goes from sign to sign and tries nothing at the letters between them.
+_SENTENCE = re.compile(
+    r"[.!?…。！？](?:(?<![。！？])(?<!\b\w\.)(?<!\b\d\d\.)[\"'”’»)\]*_]*\s+(?=(\S))|(?<=[。！？])[”’」』）]*)"
+)
 # The signs that end a sentence or a part of one.
 _ENDS = (".", "!", "?", "…", ",", ";", "。", "！", "？", "，", "；")
 # The most characters of a title or label of rows that units repeat, and the most titles that follow each other as the
