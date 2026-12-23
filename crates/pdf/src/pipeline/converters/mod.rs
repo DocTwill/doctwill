@@ -26,7 +26,8 @@ pub use markdown::MarkdownOutputConverter;
 pub use marks::{adorned, list_sign, may_mark, speaks, tick_box};
 pub use paragraphs::{mostly_caseless, Run, Text, Turn};
 pub use sections::{
-    clause, clauses, counts_on, depth, heads_nothing, no_title, numbered_title, Items, Look,
+    clause, clauses, counts_on, depth, heads_nothing, law, no_title, numbered_title, Items, Look,
+    ARTICLE,
 };
 
 use crate::error::Result;
