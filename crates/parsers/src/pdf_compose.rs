@@ -70,8 +70,13 @@ impl Links {
         self.areas.push((area, at));
     }
 
+    /// The address of an area.
+    pub fn address(&self, at: usize) -> &str {
+        &self.addresses[at]
+    }
+
     /// The areas on the line at `y` which reach into the range from `x0` to `x1`.
-    fn near(&self, x0: f32, x1: f32, y: f32) -> Vec<(Rect, usize)> {
+    pub fn near(&self, x0: f32, x1: f32, y: f32) -> Vec<(Rect, usize)> {
         let here = |r: &Rect| {
             r.x - 1. <= x1 && x0 <= r.x + r.width + 1. && r.y - 1. <= y && y <= r.y + r.height + 1.
         };
