@@ -5270,6 +5270,9 @@ impl FontInfo {
                 if let Some(letters) = self.letters_by_name(code, &text) {
                     return Some(letters);
                 }
+                if matches!(&*text, " " | "\u{a0}") && self.is_accent(code, width) {
+                    return Some(String::new());
+                }
                 if !text.is_empty()
                     && text.chars().all(|c| {
                         matches!(c, '\u{fffd}'..='\u{ffff}') || c.is_control() && !c.is_whitespace()
