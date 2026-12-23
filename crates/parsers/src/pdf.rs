@@ -189,10 +189,14 @@ fn clean_key(text: &str) -> String {
             .map(|c| char::from(c.to_ascii_lowercase()))
             .collect();
     }
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let mut key = String::with_capacity(text.len());
+    for c in text.chars().filter(|c| c.is_alphanumeric()) {
+        match c.is_ascii() {
+            true => key.push(c.to_ascii_lowercase()),
+            false => key.extend(c.to_lowercase()),
+        }
+    }
+    key
 }
 
 // Locate the rendered paragraphs in the original spans. Match each occurrence
