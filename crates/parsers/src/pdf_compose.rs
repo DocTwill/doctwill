@@ -3960,6 +3960,42 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_text_goes_on_behind_the_number_of_its_line() {
+        // Every fifth line of a bill has its number in the margin, painted before the line.
+        let lines = [
+            (
+                "(b) consult on the rules for the boats of the harbour",
+                72.,
+                700.,
+            ),
+            (
+                "and report on what the captains and the pilots say, to",
+                72.,
+                687.,
+            ),
+            ("15", 400., 674.),
+            (
+                "the members of the board and to all owners of a boat;",
+                72.,
+                674.,
+            ),
+            (
+                "(c) keep a list of the boats that stay for the winter.",
+                72.,
+                661.,
+            ),
+        ];
+        let text = bodies(&painted(&lines, 5.)).1;
+        let item = "(b) consult on the rules for the boats of the harbour and report on what the \
+                    captains and the pilots say, to the members of the board and to all owners of a boat;";
+        assert_eq!(text[0], item);
+        assert_eq!(
+            text[1],
+            "(c) keep a list of the boats that stay for the winter."
+        );
+    }
+
+    #[test]
     fn rows_that_are_no_table_are_one_text_with_the_lines_around_them() {
         // The blanks in two lines of the paragraph stand below each other.
         let lines = [

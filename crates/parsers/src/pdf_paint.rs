@@ -1154,12 +1154,52 @@ fn join(bits: Vec<Bit>) -> Vec<Piece> {
     pieces
 }
 
+/// Whether a piece is a number or a sign in the margin behind a block, such as the number of a line.
+/// One before it can be the number of an item.
+fn margin(g: &Group, p: &Piece) -> bool {
+    p.x0 > g.x1 + 0.5 * p.em && names_note(&p.text())
+}
+
+/// Whether a piece is the next line of the text that a block ends with, or the text of its last item.
+fn goes_on_below(g: &Group, p: &Piece) -> bool {
+    let row = g.rows.last().filter(|row| row.cells.len() == 1);
+    let Some((cell, last)) = row.and_then(|row| Some((&row.cells[0], row.cells[0].lines.last()?)))
+    else {
+        return false;
+    };
+    let drop = (last.y - p.y) / p.em;
+    let edge = |a: f32, b: f32| (a - b).abs() < 0.5 * p.em;
+    let (above, text) = (last.text(), p.text());
+    let below = (0.45..1.7).contains(&drop) && (edge(cell.x0, p.x0) || edge(cell.x1, p.x1));
+    let beside = drop.abs() < 0.2 && (0. ..4. * p.em).contains(&(p.x0 - last.x1));
+    !names_note(&text) && (below && !names_note(&above) || beside && names_item(&above))
+}
+
 pub(crate) fn groups<'a>(pieces: Vec<Piece<'a>>) -> Vec<Group<'a>> {
     let mut groups: Vec<Group> = Vec::new();
-    for p in pieces {
+    // The groups of signs in the margin that are painted since the last block of text, which goes on
+    // behind them.
+    let mut signs = 0;
+    for mut p in pieces {
+        let text = groups.len().checked_sub(signs + 1);
+        let sign = text.is_some_and(|at| margin(&groups[at], &p));
+        let goes_on = |at: &usize| signs > 0 && !sign && goes_on_below(&groups[*at], &p);
+        if let Some(at) = text.filter(goes_on) {
+            match groups[at].add(p) {
+                Some(rest) => p = rest,
+                None => continue,
+            }
+        }
         let rest = match groups.last_mut() {
             Some(g) => g.add(p),
             None => Some(p),
+        };
+        // Several numbers side by side are the row of a table, which can be painted before its name.
+        let row = groups.last().and_then(|g| g.rows.last());
+        signs = match &rest {
+            Some(_) if sign => signs + 1,
+            None if sign && row.is_some_and(|row| row.cells.len() == 1) => signs,
+            _ => 0,
         };
         if let Some(p) = rest {
             groups.push(Group::new(p));
