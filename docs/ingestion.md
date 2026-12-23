@@ -130,6 +130,8 @@ Short neighboring passages can join across pages, slides or sections while they 
 
 A table or chart smaller than one search unit shares its passage with the text beside it, which often says what it shows, for which time and in which unit. It takes whole paragraphs, the nearest ones above and below it in turn, while the passage fits in one search unit. Text of another section or slide joins only when all of it fits. A few words that are left between two tables join the table below them, whatever its size. The packet keeps the `kind`, `data` and heading path of its table or chart. Each entry of its `evidence` also has the `kind` of its block, so `kind` and `span` together tell where that stands in the text. The rows of an XLSX or XLSM worksheet keep passages of their own.
 
+A chart that is too long for one passage is cut between its rows, and each part repeats the heading and the names of the columns.
+
 The evidence packet uses a separate budget of `max(4096, 8 * chunk_size)` ordinary o200k tokens for text and metadata. With the default passage size, that is 32,768 tokens. This budget excludes the separate embedding layers and assembled excerpts. Check the available room in your model before sending full packets.
 
 ## Multiple vector inputs per chunk
