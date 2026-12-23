@@ -141,7 +141,6 @@ struct Paragraph {
     indent: i32,
     /// Which list it is in.
     list: i32,
-    centred: bool,
     table: bool,
     nest: usize,
 }
@@ -355,8 +354,8 @@ struct Reader<'a> {
     fields: Vec<Field>,
     links: Vec<String>,
     flows: Vec<Flow>,
-    /// Whether the text of a paragraph stands in the middle, or at the right. Only the look of cells
-    /// needs it, so it is not part of the state that each group copies.
+    /// Whether the text of a paragraph stands in the middle, or at the right. Only the look of cells and
+    /// of titles needs it, so it is not part of the state that each group copies.
     aligned: (bool, bool),
     /// Settings of the next cell, and the shape of rows at each depth.
     edge: Edge,
@@ -1554,8 +1553,6 @@ impl Reader<'_> {
             "ilvl" => self.state.paragraph.level = value.clamp(0, 8) as usize,
             "li" => self.state.paragraph.indent = value,
             "ls" => self.state.paragraph.list = value,
-            "qc" => self.state.paragraph.centred = true,
-            "ql" | "qr" | "qj" => self.state.paragraph.centred = false,
             "intbl" => self.state.paragraph.table = true,
             "itap" => {
                 let next = value.clamp(0, MAX_TABLES as i32) as usize;
@@ -2242,7 +2239,7 @@ impl Reader<'_> {
                     block: flow.blocks.len(),
                     title,
                     other: purpose == Some(Purpose::Other),
-                    centred: paragraph.centred,
+                    centred: self.aligned.0,
                     list: usize::try_from(paragraph.list).unwrap_or(0),
                 };
                 let stated = heading.is_some();
