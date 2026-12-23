@@ -1,16 +1,17 @@
-"""The title of a slide of a binary deck (.ppt, .pps): one in a plain text box or in WordArt, and the lines of one in a
-placeholder. The rules are those of PPTX slides."""
+"""The title of a slide of a binary deck (.ppt, .pps): one in a plain text box or in WordArt, the lines of one in a
+placeholder, and what somebody wrote about a picture. The rules are those of PPTX slides."""
 
 import struct
 
 import doctwill
 import pytest
 from test_hidden_pictures import ppt_holder, ppt_record
-from test_ppt_hidden_shapes import FHIDDEN, FLAGS, build_deck, chars, fopt, text_header
-from test_ppt_order import FLOW, HEAD, OTHER, SIZE, TITLE, UPRIGHT, anchor, form, group, wordart
+from test_ppt_hidden_shapes import CUT_TABLE, FHIDDEN, FLAGS, build_deck, chars, fopt, text_header
+from test_ppt_order import FLOW, HEAD, OTHER, SIZE, TITLE, UPRIGHT, anchor, form, group, picture, wordart
+from test_ppt_picture_places import png
 
 BODY = 1
-ROTATION = 0x0004
+ROTATION, DESCRIPTION = 0x0004, 0xC381
 TEXT = (300, 1200, 5000, 2200)
 LEFT, RIGHT = (300, 200, 2400, 500), (3000, 200, 2400, 500)
 BESIDE = (-6000, 200, 5000, 500)
@@ -181,3 +182,46 @@ def test_a_hidden_text_is_not_the_title(tmp_path):
         GREW,
     ]
     assert content(*shapes) == ["# Results", *SAID]
+
+
+def described(words, place=(300, 2700, 2400, 1200), number=1, *more):
+    """The shape of a picture with what somebody wrote about it."""
+    # Another property that has its words behind the table comes first.
+    words = [(each + "\0").encode("utf-16-le") for each in ("Picture 2", words)]
+    table = b"".join(struct.pack("<HI", *each) for each in zip((0xC380, DESCRIPTION), map(len, words)))
+    table = ppt_record(0xF122, table + b"".join(words), instance=2, version=3)
+    return ppt_holder(0xF004, picture(place, number)[8:], table, *more)
+
+
+PICTURES = (png(0), png(1))
+
+
+def test_what_somebody_wrote_about_a_picture_stands_in_its_sign():
+    def signs(*shapes):
+        title = text(HEAD, line("Results", 28), kind=TITLE)
+        lines = content(title, GREW, *shapes, pictures=PICTURES)
+        assert lines[:3] == ["# Results", *SAID]
+        return lines[3:]
+
+    for words in ("Map of the routes", "Größe der Pumpe"):
+        assert signs(described(words)) == [f"<!-- picture: {words} -->"]
+    # The name of its file says nothing.
+    assert signs(described("routes.png")) == ["<!-- picture -->"]
+    # A small one has a sign only for the sake of its words.
+    small = (5300, 3900, 200, 200)
+    assert signs(described("Our logo", small)) == ["<!-- picture: Our logo -->"]
+    assert signs(described("logo.png", small)) == []
+
+
+def test_words_about_a_picture_that_nobody_sees_stay_out():
+    hidden = [(FLAGS, FHIDDEN)]
+    leaks = [
+        described("LEAK", LEFT, 1, fopt(hidden, 0xF121)),
+        # Its flags are cut, so it can be hidden.
+        described("LEAK", LEFT, 1, CUT_TABLE),
+        described("LEAK", BESIDE),
+        group(LEFT, LEFT, described("LEAK", LEFT), props=hidden),
+    ]
+    shown = [described("A pump", RIGHT, 2), described("A valve")]
+    signs = ["<!-- picture: A pump -->", "<!-- picture: A valve -->"]
+    assert content(GREW, *leaks, *shown, pictures=PICTURES) == [signs[0], *SAID, signs[1]]

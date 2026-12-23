@@ -11,7 +11,7 @@ use crate::{
     ppt_lists::{Styles, Text},
     ppt_pictures::{
         CHILD_ANCHOR, CLIENT_ANCHOR, DG_CONTAINER, DRAWING, FSP, GROUP, PATRIARCH, PROPERTIES,
-        SHAPE, fill, mark, pib, properties, records, shape,
+        SHAPE, description, fill, mark, pib, properties, records, shape,
     },
     ppt_tables::{read_i32, read_u16, shape_is_table, shape_wordart, wordart_paragraph},
     slide_order::{self, Letters, Node, Order, Side, Thing},
@@ -249,6 +249,8 @@ struct Holds {
     art: Option<String>,
     /// Its place among the shapes with a picture, and the picture that it names.
     picture: Option<(usize, usize)>,
+    /// What somebody wrote about that picture.
+    description: Option<String>,
     /// Its places among the embedded objects and the tables of the shared reader.
     object: Option<usize>,
     grid: Option<usize>,
@@ -419,6 +421,7 @@ impl Stage<'_> {
         if numbers.eq(&self.slide.image_refs) {
             for (place, (at, number)) in pictures.into_iter().enumerate() {
                 holds[at].picture = Some((place, number));
+                holds[at].description = self.described(at);
             }
         }
         if !self.slide.ole_object_refs.is_empty() {
@@ -441,6 +444,14 @@ impl Stage<'_> {
             }
         }
         holds
+    }
+
+    /// What somebody wrote about the picture of a shape, if one sees that.
+    fn described(&self, at: usize) -> Option<String> {
+        let shape = &self.shapes[at];
+        let away = |size| shape.frame.is_some_and(|frame| beside(frame, size));
+        let shows = !shape.hidden && !self.size.is_some_and(away);
+        shows.then(|| description(shape.body)).flatten()
     }
 
     /// Find the groups that the shared reader gives as tables: it does so in the order of the file, and
@@ -672,7 +683,7 @@ impl Page {
             let object = own.object.and_then(|place| objects.get(place));
             let object = object.and_then(|&place| parts[place].take());
             match own.picture {
-                Some((place, _)) => elements.push(mark(place, object)),
+                Some((place, _)) => elements.push(mark(place, object, own.description)),
                 None => elements.extend(object),
             }
         }
