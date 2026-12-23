@@ -105,6 +105,16 @@ def test_a_scanned_page_becomes_text():
     assert half.content == "Page one" and any("page 2" in warning for warning in half.warnings)
 
 
+def test_what_a_caller_says_beside_the_text_is_kept():
+    data = page_of(("", coded(scan("A"))))
+    (image,) = doctwill.load_bytes("a.html", data, extract_images=True).images
+    answer = {"text": "Sales by month", "kind": "chart", "legibility": "clear", "model": "eyes", "confidence": 90}
+    doc = doctwill.load_bytes("a.html", data, readings={image["id"]: answer})
+    (reading,) = doc.readings
+    assert "Sales by month" in doc.content and reading["model"] == "eyes" and reading["confidence"] == 0.9
+    assert (reading["kind"], reading["legibility"]) == ("chart", "clear")
+
+
 def test_other_pictures_stay_as_they_are():
     data = word([("A red pump", scan("PUMP 1")), ("A blue pump", scan("PUMP 2"))])
     plain = doctwill.load_bytes("a.docx", data)

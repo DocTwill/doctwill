@@ -81,6 +81,117 @@ pub(super) fn codes(xml: &str) -> Edits {
     edits
 }
 
+/// The edits that take the address from each link field with another link in it. The shared reader makes
+/// one run of the inner link and forgets how its letters look, so that hidden words came out. A click
+/// follows the inner one.
+pub(super) fn outer_links(xml: &str) -> Edits {
+    const TAG: &str = "<w:fldChar ";
+    #[derive(Default)]
+    struct Field {
+        /// The parts of its code. Mostly there is one, and more where other fields stand in it.
+        code: Range<usize>,
+        more: Vec<Range<usize>>,
+        /// Where its result begins.
+        result: Option<usize>,
+        /// There is a link in its result.
+        holds: bool,
+    }
+    let bytes = xml.as_bytes();
+    let mut edits = Edits::new();
+    let mut fields: Vec<Field> = Vec::new();
+    let texts = memmem::Finder::new("<w:instrText");
+    // The other links, by their places. They are looked for with the first field that ends.
+    let (mut links, mut from) = (None, 0);
+    for at in memmem::find_iter(bytes, TAG) {
+        let Some(end) = xml[at..].find('>').map(|end| at + end + 1) else {
+            break;
+        };
+        let part = std::mem::replace(&mut from, end)..at;
+        if let Some(field) = fields.last_mut().filter(|field| field.result.is_none()) {
+            match field.code.is_empty() {
+                true => field.code = part,
+                false => field.more.push(part),
+            }
+        }
+        match value(&xml[at + TAG.len()..end], "w:fldCharType") {
+            Some("begin") => fields.push(Field::default()),
+            Some("separate") => {
+                if let Some(field) = fields.last_mut() {
+                    field.result.get_or_insert(end);
+                }
+            }
+            Some("end") => {
+                let Some(field) = fields.pop() else {
+                    continue;
+                };
+                let Some(result) = field.result else {
+                    continue;
+                };
+                let links = links.get_or_insert_with(|| other_links(xml));
+                let first = links.partition_point(|link| *link < result);
+                let holds = field.holds || links.get(first).is_some_and(|link| *link < at);
+                let outer = fields.last_mut().filter(|outer| outer.result.is_some());
+                // Most fields hold no link and stand in no other.
+                if !holds && outer.is_none() {
+                    continue;
+                }
+                let code: Vec<_> = std::iter::once(&field.code)
+                    .chain(&field.more)
+                    .flat_map(|part| instructions(xml, &texts, part.clone()))
+                    .collect();
+                let words = code.iter().map(|part| &xml[part.clone()]);
+                let link = is_link(&words.collect::<String>());
+                if let Some(outer) = outer {
+                    outer.holds |= link || holds;
+                }
+                if link && holds {
+                    edits.extend(code.into_iter().map(|part| (part, String::new())));
+                }
+            }
+            // Nobody knows what this one does to the fields around it.
+            _ => fields.clear(),
+        }
+    }
+    edits
+}
+
+/// Where the links begin that are no fields of several runs.
+fn other_links(xml: &str) -> Vec<usize> {
+    let bytes = xml.as_bytes();
+    let short = memmem::find_iter(bytes, "<w:fldSimple").filter(|at| {
+        let tag = xml[*at..].split('>').next().unwrap_or_default();
+        value(tag, "w:instr").is_some_and(is_link)
+    });
+    let mut links: Vec<_> = short.collect();
+    links.extend(memmem::find_iter(bytes, "<w:hyperlink"));
+    links.sort_unstable();
+    links
+}
+
+/// Where the texts in a part of a code stand.
+fn instructions(
+    xml: &str,
+    texts: &memmem::Finder<'_>,
+    code: Range<usize>,
+) -> impl Iterator<Item = Range<usize>> {
+    let (text, first) = (&xml[code.clone()], code.start);
+    texts.find_iter(text.as_bytes()).filter_map(move |at| {
+        let start = at + text[at..].find('>')? + 1;
+        let end = start + text[start..].find('<')?;
+        (!text[at..start].ends_with("/>")).then_some(first + start..first + end)
+    })
+}
+
+/// Whether the code of a field, as it stands in the markup, is that of a link.
+fn is_link(code: &str) -> bool {
+    let plain = match memchr::memchr(b'&', code.as_bytes()) {
+        Some(_) => quick_xml::escape::unescape(code).unwrap_or(code.into()),
+        None => code.into(),
+    };
+    let word = plain.split_whitespace().next();
+    word.is_some_and(|word| word.to_ascii_uppercase().starts_with("HYPERLINK"))
+}
+
 /// Whether Word shows the code of a field that begins with `part`, in its own way or as a picture.
 fn shows_code(part: &str, result: &str) -> bool {
     let texts = part.split("<w:instrText").skip(1);

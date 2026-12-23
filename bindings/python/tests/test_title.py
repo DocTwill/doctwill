@@ -350,3 +350,20 @@ def test_ingest_names_a_report_whose_title_is_only_typed(tmp_path):
     (item,) = doctwill.ingest([rtf], chunk_size=512)
     assert all(chunk["document"]["title"] == "Care of Pumps Minutes of 3 May 2023" for chunk in item.chunks)
     assert all(chunk["text"].startswith("# Care of Pumps Minutes of 3 May 2023\n") for chunk in item.chunks)
+
+
+def test_a_title_has_no_address_of_a_link():
+    for text, name in (
+        ("[Water use](https://example.org/a_(b)) of the plant", "Water use of the plant"),
+        # A label with brackets of its own, as a number in a list of references
+        (
+            "Water use [[12,](https://example.org/12) [13]](https://example.org/13) here",
+            "Water use [12, [13]] here",
+        ),
+        ("Water use [[12]](https://example.org/12)", "Water use [[12]]"),
+        ("Water use [4] (new)", "Water use [4] (new)"),
+    ):
+        assert _plain(text) == name
+    start = time.perf_counter()
+    _plain("[a](" * 20_000 + "](" * 20_000)
+    assert time.perf_counter() - start < 1

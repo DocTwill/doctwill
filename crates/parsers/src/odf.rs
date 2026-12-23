@@ -51,13 +51,12 @@ pub(super) fn tag<'a>(node: Element<'a>) -> &'a str {
 }
 
 /// How many rows or cells an element stands for, or covers.
+/// How often a cell, a row or a column stands there, or how many of them it takes. Some programs write 0,
+/// which others read as 1.
 pub(super) fn count(node: Element<'_>, key: &str) -> Result<usize> {
-    attr(node, key)
-        .unwrap_or("1")
-        .parse()
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| invalid("invalid OpenDocument repetition"))
+    let count = attr(node, key).unwrap_or("1").parse::<usize>();
+    let count = count.map_err(|_| invalid("invalid OpenDocument repetition"))?;
+    Ok(count.max(1))
 }
 
 /// The level of a heading, from 1.
@@ -89,12 +88,24 @@ fn description<'a>(node: Element<'a>) -> Option<&'a str> {
                     | "http://www.w3.org/2000/svg"
             )
         )
-        || !node.parent_element().is_some_and(is_drawing)
+        || !node
+            .parent_element()
+            .is_some_and(|parent| is_drawing(parent) && !holds_text(parent))
     {
         return None;
     }
     let text = node.text()?.trim();
     crate::office::pictures::written(text).then_some(text)
+}
+
+/// Whether a frame is a text box and no picture. Its words stand in it, and no program shows what is
+/// said about it, which can be a note of another program for itself.
+fn holds_text(frame: Element<'_>) -> bool {
+    let holds = |name: &str| frame.children().any(|child| tag(child) == name);
+    holds("text-box")
+        && !["image", "object", "object-ole"]
+            .iter()
+            .any(|name| holds(name))
 }
 
 /// The title and the description of the frame around a picture.

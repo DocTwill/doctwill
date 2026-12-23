@@ -128,3 +128,35 @@ def test_the_parts_of_a_running_line_under_the_title_of_a_chapter_leave(tmp_path
     assert doc.content.count("Second edition") <= 2
     assert len([n for n, text in aside(doc) if "Second edition" in text]) >= 14
     assert [doc.content.count(title) for title in CHAPTERS] == [1, 1]
+
+
+def test_the_names_of_columns_in_the_lines_of_a_printer_stay(tmp_path):
+    """Each line of the list is one run, with blanks between its columns."""
+    path = tmp_path / "list.pdf"
+    page = canvas(str(path), pagesize=(792, 612))
+    for n in range(1, 9):
+        page.setFont("Courier", 9)
+        lines = [
+            f"{'HARBOUR UNION':>50}",
+            f"{'SUMMARY BUDGET REPORT':>54}",
+            f"{'PERIOD ENDING 10/31/10':>54}{'PAGE':>30}{n:>5}",
+            f"FUND  0{(n - 1) // 4 + 7}0 GENERAL",
+            f"{'**** ACTUAL LAST YEAR *****':>57}   {'**** ACTUAL THIS YEAR *****':>30}{'LEFT':>14}",
+            f"{'ACCOUNT':<30}{'MONTH':>12}{'YEAR TO DATE':>15}   {'MONTH':>15}{'YEAR TO DATE':>15}{'BUDGET':>14}",
+        ]
+        for i in range(44):
+            amounts = [(7919 * (31 * n + 4 * i + k)) % 900001 / 100 for k in range(5)]
+            shown = [f"{amount:,.2f}" for amount in amounts]
+            name = f"{31 * n + i} {words(n, i, 2).upper()}"
+            lines.append(
+                f"{name:<30}{shown[0]:>12}{shown[1]:>15}   {shown[2]:>15}{shown[3]:>15}{shown[4]:>14}"
+            )
+        for i, line in enumerate(lines):
+            page.drawString(36, 572 - 8 * i - (8 if i > 2 else 0) - (8 if i > 3 else 0), line)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    text = " ".join(doc.content.replace("|", " ").replace("\\*", "*").split())
+    assert text.count("ACTUAL LAST YEAR") == text.count("ACTUAL THIS YEAR") == 8, aside(doc)
+    assert text.count("BUDGET") - text.count("SUMMARY BUDGET REPORT") >= 8
+    assert text.count("SUMMARY BUDGET REPORT") == 1

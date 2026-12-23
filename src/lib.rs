@@ -115,17 +115,21 @@ impl Loader {
     #[doc(hidden)]
     pub fn begin(&self, path: impl AsRef<Path>) -> Result<(Document, Option<Digest>)> {
         let path = path.as_ref();
-        self.begin_bytes(path, self.read(path)?)
+        self.services
+            .begin(path, self.read(path)?, self.options, false)
     }
 
-    /// The same for buffered input.
+    /// The same for buffered input, and for a caller that is going to ask for the digest, as an index
+    /// does: a thread beside the reader makes that of a large file.
     #[doc(hidden)]
     pub fn begin_bytes(
         &self,
         name: impl AsRef<Path>,
         data: Vec<u8>,
     ) -> Result<(Document, Option<Digest>)> {
-        let mut read = self.services.begin(name.as_ref(), data, self.options)?;
+        let mut read = self
+            .services
+            .begin(name.as_ref(), data, self.options, true)?;
         name_pictures(&mut read.0);
         Ok(read)
     }

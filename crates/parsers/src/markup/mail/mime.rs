@@ -22,8 +22,27 @@ pub(super) fn parse(bytes: &[u8], limits: Limits) -> Result<(Message<'_>, bool, 
         left: limits.max_archive_bytes,
         cut: false,
     };
-    let message = reader.message(bytes, 1, 0)?;
+    let message = reader.message(headed(bytes), 1, 0)?;
     Ok((message, reader.cut, reader.deep))
+}
+
+/// The message without lines of blanks before its head, which one mail service writes. An empty line ends a
+/// head, so all of the message was text. What follows such lines and is no head stays as it is.
+fn headed(bytes: &[u8]) -> &[u8] {
+    const HEAD: usize = 16 << 10;
+    let mut rest = bytes;
+    while let Some(end) = memchr::memchr(b'\n', &rest[..rest.len().min(HEAD)])
+        && rest[..end].iter().all(u8::is_ascii_whitespace)
+    {
+        rest = &rest[end + 1..];
+    }
+    let near = &rest[..rest.len().min(HEAD)];
+    let whole = memchr::memrchr(b'\n', near).map_or(near, |end| &near[..end]);
+    let head = || crate::route::mail(&String::from_utf8_lossy(whole));
+    match rest.len() < bytes.len() && head() {
+        true => rest,
+        false => bytes,
+    }
 }
 
 struct Parts {

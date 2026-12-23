@@ -1091,6 +1091,9 @@ pub struct PdfDocument {
     /// a point, from the same pass. `None` until it has run, and for a
     /// document of one page.
     running_text_size: Mutex<Option<f32>>,
+    /// Modified by DocTwill: the fonts in which its pages show programs, from
+    /// the same pass.
+    program_fonts: Mutex<std::sync::Arc<HashSet<String>>>,
     /// Document-wide article threads (`/Threads`), parsed once. Reading-order
     /// resolution consults them per page, and parsing walks the whole page
     /// tree — so without this the cost per page scaled with the document.
@@ -1856,6 +1859,7 @@ impl PdfDocument {
             running_band: Mutex::new(None),
             running_turned: Mutex::default(),
             running_text_size: Mutex::new(None),
+            program_fonts: Default::default(),
             article_threads_cache: std::sync::OnceLock::new(),
             output_intent_cmyk_profile_cache: Mutex::new(None),
             accumulated_warnings: Mutex::new(Vec::new()),
@@ -10342,6 +10346,17 @@ impl PdfDocument {
                 }
 
                 if words.len() >= 2 {
+                    // Modified by DocTwill: the area of a picture, higher than eight
+                    // lines, can reach into a title beside it, over a part of its
+                    // height and of its words. An area drawn for words has the
+                    // whole height, that of a title and its picture all words.
+                    let inside = |r: &[f32; 4], x: f32| r[0] - 1.0 <= x && x <= r[2] + 1.0;
+                    let more = 0.2 * (sy1 - sy0);
+                    overlapping.retain(|(r, ..)| {
+                        r[3] - r[1] <= 8.0 * (sy1 - sy0)
+                            || r[1] - more <= sy0 && sy1 <= r[3] + more
+                            || words.iter().all(|w| inside(r, (w.2 + w.3) * 0.5))
+                    });
                     // Best link covering a word's midpoint, preferring the link
                     // with the largest vertical overlap on this baseline (so a
                     // neighbouring line's link reaching into descenders loses to
@@ -10608,6 +10623,45 @@ impl PdfDocument {
             letters.sort_unstable();
         }
         shown == told
+    }
+
+    /// Let the blank behind the sign of an item end where the text of the item begins. In
+    /// fonts of signs a blank is as wide as a letter, and some programs draw it first, so that
+    /// the first letters lie on it.
+    ///
+    /// Added by DocTwill.
+    fn cut_blanks_under_text(spans: &mut [crate::layout::TextSpan]) {
+        let is_sign = |text: &str| {
+            let mut signs = text.chars();
+            let first = signs.next();
+            first.is_some_and(crate::pipeline::converters::list_sign) && signs.next().is_none()
+        };
+        for at in 0..spans.len() {
+            let run = &spans[at];
+            let [sign, blank] = run.char_widths[..] else {
+                continue;
+            };
+            let of_signs = |name: &str| crate::fonts::symbol_fonts::Font::in_pdf(name).is_some();
+            if !run.text.strip_suffix(' ').is_some_and(is_sign) || !of_signs(&run.font_name) {
+                continue;
+            }
+            let end = run.bbox.x + run.bbox.width * sign / (sign + blank);
+            let near = run.font_size / 10.0;
+            let is_on_it = |text: &&crate::layout::TextSpan| {
+                text.bbox.x > end - near
+                    && text.bbox.x < run.bbox.right() - near
+                    && (text.bbox.y - run.bbox.y).abs() < run.font_size / 2.0
+            };
+            // The text can stand higher than its sign, and before it then.
+            let beside = [at.checked_sub(1), Some(at + 1)].into_iter().flatten();
+            let Some(text) = beside.filter_map(|n| spans.get(n)).find(is_on_it) else {
+                continue;
+            };
+            let end = text.bbox.x.max(end);
+            let run = &mut spans[at];
+            run.bbox.width = end - run.bbox.x;
+            run.char_widths[1] = (run.bbox.width - sign).max(0.0);
+        }
     }
 
     /// The marked sequence that a run stands in.
@@ -11362,6 +11416,8 @@ impl PdfDocument {
                 .get_or_insert(signatures);
             // Modified by DocTwill: the size of the text goes with them.
             *self.running_text_size.lock_or_recover() = *source.running_text_size.lock_or_recover();
+            let fonts = source.program_fonts.lock_or_recover().clone();
+            *self.program_fonts.lock_or_recover() = fonts;
         }
     }
 
@@ -12018,6 +12074,9 @@ impl PdfDocument {
                 span.text = Self::fix_digit_logicalnot_decimal(&span.text);
             }
         }
+
+        // Modified by DocTwill: the text of an item begins where its sign ends.
+        Self::cut_blanks_under_text(&mut spans);
 
         // Re-attach oversized lone leading capitals to their word before the
         // reading-order sort can strand them (drop-cap / table-title initials).
@@ -16481,6 +16540,7 @@ impl PdfDocument {
         // Modified by DocTwill: letters per size, to half a point, over every
         // page, for the size of the text of the document.
         let mut sizes = crate::NumberMap::<i32, usize>::default();
+        let mut fonts = crate::pipeline::converters::ProgramFonts::default();
         for pi in 0..page_count {
             let Some((page, reusable)) = read(pi).0 else {
                 continue;
@@ -16490,7 +16550,11 @@ impl PdfDocument {
                 Ok((_, y, w, h)) if h > 0.0 => (y, w, h),
                 _ => continue,
             };
-            let tall = (page_height - page_bottom).max(0.0);
+            // Modified by DocTwill: the margins of the page that a reader sees,
+            // which can be a part of a larger sheet.
+            let sheet = (0.0, page_bottom, page_width, page_height);
+            let (_, foot, _, top) = self.get_page_visible_box(pi).unwrap_or(sheet);
+            let tall = (top - foot).max(0.0);
             let deep = BAND_DEPTH * tall;
             let head = deep.max(BAND_POINTS.0.min(BAND_POINTS.1 * tall));
             let runs = spans
@@ -16505,6 +16569,7 @@ impl PdfDocument {
             }
             // The header pass uses raw runs, before postprocess_spans.
             let body = &spans[..body_len(spans)];
+            fonts.look(body);
             let vertical = Self::page_is_vertical(body);
             // Require that the page has CONTENT outside the chrome band(s)
             // before counting band spans as candidate artifacts. Otherwise, a
@@ -16556,7 +16621,7 @@ impl PdfDocument {
                 );
                 let b = &s.bbox;
                 let finite = [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite());
-                let margin = b.y - page_bottom < deep || page_height - b.y - b.height < head;
+                let margin = b.y - foot < deep || top - b.y - b.height < head;
                 if (margin || said || short && b.y <= lowest)
                     && !vertical
                     && s.rotation_degrees == 0.0
@@ -16660,6 +16725,7 @@ impl PdfDocument {
         *self.running_turned.lock_or_recover() = std::sync::Arc::new(turned);
         let most = sizes.into_iter().max_by_key(|&(size, n)| (n, size));
         *self.running_text_size.lock_or_recover() = most.map(|(size, _)| size as f32 / 2.0);
+        *self.program_fonts.lock_or_recover() = std::sync::Arc::new(fonts.of_programs());
         Ok(signatures)
     }
 
@@ -17615,7 +17681,7 @@ impl PdfDocument {
 
     /// Modified by DocTwill: look at the paths of a page, which are kept for the next one who asks
     /// for them.
-    pub(crate) fn with_paths<T>(
+    pub fn with_paths<T>(
         &self,
         page_index: usize,
         look: impl FnOnce(&[crate::elements::PathContent]) -> T,
@@ -20678,7 +20744,8 @@ impl PdfDocument {
         Self::apply_rtl_logical_order_to_ordered_spans(&mut ordered_spans, from_right);
 
         // Step 8: Use pipeline converter with tables
-        let converter = MarkdownOutputConverter::new();
+        let fonts = self.program_fonts.lock_or_recover().clone();
+        let converter = MarkdownOutputConverter::new().with_program_fonts(fonts);
         let markdown = converter.convert_with_tables(&ordered_spans, &tables, &pipeline_config)?;
 
         Ok(Self::join_soft_hyphen_wraps(&markdown))

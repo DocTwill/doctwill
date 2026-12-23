@@ -2,6 +2,7 @@
 
 import doctwill
 import pytest
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from test_pdf_characters import stream, to_unicode
 from test_pdf_mapping import page
 
@@ -311,12 +312,13 @@ LETTERS = {ord(c): 500 + 3 * n for n, c in enumerate("abcdefghilnorstuxy")} | {
 JOINED = {0x0B: 583, 0x0C: 556, 0x0D: 556, 0x0E: 833}
 
 
-def named(widths, shown, tmp_path, *, moved=b"", written=False):
+def named(widths, shown, tmp_path, *, moved=b"", written=False, boxes=None):
     """Load a page in a font as old versions of dvips write it: /a, /3 and /, name the slots a, 3 and the comma.
 
     The slots in `moved` have the first codes of the font. With `written` a control character stands
-    as the three characters #0C in its name.
+    as the three characters #0C in its name. The slots in `boxes` have ink of their own.
     """
+    boxes = boxes or {}
     code = {slot: moved.index(slot) if slot in moved else slot for slot in widths}
     name = {s: bytes([s]) if chr(s).isalnum() or s in b",.:;" else b"#%02X" % s for s in widths}
     if written:
@@ -326,14 +328,21 @@ def named(widths, shown, tmp_path, *, moved=b"", written=False):
         b"/Subtype/Type3/FontBBox[0 0 800 900]/FontMatrix[.001 0 0 .001 0 0]/CharProcs<<%s>>"
         b"/Encoding<</Differences[%s]>>/FirstChar 0/LastChar 127/Widths[%s]/Resources<<>>"
     ) % (
-        b" ".join(b"/%s 7 0 R" % name[s] for s in widths),
+        b" ".join(b"/%s %d 0 R" % (name[s], 20 + s if s in boxes else 7) for s in widths),
         b" ".join(b"%d /%s" % (code[s], name[s]) for s in widths),
         b" ".join(b"%d" % advance.get(c, 0) for c in range(128)),
     )
     words = (bytes(code[s] for s in word) for word in shown.split(b" "))
     content = b"[" + b" -333 ".join(b"<%s>" % word.hex().encode() for word in words) + b"] TJ"
     ink = stream(b"600 0 d0 10 10 50 550 re f")
-    return doctwill.load(page(tmp_path / "named.pdf", font, content, {7: ink}))
+    own = {
+        20 + s: stream(
+            b"%d 0 %d %d %d %d d1 %d %d %d %d re f"
+            % (widths[s], *box, *box[:2], box[2] - box[0], box[3] - box[1])
+        )
+        for s, box in boxes.items()
+    }
+    return doctwill.load(page(tmp_path / "named.pdf", font, content, {7: ink} | own))
 
 
 DIGITS = dict.fromkeys(b"0123456789", 500)
@@ -388,3 +397,56 @@ def test_other_fonts_that_name_slots_keep_their_unknown_signs(tmp_path, widths, 
     doc = named(widths, shown, tmp_path, moved=moved)
     assert doc.content.replace(" ", "").strip() == expected, doc.content
     assert any("no Unicode" in w for w in doc.warnings), doc.warnings
+
+
+@pytest.mark.parametrize(
+    ("boxes", "expected"),
+    [
+        ({":": (86, 0, 192, 106)}, "4.7 2/3 a,b απ"),
+        ({";": (86, -194, 203, 106)}, "4.7 2/3 a,b απ"),
+        # The colon of a text is high, and in a font of symbols a broad sign has this place.
+        ({":": (86, 0, 192, 431)}, None),
+        ({":": (56, 144, 610, 356)}, None),
+    ],
+    ids=["point", "comma", "colon", "not"],
+)
+def test_a_dot_on_the_line_proves_a_font_of_formulas(tmp_path, boxes, expected):
+    """TeX's letters for formulas have a point in the slot of the colon, a comma in the one of the semicolon and Greek
+    letters in the first ones. Without the point 4.7 was read as 47."""
+    widths = LETTERS | dict.fromkeys(b"2347", 500) | {ord(":"): 278, ord(";"): 278, ord("="): 500}
+    widths |= {0x0B: 640, 0x19: 570}
+    boxes = {ord(slot): box for slot, box in boxes.items()}
+    doc = named(widths, b"4:7 2=3 a;b \x0b\x19", tmp_path, boxes=boxes)
+    if expected:
+        assert doc.content.strip() == expected, doc.content
+    else:
+        assert "." not in doc.content and "α" not in doc.content, doc.content
+
+
+@pytest.mark.parametrize("up", [1, -1], ids=["upright", "turned over and back"])
+def test_glyphs_that_are_turned_over_twice_stand_upright(tmp_path, up):
+    """The matrix of the font turns them over, and that of the text turns them back. Then a small digit above the line
+    is raised, as in any other text."""
+    signs = {"=": b"equal", "(": b"parenleft", ".": b"period", "2": b"two"}
+    font = b"/Subtype/Type3/FontBBox[0 -36 32 36]/FontMatrix[.025 0 0 %.3f 0 0]/Resources<<>>" % (up / 40)
+    font += b"/FirstChar 0/LastChar 127/Widths[%s]" % b" ".join([b"20"] * 128)
+    font += b"/CharProcs<<%s>>" % b" ".join(b"/%s 7 0 R" % name for name in signs.values())
+    font += b"/Encoding<</Differences[%s]>>" % b" ".join(b"%d /%s" % (ord(c), n) for c, n in signs.items())
+    content, x = b"", 40
+    for text in ["the pipe where h", "=", "d has a width", "(", "of 4 m", "2", ") at most", "."]:
+        lone, raised = text in signs, text == "2"
+        size = 6 if raised else 10
+        content += b"/%s %d Tf 1 0 0 %d %.2f %d Tm (%s) Tj " % (
+            b"Ink" if lone else b"Plain",
+            size,
+            up if lone else 1,
+            x + (3 if text in ("=", "(") else 0),
+            384 if raised else 380,
+            text.replace("(", r"\(").replace(")", r"\)").encode(),
+        )
+        x += size * (0.5 if lone else stringWidth(text, "Helvetica", 1)) + (
+            6 if text == "=" else 3 * (text == "(")
+        )
+    ink = stream(b"20 0 d0 1 1 3 22 re f")
+    text = doctwill.load(page(tmp_path / "turned.pdf", font, content, {7: ink})).content.strip()
+    assert text == "the pipe where h = d has a width (of 4 m<sup>2</sup>) at most.", text

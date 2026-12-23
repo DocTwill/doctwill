@@ -1002,6 +1002,56 @@ def test_a_clip_beside_a_pdf_leaves_the_words_of_the_records(tmp_path):
     assert "The text of a picture is not read: parts of it may be hidden." in doc.warnings
 
 
+def glyphs(count, left, top, wide=8):
+    """As many small shapes in a row, as a Mac draws the letters of a text."""
+    path = []
+    for n in range(count):
+        at = left + 10 * n
+        path += [BEGIN, square(at, top, at + wide, top + 12), END, emr(62, pack("4i", 0, 0, 319, 159))]
+    return b"".join(path)
+
+
+SAYS = "SEEN in the PDF"
+WHOLE, PART = path_clip(5, square(0, 0, 320, 160)), path_clip(5, square(20, 20, 300, 120))
+TOLD = {
+    "a clip along the sides of the drawing": [WHOLE, WHOLE],
+    "one a little larger": [path_clip(5, square(-1, -1, 322, 162))],
+    "a part that holds all letters": [WHOLE, PART, glyphs(12, 40, 40)],
+    "a part, and nine shapes for ten letters": [PART, glyphs(11, 40, 40)],
+    "the same part as a region": [region(5, (20, 20, 300, 120)), glyphs(12, 40, 40)],
+    "a line that leaves the part": [PART, glyphs(12, 40, 40), pen(1), polyline(4, (0, 60), (320, 60))],
+}
+SILENT = {
+    "a part and no letters": [PART],
+    "a part and too few letters": [PART, glyphs(10, 40, 40)],
+    "a letter that the clip cuts": [PART, glyphs(12, 40, 40), glyphs(1, 40, 112)],
+    "a letter outside of the clip": [PART, glyphs(12, 40, 40), glyphs(1, 40, 140)],
+    "a clip along a curve or a corner less": [
+        path_clip(5, move(0, 0), line(320, 0), line(320, 160)),
+        glyphs(12, 40, 40),
+    ],
+    "the drawing without a part": [path_clip(4, square(0, 0, 320, 160)), glyphs(12, 40, 40)],
+}
+
+
+@pytest.mark.parametrize("name", sorted(TOLD))
+def test_the_pdf_of_a_mac_speaks_where_a_clip_cuts_nothing_off(name, tmp_path):
+    drawing = emf(multiformats(one_page_pdf(SAYS)), *TOLD[name])
+    doc, _, _ = everything(deck(("emf", drawing)), tmp_path)
+    assert doc.content == SAYS and not doc.warnings
+    (reading,) = doc.to_dict()["readings"]
+    assert reading["model"] == "PDF in EMF"
+
+
+@pytest.mark.parametrize("name", sorted(SILENT))
+def test_the_pdf_of_a_mac_is_silent_where_something_may_not_show(name, tmp_path):
+    drawing = emf(multiformats(one_page_pdf(SAYS)), *SILENT[name])
+    doc, texts, _ = everything(deck(("emf", drawing)), tmp_path)
+    assert doc.content == "" and not any("SEEN" in text for text in texts)
+    assert "The text of a picture is not read: parts of it may be hidden." in doc.warnings
+    assert not doc.to_dict().get("readings")
+
+
 def tiny(drawing):
     """The same drawing on a device a hundred times as fine: 3.2 by 1.6 pixels."""
     return drawing[:24] + pack("4i", 0, 0, 85, 42) + drawing[40:72] + pack("2i", 96000, 96000) + drawing[80:]

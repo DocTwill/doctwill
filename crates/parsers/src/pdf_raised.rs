@@ -13,7 +13,10 @@
 //! It takes no mark, but a space before it: 33 1/3 is no 331/3.
 use crate::pdf_stars::Stars;
 use doctwill_core::{Block, Document, Kind, Source, scripts};
+use doctwill_pdf::PdfDocument;
+use doctwill_pdf::elements::{PathContent, PathOperation};
 use doctwill_pdf::extractors::raised::{Script, Scripts, accent, letters, plain, unseen};
+use doctwill_pdf::geometry::Rect;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -43,6 +46,9 @@ const MAX_LINE: usize = 4096;
 /// or paragraphs with stars they can have.
 const MAX_GAP: usize = 512;
 const MAX_UNITS: usize = 4;
+/// A larger ring in points is no frame of a number. How often a run is held against a ring on one page.
+const FRAME: f32 = 100.0;
+const MAX_FRAMES: usize = 1 << 22;
 
 /// The raised and lowered runs of the pages of a file.
 #[derive(Default)]
@@ -62,6 +68,8 @@ struct Mark {
     raised: bool,
     /// It gets a space before it and no marks.
     mixed: bool,
+    /// A number of the text layer of a scan, which can be read as two words: 1 and 57.
+    scan: bool,
     /// Marks of emphasis that are open before the text and end in it, and that
     /// begin in it and are open behind it.
     cut: (usize, usize),
@@ -189,6 +197,51 @@ impl Letters {
     }
 }
 
+/// Leave out the numbers that stand before a text in a circle or a round box of their own: those of steps
+/// and of parts are no notes.
+pub(super) fn leave_framed(pdf: &PdfDocument, page: usize, runs: &mut Arc<Scripts>) {
+    if !runs.runs.iter().any(|run| run.before) {
+        return;
+    }
+    let framed = pdf.with_paths(page, |paths| {
+        let mut left = MAX_FRAMES;
+        let round = |path: &&PathContent| path.operations.iter().any(curved);
+        let small = |path: &&PathContent| path.bbox.width < FRAME && path.bbox.height < FRAME;
+        let rings: Vec<Rect> = (paths.iter().filter(small).filter(round))
+            .map(|path| path.bbox)
+            .collect();
+        let mut framed = |run: &Script| {
+            left = left.saturating_sub(rings.len());
+            run.before && left > 0 && rings.iter().any(|ring| encloses(ring, &run.bbox))
+        };
+        runs.runs.iter().map(&mut framed).collect::<Vec<_>>()
+    });
+    if let Some(framed) = framed.filter(|framed| framed.contains(&true)) {
+        let mut framed = framed.into_iter();
+        Arc::make_mut(runs)
+            .runs
+            .retain(|_| framed.next() == Some(false));
+    }
+}
+
+fn curved(operation: &PathOperation) -> bool {
+    matches!(operation, PathOperation::CurveTo(..))
+}
+
+/// Whether a drawn ring lies close around a run: `y` is its base line, and its height that of its type.
+fn encloses(ring: &Rect, run: &Rect) -> bool {
+    let size = run.height;
+    let (right, top) = (ring.x + ring.width, ring.y + ring.height);
+    let middle = (ring.x + ring.width * 0.5) - (run.x + run.width * 0.5);
+    ring.x < run.x
+        && right > run.x + run.width
+        && ring.y < run.y
+        && top > run.y + size * 0.7
+        && ring.width < run.width + size * 2.2
+        && ring.height < size * 2.6
+        && middle.abs() < size * 0.5
+}
+
 impl Raised {
     pub fn read(&mut self, page: usize, runs: Option<Arc<Scripts>>) {
         self.0.extend(runs.map(|runs| (page, runs)));
@@ -196,10 +249,11 @@ impl Raised {
 
     /// Put the marks into the text, up to `limit` bytes in all. Whether it has
     /// any.
-    pub fn mark(self, doc: &mut Document, limit: usize) -> bool {
+    pub fn mark(mut self, doc: &mut Document, limit: usize) -> bool {
         if self.0.is_empty() {
             return false;
         }
+        count_up(&mut self.0);
         let mut blocks: BTreeMap<usize, Vec<&Block>> = BTreeMap::new();
         for block in &doc.blocks {
             let shown = !matches!(block.kind, Kind::Image | Kind::Ocr | Kind::Code);
@@ -220,6 +274,60 @@ impl Raised {
         let marked = !marks.is_empty();
         write(doc, marks, limit);
         marked
+    }
+}
+
+/// Leave only the numbers of notes in the text layers of scans: those that count up, each one or two higher than
+/// one of the few before it, and at least twice by one. Where most numbers of a file do that, the others are
+/// notes too, which the program has misread.
+fn count_up(pages: &mut [(usize, Arc<Scripts>)]) {
+    const NEAR: usize = 6;
+    const ROW: usize = 4;
+    const MANY: usize = 10;
+    let scans = || pages.iter().filter(|(_, page)| page.scan);
+    let shown = scans()
+        .flat_map(|(_, page)| &page.runs)
+        .map(|run| run.shown.parse().unwrap_or(0));
+    let numbers: Vec<u32> = shown.collect();
+    if numbers.is_empty() {
+        return;
+    }
+    // A step of one says more than one of two, with a number between that was not found.
+    let step = |low: u32, high: u32| match high.saturating_sub(low) {
+        1 => 2,
+        2 => 1,
+        _ => 0,
+    };
+    // The steps of such a row up to each number, and from it on.
+    let (mut before, mut behind) = (vec![0; numbers.len()], vec![0; numbers.len()]);
+    for i in 0..numbers.len() {
+        for last in i.saturating_sub(NEAR)..i {
+            let step = step(numbers[last], numbers[i]);
+            if step > 0 {
+                before[i] = before[i].max(before[last] + step);
+            }
+        }
+    }
+    for i in (0..numbers.len()).rev() {
+        for later in i + 1..numbers.len().min(i + 1 + NEAR) {
+            let step = step(numbers[i], numbers[later]);
+            if step > 0 {
+                behind[i] = behind[i].max(behind[later] + step);
+            }
+        }
+    }
+    let mut counts: Vec<bool> = (0..numbers.len())
+        .map(|i| before[i] + behind[i] >= ROW)
+        .collect();
+    let many = counts.iter().filter(|counts| **counts).count();
+    if many >= MANY && many * 3 >= counts.len() * 2 {
+        counts.fill(true);
+    }
+    let mut counts = counts.into_iter();
+    for (_, page) in pages.iter_mut().filter(|(_, page)| page.scan) {
+        Arc::make_mut(page)
+            .runs
+            .retain(|_| counts.next() == Some(true));
     }
 }
 
@@ -358,7 +466,8 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
                     // A table can have the height of a digit in its text: 1¹⁄16
                     // beside 11⁄16.
                     here.retain(|mark| clear || shows(content, mark));
-                    for mark in here {
+                    for mut mark in here {
+                        mark.scan = page.scan;
                         marks.entry(mark.text.start).or_insert(mark);
                     }
                     (!some).then_some(clear)
@@ -396,13 +505,27 @@ fn twin(page: &Scripts, run: &Script, at: usize) -> bool {
     here.any(|other| kind(other) == kind(run) && other.shown == run.shown)
 }
 
-/// Whether these letters are all that a cell or a line of the content holds.
+/// Whether these letters are all that a cell or a line of the content holds. A mark around them is no edge
+/// of a cell.
 pub(crate) fn whole(content: &str, found: &Letters, range: Range<usize>) -> bool {
     let before = &content[..found.places[range.start]];
-    let before = before.trim_end_matches(|c: char| !c.is_alphanumeric() && !"|\n>".contains(c));
+    let bare = |text: &'_ str| {
+        text.trim_end_matches(|c: char| !c.is_alphanumeric() && !"|\n>".contains(c))
+            .len()
+    };
+    let before = &before[..bare(before)];
+    let inner = ["<sup>", "<sub>"]
+        .iter()
+        .find_map(|mark| before.strip_suffix(mark));
+    let before = inner.map_or(before, |inner| &inner[..bare(inner)]);
     let last = found.places[range.end - 1];
     let after = &content[end_of(content, last)..];
-    let after = after.trim_start_matches(|c: char| !c.is_alphanumeric() && !"|\n<".contains(c));
+    let sign = |c: char| !c.is_alphanumeric() && !"|\n<".contains(c);
+    let after = after.trim_start_matches(sign);
+    let inner = ["</sup>", "</sub>"]
+        .iter()
+        .find_map(|mark| after.strip_prefix(mark));
+    let after = inner.map_or(after, |inner| inner.trim_start_matches(sign));
     (before.is_empty() || before.ends_with(['|', '\n', '>']))
         && (after.is_empty() || after.starts_with(['|', '\n', '<']))
 }
@@ -689,6 +812,7 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
         text,
         raised: run.raised,
         mixed: run.mixed,
+        scan: false,
         cut: (0, 0),
     })
 }
@@ -790,6 +914,9 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
             continue;
         }
         let mut text = content[first.text.clone()].to_owned();
+        if first.scan {
+            text.retain(|c| !c.is_whitespace());
+        }
         let mut end = first.text.end;
         // Runs of one height side by side have one pair of marks.
         while let Some(next) = marks.next_if(|next| {
@@ -922,6 +1049,40 @@ mod tests {
 
     fn text(lines: &[&str], text: &str) -> String {
         marked(lines, &[(Kind::Text, text)]).remove(0)
+    }
+
+    #[test]
+    fn the_numbers_of_a_scan_are_notes_if_they_count_up() {
+        let page = |numbers: &[&str]| {
+            let line = |number: &&str| format!("so it is.^{number}^ They say");
+            let lines: Vec<String> = numbers.iter().map(line).collect();
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            let mut page = runs(&lines);
+            page.scan = true;
+            vec![(1, Arc::new(page))]
+        };
+        let left = |numbers: &[&str]| {
+            let mut pages = page(numbers);
+            count_up(&mut pages);
+            let runs = pages[0].1.runs.iter();
+            runs.map(|run| run.shown.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(left(&["7", "8", "31", "9"]), ["7", "8", "9"]);
+        // Steps of two alone can be chance.
+        assert!(left(&["1", "3", "5", "12"]).is_empty());
+        // Where most of them count, a number that was misread is one as well.
+        let many = [
+            "1", "2", "3", "4", "5", "6", "1", "8", "9", "10", "11", "12",
+        ];
+        assert_eq!(left(&many), many);
+        // One that was read as two words is written as one.
+        let mut out = Builder::new("a.pdf".as_ref(), Format::Pdf, &[], Default::default()).unwrap();
+        let text = "so it is. 156 They say so it is. 1 57 They say so it is.158 They say";
+        out.block(text, Kind::Text, Source::Page { page: 1 }, None)
+            .unwrap();
+        Raised(page(&["156", "157", "158"])).mark(&mut out.doc, usize::MAX);
+        let numbers = ["156", "157", "158"].map(|n| format!("so it is.<sup>{n}</sup> They say"));
+        assert_eq!(out.doc.content.trim(), numbers.join(" "));
     }
 
     #[test]

@@ -65,11 +65,17 @@ def unsigned(text: str, headings) -> str:
     `# 3 of 4`, keeps it."""
     if not headings or "# " not in text:
         return text
-    if "\n#" in text:
-        return "\n".join(heading_text(line) if line in headings else line for line in text.split("\n"))
-    # Most passages have one heading, and begin with it.
-    first = text.split("\n", 1)[0]
-    return heading_text(first) + text[len(first) :] if first in headings else text
+    parts, done, at = [], 0, 0
+    while True:
+        end = text.find("\n", at)
+        line = text[at:] if end < 0 else text[at:end]
+        if line in headings:
+            parts.append(text[done:at])
+            done = at + len(line) - len(heading_text(line))
+        # Most lines begin with a letter.
+        at = text.find("\n#", at) + 1
+        if not at:
+            return "".join([*parts, text[done:]]) if parts else text
 
 
 def signs(packet: dict) -> set[str]:
@@ -84,7 +90,7 @@ def signs(packet: dict) -> set[str]:
 
 def path_line(titles) -> str:
     """The headings above a text as one line. A title that its section says again right below it stands there once."""
-    return " › ".join(title for title, _ in groupby(titles))
+    return " › ".join([title for title, _ in groupby(titles)])
 
 
 def headed(packet: dict, line: str) -> bool:

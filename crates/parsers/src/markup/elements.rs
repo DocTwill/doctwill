@@ -41,7 +41,6 @@ pub(super) fn register(builder: HtmlToMarkdownBuilder) -> HtmlToMarkdownBuilder 
         .add_handler(vec!["ol", "ul"], lists::list)
         .add_handler(vec!["li"], lists::entry)
         .add_handler(vec!["a"], link)
-        .add_handler(vec!["button"], button)
         .add_handler(vec!["area"], area)
         .add_handler(vec!["input", "select", "math", "svg"], field)
         .add_handler(vec!["pre"], preformatted)
@@ -335,43 +334,37 @@ fn link(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     linked(el, body)
 }
 
-/// A page with a blank between buttons that stand side by side. The converter reads two of them that look
-/// alike as one, and their words run together.
+/// A page with a blank beside each button that touches a word or another element. It is a box, so its words
+/// stand apart from those. The converter would even read two buttons that look alike as one.
 pub(super) fn parted(page: Cow<'_, str>) -> Cow<'_, str> {
-    let mut page = page;
-    for (beside, apart) in [
-        ("</button><button", "</button> <button"),
-        ("</BUTTON><BUTTON", "</BUTTON> <BUTTON"),
-    ] {
-        if memchr::memmem::find(page.as_bytes(), beside.as_bytes()).is_some() {
-            page = page.replace(beside, apart).into();
+    let touches = |sign: Option<char>| {
+        sign.is_some_and(|sign| sign.is_alphanumeric() || matches!(sign, '<' | '>'))
+    };
+    let (mut out, mut from) = (String::new(), 0);
+    for at in memchr::memchr_iter(b'<', page.as_bytes()) {
+        let begins = |name: &[u8]| {
+            let tag = page.as_bytes()[at..].get(..name.len());
+            tag.is_some_and(|tag| tag.eq_ignore_ascii_case(name))
+        };
+        let place = if begins(b"<button") {
+            touches(page[..at].chars().next_back()).then_some(at)
+        } else if begins(b"</button>") {
+            let end = at + "</button>".len();
+            touches(page[end..].chars().next()).then_some(end)
+        } else {
+            None
+        };
+        if let Some(place) = place.filter(|&place| place > from) {
+            out.push_str(&page[from..place]);
+            out.push(' ');
+            from = place;
         }
     }
-    page
-}
-
-/// A button in running text
-fn button(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
-    let text = handlers.fallback(el)?.content;
-    if text.trim().is_empty() || el.context.literal {
-        return Some(text.into());
+    if from == 0 {
+        return page;
     }
-    let (before, after) = apart(el.node);
-    Some(format!("{before}{text}{after}").into())
-}
-
-/// The blanks around a button: it is a box, so its words stand apart from a word or a button right beside it.
-pub(super) fn apart(node: &Dom) -> (&'static str, &'static str) {
-    let is_button = |node: &Dom| node.tag_name() == Some("button");
-    let touches = |sign: Option<char>| sign.is_some_and(char::is_alphanumeric);
-    let last = node.prev_sibling();
-    let before =
-        last.is_some_and(|last| is_button(&last) || touches(said(&last).chars().next_back()));
-    let next = node.next_sibling();
-    // Of two buttons the second one has the blank.
-    let after = next.is_some_and(|next| !is_button(&next) && touches(said(&next).chars().next()));
-    let blank = |apart: bool| if apart { " " } else { "" };
-    (blank(before), blank(after))
+    out.push_str(&page[from..]);
+    out.into()
 }
 
 /// Image-map hotspot labels, linked when they point to a destination.
@@ -431,18 +424,8 @@ pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
     }
     let begin = body.len() - body.trim_start().len() + begin;
     let (before, after) = (&body[..begin], &body[begin + label.len()..]);
-    let more = |last: Dom| cut(&last, el.node);
-    let open = if el.node.prev_sibling().is_some_and(more) {
-        ""
-    } else {
-        "["
-    };
-    let more = |next: Dom| cut(el.node, &next);
-    if el.node.next_sibling().is_some_and(more) {
-        return Some(format!("{before}{open}{label}").into());
-    }
     let url = guarded(&url);
-    Some(format!("{before}{open}{label}]({url}{title}){after}").into())
+    Some(format!("{before}[{label}]({url}{title}){after}").into())
 }
 
 /// The same for a link in the cell of a table, whose words were written from `begin` on. A place in the
@@ -469,35 +452,37 @@ pub(super) fn goes_on(before: Option<char>, after: Option<char>) -> bool {
     before.is_alphabetic() && after.is_lowercase() || before.is_uppercase() && after.is_uppercase()
 }
 
-/// Whether a link stops in the middle of a word and the one behind it goes on. Editors and programs that
-/// mark some letters leave one link as two.
-fn cut(one: &Dom, two: &Dom) -> bool {
-    let leads = |node: &Dom| {
-        let href = node.attr("href").filter(|_| node.tag_name() == Some("a"));
-        href.and_then(|href| target(&href))
-    };
-    let Some(address) = leads(one).filter(|address| leads(two).as_ref() == Some(address)) else {
-        return false;
-    };
-    let (before, after) = (said(one), said(two));
-    goes_on(before.chars().next_back(), after.chars().next())
-        && ![&before, &after].contains(&&address)
-        && attribute(one, "title") == attribute(two, "title")
-        && worded(one)
-        && worded(two)
-}
-
-/// The text of an element as the file has it
-fn said(node: &Dom) -> String {
-    let mut text = String::new();
-    let mut nodes = vec![node.clone()];
-    while let Some(node) = nodes.pop() {
-        if let Some(words) = node.text() {
-            text.push_str(&words);
+/// The text of a page with one link for the pieces of one: a link that stops in the middle of a word, and the
+/// one right behind it that goes on with the word and leads to the same address. Editors and programs that
+/// mark some letters leave a link so.
+pub(super) fn joined(text: String) -> String {
+    /// No longer address or label is looked for.
+    const REACH: usize = 4_000;
+    let (mut out, mut from) = (String::new(), 0);
+    for at in memchr::memmem::find_iter(text.as_bytes(), b")[") {
+        let near = text[..=at]
+            .bytes()
+            .rev()
+            .take(REACH)
+            .position(|b| b == b'\n');
+        let line = text.floor_char_boundary(at + 1 - near.unwrap_or(REACH.min(at + 1)));
+        let Some(begin) = text[line..at].rfind("](").map(|begin| line + begin) else {
+            continue;
+        };
+        let (target, next) = (&text[begin..=at], &text[at + 2..]);
+        let next = &next[..next.floor_char_boundary(REACH)];
+        let label = next.find("](").map_or("", |end| &next[..end]);
+        let same = !label.contains('\n') && next[label.len()..].starts_with(target);
+        if same && goes_on(text[..begin].chars().next_back(), label.chars().next()) {
+            out.push_str(&text[from..begin]);
+            from = at + 2;
         }
-        nodes.extend(std::iter::successors(node.last_child(), Dom::prev_sibling));
     }
-    text
+    if from == 0 {
+        return text;
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// The title of a link or picture, if it adds to what is written there.

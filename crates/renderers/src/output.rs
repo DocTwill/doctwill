@@ -267,6 +267,12 @@ fn xml_reading(w: &mut Writer, index: usize, reading: &Reading) {
     if let Some(same) = reading.same_as {
         w.number("same_as", same);
     }
+    let found = &reading.found;
+    for (name, value) in [("kind", &found.kind), ("legibility", &found.legibility)] {
+        if let Some(value) = value {
+            w.attribute(name, value);
+        }
+    }
     w.raw(">\n<source");
     if let Ok(Value::Object(fields)) = serde_json::to_value(&reading.source) {
         for (name, value) in &fields {
@@ -290,6 +296,35 @@ fn xml_reading(w: &mut Writer, index: usize, reading: &Reading) {
         w.raw("<reason>");
         w.text(reason);
         w.raw("</reason>\n");
+    }
+    // An element for each entry, with the names that the JSON has.
+    let mut entry = |name: &str, fields: &[(&str, &String)]| {
+        w.raw("<");
+        w.raw(name);
+        for (key, value) in fields.iter().filter(|(_, value)| !value.is_empty()) {
+            w.attribute(key, value);
+        }
+        w.raw("/>\n");
+    };
+    for d in &found.unsure {
+        let fields = [("read", &d.read), ("instead", &d.instead), ("why", &d.why)];
+        entry("unsure", &fields);
+    }
+    for v in &found.values {
+        let (label, value) = (("label", &v.label), ("value", &v.value));
+        entry(
+            "value",
+            &[label, value, ("unit", &v.unit), ("series", &v.series)],
+        );
+    }
+    for l in &found.links {
+        entry(
+            "link",
+            &[("from", &l.from), ("to", &l.to), ("words", &l.words)],
+        );
+    }
+    for b in &found.boxes {
+        entry("box", &[("label", &b.label), ("state", &b.state)]);
     }
     w.raw("</reading>\n");
 }
@@ -1223,6 +1258,15 @@ mod tests {
             frame: None,
             same_as: None,
             reason: reason.map(Into::into),
+            found: doctwill_core::Found {
+                kind: Some("form".into()),
+                unsure: vec![doctwill_core::Doubt {
+                    read: "1504".into(),
+                    instead: "1564 & on".into(),
+                    why: String::new(),
+                }],
+                ..Default::default()
+            },
         };
         out.doc.readings.push(reading(ReadStatus::Read, None));
         out.doc.readings.push(reading(
@@ -1241,6 +1285,8 @@ mod tests {
             "<source type=\"page\" page=\"1\"/>",
             "<reading index=\"1\" object=\"picture\" status=\"failed\"",
             "<reason>it is an EMF drawing, which is not rendered</reason>",
+            " kind=\"form\">\n<source",
+            "<unsure read=\"1504\" instead=\"1564 &amp; on\"/>",
             "<p>Typed before the picture.</p>",
             "<section level=\"1\">\n<heading level=\"1\" reading=\"0\">INVOICE 78421</heading>",
             "<p reading=\"0\">Total due: 1,200</p>",

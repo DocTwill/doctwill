@@ -79,7 +79,7 @@ pub(crate) use text::{evident, is_marker, target};
 mod titles;
 #[path = "office_unstyled.rs"]
 mod unstyled;
-pub(crate) use text::{comment_marker, note, scripted};
+pub(crate) use text::{comment_marker, note};
 #[path = "office_word.rs"]
 mod word;
 #[path = "office_xml.rs"]
@@ -660,7 +660,7 @@ fn read(
         if crate::ppt95::try_parse(out, &mut file, session)? {
             return Ok(());
         }
-        streams = crate::ppt_pictures::streams(&mut file);
+        streams = crate::ppt_pictures::streams(&mut file, true);
     }
     let mut shapes = crate::ppt_pictures::Shapes::read(streams.as_mut());
     if let Some(deck) = &mut streams
@@ -680,7 +680,7 @@ fn read(
     {
         *bytes = padded.into();
         streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
-            .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
+            .and_then(|mut file| crate::ppt_pictures::streams(&mut file, false));
     }
     if let Some(deck) = &streams
         && let Some((copy, texts)) = crate::ppt_runs::lighter(bytes, &deck.main)?
@@ -721,7 +721,8 @@ fn read(
     let mut fixed = names::Fixed::default();
     let name = out.doc.metadata.filename.clone();
     let name = name.as_str();
-    let mut document = names::open(package, runs, kind, &settings, name, &mut fixed);
+    let old = |file| shapes.without(file);
+    let mut document = names::open(package, runs, kind, &settings, name, old, &mut fixed);
     // The photos are looked at beside the reader. It tells what is wrong with a damaged one.
     let checked = guesses.map(held::Guesses::check).transpose();
     session.drawings = checked.as_ref().ok().cloned().flatten().flatten();
@@ -733,7 +734,7 @@ fn read(
         session.package = Some(package.clone());
         deck = deck.map(|_| package.clone());
         fixed = names::Fixed::default();
-        document = names::open(package, Vec::new(), kind, &settings, name, &mut fixed);
+        document = names::open(package, Vec::new(), kind, &settings, name, old, &mut fixed);
     }
     let mut document = document?;
     crate::visibility::left_out(out, "shapes", fixed.hidden);

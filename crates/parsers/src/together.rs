@@ -5,7 +5,9 @@
 //! be sent, and a stand-in takes the place of its text. Then all of them are asked for, many at the
 //! same time. The second time the file is read as ever, and each picture finds its answer waiting. So
 //! the document is the one that asking at each place would have given, in every format.
-use super::{Answer, PictureRequest, Recognizer, Services, Session, reading::Ask};
+use super::reading::{Ask, Verdict, verdict};
+use super::{Answer, PictureRequest, Recognizer, Services, Session};
+use crate::picture;
 use bytes::Bytes;
 use doctwill_core::{Builder, Error, Result, callback, cancel, invalid};
 use std::{
@@ -30,6 +32,13 @@ pub(super) fn stand_in() -> Answer {
     }
 }
 
+/// Whether an answer says itself that not every word is certain. Then a second reading shows where the
+/// first one has guessed: of the words that were wrong without a word about it, every second one.
+pub(super) fn doubtful(answer: &Answer) -> bool {
+    matches!(answer.legibility.as_deref(), Some("partly" | "poor"))
+        && matches!(verdict(answer), Verdict::Text(..))
+}
+
 /// A picture that waits to be sent.
 struct Waiting {
     id: String,
@@ -48,6 +57,8 @@ pub(super) struct Reply {
 #[derive(Default)]
 pub(crate) struct Given {
     answers: HashMap<String, Reply>,
+    /// Those of the second reading, by the same digest of the piece.
+    seconds: HashMap<String, Reply>,
     /// The pieces of each picture, by the digest of its pixels and without their bytes.
     pieces: HashMap<String, Vec<Ask>>,
     /// The pages of a PDF that were drawn, by their index.
@@ -78,6 +89,10 @@ impl Given {
 
     pub(super) fn take(&mut self, id: &str) -> Option<Reply> {
         self.answers.remove(id)
+    }
+
+    pub(super) fn second(&mut self, id: &str) -> Option<Reply> {
+        self.seconds.remove(id)
     }
 
     /// The pieces of a picture, if the answers to all of them are there.
@@ -144,6 +159,35 @@ impl Gathered {
         self.send(recognizer)
     }
 
+    /// The pictures whose answers are not sure, all of them once more.
+    fn send_again(&mut self, waiting: Vec<Waiting>, recognizer: &dyn Recognizer) -> Result<()> {
+        let unsure = |w: &Waiting| {
+            let first = self.given.answers.get(&w.id);
+            first.is_some_and(|reply| reply.answer.as_ref().is_ok_and(doubtful))
+        };
+        let mut again: Vec<Waiting> = waiting.into_iter().filter(unsure).collect();
+        let profile = picture::profile(callback(|| recognizer.profile()));
+        let workers = thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8);
+        let share = again.len().div_ceil(workers).max(1);
+        thread::scope(|scope| {
+            for some in again.chunks_mut(share) {
+                scope.spawn(move || {
+                    for w in some {
+                        w.picture = picture::other_size(&w.picture, profile).unwrap_or_default();
+                    }
+                });
+            }
+        });
+        again.retain(|w| !w.picture.is_empty());
+        let replies = ask(&again, recognizer)?;
+        for (Waiting { id, .. }, reply) in again.into_iter().zip(replies) {
+            self.given.seconds.insert(id, reply);
+        }
+        Ok(())
+    }
+
     fn answered(&self) -> bool {
         self.given.answers.values().any(|r| r.answer.is_ok())
     }
@@ -151,44 +195,55 @@ impl Gathered {
     fn send(&mut self, recognizer: &dyn Recognizer) -> Result<()> {
         self.held = 0;
         let waiting = std::mem::take(&mut self.waiting);
-        if waiting.is_empty() {
-            return Ok(());
-        }
-        let shown: Vec<PictureRequest> = (waiting.iter())
-            .map(|w| PictureRequest {
-                picture: &w.picture,
-                neighbors: &w.neighbors,
-            })
-            .collect();
-        let answers = callback(|| recognizer.recognize_many(&shown));
-        let sentence = answers.iter().flatten().find_map(|answer| match answer {
+        let replies = ask(&waiting, recognizer)?;
+        let sentence = replies.iter().find_map(|reply| match &reply.answer {
             Err(Error::Option(sentence)) => Some(sentence.clone()),
             _ => None,
         });
-        let mut answers = answers.into_iter();
-        for Waiting { id, .. } in waiting {
-            let reply = match (answers.next().flatten(), &sentence) {
-                (Some(Err(Error::Io(error))), _) if error.kind() == ErrorKind::Interrupted => {
-                    return Err(Error::Io(error));
-                }
-                (Some(answer), _) => Given::asked(answer),
-                (None, Some(sentence)) => Reply {
-                    answer: Err(Error::Option(sentence.clone())),
-                    asked: false,
-                },
-                (None, None) => {
-                    let reason = "the OCR provider gave no answer for this picture";
-                    Given::asked(Err(invalid(reason)))
-                }
-            };
-            self.given.answers.insert(id, reply);
+        for (Waiting { id, .. }, reply) in waiting.iter().zip(replies) {
+            self.given.answers.insert(id.clone(), reply);
         }
-        // Nothing was answered, and nothing more will be.
         match sentence {
+            // Nothing was answered, and nothing more will be.
             Some(sentence) if !self.answered() => Err(Error::Option(sentence)),
-            _ => Ok(()),
+            Some(_) => Ok(()),
+            None => self.send_again(waiting, recognizer),
         }
     }
+}
+
+/// One reply for each picture. An end of the read by the caller ends this, too.
+fn ask(waiting: &[Waiting], recognizer: &dyn Recognizer) -> Result<Vec<Reply>> {
+    if waiting.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pictures: Vec<PictureRequest> = (waiting.iter())
+        .map(|w| PictureRequest {
+            picture: &w.picture,
+            neighbors: &w.neighbors,
+        })
+        .collect();
+    let answers = callback(|| recognizer.recognize_many(&pictures));
+    let sentence = answers.iter().flatten().find_map(|answer| match answer {
+        Err(Error::Option(sentence)) => Some(sentence.clone()),
+        _ => None,
+    });
+    let mut answers = answers.into_iter();
+    let reply = |_| match (answers.next().flatten(), &sentence) {
+        (Some(Err(Error::Io(error))), _) if error.kind() == ErrorKind::Interrupted => {
+            Err(Error::Io(error))
+        }
+        (Some(answer), _) => Ok(Given::asked(answer)),
+        (None, Some(sentence)) => Ok(Reply {
+            answer: Err(Error::Option(sentence.clone())),
+            asked: false,
+        }),
+        (None, None) => {
+            let reason = "the OCR provider gave no answer for this picture";
+            Ok(Given::asked(Err(invalid(reason))))
+        }
+    };
+    waiting.iter().map(reply).collect()
 }
 
 impl Session<'_> {
@@ -270,7 +325,9 @@ impl Services {
         crate::parse(out, bytes.clone(), &mut session)?;
         // The other pieces of a picture were under way when one of them was refused or cut short.
         // Nobody needs their answers, but they were asked for.
-        for left in std::mem::take(&mut session.given.answers).into_values() {
+        let answers = std::mem::take(&mut session.given.answers);
+        let seconds = std::mem::take(&mut session.given.seconds);
+        for left in answers.into_values().chain(seconds.into_values()) {
             session.stats.calls += u64::from(left.asked);
             if let Ok(answer) = left.answer {
                 session.tokens(answer.input_tokens, answer.output_tokens);

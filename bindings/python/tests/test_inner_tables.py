@@ -181,7 +181,9 @@ def test_the_cells_around_many_tables_are_found_without_reading_all_others(tmp_p
     path.write_text(f"<table>{''.join(map(row.format, range(count)))}</table>")
     start = time.process_time()
     (item,) = doctwill.ingest(path)
-    inside = [c["data"] for c in item.chunks if c["data"]["parent_cell"]]
+    # Several of them share a passage.
+    tables = [data for c in item.chunks for data in (c["data"], *c["data"].get("further", ()))]
+    inside = [data for data in tables if data["parent_cell"]]
     assert time.process_time() - start < 6
     assert [data["parent_text"] for data in inside] == [f"Port {n}" for n in range(count)]
 

@@ -20,7 +20,6 @@ use regex::Regex;
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
-    io::Cursor,
     sync::LazyLock,
 };
 use zip::ZipArchive;
@@ -266,10 +265,12 @@ pub(super) fn open(
     kind: Office,
     settings: &ParseOptions,
     name: &str,
+    old: impl FnOnce(Bytes) -> crate::ppt_pictures::Bare,
     fixed_text: &mut Fixed,
 ) -> Result<Read> {
+    // A file of the older formats goes to the shared reader as `old` hands it over.
     if !matches!(kind, Office::Docx | Office::Pptx) {
-        return Document::from_reader_with(Cursor::new(bytes.file), kind, settings)
+        return Document::from_reader_with(old(bytes.file), kind, settings)
             .map(Read::from)
             .map_err(|error| refused(error, name));
     }
@@ -344,6 +345,11 @@ pub(super) fn open(
         .map(|n| n.into_owned())
         .collect();
     let unshown = deck.filter(|_| hides).map(unshown).unwrap_or_default();
+    let size = if hides {
+        super::scene::size(&mut package)
+    } else {
+        None
+    };
     // What takes the place of a part, and whether something of it is lost.
     let look = |package: &mut Package<'_>, at: usize| {
         let name = &names[at];
@@ -362,7 +368,7 @@ pub(super) fn open(
         let normal = xml.as_deref().and_then(canonical);
         let xml = normal.as_deref().or(xml.as_deref());
         let mut lost = package.broken;
-        let visible = drawn.then(|| super::slides::visible(package, name, xml, &mut lost));
+        let visible = drawn.then(|| super::slides::visible(package, name, xml, size, &mut lost));
         let shown = visible.flatten();
         let dotted = (shown.as_deref().or(xml).filter(|_| dots)).and_then(super::bullets::dots);
         let changed = dotted.or(shown);
