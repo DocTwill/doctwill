@@ -216,7 +216,7 @@ This abridged example uses a separate [test workbook](../bindings/python/tests/t
 | `p` | `kind`: `caption` or `quote` | A paragraph |
 | `object` | `entity`, `layer`, `handle`, `block` | Text of one drawing entity |
 | `list` | `ordered` | `item` elements |
-| `item` | `number` | Entry text, then nested lists |
+| `item` | `number` | Entry text, then what belongs to it below: nested lists, further paragraphs, code, tables |
 | `table` | `columns`, `range`; `entity`, `layer`, `handle` for a drawing table | `row` elements |
 | `row` | `number` (sheet or file row), `header` for a row that names the columns and for a title right above it | `cell` elements |
 | `cell` | `column`, `address`, `rowspan`, `colspan`, `formula` | Cell text. A position that a span covers has no cell. |

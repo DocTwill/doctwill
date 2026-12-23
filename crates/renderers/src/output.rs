@@ -431,11 +431,11 @@ fn xml_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
         }
         w.raw(">");
         xml_spans(w, &entry.spans, false);
-        for list in &entry.lists {
-            if let Item::List { ordered, entries } = list {
+        for item in &entry.below {
+            if !w.buf.ends_with('\n') {
                 w.raw("\n");
-                xml_list(w, *ordered, entries);
             }
+            xml_item(w, item);
         }
         w.raw("</item>\n");
     }
@@ -723,11 +723,11 @@ fn html_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
         }
         w.raw(">");
         html_spans(w, &entry.spans, false);
-        for list in &entry.lists {
-            if let Item::List { ordered, entries } = list {
+        for item in &entry.below {
+            if !w.buf.ends_with('\n') {
                 w.raw("\n");
-                html_list(w, *ordered, entries);
             }
+            html_item(w, item);
         }
         w.raw("</li>\n");
     }
@@ -820,28 +820,42 @@ fn text_item(w: &mut Writer, item: &Item<'_>, depth: usize) {
                 if !w.buf.ends_with(' ') {
                     w.raw(&"  ".repeat(depth));
                 }
-                let (digits, sign) = entry
-                    .number
-                    .map_or(("-", ""), |(_, digits, sign)| (digits, sign));
-                w.raw(digits);
-                w.raw(sign);
-                w.raw(" ");
+                match &entry.number {
+                    Some((_, digits, sign)) => w.raw(&format!("{digits}{sign} ")),
+                    None => w.raw("- "),
+                }
                 let body = plain(&entry.spans);
-                let indent = format!("\n{}", "  ".repeat(depth + 1));
-                w.raw(&body.trim_end().replace('\n', &indent));
+                let indent = "  ".repeat(depth + 1);
+                w.raw(&body.trim_end().replace('\n', &format!("\n{indent}")));
                 // The list that an item begins with stands on its line: `- - one`.
-                if !body.trim_end().is_empty() || entry.lists.is_empty() {
+                if !body.trim_end().is_empty() || entry.below.is_empty() {
                     w.raw("\n");
                 }
-                for list in &entry.lists {
-                    text_item(w, list, depth + 1);
-                    // A nested list ends with a blank line of its own.
-                    if w.buf.ends_with("\n\n") {
-                        w.buf.pop();
+                for item in &entry.below {
+                    if let Item::List { .. } = item {
+                        text_item(w, item, depth + 1);
+                        continue;
                     }
+                    // Anything else has a blank line above and below it.
+                    let mut part = Writer {
+                        buf: String::new(),
+                        ..*w
+                    };
+                    text_item(&mut part, item, 0);
+                    if !w.buf.ends_with("\n\n") {
+                        w.raw("\n");
+                    }
+                    for line in part.buf.trim_end().split('\n') {
+                        if !line.is_empty() {
+                            w.raw(&indent);
+                            w.raw(line);
+                        }
+                        w.raw("\n");
+                    }
+                    w.raw("\n");
                 }
             }
-            if depth == 0 {
+            if depth == 0 && !w.buf.ends_with("\n\n") {
                 w.raw("\n");
             }
         }
