@@ -250,6 +250,8 @@ use std::sync::{Arc, Weak};
 mod drop_initial;
 #[path = "large_signs.rs"]
 mod large_signs;
+#[path = "old_fonts.rs"]
+mod old_fonts;
 #[path = "scripts.rs"]
 pub(super) mod scripts;
 #[path = "struck_signs.rs"]
@@ -5422,6 +5424,10 @@ impl<'doc> TextExtractor<'doc> {
             self.spans = body;
         }
 
+        // The words are whole now, and each run still knows its font.
+        let runs = self.spans.iter_mut().chain(drawings.iter_mut().flatten());
+        old_fonts::read(runs, &self.span_fonts);
+
         // Resolve metadata from the same font that decoded these bytes.
         for span in self.spans.iter_mut().chain(drawings.iter_mut().flatten()) {
             if let Some(font) = &self.span_fonts[span.sequence] {
@@ -7539,11 +7545,13 @@ impl<'doc> TextExtractor<'doc> {
             // A change of resource within a stream still separates runs,
             // even when the font cache shares equivalent dictionaries.
             // Across streams the same alias carries no such information.
-            let same_face = match (font, &self.span_fonts[span.sequence]) {
+            let next_font = self.span_fonts[span.sequence].as_ref();
+            let same_face = match (font, next_font) {
                 (Some(a), Some(b)) => {
                     a.is(b)
                         && (current.mcid_scope != span.mcid_scope
                             || current.font_name == span.font_name)
+                        || old_fonts::are_one(a, b)
                 }
                 (None, None) => current.font_name == span.font_name,
                 _ => false,
@@ -7625,7 +7633,8 @@ impl<'doc> TextExtractor<'doc> {
                 && !crosses_cjk_boundary
                 && prev_tail_char.is_some_and(|c| c.is_alphabetic())
                 && curr_head_char.is_some_and(|c| c.is_alphabetic())
-                && (known.count == 1 || letters.count == 1);
+                && (known.count == 1 || letters.count == 1)
+                && old_fonts::code(font) == old_fonts::code(next_font);
 
             // Small-caps / drop-cap glue: same base font and same
             // weight/italic flags but different font_size, adjacent

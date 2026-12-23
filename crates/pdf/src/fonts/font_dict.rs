@@ -24,6 +24,8 @@ pub(crate) struct NamedGlyphs {
     pub(crate) monospace: bool,
     /// They are the signs of this font of Office.
     pub(crate) signs: Option<super::symbol_fonts::Font>,
+    /// They may be the letters of this code, which is older than Unicode.
+    pub(crate) old: Option<super::old_codes::Code>,
 }
 
 const MONOSPACE_NAMES: [&str; 17] = [
@@ -5553,6 +5555,7 @@ impl FontInfo {
                 none: has(&"GLYPHLESS"),
                 monospace: MONOSPACE_NAMES.iter().any(has),
                 signs: super::symbol_fonts::Font::in_pdf(&self.base_font),
+                old: super::old_codes::Code::in_pdf(&self.base_font),
             }
         })
     }

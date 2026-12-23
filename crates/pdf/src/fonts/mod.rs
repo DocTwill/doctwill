@@ -29,6 +29,7 @@ pub(crate) mod known_texts;
 mod letter_codes;
 mod letter_pictures;
 mod letter_size;
+pub(crate) mod old_codes;
 mod outline_edges;
 mod page_font;
 /// Adobe predefined CIDFont base-name registry for substitution when the PDF
