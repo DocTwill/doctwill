@@ -8,7 +8,7 @@
 //!
 //! A wrong heading would stand before all text up to the next one, which is worse than a missing
 //! one. In doubt a line stays text.
-use doctwill_core::titles::caption;
+use doctwill_core::{parts, titles::caption};
 use std::{
     borrow::Cow,
     cmp::Reverse,
@@ -66,6 +66,8 @@ const PLACE: usize = 3;
 const MINOR: usize = 3;
 /// Letters of a day of the week in Chinese or Japanese: `星期二`.
 const WEEKDAY: usize = 3;
+/// Letters and digits of the longest name of a part with its number.
+const PART: usize = 24;
 /// How the first line of a letter speaks to its reader, whoever that is.
 const ADDRESSES: &[&str] = &[
     "to whom it may concern",
@@ -228,6 +230,8 @@ pub(crate) struct Line<'a> {
     pub number: Option<Cow<'a, str>>,
     /// The file says that it names a table, or that it is an entry of its contents.
     pub other: bool,
+    /// Its style is the one for the title of a document.
+    pub title: bool,
     text: Cow<'a, str>,
     size: Most<u32>,
     color: Most<Option<[u8; 3]>>,
@@ -614,6 +618,12 @@ struct Look {
 }
 
 impl Look {
+    /// What a reader sees of it, black as no colour, with the depth of a number.
+    fn with(mut self, depth: usize) -> (Self, usize) {
+        self.color = self.color.filter(|color| *color != [0, 0, 0]);
+        (self, depth.max(1))
+    }
+
     /// How loud a line is beside others at the beginning of a document.
     fn loud(self) -> (u32, bool, bool) {
         (self.size, self.bold, self.capitals)
@@ -660,6 +670,8 @@ struct Seen<'a> {
     counts: bool,
     /// It has a number of its own.
     numbered: bool,
+    /// It is the name of a part and its number and nothing else: `Article 5`.
+    part: bool,
 }
 
 impl<'a> Seen<'a> {
@@ -680,11 +692,13 @@ impl<'a> Seen<'a> {
         let bullet = number.is_some_and(|number| !number.contains(char::is_alphanumeric));
         let depth = number.or(typed).map_or(0, |number| depth(number, words));
         let numbered = number.or(typed).is_some();
+        let part = line.letters <= PART && part(text);
         let known = Self {
             words,
             depth,
             name: (line.colon && !numbered).then(|| name(words)).flatten(),
             numbered,
+            part,
             ..Self::default()
         };
         if line.letters > LONG {
@@ -701,26 +715,26 @@ impl<'a> Seen<'a> {
             underlined || look.italic || centred || !black && look.color != body.color && !linked;
         let introduces = words.ends_with([':', '：']);
         let apart = bold || capitals || larger || other || depth > 0 || words.starts_with('§');
-        if !(apart || introduces || first) {
+        if !(apart || introduces || first || part) {
             return Some(Self { look, ..known });
         }
         let own = count(words);
         let (count, all) = line.joined.unwrap_or((own, own));
         let stops = stops(text);
-        let part = stops && !(underlined && introduces);
+        let ends = stops && !(underlined && introduces);
         let strong = bold
             || section(words)
-            || !part && (capitals || count <= SHORT && (larger || underlined && !linked));
+            || !ends && (capitals || count <= SHORT && (larger || underlined && !linked));
         // A long line that also ends as a sentence does is one.
         let weak = capitals || other && (count <= SHORT || !stops);
         // A line with nothing but a number is a title only if it is short.
-        let title = (strong || weak || first || !stops && count <= SHORT)
+        let title = (strong || weak || first || part || !stops && count <= SHORT)
             && !line.other
             && !bullet
             && count <= WORDS
             && all <= WHOLE
-            && begins(words)
-            && (section(words) || can_be_title(words, all, numbered, line.raised))
+            && (part || begins(words))
+            && (part || section(words) || can_be_title(words, all, numbered, line.raised))
             && (line.joined.is_some() || !words.contains('\n') || words.chars().count() <= SIGNS)
             && !caption(text);
         Some(Self {
@@ -935,6 +949,23 @@ impl<'a> Page<'a> {
         below.runs() && !next && (self.body.capitals || !below.is_large())
     }
 
+    /// Whether what stands below `Article 5` is its text, and no title or the next line of a table of
+    /// contents: running text, a short sentence, a table or a picture.
+    fn counts(&self, at: usize) -> bool {
+        self.proven(at)
+            || self
+                .lines
+                .get(at + 1)
+                .is_some_and(|below| match below.kind {
+                    Kind::Table | Kind::Picture => true,
+                    Kind::Heading(_) => false,
+                    Kind::Paragraph | Kind::Entry(..) => {
+                        let text = below.text();
+                        stops(text) && !below.is_large() && !part(text)
+                    }
+                })
+    }
+
     /// Whether a line is short and nothing sets it apart.
     fn plain(&self, at: usize) -> bool {
         self.seen(at).is_some_and(|seen| {
@@ -1009,7 +1040,7 @@ impl<'a> Page<'a> {
             let Some(seen) = seen else { return false };
             seen.title
                 && (!seen.halts || head == Some(at))
-                && (seen.stands_out() || seen.depth > 0)
+                && (seen.stands_out() || seen.depth > 0 || seen.part)
                 && !(person(seen.words) && !self.proven(at))
                 && !(boxed(seen) && !(named && self.proven(at)))
                 && !self.point(at)
@@ -1068,6 +1099,9 @@ impl<'a> Page<'a> {
             };
         }
         self.number(&can, &mut chosen);
+        for at in (0..can.len()).filter(|at| can[*at]) {
+            chosen[at] |= self.seen(at).is_some_and(|seen| seen.part) && self.counts(at);
+        }
         let title = self.title(&can, &chosen);
         // A title in the look of the headings below it is one of them, whatever stands below it.
         if let Some((first, seen)) = title.first().and_then(|at| Some((*at, self.seen(*at)?)))
@@ -1365,8 +1399,9 @@ impl<'a> Page<'a> {
         }
     }
 
-    /// The level comes from the look, and among lines of one look from their number. Headings that
-    /// the file states stand above, and give the level of the numbers that they have.
+    /// The level comes from the look: that of the stated headings that look the same, or one below the
+    /// stated heading above, the louder looks before the others. Numbers then stand where the others
+    /// of their row do.
     fn levels(&self, choice: &Choice) -> Vec<Found> {
         let Choice {
             chosen,
@@ -1374,75 +1409,44 @@ impl<'a> Page<'a> {
             beside,
             joined,
         } = choice;
+        let stated = Stated::of(self);
+        let own = |at: usize| chosen[at] && !joined[at] && !names[at];
+        let alike = |seen: &Seen| stated.looks.get(&seen.look.with(seen.depth)).copied();
         let kind = |seen: &Seen| (Reverse(seen.look.rank(&self.body)), seen.depth.max(1));
-        let counts = |at: &usize| chosen[*at] && !joined[*at] && !names[*at];
-        let rows = || (0..chosen.len()).filter(counts);
-        let mut kinds: Vec<_> = rows().filter_map(|at| self.seen(at)).map(kind).collect();
+        let others = (0..chosen.len()).filter(|at| own(*at));
+        let others = others.filter_map(|at| self.seen(at));
+        let others = others.filter(|seen| alike(seen).is_none());
+        let mut kinds: Vec<_> = others.map(kind).collect();
         kinds.sort_unstable();
         kinds.dedup();
-        let stated = Stated::of(self.lines);
-        // The level of the stated heading above, its number, and the levels of the numbers since.
-        let (mut above, mut counted, mut open) = (None, None, Vec::<(usize, usize)>::new());
-        // The levels of the looks of single numbers, and whether the file states one.
-        let (mut numbers, mut told) = (HashMap::<Look, usize>::new(), false);
-        let mut levels = Vec::new();
-        let named = names.contains(&true);
+        let first = 1 + usize::from(names.contains(&true));
+        let mut above = None;
+        let mut levels = Vec::<(usize, usize)>::new();
         for (at, line) in self.lines.iter().enumerate() {
             if let Kind::Heading(level) = line.kind {
-                let level = usize::from(level);
-                above = Some(level);
-                open.clear();
-                let number = single(line);
-                told |= number.is_some();
-                counted = number.map(|number| (number, level)).or(counted);
-                continue;
+                above = Some(usize::from(level));
             }
             let Some(seen) = self.seen(at).filter(|_| chosen[at]) else {
                 continue;
             };
-            if joined[at] {
-                let above = levels.last().map_or(1, |(_, level)| *level);
-                levels.push((at, above));
-                continue;
-            }
-            if names[at] {
-                let level = stated.least.filter(|_| *beside).unwrap_or(1);
-                levels.push((at, level));
-                continue;
-            }
-            let base = match above {
-                Some(level) => level + 1,
-                None => stated.least.unwrap_or(1 + usize::from(named)),
+            let level = if names[at] {
+                stated.least.filter(|_| *beside).unwrap_or(1)
+            } else if let Some(level) = alike(seen) {
+                level
+            } else {
+                let base = above.map_or(stated.least.unwrap_or(first), |level| level + 1);
+                base + kinds.binary_search(&kind(seen)).unwrap_or(0)
             };
-            let mut level = base + kinds.binary_search(&kind(seen)).unwrap_or(0);
-            if seen.depth == 1 {
-                open.clear();
-                let number = single(line);
-                // `2.` stands beside `1.`, even if it does not look like it.
-                let next = number.zip(counted);
-                let next = next.filter(|(new, (old, _))| *new == old + 1);
-                let known = numbers.get(&seen.look).copied();
-                level = match next {
-                    Some((_, (_, beside))) if known.is_none() || told => beside,
-                    _ => known.unwrap_or(level),
-                };
-                numbers.insert(seen.look, level);
-                counted = number.map(|number| (number, level)).or(counted);
-            } else if let Some(known) = stated.level(seen.depth) {
-                level = known;
-            } else if seen.depth > 1 {
-                // `3.2` stands beside `3.1`, too.
-                let mut beside = None;
-                while let Some((depth, level)) = open.pop_if(|(depth, _)| *depth >= seen.depth) {
-                    beside = (depth == seen.depth).then_some(level);
-                }
-                let below = |(_, up): &(usize, usize)| level.max(up + 1);
-                level = beside.unwrap_or(open.last().map_or(level, below));
-            }
-            if seen.depth > 0 {
-                open.push((seen.depth, level));
-            }
             levels.push((at, level));
+        }
+        let rows = self.rows_of_numbers(&mut levels, own);
+        let given = |at: usize| self.seen(at).is_some_and(|seen| alike(seen).is_some());
+        named_rows(self.lines, &mut levels, &rows, joined, given);
+        self.deep(&mut levels, own, &stated);
+        for at in 1..levels.len() {
+            if joined[levels[at].0] {
+                levels[at].1 = levels[at - 1].1;
+            }
         }
         if levels.iter().any(|(_, level)| *level > DEEPEST) {
             self.nest(&mut levels, stated.least.unwrap_or(1));
@@ -1453,6 +1457,92 @@ impl<'a> Page<'a> {
             goes_on: joined[line],
         };
         levels.into_iter().map(found).collect()
+    }
+
+    /// Numbers of one level that follow each other stand beside each other, whatever they look like:
+    /// `I.`, `II.` and `III.`, or the articles of a law. Their level is what the file states for one
+    /// of them, or that of most of them.
+    fn rows_of_numbers(
+        &self,
+        levels: &mut [(usize, usize)],
+        own: impl Fn(usize) -> bool,
+    ) -> Vec<Row> {
+        // The last number of each kind, with its row.
+        let mut last = HashMap::<Counts, (usize, usize)>::new();
+        let mut rows = Vec::<Row>::new();
+        let mut next = levels.iter().enumerate().peekable();
+        for (at, line) in self.lines.iter().enumerate() {
+            let given = next.next_if(|(_, (line, _))| *line == at);
+            let (place, level) = match (line.kind, given) {
+                (Kind::Heading(level), _) => (None, usize::from(level)),
+                (_, Some((place, (_, level)))) if own(at) => (Some(place), *level),
+                _ => continue,
+            };
+            let Some((counts, number)) = single(line, &last) else {
+                continue;
+            };
+            // `Section 5 (h)` and `Section 5 (i)` are parts of one row, and one can be missing here.
+            let part = matches!(counts, Counts::Parts(_));
+            let goes_on = |old: usize| number == old + 1 || part && number >= old;
+            let row = last.get(&counts).filter(|(old, _)| goes_on(*old));
+            let row = row.map_or(rows.len(), |(_, row)| *row);
+            if row == rows.len() {
+                let whole = number == 1;
+                rows.push(Row {
+                    whole,
+                    ..Row::default()
+                });
+            }
+            rows[row].levels.push((place, level));
+            last.insert(counts, (number, row));
+        }
+        for Row { levels: row, .. } in &rows {
+            let mut most = Tally::default();
+            for (_, level) in row {
+                most.add(*level, 1);
+            }
+            let stated = row.iter().find(|(place, _)| place.is_none());
+            let mut level = stated.map_or_else(|| most.most(), |(_, level)| *level);
+            for (place, own) in row {
+                match place {
+                    Some(place) => levels[*place].1 = level,
+                    None => level = *own,
+                }
+            }
+        }
+        rows
+    }
+
+    /// Numbers of several levels stand where the file has others of their depth, or below the number
+    /// above them: `3.2` below `3.` and beside `3.1`.
+    fn deep(&self, levels: &mut [(usize, usize)], own: impl Fn(usize) -> bool, stated: &Stated) {
+        // The numbers since the stated heading above, with their depths.
+        let mut open = Vec::<(usize, usize)>::new();
+        let mut next = levels.iter_mut().peekable();
+        for (at, line) in self.lines.iter().enumerate() {
+            if matches!(line.kind, Kind::Heading(_)) {
+                open.clear();
+            }
+            let given = next.next_if(|(line, _)| *line == at);
+            let Some((_, level)) = given.filter(|_| own(at)) else {
+                continue;
+            };
+            let depth = self.seen(at).map_or(0, |seen| seen.depth);
+            let mut beside = None;
+            while depth > 0
+                && let Some((other, level)) = open.pop_if(|(other, _)| *other >= depth)
+            {
+                beside = (other == depth).then_some(level);
+            }
+            if depth > 1 {
+                let below = open.last().map_or(*level, |(_, up)| (up + 1).max(*level));
+                let known = stated.level(depth).or(beside);
+                *level = known.unwrap_or(below);
+            }
+            if depth > 0 {
+                open.push((depth, *level));
+            }
+        }
     }
 
     /// A document can have more looks than there are levels. Then each heading stands right below
@@ -1485,28 +1575,48 @@ struct Stated {
     least: Option<usize>,
     /// The most common level of the numbers of each depth, from the lowest depth on.
     depths: BTreeMap<usize, usize>,
+    /// The most common level of each look with numbers of each depth.
+    looks: HashMap<(Look, usize), usize>,
 }
 
 impl Stated {
-    fn of(lines: &[Line]) -> Self {
+    fn of(page: &Page) -> Self {
+        let head = |line: &Line| matches!(line.kind, Kind::Heading(_));
+        // The first headings name the document if no text stands below them. Others that look so are
+        // no titles.
+        let top = page.lines.iter().position(head).unwrap_or(page.lines.len());
+        let end = page.lines[top..]
+            .iter()
+            .take_while(|line| head(line))
+            .count()
+            + top;
+        let title = match end.checked_sub(1) {
+            Some(last) if !page.proven(last) => top..end,
+            _ => 0..0,
+        };
         let mut least = None;
         let mut depths = BTreeMap::<usize, Tally<usize>>::new();
-        for line in lines {
+        let mut looks = HashMap::<(Look, usize), Tally<usize>>::new();
+        for (at, line) in page.lines.iter().enumerate() {
             if let Kind::Heading(level) = line.kind {
                 let level = usize::from(level.max(1));
                 least = Some(least.map_or(level, |least: usize| least.min(level)));
                 let depth = number_of(line).map_or(0, |(number, words)| depth(number, words));
+                if !title.contains(&at) && !line.title {
+                    let look = line.look().with(depth);
+                    looks.entry(look).or_default().add(level, 1);
+                }
                 if depth > 1 {
                     depths.entry(depth).or_default().add(level, 1);
                 }
             }
         }
-        let depths = depths
-            .into_iter()
-            .map(|(depth, levels)| (depth, levels.most()));
+        let depths = depths.into_iter();
+        let looks = looks.into_iter();
         Self {
             least,
-            depths: depths.collect(),
+            depths: depths.map(|(depth, all)| (depth, all.most())).collect(),
+            looks: looks.map(|(look, all)| (look, all.most())).collect(),
         }
     }
 
@@ -1535,12 +1645,149 @@ fn number_of<'a>(line: &'a Line<'_>) -> Option<(&'a str, &'a str)> {
     }
 }
 
-/// The value of a number of one level, such as `4.`.
-fn single(line: &Line) -> Option<usize> {
-    let (number, _) = number_of(line)?;
+/// A heading right above the first number of a row names the row, which then stands below it, even if
+/// they look the same: `Rules`, `Article 1`, `Article 2`. In doubt they stay beside each other.
+fn named_rows(
+    lines: &[Line],
+    levels: &mut [(usize, usize)],
+    rows: &[Row],
+    joined: &[bool],
+    given: impl Fn(usize) -> bool,
+) {
+    // The first and the last place of the row of each number. What the file states stays.
+    let mut begins = vec![None; levels.len()];
+    let mut ends = vec![0; levels.len()];
+    for Row { levels: row, whole } in rows {
+        let places = || row.iter().filter_map(|(place, _)| *place);
+        let (Some(first), Some(last)) = (places().next(), places().last()) else {
+            continue;
+        };
+        let free = places().count() == row.len() && !places().any(|at| given(levels[at].0));
+        for place in places() {
+            begins[place] = Some(if free { first } else { 0 });
+        }
+        ends[first] = if free && *whole { last } else { 0 };
+    }
+    // Whether a heading without a number stands between those of a row, on their level.
+    let mut loose = HashMap::<usize, usize>::new();
+    for (place, (line, level)) in levels.iter().enumerate().rev() {
+        if begins[place].is_none() && !joined[*line] {
+            loose.insert(*level, place);
+        } else if loose.get(level).is_some_and(|other| *other < ends[place]) {
+            ends[place] = 0;
+        }
+    }
+    // The rows that stand lower: their level, their first and their last place.
+    let mut open = Vec::<(usize, usize, usize)>::new();
+    // The line above, if it is a heading, and its level.
+    let mut above = None;
+    for place in 0..levels.len() {
+        let (line, level) = levels[place];
+        if joined[line] {
+            above = above.map(|(_, level)| (line, level));
+            continue;
+        }
+        let from = above.map_or(0, |(line, _)| line + 1);
+        let head = |line: &Line| matches!(line.kind, Kind::Heading(_));
+        let stated = lines[from..line].iter().any(head);
+        open.retain(|(row, _, last)| place <= *last || level > *row && !stated);
+        let named = above.is_some_and(|(up, other)| up + 1 == line && other == level);
+        if named && ends[place] > 0 && open.len() < DEEPEST {
+            open.push((level, place, ends[place]));
+        }
+        above = Some((line, level));
+        let lower = |(row, first, _): &&(usize, usize, usize)| {
+            *row <= level && begins[place].is_none_or(|own| own >= *first)
+        };
+        levels[place].1 += open.iter().filter(lower).count();
+    }
+}
+
+/// Numbers that follow each other.
+#[derive(Default)]
+struct Row {
+    /// Their levels, with their places if the file does not state them.
+    levels: Vec<(Option<usize>, usize)>,
+    /// The first of them is 1.
+    whole: bool,
+}
+
+/// What a number of one level counts.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Counts {
+    /// `4.`
+    Digits,
+    /// `IV.`
+    Roman,
+    /// `D.`
+    Letters,
+    /// `Article 4`, with the name of the part
+    Parts(String),
+}
+
+/// The value of a number of one level, and what it counts. `C.` follows `B.` and is no hundred.
+fn single(line: &Line, counted: &HashMap<Counts, (usize, usize)>) -> Option<(Counts, usize)> {
+    let own = number_of(line).map(|(number, _)| number);
+    let automatic = line.number.as_deref();
+    let part = match automatic.filter(|number| number.contains(char::is_alphanumeric)) {
+        Some(number) => parts::part(number),
+        // The number can also stand before the name: `5. cikk`.
+        None => parts::part(line.text()).filter(|part| own.is_none() || part.title.is_empty()),
+    };
+    if let Some(part) = part {
+        let value = digits(part.number).or_else(|| roman(part.number));
+        let value = value.or_else(|| letter(part.number))?;
+        return Some((Counts::Parts(part.name.to_lowercase()), value));
+    }
+    let own = own?;
+    if let Some(value) = digits(own) {
+        return Some((Counts::Digits, value));
+    }
+    let own = own.trim_matches(|c: char| !c.is_alphanumeric());
+    let letter = letter(own);
+    let next = |value: usize| {
+        let last = counted.get(&Counts::Letters);
+        last.is_some_and(|(last, ..)| value == last + 1)
+    };
+    match roman(own).filter(|_| !letter.is_some_and(next)) {
+        Some(value) => Some((Counts::Roman, value)),
+        None => Some((Counts::Letters, letter?)),
+    }
+}
+
+fn digits(number: &str) -> Option<usize> {
     let digits = number.trim_matches(|c: char| !c.is_ascii_digit());
     let digits = digits.strip_suffix(".0").unwrap_or(digits);
     digits.parse().ok().filter(|value| *value < 1000)
+}
+
+/// The value of a Roman number up to 49.
+fn roman(number: &str) -> Option<usize> {
+    let (mut value, mut last) = (0_usize, 0);
+    for sign in number.bytes().rev() {
+        let own = match sign {
+            b'I' => 1,
+            b'V' => 5,
+            b'X' => 10,
+            _ => return None,
+        };
+        value = if own < last {
+            // `VVX` is none.
+            value.checked_sub(own)?
+        } else {
+            value + own
+        };
+        last = last.max(own);
+    }
+    Some(value).filter(|value| *value > 0)
+}
+
+/// The place of a capital letter in the alphabet.
+fn letter(number: &str) -> Option<usize> {
+    match number.as_bytes() {
+        [letter @ b'A'..=b'Z'] => Some(usize::from(letter - b'A') + 1),
+        _ => None,
+    }
 }
 
 /// The number at the beginning of a title, and the words behind it: `3.5.2 Pumps`, `IV. Results`,
@@ -1681,6 +1928,22 @@ fn bare(text: &str) -> bool {
     let of = |signs: &[u8]| number.bytes().all(|b| signs.contains(&b));
     (1..=5).contains(&number.len()) && of(b"IVX")
         || (1..=3).contains(&number.len()) && of(b"0123456789")
+}
+
+/// Whether a line is the name of a part of a text and its number, and nothing else: `Article 5`,
+/// `Annex II`, `5. cikk`, `第三章`.
+fn part(line: &str) -> bool {
+    let last = line.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let last = last.rsplit(char::is_whitespace).next().unwrap_or_default();
+    // Most short lines have no number.
+    let counts = line.contains(|c: char| c.is_ascii_digit())
+        || last.bytes().all(|sign| sign.is_ascii_uppercase())
+        || line.starts_with(unspaced);
+    counts
+        && line.starts_with(char::is_alphanumeric)
+        && parts::part(line).is_some_and(|part| {
+            part.title.is_empty() && !part.number.is_empty() && !parts::vague(part.name)
+        })
 }
 
 /// Whether words are the number of a section and nothing else: `§ 2`, `§ 12a`.
@@ -1967,6 +2230,129 @@ mod tests {
         ] {
             assert_eq!(typed(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_number_of_one_level_has_a_value() {
+        let value = |text: &'static str, letters: usize| {
+            let mut line = Line::new(Kind::Paragraph);
+            line.push(text, Run::default());
+            let last = HashMap::from([(Counts::Letters, (letters, 0))]);
+            single(&line, &last)
+        };
+        let parts = |name: &str| Counts::Parts(name.to_owned());
+        for (text, letters, counts, number) in [
+            ("4. Scope", 0, Counts::Digits, 4),
+            ("4.0 Scope", 0, Counts::Digits, 4),
+            ("IV. Scope", 0, Counts::Roman, 4),
+            ("XXIX. Scope", 0, Counts::Roman, 29),
+            ("B. Scope", 0, Counts::Letters, 2),
+            // The ninth letter, or the first of the Romans
+            ("I. Scope", 8, Counts::Letters, 9),
+            ("I. Scope", 3, Counts::Roman, 1),
+            ("Article 12", 0, parts("article"), 12),
+            ("ANNEX IV: Scope", 0, parts("annex"), 4),
+            ("Annex C", 0, parts("annex"), 3),
+            ("5. cikk", 0, parts("cikk"), 5),
+            ("5. Annex to the rules", 0, Counts::Digits, 5),
+        ] {
+            assert_eq!(value(text, letters), Some((counts, number)), "{text}");
+        }
+        for text in [
+            "3.5 Pumps",
+            "VVVX. Scope",
+            "IIIIIV. Scope",
+            "Scope",
+            "a) Scope",
+        ] {
+            assert_eq!(value(text, 0), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_levels_of_many_headings_take_no_quadratic_time() {
+        fn line(kind: Kind, size: usize, words: &str) -> Line<'_> {
+            let mut line = Line::new(kind);
+            let (bold, size) = (size > 0, u32::try_from(size).unwrap_or_default());
+            let run = Run {
+                bold,
+                size,
+                ..Run::default()
+            };
+            line.push(words, run);
+            line
+        }
+        const TEXT: &str =
+            "The quay was measured in spring, and two of its piles were found broken.";
+        const NAMES: [&str; 6] = [
+            "Harbour",
+            "1. Piles",
+            "A. Piles",
+            "I. Piles",
+            "Article 1",
+            "Annex 1",
+        ];
+        let articles: Vec<_> = (1..1000)
+            .map(|number| format!("Article {number}"))
+            .collect();
+        let by_hand = |size, words| line(Kind::Paragraph, size, words);
+        type Rows<'a> = Box<dyn Fn(usize) -> Vec<Line<'a>> + 'a>;
+        // The first is the largest, so that each stands inside those before it.
+        let names = |at| {
+            [NAMES[0], NAMES[1]]
+                .map(|name| by_hand(100_000 - 2 * at, name))
+                .into()
+        };
+        let inside = |_| NAMES.map(|name| by_hand(28, name)).into();
+        let law = |at: usize| vec![by_hand(0, articles[at % 999].as_str())];
+        let copies = |at: usize| {
+            let stated = Kind::Heading(u8::try_from(at % 6).unwrap_or_default() + 1);
+            vec![
+                line(stated, 30 + 2 * at, NAMES[0]),
+                by_hand(30 + 2 * at, "Piles"),
+            ]
+        };
+        let kinds: [(&str, Rows); 4] = [
+            ("a name above each row", Box::new(names)),
+            ("rows in rows", Box::new(inside)),
+            ("the articles of a law", Box::new(law)),
+            ("stated headings and copies of them", Box::new(copies)),
+        ];
+        for (name, rows) in kinds {
+            let growth = crate::effort::growth(1_000, |count| {
+                let mut lines = Vec::new();
+                for at in 0..count {
+                    lines.extend(rows(at));
+                    lines.push(by_hand(0, TEXT));
+                }
+                headings(lines);
+            });
+            assert!(growth < 10.0, "{name}: {growth}");
+        }
+    }
+
+    #[test]
+    fn rows_that_stand_inside_each_other_take_no_quadratic_time() {
+        let growth = crate::effort::growth(20_000, |count| {
+            // `Harbour` and `1. Piles`, each of them lower than the ones before
+            let mut levels: Vec<_> = (0..2 * count).map(|at| (at, at / 2)).collect();
+            let lines: Vec<_> = levels.iter().map(|_| Line::new(Kind::Paragraph)).collect();
+            let row = |at: usize| Row {
+                levels: vec![(Some(2 * at + 1), at)],
+                whole: true,
+            };
+            let rows: Vec<_> = (0..count).map(row).collect();
+            named_rows(
+                &lines,
+                &mut levels,
+                &rows,
+                &vec![false; lines.len()],
+                |_| false,
+            );
+            assert_eq!(levels[1], (1, 1));
+            assert!(levels.iter().all(|(at, level)| level - at / 2 <= DEEPEST));
+        });
+        assert!(growth < 10.0, "{growth}");
     }
 
     #[test]

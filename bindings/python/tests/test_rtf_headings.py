@@ -147,3 +147,30 @@ def test_a_file_that_states_its_headings_gives_the_level_of_the_others():
         MORE,
     ]
     assert headings(*rows, head=STYLES) == ["# Quay", "## Piles", "# Roads", "## Gates"]
+
+
+def test_a_line_that_looks_like_the_headings_of_the_file_has_their_level():
+    rows = [
+        (r"\s1\b\fs32", "Quay"),
+        (r"\s2\b\cf2", "Piles"),
+        (r"\b\cf2", "Cranes"),
+        (r"\b\fs32\cf1", "Roads"),
+        (r"\b", "Gates"),
+    ]
+    rows = [part for row in rows for part in (row, TEXT)]
+    found = headings(*rows, head=STYLES + COLORS)
+    assert found == ["# Quay", "## Piles", "## Cranes", "# Roads", "### Gates"]
+    # The title of the document is none of its headings, whatever else looks like it.
+    look = r"\b\fs32"
+    rows = [(r"\s5" + look, "Rules"), (look, "Quay"), TEXT, (look, "Roads"), MORE]
+    assert headings(*rows, head=STYLES) == ["# Rules", "## Quay", "## Roads"]
+
+
+def test_numbers_that_follow_each_other_have_one_level():
+    large, small = r"\b\fs32", r"\b"
+    rows = [(r"\b\fs40", "Rules")]
+    for name, look in [("Article 1", large), ("Article 2", small), ("Article 4", small), ("Article 5", large)]:
+        rows += [(look, name), TEXT]
+    found = headings(*rows)
+    assert found[0] == "# Rules" and len(found) == 5
+    assert len({line.count("#") for line in found[1:]}) == 1

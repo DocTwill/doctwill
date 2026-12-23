@@ -178,6 +178,7 @@ impl Lines {
                     }
                     line.centred = place.centred;
                     line.other = place.other;
+                    line.title = place.title;
                     if !label.is_empty() {
                         let sign = if label == "o" { "•" } else { label };
                         line.number = Some(sign.into());

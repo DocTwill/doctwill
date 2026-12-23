@@ -2,17 +2,113 @@
 //! them, and the lines that `looks` takes for headings become headings of the tree.
 use super::numbering::{CLOSE, OPEN};
 use crate::looks::{self, Kind, Line, Run};
-use office_oxide::ir::{
-    Element, Heading, InlineContent, List, ListItem, ParagraphAlignment, Section, TextSpan,
-    UnderlineStyle, VerticalAlign,
+use foldhash::fast::RandomState;
+use office_oxide::{
+    docx::{BlockElement, DocxDocument, StyleSheet, UnderlineType},
+    ir::{
+        Element, Heading, InlineContent, List, ListItem, ParagraphAlignment, Section, TextSpan,
+        UnderlineStyle, VerticalAlign,
+    },
 };
-use std::{borrow::Cow, iter::Peekable, mem::take, vec::IntoIter};
+use std::{borrow::Cow, collections::HashMap, iter::Peekable, mem::take, vec::IntoIter};
 
 /// The headings, with their places. A place is the number of a paragraph, table or picture among
 /// all of them. Boxes beside the text have none.
 type Found = Peekable<IntoIter<(usize, looks::Found)>>;
 
-pub(super) fn find(sections: &mut [Section]) {
+/// How the headings look that a style names. The tree of a document leaves that out.
+#[derive(Default)]
+pub(super) struct Styled {
+    /// The size of text without a style.
+    plain: u32,
+    /// The look of each level. Of several styles for one, that of most paragraphs.
+    levels: HashMap<u8, Run>,
+}
+
+impl Styled {
+    pub(super) fn of(doc: &DocxDocument, sections: &[Section]) -> Self {
+        let head = |element: &Element| matches!(element, Element::Heading(_));
+        let mut elements = sections.iter().flat_map(|section| &section.elements);
+        let Some(sheet) = doc.styles.as_ref().filter(|_| elements.any(head)) else {
+            return Self::default();
+        };
+        let mut uses = HashMap::<&str, usize, RandomState>::default();
+        for block in &doc.body.elements {
+            if let BlockElement::Paragraph(p) = block
+                && let Some(style) = p.properties.as_ref().and_then(|p| p.style_id.as_deref())
+            {
+                *uses.entry(style).or_default() += 1;
+            }
+        }
+        let mut most = HashMap::<u8, (usize, &str)>::new();
+        for (style, uses) in uses {
+            if let Some(level) = level_of(sheet, style) {
+                let known = most.entry(level).or_default();
+                *known = (*known).max((uses, style));
+            }
+        }
+        let look = |style: Option<&str>| {
+            let look = sheet.effective_run_properties(style, None);
+            let line = |line| !matches!(line, None | Some(UnderlineType::None));
+            Run {
+                bold: look.bold == Some(true),
+                italic: look.italic == Some(true),
+                underlined: line(look.underline),
+                capitals: look.caps == Some(true),
+                size: look.font_size.map_or(0, |size| size.0),
+                color: (look.color)
+                    .and_then(|color| color.resolve_opt(doc.theme.as_ref()))
+                    .map(|color| color.0),
+                ..Run::default()
+            }
+        };
+        let levels = most.into_iter();
+        Self {
+            plain: look(None).size,
+            levels: levels
+                .map(|(level, (_, style))| (level, look(Some(style))))
+                .collect(),
+        }
+    }
+
+    /// The look of a part of a heading, with what the part says itself.
+    fn run(&self, level: u8, own: Run) -> Run {
+        let Some(style) = self.levels.get(&level) else {
+            return own;
+        };
+        Run {
+            bold: own.bold || style.bold,
+            italic: own.italic || style.italic,
+            underlined: own.underlined || style.underlined,
+            capitals: own.capitals || style.capitals,
+            size: if own.size == self.plain {
+                style.size
+            } else {
+                own.size
+            },
+            color: own.color.or(style.color),
+            ..own
+        }
+    }
+}
+
+/// The level of the headings that a style is for.
+fn level_of(sheet: &StyleSheet, style: &str) -> Option<u8> {
+    let name = |name: &str| {
+        let name = name.trim();
+        let number = name.get(7..)?.trim().parse().ok()?;
+        name[..7].eq_ignore_ascii_case("heading").then_some(number)
+    };
+    let level = sheet.resolve_outline_level(style).map(|level| level + 1);
+    let level = level.or_else(|| name(style)).or_else(|| {
+        let style = sheet.styles.get(style)?;
+        name(style.name.as_deref()?)
+    });
+    // The tree has six levels.
+    level.map(|level| level.min(6))
+}
+
+pub(super) fn find(sections: &mut [Section], styled: &Styled) {
     let count = sections.iter().map(|section| section.elements.len()).sum();
     let mut reader = Reader {
         lines: Vec::with_capacity(count),
@@ -20,7 +116,7 @@ pub(super) fn find(sections: &mut [Section]) {
         ..Default::default()
     };
     for element in sections.iter().flat_map(|section| &section.elements) {
-        reader.read(element, None);
+        reader.read(element, None, styled);
     }
     let found = looks::headings(reader.lines).into_iter();
     let found: Vec<_> = found
@@ -84,7 +180,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     /// `depth` is that of the list around the element.
-    fn read(&mut self, element: &'a Element, depth: Option<usize>) {
+    fn read(&mut self, element: &'a Element, depth: Option<usize>, styled: &Styled) {
         let mut line = Line::new(match element {
             Element::Paragraph(_) => match depth {
                 Some(depth) => Kind::Entry(self.lists, depth),
@@ -95,7 +191,7 @@ impl<'a> Reader<'a> {
             Element::Image(_) => Kind::Picture,
             Element::List(list) => {
                 self.lists += usize::from(depth.is_none());
-                return self.list(list, depth.map_or(0, |depth| depth + 1));
+                return self.list(list, depth.map_or(0, |depth| depth + 1), styled);
             }
             _ => return,
         });
@@ -109,12 +205,16 @@ impl<'a> Reader<'a> {
                 // Word keeps this style for the title of a document.
                 if is("title") {
                     line.kind = Kind::Heading(1);
+                    line.title = true;
                 }
                 line.centred = p.alignment == Some(ParagraphAlignment::Center);
                 line.other = entry || is("caption") || is("table of figures");
-                fill(&mut line, &p.content);
+                fill(&mut line, &p.content, |run| run);
             }
-            Element::Heading(h) => fill(&mut line, &h.content),
+            Element::Heading(h) => {
+                line.centred = h.alignment == Some(ParagraphAlignment::Center);
+                fill(&mut line, &h.content, |run| styled.run(h.level, run));
+            }
             _ => {}
         }
         if line.shows() {
@@ -124,19 +224,19 @@ impl<'a> Reader<'a> {
         self.place += 1;
     }
 
-    fn list(&mut self, list: &'a List, depth: usize) {
+    fn list(&mut self, list: &'a List, depth: usize, styled: &Styled) {
         for item in &list.items {
             for element in &item.content {
-                self.read(element, Some(depth));
+                self.read(element, Some(depth), styled);
             }
             if let Some(nested) = &item.nested {
-                self.list(nested, depth + 1);
+                self.list(nested, depth + 1, styled);
             }
         }
     }
 }
 
-fn fill<'a>(line: &mut Line<'a>, content: &'a [InlineContent]) {
+fn fill<'a>(line: &mut Line<'a>, content: &'a [InlineContent], look: impl Fn(Run) -> Run) {
     // The automatic number stands before the text. It can be cut into several spans.
     let (mut label, mut begins) = (None::<Cow<'_, str>>, true);
     for item in content {
@@ -169,7 +269,7 @@ fn fill<'a>(line: &mut Line<'a>, content: &'a [InlineContent]) {
             line.number = Some(number);
             text = rest;
         }
-        line.push(text, run(span));
+        line.push(text, look(run(span)));
     }
 }
 

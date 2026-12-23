@@ -712,6 +712,8 @@ fn read(
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
     }
     let mut ir = tree(&mut document, whole, kind, &settings, name)?;
+    let styled = document.one().as_docx();
+    let styled = styled.map(|doc| unstyled::Styled::of(doc, &ir.sections));
     if let Some(doc) = document.one().as_docx() {
         let [notes, comments] = notes::withhold(doc, even, &marks, &mut ir);
         crate::visibility::left_out(out, "notes", notes);
@@ -843,7 +845,7 @@ fn read(
             writer.set_aside(&mut last.elements);
         }
         heads::correct(&mut ir.sections);
-        unstyled::find(&mut ir.sections);
+        unstyled::find(&mut ir.sections, &styled.unwrap_or_default());
     }
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;
