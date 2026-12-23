@@ -200,8 +200,12 @@ pub(crate) fn words(span: &TextSpan) -> Option<Vec<(f32, f32)>> {
     Some(words.map(|w| (w[0].1.0, w[w.len() - 1].1.1)).collect())
 }
 
+/// The size of the letters. A tiny sign can be joined with the large letters behind it, and the box has
+/// the height of the larger ones.
 fn size(span: &TextSpan) -> f32 {
-    span.font_size.abs().clamp(1., 200.)
+    let (size, height) = (span.font_size.abs(), span.bbox.height);
+    let joined = height > 2. * size && span.rotation_degrees == 0.;
+    (if joined { height } else { size }).clamp(1., 200.)
 }
 
 // A run can hold several fields of a monospaced report, or end in blanks that
@@ -2325,6 +2329,16 @@ pub(crate) mod tests {
         first.char_spacing = 4.;
         let rest = run("rs", 90.5, 0., 5., 1);
         assert_eq!(pieces(&[first, rest]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_tiny_sign_does_not_make_the_letters_behind_it_small() {
+        let mut span = run(".The harbour", 50., 0., 5., 0);
+        span.font_size = 1.;
+        assert_eq!(size(&span), 10.);
+        // The box of turned type is as high as the text is long.
+        span.rotation_degrees = 90.;
+        assert_eq!(size(&span), 1.);
     }
 
     #[test]
