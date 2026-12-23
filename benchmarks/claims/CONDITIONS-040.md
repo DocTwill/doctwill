@@ -302,3 +302,19 @@ from zero (from 1.00 for ratios of times). Where it lies nearer than that, the t
 error". This holds for the lead of every reader, also for those against us, and for all question sets. The reason: the
 ends of an interval come from 2,000 draws, and from one run of the program to the next they move by 1.5 % of its width,
 at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2.
+
+20. **Drawings are named among DocTwill's strengths.** *Entered on 23 December 2026, 22:06, after the scores.* Until now
+    [CONDITIONS.md](CONDITIONS.md) kept DWG and DXF in a block of their own, "without a ranking" (rule 3) and with no
+    "better than" sentence. The owner of DocTwill decided this evening that the public texts say plainly what the counts on
+    DWG show. The counts were known when this was entered, so the choice to name them is not blind. The counts themselves
+    are unchanged, and nothing else was chosen again.
+    - **What is said** rests on a count of files: from how many of the 4,473 public DWG files each reader gives text, that
+      is, it did not fail and gave at least 20 characters. DocTwill: 4,454, Tika: 196, MarkItDown: 7, Xberg: 1,
+      Docling: 1. So the texts say that of the six readers only DocTwill reads DWG files. Other programs read them, too;
+      none of them is in this benchmark.
+    - **The answers stand beside it as numbers**: 325 questions of the six sets, 40 of them blind. No second judge has
+      graded them, so no advantage is claimed from them, as with every other format.
+    - **Speed.** Where a text says that another reader is quicker on DWG files, it says in the same place how much text that
+      reader gives.
+    - **DXF** stays without such a sentence. Xberg and MarkItDown hand out the raw file there, and that answers some
+      questions.
