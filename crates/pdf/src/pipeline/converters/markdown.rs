@@ -1539,7 +1539,7 @@ impl MarkdownOutputConverter {
                 || footnote_plan.definition_spans.contains(&i)
         };
         let places = paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
-        let loose = super::tagged::loose_blanks(&sorted);
+        let loose = super::tagged::loose_blanks(&sorted, |at| marks.at(&sorted, at).is_some());
         let mut turn = Turn::Open;
         let mut alike = false;
         let mut second = false;
