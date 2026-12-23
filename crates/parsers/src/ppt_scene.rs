@@ -10,9 +10,9 @@ use crate::{
     ppt_lists::Text,
     ppt_pictures::{
         CHILD_ANCHOR, CLIENT_ANCHOR, DG_CONTAINER, DRAWING, FSP, GROUP, GROUP_SPACE, PATRIARCH,
-        PROPERTIES, SHAPE, fill, mark, pib, properties, records, shape, sides_on_slide,
+        PROPERTIES, SHAPE, covers, fill, mark, pib, properties, records, shape, sides_on_slide,
     },
-    ppt_tables::{read_i32, shape_is_table, shape_wordart, wordart_paragraph},
+    ppt_tables::{read_i32, read_u32, shape_is_table, shape_wordart, wordart_paragraph},
     slide_order::{self, Letters, Node, Order, Side, Thing},
 };
 use office_oxide::{
@@ -33,6 +33,9 @@ const TEXT_FLOW: u16 = 0x0088;
 const UPRIGHT: u32 = 1;
 /// How deep groups may stand in one another. The shared reader goes less deep.
 const DEPTH: usize = 64;
+/// How often an object of a slide is compared with a shape that could hide it. Of a slide that asks for
+/// more, no object is read.
+const GLANCES: usize = 1 << 20;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -227,8 +230,10 @@ struct Holds {
     art: Option<String>,
     /// Its place among the shapes with a picture, and the picture that it names.
     picture: Option<(usize, usize)>,
-    /// Its places among the embedded objects and the tables of the shared reader.
-    object: Option<usize>,
+    /// Its place among the embedded objects of the shared reader, and the number of the object if
+    /// somebody sees it.
+    object: Option<(usize, Option<u32>)>,
+    /// Its place among the tables of the shared reader.
     grid: Option<usize>,
 }
 
@@ -321,14 +326,17 @@ impl Stage<'_> {
             }
         }
         if !self.slide.ole_object_refs.is_empty() {
-            let refers = |at: &usize| {
-                let own = self.shapes[*at].parts.added(OBJECT_REFERENCE);
-                own.is_some_and(|own| own.len() >= 4)
+            let refers = |at: usize| {
+                let own = self.shapes[at].parts.added(OBJECT_REFERENCE)?;
+                Some((at, read_u32(own, 0)?))
             };
-            let objects: Vec<usize> = single().filter(refers).collect();
+            let objects: Vec<(usize, u32)> = single().filter_map(refers).collect();
             if objects.len() == self.slide.ole_object_refs.len() {
-                for (place, at) in objects.into_iter().enumerate() {
-                    holds[at].object = Some(place);
+                let (size, above) = (self.size(), self.above());
+                let few = objects.len().saturating_mul(above.len()) <= GLANCES;
+                for (place, (at, number)) in objects.into_iter().enumerate() {
+                    let seen = few && self.sees(at, &above, size);
+                    holds[at].object = Some((place, seen.then_some(number)));
                 }
             }
         }
@@ -340,6 +348,37 @@ impl Stage<'_> {
             }
         }
         holds
+    }
+
+    /// The shapes that hide what stands wholly behind them, by their places and frames. An object is
+    /// none, because one often sees through its picture.
+    fn above(&self) -> Vec<(usize, [f64; 4])> {
+        let hides = |shape: &Shape| {
+            let added = |kind| shape.parts.added(kind).is_some();
+            shape.kind == Kind::Single
+                && !shape.hidden
+                && !added(OBJECT_REFERENCE)
+                && covers(shape.body, added(PLACEHOLDER))
+        };
+        let shapes = self.shapes.iter().enumerate();
+        shapes
+            .filter(|(_, shape)| hides(shape))
+            .filter_map(|(at, shape)| Some((at, shape.frame?)))
+            .collect()
+    }
+
+    /// Whether somebody sees a shape. A part of it on the slide is enough, if no later shape hides all
+    /// of it.
+    fn sees(&self, at: usize, above: &[(usize, [f64; 4])], size: [f64; 2]) -> bool {
+        let shape = &self.shapes[at];
+        let Some(frame) = shape.frame else {
+            return !shape.hidden;
+        };
+        let [left, top, right, bottom] = frame;
+        let under = |&(other, own): &(usize, [f64; 4])| {
+            other > at && own[0] <= left && own[1] <= top && own[2] >= right && own[3] >= bottom
+        };
+        !shape.hidden && share(frame, size) > 0.0 && !above.iter().any(under)
     }
 
     /// Find the groups that the shared reader gives as tables: it does so in the order of the file, and
@@ -490,12 +529,27 @@ fn beside([left, top, right, bottom]: [f64; 4], [width, height]: [f64; 2]) -> bo
 
 impl Page {
     /// Put the elements of the slide into this order. `spans` tells for each of its texts which elements
-    /// are its own, if that is known. Gives the pictures of the slide that have a place among them.
+    /// are its own, if that is known. `chart` gives an object that is a chart another name. Gives the
+    /// pictures of the slide that have a place among them.
     pub(crate) fn arrange(
         self,
         elements: &mut Vec<Element>,
         spans: Option<&Vec<Option<Range<usize>>>>,
+        mut chart: impl FnMut(u32) -> Option<String>,
     ) -> Vec<Picture> {
+        // An embedded object comes as a picture without a file.
+        let objects = elements.iter_mut().filter_map(|element| match element {
+            Element::Image(own) if own.data.is_none() => Some(own),
+            _ => None,
+        });
+        let mut objects: Vec<_> = objects.collect();
+        for (place, number) in self.holds.iter().filter_map(|holds| holds.object) {
+            if let Some(object) = objects.get_mut(place)
+                && let Some(name) = number.and_then(&mut chart)
+            {
+                object.alt_text = Some(name);
+            }
+        }
         let Some(spans) = spans else {
             let behind = |own: &Element| matches!(own, Element::Image(_) | Element::Endnote(_));
             let at = elements.iter().position(behind).unwrap_or(elements.len());
@@ -509,7 +563,6 @@ impl Page {
             (0..parts.len()).filter(own).collect()
         };
         let tables = places(|own| matches!(own, Element::Table(_)));
-        // An embedded object comes as a picture without a file.
         let objects = places(|own| matches!(own, Element::Image(own) if own.data.is_none()));
         let mut holds = self.holds;
         for at in self.order {
@@ -520,7 +573,7 @@ impl Page {
             elements.extend(own.art.map(wordart_paragraph));
             let table = own.grid.and_then(|place| tables.get(place));
             elements.extend(table.and_then(|&place| parts[place].take()));
-            let object = own.object.and_then(|place| objects.get(place));
+            let object = own.object.and_then(|(place, _)| objects.get(place));
             let object = object.and_then(|&place| parts[place].take());
             match own.picture {
                 Some((place, _)) => elements.push(mark(place, object)),

@@ -169,6 +169,12 @@ impl Parts {
         self.bytes
     }
 
+    /// The content of the last part without the others.
+    pub fn last(mut self) -> Vec<u8> {
+        let start = self.list.last().map_or(0, |part| part.start);
+        self.bytes.split_off(start)
+    }
+
     pub fn finish(mut self) -> Result<Vec<u8>> {
         self.check()?;
         let start = self.bytes.len();

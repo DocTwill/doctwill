@@ -4,7 +4,10 @@
 //! the chart plots visible cells only, as Excel leaves them out of the copies in a new workbook. A
 //! chart can hold copies too, as Excel writes them for cells of other sheets. They can be older than
 //! the cells, and count only where the workbook does not hold these.
-use super::{Cell, Globals, Pieces, Value, Version, formulas::error, parts::Parts, spend, truth};
+use super::{
+    Cell, Globals, Pieces, Value, Version, formulas::error, graph::Datasheet, parts::Parts, spend,
+    truth,
+};
 use crate::{
     bands::Hiding,
     display,
@@ -134,6 +137,8 @@ fn add<T>(list: &mut Vec<T>, most: usize, one: T) {
 /// Where a name or a list of values comes from, and what it holds.
 #[derive(Default)]
 struct Source {
+    /// Its row or column on the sheet of Microsoft Graph.
+    line: u16,
     /// Whether a record says where it comes from. Copies without one may be those of hidden cells.
     known: bool,
     range: Option<String>,
@@ -287,6 +292,10 @@ impl Chart {
                     match (owner, chart.series.last_mut(), texts.last_mut()) {
                         (Some(SERIES_RECORD), Some(series), _) => {
                             let source = &mut series.sources[source];
+                            if globals.graph {
+                                (source.format, source.line) = (flags(4), flags(6));
+                                continue;
+                            }
                             let whole = tokens.unwrap_or_default();
                             source.format = flags(4);
                             source.areas = globals.links.areas(whole);
@@ -560,6 +569,48 @@ impl Chart {
             let categories = &mut series.sources[2];
             categories.points.clear();
             categories.levels.clear();
+        }
+    }
+
+    /// Takes the values of all series from the sheet that Microsoft Graph keeps with the chart.
+    pub fn plot(&mut self, sheet: &Datasheet, globals: &Globals, room: &mut usize) {
+        for series in &mut self.series {
+            series.extra |= !sheet.shows(series.sources[1].line);
+        }
+        // Graph does not title a chart by its only series.
+        self.untitled |= self.title.is_none();
+        let shown = Shown::default();
+        let cells = Cells {
+            cells: &sheet.cells,
+            shown: &shown,
+            globals,
+        };
+        let drawn: Vec<usize> = self.drawn().map(|(number, _)| number).collect();
+        for number in drawn {
+            let line = self.series[number].sources[1].line;
+            for (kind, source) in self.series[number].sources.iter_mut().enumerate() {
+                let areas = match kind {
+                    0 => sheet.name(line).into_iter().collect(),
+                    // Only bubbles have sizes. Others name the row of the categories instead.
+                    3 if source.line == 0 => Vec::new(),
+                    _ => sheet.points(source.line),
+                };
+                // The chart names a series by its kind and number where the sheet has no name for it.
+                let named = |&[row, _, column, _]: &[u16; 4]| cells.cells.at(row, column).is_some();
+                if kind == 0 && !areas.iter().any(named) {
+                    source.text = None;
+                }
+                source.areas = areas.into_iter().map(|area| (0, area)).collect();
+            }
+            self.fill(number, 0, &cells, room);
+            let series = &mut self.series[number];
+            for source in &mut series.sources {
+                source.areas = Vec::new();
+            }
+            // An empty line of the sheet shows nowhere.
+            let [name, values, ..] = &series.sources;
+            let named = name.text.is_some() || !name.points.is_empty();
+            series.extra = !named && values.points.is_empty();
         }
     }
 

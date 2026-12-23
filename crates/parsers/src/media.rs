@@ -39,7 +39,7 @@ fn process(
     bytes: &[u8],
     standalone: bool,
 ) -> Result<()> {
-    if !standalone && session.services.scope == Scope::Pages && !session.options.extract_images {
+    if !standalone && session.scope == Scope::Pages && !session.options.extract_images {
         return Ok(());
     }
     let key = (!standalone
@@ -191,7 +191,7 @@ fn present(out: &mut Builder, session: &mut Session, page: Page, mut place: Plac
         }
         return Ok(());
     }
-    let scope = session.services.scope;
+    let scope = session.scope;
     if !standalone && scope == Scope::Pages {
         return Ok(());
     }

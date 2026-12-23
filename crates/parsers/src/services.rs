@@ -741,6 +741,9 @@ pub(crate) struct Session<'a> {
     /// An Office package as it came, while its first pass may still ask for a second attempt.
     pub(crate) file: Option<bytes::Bytes>,
     pub services: &'a Services,
+    /// Which pictures OCR reads just now: those of the services, but for a picture that says what the
+    /// file has told already.
+    pub scope: Scope,
     pub options: Options,
     stats: Stats,
     memo: HashMap<String, Answer>,
@@ -788,6 +791,7 @@ impl<'a> Session<'a> {
             recovered: None,
             file: None,
             services,
+            scope: services.scope,
             options,
             stats: Stats::default(),
             memo: HashMap::new(),
