@@ -474,10 +474,10 @@ fn build(
         }
     });
     let drawn = inner::Drawn::new(&fields, &xs, &ys, &merges);
-    // A table has a label in most of its rows or a name for most of its columns. Pictures, charts
-    // and music are drawn with lines as well.
+    // A table has a label in half of its rows or a name for half of its columns, even where a row of
+    // pictures stands below each row of texts. Charts and music are drawn with lines as well.
     let [(rows, columns), all] = drawn.filled();
-    if rows * 2 <= all.0 && columns * 2 <= all.1 {
+    if rows * 2 < all.0 && columns * 2 < all.1 {
         return None;
     }
     let crowded = drawn.crowded();

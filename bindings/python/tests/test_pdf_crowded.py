@@ -500,3 +500,23 @@ def test_an_item_begins_no_row_where_lines_are_painted_across_the_table(tmp_path
         ["B 12", north, "27.10."],
         ["B 13", east, "19.10. to 27.10."],
     ]
+
+
+def test_rows_of_pictures_leave_the_names_above_them_a_table(tmp_path):
+    # Each field has a name, a small box for a sign and a drawing below both. Half of the rows and of the
+    # columns have a text.
+    names = [["Walk on hands", "Turn and jump", "Long swing"], ["Half turn", "Stand on one leg", "Roll"]]
+
+    def drawings(page):
+        for x in (88, 172, 256):
+            page.circle(x, 700 - 2 * STEP, 5)
+            page.circle(x, 700 - 6 * STEP, 5)
+
+    lines = [[(-x, name) for x, name in zip((60, 144, 228), row, strict=True)] for row in names]
+    lines = [lines[0], [], [], [], lines[1]]
+    level = [(n, 56, 308) for n in (0, 1, 4, 5, 8)]
+    walls = [(x, 0, 8) for x in (56, 140, 224, 308)]
+    walls += [(x, first, first + 1) for x in (124, 208, 292) for first in (0, 4)]
+    path = draw(tmp_path / "moves.pdf", lines, level, walls, before=drawings)
+    found = [cell for *_, cell in sorted(cells(load(path)))]
+    assert found == names[0] + names[1]
