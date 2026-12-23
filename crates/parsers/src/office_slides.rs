@@ -2111,10 +2111,21 @@ fn soft_break(xml: &str) -> Option<(&str, usize)> {
         .strip_suffix("br")
         .filter(|prefix| prefix.is_empty() || prefix.ends_with(':'))?;
     let end = match tag.ends_with('/') {
-        true => tag.len(),
-        false => tag.len() + xml[tag.len()..].find(&format!("</{name}>"))? + name.len() + 2,
+        true => tag.len() + 1,
+        false => closed(xml, name)?,
     };
-    Some((prefix, end + 1))
+    Some((prefix, end))
+}
+
+/// Where the first element with this name ends. White space can stand behind the name (XML, 3.1).
+fn closed(xml: &str, name: &str) -> Option<usize> {
+    let close = format!("</{name}");
+    let ends = memmem::find_iter(xml.as_bytes(), &close).map(|at| at + close.len());
+    let mut ends = ends.filter_map(|at| {
+        let rest = xml[at..].trim_ascii_start().strip_prefix('>')?;
+        Some(xml.len() - rest.len())
+    });
+    ends.next()
 }
 
 /// The prefix of the paragraph with which this markup begins, and where its properties stand in it.
