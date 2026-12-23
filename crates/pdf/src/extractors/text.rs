@@ -2919,8 +2919,10 @@ fn weight_of(state: &crate::content::graphics_state::GraphicsState, size: f32) -
             && alike(fill.2, line.2)
             && state.line_width * scale > OUTLINE * size
     };
-    if state.font.as_ref().is_some_and(|font| font.is_bold()) || outlined() {
+    if state.font.as_ref().is_some_and(|font| font.is_bold()) {
         FontWeight::Bold
+    } else if outlined() {
+        FontWeight::OUTLINED
     } else {
         FontWeight::Normal
     }

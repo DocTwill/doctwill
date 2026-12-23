@@ -552,6 +552,9 @@ impl FontWeight {
         *self as u16 >= 600
     }
 
+    /// The weight of letters that only an outline makes bold, not their font.
+    pub(crate) const OUTLINED: Self = Self::ExtraBold;
+
     /// Create FontWeight from PDF numeric value.
     ///
     /// Rounds to nearest standard weight value.

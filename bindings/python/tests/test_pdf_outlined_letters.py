@@ -96,6 +96,23 @@ def test_the_width_is_that_on_the_page(tmp_path):
         assert (f"# {TITLE}\n" in page(tmp_path, around(title))) == bold
 
 
+def test_a_poem_in_outlined_letters_is_no_row_of_headings(tmp_path):
+    """A title stands above plain text, and not in a row of bold lines."""
+    verses = [
+        "The mill stands still",
+        "The river sleeps",
+        "A light goes out",
+        "The harbour keeps",
+        "Its boats till dawn",
+    ]
+    outlined = b"/F 13 Tf 2 Tr 0.3714 w"
+    poem = b"".join(show(verse, 660 - 24 * n, outlined) for n, verse in enumerate(verses))
+    title = show("A song for the harbour", 480, outlined)
+    text = page(tmp_path, body(720) + poem + title + b"BT 0 Tr ET " + body(460))
+    assert [line for line in text.splitlines() if line.startswith("#")] == ["# A song for the harbour"]
+    assert all(verse in text for verse in verses)
+
+
 def test_an_outline_around_some_columns_tears_no_table(tmp_path):
     """The fields of a row stand apart by blanks of the same font, and only some of them are bold."""
     rows = [("900 mm", "6 - 9 mm", "41 116 22 17", "2,4"), ("1000 mm", "6 - 9 mm", "41 116 22 18", "2,7")]
