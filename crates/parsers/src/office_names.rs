@@ -20,7 +20,6 @@ use regex::Regex;
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
-    io::Cursor,
     sync::LazyLock,
 };
 use zip::ZipArchive;
@@ -266,10 +265,12 @@ pub(super) fn open(
     kind: Office,
     settings: &ParseOptions,
     name: &str,
+    old: impl FnOnce(Bytes) -> crate::ppt_pictures::Bare,
     fixed_text: &mut Fixed,
 ) -> Result<Read> {
+    // A file of the older formats goes to the shared reader as `old` hands it over.
     if !matches!(kind, Office::Docx | Office::Pptx) {
-        return Document::from_reader_with(Cursor::new(bytes.file), kind, settings)
+        return Document::from_reader_with(old(bytes.file), kind, settings)
             .map(Read::from)
             .map_err(|error| refused(error, name));
     }

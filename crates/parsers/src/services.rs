@@ -419,8 +419,9 @@ impl Services {
         path: &Path,
         bytes: Vec<u8>,
         options: Options,
+        asks: bool,
     ) -> Result<(Document, Option<Digest>)> {
-        let read = self.read_file(path, bytes, options)?;
+        let read = self.read_file(path, bytes, options, asks)?;
         Ok((read.doc, read.digest))
     }
 
@@ -449,11 +450,12 @@ impl Services {
         bytes: Vec<u8>,
         options: Options,
     ) -> Result<(Document, Option<Vec<u8>>)> {
-        let read = self.read_file(path, bytes, options)?.settled();
+        let read = self.read_file(path, bytes, options, true)?.settled();
         Ok((read.doc, read.package))
     }
 
-    fn read_file(&self, path: &Path, bytes: Vec<u8>, options: Options) -> Result<Read> {
+    /// `asks` says whether the caller is going to ask for the digest.
+    fn read_file(&self, path: &Path, bytes: Vec<u8>, options: Options, asks: bool) -> Result<Read> {
         if bytes.len() > options.limits.max_input_bytes {
             return Err(Error::Limit(
                 "max_input_bytes",
@@ -467,7 +469,7 @@ impl Services {
         // Guard the whole read, outside Office's retry of a damaged ZIP.
         // A panic must unwind past that retry before becoming an error.
         doctwill_core::reading(crate::route::label(route.format), || {
-            self.load_as(path, bytes.into(), options, route, package, false)
+            self.load_as(path, bytes.into(), options, route, package, [false, asks])
         })
     }
 
@@ -493,12 +495,13 @@ impl Services {
         let (route, package) = crate::route::input(path, &bytes, options.limits)?;
         let notes = Beside::format(route.format);
         let read = doctwill_core::reading(crate::route::label(route.format), || {
-            self.load_as(path, bytes, options, route, package, notes)
+            self.load_as(path, bytes, options, route, package, [notes, true])
         });
         let read = read?.settled();
         Ok((read.doc, read.package, read.notes))
     }
 
+    /// The caller can want the `notes`, and it can be sure to ask for the digest.
     fn load_as(
         &self,
         path: &Path,
@@ -506,10 +509,10 @@ impl Services {
         options: Options,
         route: crate::Route,
         package: Option<Vec<u8>>,
-        notes: bool,
+        [notes, asks]: [bool; 2],
     ) -> Result<Read> {
         // The cache finds a document by the digest of its file.
-        let later = self.cache_dir.is_none();
+        let later = self.cache_dir.is_none().then_some(asks);
         // The original container is the source of the digest and size.
         let (mut out, bytes, digest) = begun(path, route.format, bytes, options, later)?;
         let bytes = workbook_input(&mut out, bytes, package);
@@ -638,7 +641,7 @@ impl Services {
         if !crate::route::is_workbook(format) {
             return Err(Error::Unsupported(format!("passages of {format:?}")));
         }
-        let (mut out, bytes, digest) = begun(path, format, bytes.into(), options, true)?;
+        let (mut out, bytes, digest) = begun(path, format, bytes.into(), options, Some(true))?;
         let bytes = if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
             let (_, package) = crate::route::input(path, &bytes, options.limits)?;
             workbook_input(&mut out, bytes, package)
@@ -722,16 +725,17 @@ fn settle(doc: &mut Document, digest: Option<Digest>) {
 
 /// A document without text, and the bytes for its reader. The digest of the file may come `later`: when
 /// somebody asks for it, or for a large file of a dear reader as soon as a thread beside it has made it.
+/// `later` says whether somebody is sure to ask.
 fn begun(
     path: &Path,
     format: doctwill_core::Format,
     bytes: Bytes,
     options: Options,
-    later: bool,
+    later: Option<bool>,
 ) -> Result<(Builder, Bytes, Option<Digest>)> {
     let mut out = Builder::undigested(path, format, bytes.len(), options.limits)?;
     let beside = crate::office::reads(format) || format == doctwill_core::Format::Pdf;
-    let digest = later.then(|| Digest::begin(&bytes, beside)).flatten();
+    let digest = later.and_then(|asks| Digest::begin(&bytes, beside, asks));
     if digest.is_none() {
         out.doc.metadata.sha256 = self::digest(&bytes);
     }

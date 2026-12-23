@@ -367,7 +367,8 @@ impl Book {
         for hidden in self.hidden.values() {
             bytes += hidden.rest.capacity()
                 + hidden.arrays.capacity() * size_of::<[(u32, u32); 2]>()
-                + (hidden.rows.capacity() + hidden.columns.capacity()) * size_of::<u32>();
+                + hidden.rows.capacity() * size_of::<u32>()
+                + hidden.columns.size();
         }
         bytes
     }
