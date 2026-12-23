@@ -9,13 +9,14 @@ use crate::pdf_sheet::Blank;
 use doctwill_core::letters::Letter;
 use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
+    QuickMap,
     geometry::{Point, Rect},
     layout::{TextChar, TextSpan, begins, had_room, line_runs_on, runs_on},
     pipeline::converters::{Run, list_sign},
 };
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     rc::Rc,
 };
 
@@ -1470,12 +1471,12 @@ pub(crate) fn rebase_shared<'a>(
     glyphs: impl FnOnce() -> Option<std::sync::Arc<Vec<TextChar>>>,
 ) -> Cow<'a, [TextSpan]> {
     // The runs on each baseline, by their right ends, and the largest size.
-    let mut ends: HashMap<u32, Vec<(f32, &TextSpan)>> = HashMap::new();
+    let mut ends: QuickMap<u32, Vec<(f32, &TextSpan)>> = QuickMap::default();
     for s in spans {
         let line = ends.entry(s.bbox.y.to_bits()).or_default();
         line.push((s.bbox.x + s.bbox.width, s));
     }
-    let mut largest: HashMap<u32, f32> = HashMap::new();
+    let mut largest: QuickMap<u32, f32> = QuickMap::default();
     for (y, line) in ends.iter_mut() {
         line.sort_by(|a, b| a.0.total_cmp(&b.0));
         largest.insert(*y, line.iter().map(|e| e.1.font_size).fold(0., f32::max));
@@ -1516,7 +1517,7 @@ pub(crate) fn rebase_shared<'a>(
     };
     // The baselines of the glyphs of each character at each place.
     let key = |c: char, x: f32| (c, (x * 8.).round() as i64);
-    let mut at: HashMap<(char, i64), Vec<f32>> = HashMap::new();
+    let mut at: QuickMap<(char, i64), Vec<f32>> = QuickMap::default();
     for g in glyphs.iter() {
         if doctwill_pdf::layout::is_slanted(g.rotation_degrees) {
             continue;
@@ -1920,10 +1921,10 @@ impl Joints {
     }
 
     /// How often the letters around each place stand on the page, and in the other reading.
-    fn found(&mut self, text: &str, rows: bool, grids: bool) -> HashMap<&[char], (usize, usize)> {
+    fn found(&mut self, text: &str, rows: bool, grids: bool) -> QuickMap<&[char], (usize, usize)> {
         self.close();
         if self.windows.is_empty() {
-            return HashMap::new();
+            return QuickMap::default();
         }
         let page: Vec<char> = text
             .chars()
@@ -1935,7 +1936,7 @@ impl Joints {
         let next =
             |key: u64, c: &char| key << 8 ^ u64::from(*c).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut keys = vec![false; 1 << 16];
-        let mut left: HashMap<&[char], (usize, usize)> = HashMap::new();
+        let mut left: QuickMap<&[char], (usize, usize)> = QuickMap::default();
         for &(from, to, _) in self.windows.iter().filter(|w| grids || !w.2) {
             let window = &self.text[from..to];
             keys[(window.iter().fold(0, next) >> 48) as usize] = true;

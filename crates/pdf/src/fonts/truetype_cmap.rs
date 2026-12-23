@@ -44,7 +44,7 @@ fn mac_roman_to_unicode(byte: u8) -> char {
 #[derive(Debug, Clone)]
 pub struct TrueTypeCMap {
     /// Mapping from Glyph ID to Unicode character
-    gid_to_unicode: HashMap<u16, char>,
+    gid_to_unicode: crate::NumberMap<u16, char>,
     /// Content-byte → GID, from a `(3,0)`/`(1,0)` subtable. Empty unless the
     /// font is symbolic-style; lets decode do byte→GID before GID→Unicode.
     symbol_code_to_gid: HashMap<u32, u16>,
@@ -53,7 +53,7 @@ pub struct TrueTypeCMap {
 impl TrueTypeCMap {
     // Several characters can share a glyph. A later entry must not silently
     // win. Retain a conflict marker until the whole subtable has been read.
-    fn record(map: &mut HashMap<u16, char>, gid: u16, ch: char) {
+    fn record(map: &mut crate::NumberMap<u16, char>, gid: u16, ch: char) {
         if gid != 0 && !ch.is_control() {
             let ch = if ch == '\u{ad}' { '-' } else { ch };
             let value = map.entry(gid).or_insert(ch);
@@ -213,7 +213,7 @@ impl TrueTypeCMap {
                 return Err("No suitable cmap subtable found".to_owned());
             }
             return Ok(Self {
-                gid_to_unicode: HashMap::new(),
+                gid_to_unicode: Default::default(),
                 symbol_code_to_gid,
             });
         };
@@ -383,7 +383,7 @@ impl TrueTypeCMap {
         cursor: &mut Cursor<&[u8]>,
         mac: bool,
         glyphs: usize,
-    ) -> Result<HashMap<u16, char>, String> {
+    ) -> Result<crate::NumberMap<u16, char>, String> {
         let format = cursor
             .read_u16::<BigEndian>()
             .map_err(|e| format!("Failed to read cmap format: {}", e))?;
@@ -418,7 +418,7 @@ impl TrueTypeCMap {
     fn parse_cmap_format0(
         cursor: &mut Cursor<&[u8]>,
         mac: bool,
-    ) -> Result<HashMap<u16, char>, String> {
+    ) -> Result<crate::NumberMap<u16, char>, String> {
         let _length = cursor
             .read_u16::<BigEndian>()
             .map_err(|e| format!("Failed to read format 0 length: {}", e))?;
@@ -430,7 +430,7 @@ impl TrueTypeCMap {
         std::io::Read::read_exact(cursor, &mut glyph_ids)
             .map_err(|e| format!("Failed to read format 0 glyphIdArray: {}", e))?;
 
-        let mut gid_to_unicode = HashMap::new();
+        let mut gid_to_unicode = crate::NumberMap::default();
         for (byte, &gid) in glyph_ids.iter().enumerate() {
             if gid == 0 {
                 continue;
@@ -452,7 +452,9 @@ impl TrueTypeCMap {
     }
 
     /// Parse cmap format 4 (BMP - supports characters U+0000 to U+FFFF)
-    fn parse_cmap_format4(cursor: &mut Cursor<&[u8]>) -> Result<HashMap<u16, char>, String> {
+    fn parse_cmap_format4(
+        cursor: &mut Cursor<&[u8]>,
+    ) -> Result<crate::NumberMap<u16, char>, String> {
         let _length = cursor
             .read_u16::<BigEndian>()
             .map_err(|e| format!("Failed to read format 4 length: {}", e))?
@@ -520,7 +522,7 @@ impl TrueTypeCMap {
         }
 
         // Build character to GID mappings
-        let mut gid_to_unicode = HashMap::new();
+        let mut gid_to_unicode = crate::NumberMap::default();
 
         // OpenType cmap format 4 selects the first segment with an end
         // at or above the code. Repeated sentinels and overlaps must not
@@ -578,7 +580,7 @@ impl TrueTypeCMap {
     fn parse_cmap_format6(
         cursor: &mut Cursor<&[u8]>,
         mac: bool,
-    ) -> Result<HashMap<u16, char>, String> {
+    ) -> Result<crate::NumberMap<u16, char>, String> {
         let _length = cursor
             .read_u16::<BigEndian>()
             .map_err(|e| format!("Failed to read format 6 length: {}", e))?;
@@ -593,7 +595,7 @@ impl TrueTypeCMap {
             .read_u16::<BigEndian>()
             .map_err(|e| format!("Failed to read entryCount: {}", e))? as usize;
 
-        let mut gid_to_unicode = HashMap::new();
+        let mut gid_to_unicode = crate::NumberMap::default();
 
         for i in 0..count {
             let gid = cursor
@@ -622,7 +624,7 @@ impl TrueTypeCMap {
     fn parse_cmap_format12(
         cursor: &mut Cursor<&[u8]>,
         glyphs: usize,
-    ) -> Result<HashMap<u16, char>, String> {
+    ) -> Result<crate::NumberMap<u16, char>, String> {
         // Skip reserved bytes
         let _reserved = cursor
             .read_u16::<BigEndian>()
@@ -640,7 +642,7 @@ impl TrueTypeCMap {
             .map_err(|e| format!("Failed to read numGroups: {}", e))?
             as usize;
 
-        let mut gid_to_unicode = HashMap::new();
+        let mut gid_to_unicode = crate::NumberMap::default();
 
         // Walk each covered code at most once. A later overlapping group
         // supplies only its suffix, with GIDs relative to the original start.
@@ -1196,14 +1198,14 @@ mod tests {
             ('A', 'Ａ'),
         ] {
             for (a, b) in [(base, alias), (alias, base)] {
-                let mut map = HashMap::new();
+                let mut map = crate::NumberMap::default();
                 TrueTypeCMap::record(&mut map, 1, a);
                 TrueTypeCMap::record(&mut map, 1, b);
                 assert_eq!(map[&1], base);
             }
         }
         for (a, b) in [('A', '\u{f041}'), ('B', 'Β'), ('2', '²')] {
-            let mut map = HashMap::new();
+            let mut map = crate::NumberMap::default();
             TrueTypeCMap::record(&mut map, 1, a);
             TrueTypeCMap::record(&mut map, 1, b);
             assert_eq!(map[&1], '\0');
@@ -1226,7 +1228,7 @@ mod tests {
             ('‐', '‑', '-'),
         ] {
             for (left, right) in [(a, b), (b, a)] {
-                let mut map = HashMap::new();
+                let mut map = crate::NumberMap::default();
                 TrueTypeCMap::record(&mut map, 1, left);
                 TrueTypeCMap::record(&mut map, 1, right);
                 assert_eq!(map[&1], expected);
@@ -1236,7 +1238,7 @@ mod tests {
             }
         }
         // A broader compatibility normalization would conflate these.
-        let mut map = HashMap::new();
+        let mut map = crate::NumberMap::default();
         TrueTypeCMap::record(&mut map, 1, '1');
         TrueTypeCMap::record(&mut map, 1, '①');
         assert_eq!(map[&1], '\0');

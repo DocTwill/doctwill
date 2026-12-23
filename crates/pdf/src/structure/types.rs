@@ -72,7 +72,7 @@ impl McidScope {
 pub(crate) fn unambiguous_mcid_scopes<'k>(
     keys: impl Iterator<Item = &'k (McidScope, u32)>,
 ) -> HashMap<u32, McidScope> {
-    let mut sole: HashMap<u32, Option<McidScope>> = HashMap::new();
+    let mut sole = crate::NumberMap::<u32, Option<McidScope>>::default();
     for (scope, mcid) in keys {
         match sole.get(mcid) {
             None => {
@@ -96,8 +96,8 @@ pub(crate) fn unambiguous_mcid_scopes<'k>(
 /// match — `unambiguous` describes the map, and the caller must have
 /// established that its own side numbers the id once too. See
 /// [`unambiguous_mcid_scopes`].
-pub(crate) fn resolve_mcid_key<V>(
-    map: &HashMap<(McidScope, u32), V>,
+pub(crate) fn resolve_mcid_key<V, S: std::hash::BuildHasher>(
+    map: &HashMap<(McidScope, u32), V, S>,
     unambiguous: &HashMap<u32, McidScope>,
     key: &(McidScope, u32),
 ) -> Option<(McidScope, u32)> {

@@ -27,7 +27,7 @@ use super::{
 use doctwill_core::letters::Letter;
 use doctwill_core::{Builder, Kind, Result, Source};
 use doctwill_pdf::{
-    BandRuns,
+    BandRuns, QuickMap, QuickSet,
     extractors::forms::{is_field, is_note},
     extractors::text::{ArtifactType, PaginationSubtype},
     geometry::Rect,
@@ -149,7 +149,7 @@ fn same_line(a: &Rect, b: &Rect) -> bool {
 
 /// The size of the most letters among these runs, to half a point.
 fn dominant<'a>(spans: impl Iterator<Item = &'a TextSpan>) -> Option<f32> {
-    let mut weight: HashMap<i32, usize> = HashMap::new();
+    let mut weight: QuickMap<i32, usize> = QuickMap::default();
     for s in spans {
         let letters = s.text.chars().filter(|c| !c.is_whitespace()).count();
         *weight.entry((s.font_size * 2.).round() as i32).or_default() += letters;
@@ -1019,7 +1019,7 @@ pub(super) struct Margins {
     marks: Vec<OnceCell<Vec<Mark>>>,
     /// On how many pages a line stands, by its key and its place, and the
     /// same for keys without their digits.
-    pages: OnceCell<[HashMap<(String, i32), usize>; 2]>,
+    pages: OnceCell<[QuickMap<(String, i32), usize>; 2]>,
     /// The words of their lines and of each run, and how tall they stand on
     /// the page with the tallest of them and on the others.
     words: OnceCell<HashMap<String, Tallest>>,
@@ -1090,10 +1090,11 @@ impl Margins {
         };
         let pages = self.pages.get_or_init(|| {
             [true, false].map(|exact| {
-                let mut pages: HashMap<(String, i32), usize> = HashMap::new();
+                let mut pages: QuickMap<(String, i32), usize> = QuickMap::default();
                 for page in 0..self.marks.len() {
                     let marks = self.page(page).unwrap_or_default();
-                    let own: HashSet<_> = marks.iter().map(|m| (key(m, exact), place(m))).collect();
+                    let own: QuickSet<_> =
+                        marks.iter().map(|m| (key(m, exact), place(m))).collect();
                     for line in own {
                         *pages.entry(line).or_default() += 1;
                     }
@@ -1480,7 +1481,7 @@ fn holds(area: &Rect, r: &Rect) -> bool {
 
 /// Every letter and digit of a text is one of the furniture.
 fn within<'a>(key: &str, keys: impl Iterator<Item = &'a str>) -> bool {
-    let mut left: HashMap<char, isize> = HashMap::new();
+    let mut left: QuickMap<char, isize> = QuickMap::default();
     for c in keys.flat_map(str::chars) {
         *left.entry(c).or_default() += 1;
     }

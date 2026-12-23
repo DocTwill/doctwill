@@ -13,7 +13,7 @@ use bytes::Bytes;
 use doctwill_core::letters::{Letter, Tally};
 use doctwill_core::{Builder, Error, Kind, Limits, Result, Source, invalid, quietly};
 use doctwill_pdf::{
-    PdfDocument,
+    PdfDocument, QuickMap,
     elements::PathContent,
     extractors::images::PdfImageHandle,
     geometry::Rect,
@@ -23,7 +23,7 @@ use doctwill_pdf::{
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::cell::{LazyCell, OnceCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 #[path = "pdf_continuation.rs"]
@@ -232,8 +232,8 @@ struct Positions<'a> {
     key: fn(&str) -> String,
     // The occurrences of each distinct span from the first unconsumed one. A
     // page of labels with the same initial must not rescan every previous label.
-    prefixes: HashMap<String, std::collections::VecDeque<usize>>,
-    lengths: HashMap<char, Vec<usize>>,
+    prefixes: QuickMap<String, std::collections::VecDeque<usize>>,
+    lengths: QuickMap<char, Vec<usize>>,
     used: Vec<bool>,
     matched: Vec<usize>,
     // The span behind the last one that was matched.
@@ -247,8 +247,8 @@ impl<'a> Positions<'a> {
             .map(|s| (s, key(&s.text)))
             .filter(|(_, key)| !key.is_empty())
             .unzip();
-        let mut prefixes: HashMap<String, std::collections::VecDeque<usize>> = HashMap::new();
-        let mut lengths: HashMap<char, Vec<usize>> = HashMap::new();
+        let mut prefixes: QuickMap<String, std::collections::VecDeque<usize>> = QuickMap::default();
+        let mut lengths: QuickMap<char, Vec<usize>> = QuickMap::default();
         for (i, key) in keys.iter().enumerate() {
             if let Some(c) = key.chars().next() {
                 prefixes.entry(key.clone()).or_default().push_back(i);

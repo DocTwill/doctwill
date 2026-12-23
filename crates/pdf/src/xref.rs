@@ -91,7 +91,7 @@ impl XRefEntry {
 /// Cross-reference table that maps object numbers to their locations.
 #[derive(Debug, Clone)]
 pub struct CrossRefTable {
-    pub(crate) entries: HashMap<u32, XRefEntry>,
+    pub(crate) entries: crate::NumberMap<u32, XRefEntry>,
     /// Trailer dictionary (for xref streams, this is the stream dictionary)
     trailer: Option<Dict>,
 }
@@ -100,7 +100,7 @@ impl CrossRefTable {
     /// Create a new empty cross-reference table.
     pub fn new() -> Self {
         Self {
-            entries: HashMap::new(),
+            entries: Default::default(),
             trailer: None,
         }
     }

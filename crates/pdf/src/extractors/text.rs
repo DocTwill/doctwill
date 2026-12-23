@@ -6486,7 +6486,8 @@ impl<'doc> TextExtractor<'doc> {
         // Each place with the one before it of the same string. A string has the
         // number of its places and the last of them.
         let mut places: Vec<(f32, f32, usize)> = Vec::with_capacity(old_len);
-        let mut seen_content: HashMap<&str, (usize, usize)> = HashMap::with_capacity(old_len);
+        let mut seen_content: crate::QuickMap<&str, (usize, usize)> =
+            HashMap::with_capacity_and_hasher(old_len, Default::default());
 
         let mut geometric_skips = 0;
         let mut content_skips = 0;

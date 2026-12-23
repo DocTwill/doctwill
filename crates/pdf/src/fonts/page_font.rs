@@ -50,7 +50,7 @@ pub type FontList = HashMap<String, Arc<FontInfo>>;
 #[derive(Clone, Debug, Default)]
 pub struct FontSet {
     list: Arc<FontList>,
-    used: RefCell<HashMap<String, PageFont>>,
+    used: RefCell<crate::QuickMap<String, PageFont>>,
 }
 
 impl FontSet {

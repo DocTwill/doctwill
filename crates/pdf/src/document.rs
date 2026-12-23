@@ -116,7 +116,7 @@ struct BoundedObjectCache {
     /// Modified by DocTwill: shared, so that nobody has to copy an object, which
     /// can be a dictionary with thousands of names, while others wait for the
     /// cache.
-    map: HashMap<ObjectRef, Arc<Object>>,
+    map: crate::QuickMap<ObjectRef, Arc<Object>>,
     insertion_order: std::collections::VecDeque<ObjectRef>,
     current_bytes: usize,
     max_bytes: usize,
@@ -143,7 +143,7 @@ struct BoundedObjectCache {
 impl BoundedObjectCache {
     fn new(max_bytes: usize) -> Self {
         Self {
-            map: HashMap::new(),
+            map: Default::default(),
             insertion_order: std::collections::VecDeque::new(),
             current_bytes: 0,
             max_bytes,
@@ -15994,7 +15994,7 @@ impl PdfDocument {
         };
         // Modified by DocTwill: letters per size, to half a point, over every
         // page, for the size of the text of the document.
-        let mut sizes: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
+        let mut sizes = crate::NumberMap::<i32, usize>::default();
         for pi in 0..page_count {
             let Some((page, reusable)) = read(pi).0 else {
                 continue;
@@ -16029,8 +16029,7 @@ impl PdfDocument {
                 let letters = s.text.chars().filter(|c| !c.is_whitespace()).count();
                 *sizes.entry((s.font_size * 2.0).round() as i32).or_default() += letters;
             }
-            let mut seen_this_page: std::collections::HashMap<String, String> =
-                std::collections::HashMap::new();
+            let mut seen_this_page = crate::QuickMap::<String, String>::default();
             // Modified by DocTwill: a field in a margin can say the same on every page.
             let fields = self.fields_in_margins(pi, |place| {
                 Self::in_chrome_band(place, page_width, page_height, vertical)
