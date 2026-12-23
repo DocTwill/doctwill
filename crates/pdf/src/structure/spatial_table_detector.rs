@@ -7,7 +7,7 @@
 
 use crate::layout::text_block::TextSpan;
 use crate::structure::table_extractor::{span_text_for_cell, Table, TableCell, TableRow};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Disjoint-set (union-find) with path compression.
 struct UnionFind {
@@ -1648,37 +1648,48 @@ const MAX_LOOKS: usize = 4_000_000;
 /// runs through all its cells, with no more than a blank between. Programs paint boxes behind some
 /// words of a text, such as the names in a citation, and those of two lines touch each other.
 fn behind_words(table: &Table, spans: &[TextSpan], looks: &mut usize) -> bool {
-    let place = |word: &TextSpan| [word.bbox.x, word.bbox.y].map(f32::to_bits);
-    let cells = table.rows.iter().flat_map(|row| &row.cells);
-    let held: HashSet<_> = cells.flat_map(|cell| &cell.spans).map(place).collect();
-    let mut rows = 0;
-    let pieces = table.rows.iter().all(|row| {
+    let end = |word: &TextSpan| word.bbox.x + word.bbox.width;
+    let beside = |left: &TextSpan, right: &TextSpan| {
+        (right.bbox.x - end(left)).abs() < right.font_size.max(1.) && blank_apart(left, right)
+    };
+    let one = |a: &TextSpan, b: &TextSpan| a.bbox.x == b.bbox.x && a.bbox.y == b.bbox.y;
+    let cells = || table.rows.iter().flat_map(|row| &row.cells);
+    let all: usize = cells().map(|cell| cell.spans.len()).sum();
+    let mut look = |pairs: usize| {
+        *looks = looks.saturating_sub(pairs);
+        *looks > 0
+    };
+    let piece = |row: &TableRow| {
         let filled = row.cells.iter().map(|cell| &cell.spans);
         let filled: Vec<_> = filled.filter(|words| !words.is_empty()).collect();
-        if filled.is_empty() {
-            return true;
-        }
-        rows += 1;
         let through = |pair: &[&Vec<TextSpan>]| {
-            let end = |word: &&TextSpan| word.bbox.x + word.bbox.width;
             let left = pair[0].iter().max_by(|a, b| end(a).total_cmp(&end(b)));
             let right = pair[1].iter().min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
-            left.zip(right).is_some_and(|(a, b)| blank_apart(a, b))
+            left.zip(right).is_some_and(|(a, b)| beside(a, b))
         };
-        if filled.len() > 1 && filled.windows(2).all(through) {
+        if filled.len() != 1 && filled.windows(2).all(through) {
             return true;
         }
-        filled.into_iter().flatten().any(|word| {
-            *looks = looks.saturating_sub(spans.len());
-            let near = |other: &&TextSpan| (other.bbox.y - word.bbox.y).abs() < word.font_size;
-            let goes_on = |other: &TextSpan| {
-                (blank_apart(word, other) || blank_apart(other, word))
-                    && !held.contains(&place(other))
-            };
-            *looks > 0 && spans.iter().filter(near).any(goes_on)
-        })
-    });
-    pieces && rows > 0
+        // The words of the page on the lines of this row.
+        let words: Vec<&TextSpan> = filled.into_iter().flatten().collect();
+        let (low, high) = words
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(low, high), word| {
+                let (y, em) = (word.bbox.y, word.font_size);
+                (low.min(y - em), high.max(y + em))
+            });
+        let near = spans.iter().filter(|s| s.bbox.y > low && s.bbox.y < high);
+        let near: Vec<&TextSpan> = near.collect();
+        look(spans.len() + near.len() * words.len())
+            && near.into_iter().any(|other| {
+                let goes_on = |word: &&TextSpan| beside(word, other) || beside(other, word);
+                words.iter().any(goes_on)
+                    && !words.iter().any(|word| one(word, other))
+                    && look(all)
+                    && !cells().any(|cell| cell.spans.iter().any(|word| one(word, other)))
+            })
+    };
+    all > 0 && table.rows.iter().all(piece)
 }
 
 /// How often the words of one text stand in two neighbouring cells.
