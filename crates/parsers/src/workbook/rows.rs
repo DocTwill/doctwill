@@ -1,15 +1,17 @@
 //! Passages of data: as many rows as fit, under the names of their columns.
 use super::{
     layout::{Line, Table, cell_at},
-    model::{Book, Cell, Formula, Kind},
+    model::{Book, Cell, Formula, Kind, Sheet},
     packet::{CELL, Maker, Packet, letters, node, placed, range},
 };
 use crate::{folders, spreadsheet::address};
-use doctwill_core::scripts;
+use calamine::Dimensions;
+use doctwill_core::{SAME, Shown, scripts};
 use serde_json::{Map, Value, json};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    iter,
     ops::Range,
 };
 
@@ -23,7 +25,7 @@ const ABOVE: usize = 420;
 const NAME: usize = 200;
 /// A reader can count this many columns. In a wider table each value has the name of its column.
 const BY_PLACE: usize = 24;
-/// Bytes of a merged value that each row under it repeats.
+/// Bytes of a merged value that each row and column under it repeats.
 const REPEAT: usize = 80;
 /// Lines below a heading in which to look for a row with data.
 const NEAR: usize = 4;
@@ -81,20 +83,19 @@ fn flat(text: &str) -> String {
     }
 }
 
-/// Merged cells that reach over several rows, as the rows go by.
-struct Tall<'a> {
-    waiting: std::iter::Peekable<std::vec::IntoIter<&'a calamine::Dimensions>>,
-    /// By column: the last row, and the cell with the value.
-    open: BTreeMap<u32, (u32, &'a Cell)>,
+/// Merged cells, as the rows go by that they cover.
+struct Merged<'a> {
+    waiting: iter::Peekable<std::vec::IntoIter<&'a Dimensions>>,
+    /// By column: the last row, the cell with the text, and whether the text stands here again.
+    open: BTreeMap<u32, (u32, &'a Cell, bool)>,
 }
 
-impl<'a> Tall<'a> {
-    fn new(table: &'a Table<'a>) -> Self {
-        let mut merges: Vec<_> = table
-            .merges
-            .iter()
-            .filter(|m| m.end.0 > m.start.0)
-            .collect();
+impl<'a> Merged<'a> {
+    fn new(table: &'a Table<'a>, spread: &Spread) -> Self {
+        let by_place = table.columns.len() <= BY_PLACE;
+        let tells =
+            |m: &&Dimensions| by_place || m.end.0 > m.start.0 || !spread.of(table, m).is_empty();
+        let mut merges: Vec<_> = table.merges.iter().filter(tells).collect();
         merges.sort_unstable_by_key(|m| m.start);
         Self {
             waiting: merges.into_iter().peekable(),
@@ -103,12 +104,22 @@ impl<'a> Tall<'a> {
     }
 
     /// Goes on to a row below the last one.
-    fn reach(&mut self, table: &Table<'a>, row: u32) {
-        while let Some(merge) = self.waiting.next_if(|m| m.start.0 < row) {
-            if merge.end.0 >= row
-                && let Some(cell) = table.sheet.at(merge.start.0, merge.start.1)
-            {
-                self.open.insert(cell.column, (merge.end.0, cell));
+    fn reach(&mut self, table: &Table<'a>, spread: &Spread, row: u32) {
+        while let Some(merge) = self.waiting.next_if(|m| m.start.0 <= row) {
+            let cell = table.sheet.at(merge.start.0, merge.start.1);
+            let cell = cell.filter(|cell| !table.sheet.plain(cell).trim().is_empty());
+            let last = merge.end.0;
+            let Some(cell) = cell.filter(|_| last >= row) else {
+                continue;
+            };
+            if table.columns.len() <= BY_PLACE {
+                for &column in &table.columns[table.places(merge)] {
+                    self.open.insert(column, (last, cell, false));
+                }
+            }
+            self.open.insert(cell.column, (last, cell, true));
+            for &i in spread.of(table, merge) {
+                self.open.insert(table.columns[i], (last, cell, true));
             }
         }
     }
@@ -116,14 +127,171 @@ impl<'a> Tall<'a> {
     /// Whether a merged cell at the left reaches down to a line. The line belongs to its rows.
     fn labels(&self, line: &Line<'_>) -> bool {
         let left = self.open.range(..line.cells[0].column);
-        left.rev().any(|(_, &(last, _))| last >= line.row)
+        left.rev().any(|(_, &(last, ..))| last >= line.row)
     }
 
-    /// The merged cell from above that covers this column.
-    fn over(&self, row: u32, column: u32) -> Option<&'a Cell> {
-        let (last, cell) = self.open.get(&column)?;
-        (*last >= row).then_some(*cell)
+    /// The merged cell that covers this column of a line, and whether its text stands there again. One
+    /// that is alone in its row and begins at the left edge is a heading, which stands once.
+    fn over(&self, table: &Table<'a>, line: &Line<'a>, column: u32) -> Option<(&'a Cell, bool)> {
+        let &(last, cell, again) = self.open.get(&column)?;
+        let alone = cell.row == line.row && line.cells.len() == 1;
+        let heading = alone && cell.column == table.columns[0];
+        (last >= line.row).then_some((cell, again && !heading))
     }
+}
+
+/// What a merged cell says in another cell that it covers. One amount must not look like several, so
+/// an arrow stands before it in each column but the first.
+fn again(sheet: &Sheet, cell: &Cell, column: u32) -> String {
+    let mut text = flat(sheet.shown(cell));
+    if cell.column < column && Shown::of(sheet.plain(cell).trim()) == Shown::Number {
+        text.insert(0, SAME);
+    }
+    text
+}
+
+/// The merged areas whose value stands again in the columns that they cover, where that says which
+/// columns it is about. Elsewhere it stands once.
+#[derive(Default)]
+struct Spread {
+    /// Their first cells, in order.
+    merges: Vec<(u32, u32)>,
+    /// The columns, by place, that have a name of their own, or all where none has a name.
+    columns: Vec<usize>,
+}
+
+impl Spread {
+    fn new(table: &Table<'_>) -> Self {
+        let named = !table.headers().is_empty();
+        let all = 0..table.columns.len();
+        // Without names nobody can tell so many columns apart.
+        if table.merges.is_empty() || !named && all.len() > BY_PLACE {
+            return Self::default();
+        }
+        // In a wide table each value has the name of its column.
+        let paired = named && all.len() > BY_PLACE;
+        let columns = all.filter(|&i| !named || table.is_apart(i)).collect();
+        let mut spread = Self {
+            merges: Vec::new(),
+            columns,
+        };
+        // What the names before each of these columns take.
+        let mut names = vec![0];
+        for &i in &spread.columns {
+            let name = if paired { table.names[i].len() } else { 0 };
+            names.push(names[names.len() - 1] + name);
+        }
+        // The label of a row, and what takes up all of it beside the label, are about no single column.
+        let about =
+            |m: &&Dimensions| is_short(table, m) && !is_label(table, m) && !is_rest(table, m);
+        let merges = table.merges.iter().filter(about);
+        let merges = merges.filter(|m| match named {
+            true => !spread.after(table, m).is_empty(),
+            false => is_heading(table, m),
+        });
+        let mut merges: Vec<_> = merges.collect();
+        merges.sort_unstable_by_key(|m| m.start);
+        if !named && !is_grid(table) {
+            // In a form only headings side by side are about columns.
+            let beside = |pair: &[&Dimensions]| {
+                pair[0].start.0 == pair[1].start.0
+                    && table.places(pair[0]).end == table.places(pair[1]).start
+            };
+            let pairs: Vec<_> = merges.windows(2).map(beside).collect();
+            let near = |i: usize| pairs.get(i).is_some_and(|&beside| beside);
+            let mut at = 0..merges.len();
+            merges.retain(|_| at.next().is_some_and(|i| near(i) || i > 0 && near(i - 1)));
+        }
+        // They take no more room than all texts of the rows. In a form on a fine grid most texts
+        // reach over many columns.
+        let lines = &table.lines[table.body..];
+        let more = merges.iter().map(|m| {
+            let cell = table.sheet.at(m.start.0, m.start.1);
+            let bytes = cell.map_or(0, |cell| table.sheet.plain(cell).len());
+            let above = |row| lines.partition_point(|line| line.row < row);
+            let rows = above(m.end.0 + 1) - above(m.start.0);
+            let after = spread.after(table, m);
+            (after.len() * bytes + names[after.end] - names[after.start]) * rows
+        });
+        let more: usize = more.sum();
+        let mut own = 0;
+        let mut texts = lines.iter().flat_map(|line| line.cells);
+        let fits = more == 0
+            || texts.any(|cell| {
+                own += table.sheet.plain(cell).len();
+                own >= more
+            });
+        if fits {
+            spread.merges = merges.into_iter().map(|m| m.start).collect();
+        }
+        spread
+    }
+
+    /// Which of `columns` a merged area covers after its first one.
+    fn after(&self, table: &Table<'_>, merge: &Dimensions) -> Range<usize> {
+        let covered = table.places(merge);
+        let from = self.columns.partition_point(|&i| i <= covered.start);
+        from..self.columns.partition_point(|&i| i < covered.end).max(from)
+    }
+
+    /// The columns, by place, in which the value of a merged area stands again.
+    fn of(&self, table: &Table<'_>, merge: &Dimensions) -> &[usize] {
+        match self.merges.binary_search(&merge.start) {
+            Ok(_) => &self.columns[self.after(table, merge)],
+            Err(_) => &[],
+        }
+    }
+}
+
+/// Whether a merged cell holds a text that is no title: it is not long, not as wide as the table and
+/// not alone in its row over half of the columns.
+fn is_short(table: &Table<'_>, merge: &Dimensions) -> bool {
+    let columns = table.places(merge).len();
+    let cell = table.sheet.at(merge.start.0, merge.start.1);
+    let text = cell.map_or("", |cell| table.sheet.plain(cell));
+    let own = table.lines.partition_point(|line| line.row < merge.start.0);
+    let alone = (table.lines.get(own)).is_some_and(|line| line.cells.len() == 1);
+    (2..table.columns.len()).contains(&columns)
+        && (1..=REPEAT).contains(&text.len())
+        && !(alone && columns * 2 >= table.columns.len())
+}
+
+/// The first line from this row on.
+fn line_from<'a>(table: &'a Table<'a>, row: u32) -> Option<&'a Line<'a>> {
+    table.lines[table.lines.partition_point(|line| line.row < row)..].first()
+}
+
+/// Whether a merged cell is the label of its row: the first text in it, beside a number, and in a table
+/// with names whatever begins at the left edge.
+fn is_label(table: &Table<'_>, merge: &Dimensions) -> bool {
+    let cells = line_from(table, merge.start.0).map_or(&[][..], |line| line.cells);
+    let Some(first) = cells.first().filter(|cell| cell.column == merge.start.1) else {
+        return false;
+    };
+    let beside = || cells.iter().any(|cell| cell.kind != Kind::Text);
+    !table.headers().is_empty() && first.column == table.columns[0]
+        || first.kind == Kind::Text && beside()
+}
+
+/// Whether a merged cell takes up all of its row beside the label in the column before it.
+fn is_rest(table: &Table<'_>, merge: &Dimensions) -> bool {
+    let columns = table.places(merge);
+    let label = |line: &Line<'_>| match line.cells {
+        [label, _] => table.position(label.column) + 1 == columns.start,
+        _ => false,
+    };
+    columns.end == table.columns.len() && line_from(table, merge.start.0).is_some_and(label)
+}
+
+/// Whether a merged cell of a table without names stands above several cells as their heading.
+fn is_heading(table: &Table<'_>, merge: &Dimensions) -> bool {
+    let cell = table.sheet.at(merge.start.0, merge.start.1);
+    let number = cell.is_none_or(|cell| Shown::of(table.sheet.plain(cell)) == Shown::Number);
+    let second = line_from(table, merge.end.0 + 1).and_then(|line| {
+        let first = line.cells.partition_point(|c| c.column < merge.start.1);
+        line.cells.get(first + 1)
+    });
+    !number && second.is_some_and(|c| c.column <= merge.end.1)
 }
 
 /// What stands above a line for a reader who starts there, as positions of lines.
@@ -151,8 +319,11 @@ struct Frame<'a> {
     cost: usize,
     /// Whether each value has the name of its column.
     paired: bool,
-    /// Whether the cells of a table without names keep their places.
-    grid: bool,
+    /// The merged values that stand in each of their columns.
+    spread: Spread,
+    /// The row from which on the cells of a table without names keep their places: the first one of
+    /// a grid, and else that of a heading over several columns.
+    placed: Option<u32>,
     told: &'a RefCell<Told>,
 }
 
@@ -204,6 +375,7 @@ pub(super) fn passages(
         table.columns.last().unwrap(),
     );
     let (first, last) = (table.lines[0].row, table.lines[table.lines.len() - 1].row);
+    let spread = Spread::new(table);
     let frame = Frame {
         book,
         sheet,
@@ -218,7 +390,12 @@ pub(super) fn passages(
             .collect(),
         cost: maker.count(name),
         paired: !table.headers().is_empty() && table.columns.len() > BY_PLACE,
-        grid: is_grid(table),
+        placed: match table.headers().is_empty() {
+            true if is_grid(table) => Some(0),
+            true => spread.merges.first().map(|&(row, _)| row),
+            false => None,
+        },
+        spread,
         told,
     };
     let groups = frame.groups(maker);
@@ -228,12 +405,12 @@ pub(super) fn passages(
     }
 }
 
-/// Whether a table has no names and at least half of its cells are filled, so that a value is known
-/// by its place in the row. In a form the places say nothing.
+/// Whether at least half of the cells of a table are filled, so that a value is known by its place in
+/// the row. In a form the places say nothing.
 fn is_grid(table: &Table<'_>) -> bool {
     let cells: usize = table.lines.iter().map(|line| line.cells.len()).sum();
     let columns = table.columns.len();
-    table.headers().is_empty() && columns > 2 && cells * 2 >= table.lines.len() * columns
+    columns > 2 && cells * 2 >= table.lines.len() * columns
 }
 
 /// The sheet and the titles of a table in one line, and the titles alone.
@@ -433,21 +610,26 @@ impl<'a> Frame<'a> {
         for at in all {
             let mut alone = true;
             for cell in table.lines[at].cells {
-                let i = table.position(cell.column);
-                if i < labels {
+                let first = table.position(cell.column);
+                if first == 0 && table.lines[at].cells.len() == 1 {
                     continue;
                 }
-                alone = false;
-                let n = owner[i];
-                if shares[n].last() == Some(&at) {
-                    continue;
+                // A value that stands in several columns has something to say about each of them.
+                let area = table.sheet.merge(cell);
+                let again = area.map_or(&[][..], |area| self.spread.of(table, area));
+                for &i in iter::once(&first).chain(again).filter(|&&i| i >= labels) {
+                    alone = false;
+                    let n = owner[i];
+                    if shares[n].last() == Some(&at) {
+                        continue;
+                    }
+                    let section = under[at - table.body].section;
+                    if n > 0 && sections[n] != section {
+                        sections[n] = section;
+                        shares[n].extend(section);
+                    }
+                    shares[n].push(at);
                 }
-                let section = under[at - table.body].section;
-                if n > 0 && sections[n] != section {
-                    sections[n] = section;
-                    shares[n].extend(section);
-                }
-                shares[n].push(at);
             }
             if alone {
                 shares[0].push(at);
@@ -456,47 +638,93 @@ impl<'a> Frame<'a> {
         shares
     }
 
+    /// Whether a merged area is as wide as the table.
+    fn is_whole(&self, area: &Dimensions) -> bool {
+        let columns = &self.table.columns;
+        area.start.1 <= columns[0] && area.end.1 >= columns[columns.len() - 1]
+    }
+
     /// The text of a row, and where its columns stand in it.
     fn line(
         &self,
         line: &Line<'a>,
         group: &[usize],
-        tall: &Tall<'a>,
+        merged: &Merged<'a>,
         loose: bool,
     ) -> (String, Vec<Place>) {
         let table = self.table;
         let (mut text, mut places) = (String::new(), Vec::with_capacity(line.cells.len()));
         let named = !table.headers().is_empty() && !loose;
-        let filled = group
-            .iter()
-            .filter(|&&i| cell_at(line, table.columns[i]).is_some())
-            .count();
-        // Most cells of the row are empty, so that the values name their columns themselves.
-        let sparse = named && (self.paired || (group.len() > 3 && filled * 5 < group.len() * 2));
-        let placed = self.grid || named && !sparse;
+        let over = |column| match loose || merged.open.is_empty() {
+            true => None,
+            false => merged.over(table, line, column),
+        };
         let sheet = table.sheet;
+        let short = |cell: &Cell| flat(sheet.plain(cell)).len() <= REPEAT;
+        // How many texts stand in the row, and how many places are empty. One that a merged cell covers
+        // is not, also where its text does not stand again.
+        let count = |(texts, empty), &i: &usize| {
+            let column = table.columns[i];
+            let own = cell_at(line, column).map(|cell| (cell, true));
+            match own.or_else(|| over(column)) {
+                Some((cell, true)) if cell.row == line.row || short(cell) => (texts + 1, empty),
+                Some(_) => (texts, empty),
+                None => (texts, empty + 1),
+            }
+        };
+        let sparse = || {
+            let (texts, empty) = group.iter().fold((0, 0), count);
+            empty > 0 && texts * 5 < group.len() * 2
+        };
+        // Most cells of the row are empty, so that the values name their columns themselves.
+        let sparse = named && (self.paired || (group.len() > 3 && sparse()));
+        let placed = match self.placed {
+            Some(row) => line.row >= row,
+            None => named && !sparse,
+        };
         let pairs = table.columns.len() == 2
             && table.headers().is_empty()
             && line.cells[0].kind == Kind::Text;
+        // A text over several columns: one from the left edge is a heading or the label of the row, and no
+        // value of the first column.
+        let wide = |cell: &Cell| (sheet.merge(cell)).filter(|area| table.places(area).len() > 1);
+        let first = line.cells.first();
+        let label = first.filter(|cell| cell.column == table.columns[0]);
+        let label = label.and_then(wide).is_some();
+        let lone = match line.cells {
+            [cell] => wide(cell),
+            _ => None,
+        };
+        // A sign stands where a merged cell reaches and its text is not repeated, so that an empty cell
+        // is always one without a text. In a wider table nobody counts the columns, and nobody asks how
+        // far a remark or a title over the whole table reaches.
+        let tells = lone.is_none_or(|area| !self.is_whole(area) && short(&line.cells[0]));
+        let signs = (named || placed) && tells && table.columns.len() <= BY_PLACE;
+        // It points to a cell of this passage. Where the values name their columns, the place of a cell
+        // from above has its name as well, and one below the same name as the place before needs none.
+        let sign = |cell: &Cell, column, i| {
+            let first = cell.column == column;
+            let told = placed || first || lone.is_some() || table.is_apart(i);
+            let here = || group.binary_search(&table.position(cell.column)).is_ok();
+            let above = cell.row < line.row && !short(cell) && (placed || first);
+            let sign = if above { doctwill_core::ABOVE } else { SAME };
+            (signs && told && here()).then_some(sign)
+        };
         let mut empty = 0;
         for (n, &i) in group.iter().enumerate() {
             let column = table.columns[i];
-            let value = match cell_at(line, column) {
-                Some(cell) => flat(sheet.shown(cell)),
-                None => (!loose)
-                    .then_some(tall)
-                    .and_then(|tall| tall.over(line.row, column))
-                    .filter(|cell| flat(sheet.plain(cell)).len() <= REPEAT)
-                    .map(|cell| flat(sheet.shown(cell)))
-                    .unwrap_or_default(),
+            let own = cell_at(line, column);
+            let over = own.is_none().then(|| over(column)).flatten();
+            let (value, sign) = match (own, over) {
+                (Some(cell), _) => (flat(sheet.shown(cell)), None),
+                (_, Some((cell, true))) if short(cell) => (again(sheet, cell, column), None),
+                (_, Some((cell, _))) => (String::new(), sign(cell, column, i)),
+                _ => (String::new(), None),
             };
-            if value.is_empty() && !placed {
-                continue;
-            }
-            if value.is_empty() {
-                empty += 1;
-                if n > 0 {
-                    text.push_str(" |");
+            if value.is_empty() && sign.is_none() {
+                if placed {
+                    empty += 1;
+                    text.push_str(if n > 0 { " |" } else { "" });
                 }
                 continue;
             }
@@ -511,9 +739,14 @@ impl<'a> Frame<'a> {
                 });
             }
             let start = text.len();
-            if sparse && !table.names[i].is_empty() {
+            let names = sign != Some(SAME) && !(label && i == 0);
+            if sparse && names && !table.names[i].is_empty() {
                 text.push_str(&self.book.untagged(table.name(i, 120)));
                 text.push_str(": ");
+            }
+            if let Some(sign) = sign {
+                text.push(sign);
+                continue;
             }
             let from = text.len();
             text.push_str(&value);
@@ -552,7 +785,7 @@ impl<'a> Frame<'a> {
         // The address of the cells comes to the head.
         let fixed = maker.count(&self.head) + 12;
         let named = maker.count(&names);
-        let mut tall = Tall::new(table);
+        let mut merged = Merged::new(table, &self.spread);
         let mut rows: Vec<Row<'a>> = Vec::new();
         // What the text takes, and what the evidence takes.
         let mut used = (0, 0);
@@ -580,13 +813,13 @@ impl<'a> Frame<'a> {
             .sum();
         for &at in lines {
             let line = &table.lines[at];
-            tall.reach(table, line.row);
-            let loose = self.is_loose(at) && !tall.labels(line);
+            merged.reach(table, &self.spread, line.row);
+            let loose = self.is_loose(at) && !merged.labels(line);
             let cells: Vec<_> = group
                 .iter()
                 .filter_map(|&i| Some((i, cell_at(line, table.columns[i])?)))
                 .collect();
-            let (text, places) = self.line(line, group, &tall, loose);
+            let (text, places) = self.line(line, group, &merged, loose);
             let cost = maker.whole(&text) + 1;
             let fields = self.fields(&cells);
             let below = rows.last().is_some_and(|last| last.row + 1 == line.row);
@@ -698,10 +931,9 @@ impl<'a> Frame<'a> {
 
     /// The sheet, the titles and what else stands above a line.
     fn above(&self, at: usize, under: &[Under]) -> String {
-        let line = &self.table.lines[at];
         let standing = match self.opens(at) {
             true => String::new(),
-            false => self.standing(line, under[at - self.table.body]),
+            false => self.standing(at, under[at - self.table.body]),
         };
         match standing.is_empty() {
             true => self.head.clone(),
@@ -709,14 +941,22 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// The heading and the label above a line, unless the line has a label of its own.
-    fn standing(&self, line: &Line<'_>, under: Under) -> String {
+    /// The heading and the label above a line, unless the line has a label of its own or shows the
+    /// one that is merged down to it.
+    fn standing(&self, at: usize, under: Under) -> String {
         let table = self.table;
-        let key = table.columns[0];
+        let (line, key) = (&table.lines[at], table.columns[0]);
         let label = under.label.filter(|_| cell_at(line, key).is_none());
+        let label = label.and_then(|at| cell_at(&table.lines[at], key));
+        let shows = |cell: &&Cell| {
+            let area = table.sheet.merge(cell);
+            area.is_some_and(|area| area.end.0 >= line.row)
+                && flat(table.sheet.plain(cell)).len() <= REPEAT
+                && !self.is_loose(at)
+        };
         let cells = [
             under.section.map(|at| &table.lines[at].cells[0]),
-            label.and_then(|at| cell_at(&table.lines[at], key)),
+            label.filter(|cell| !shows(cell)),
         ];
         let texts: Vec<_> = cells
             .into_iter()
@@ -739,7 +979,8 @@ impl<'a> Frame<'a> {
         cost: (usize, usize),
     ) {
         if (cost.0 > maker.size || 2 * cost.0 + cost.1 > maker.budget) && rows.len() == 1 {
-            return self.long(maker, group, above, &rows[0], top);
+            let about = self.about(&rows[0], under);
+            return self.long(maker, group, &about, &rows[0], top);
         }
         let mut text = match (rows.first(), rows.last()) {
             (Some(upper), Some(lower)) => self.placed(above, group, upper.row, lower.row),
@@ -787,7 +1028,8 @@ impl<'a> Frame<'a> {
                 || (packet.cost.1 > maker.budget && !maker.fits_row(self.book, &packet)))
         {
             if rows.len() == 1 {
-                return self.long(maker, group, above, &rows[0], top);
+                let about = self.about(&rows[0], under);
+                return self.long(maker, group, &about, &rows[0], top);
             }
             let (first, last) = rows.split_at(rows.len() / 2);
             for (part, top) in [(first, top), (last, Top::default())] {
