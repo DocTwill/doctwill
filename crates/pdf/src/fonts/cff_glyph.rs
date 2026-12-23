@@ -94,6 +94,8 @@ pub(super) struct CffPlaces {
 }
 
 impl CffPlaces {
+    /// No answer for a program with a part that goes on beyond its end. Viewers do
+    /// not open one.
     pub fn new(cff: &[u8]) -> Option<Self> {
         let names = Index::new(cff, usize::from(*cff.get(2)?))?;
         let top_dicts = Index::new(cff, names.end(cff)?)?;
@@ -105,27 +107,36 @@ impl CffPlaces {
         let at = |offset: i32| usize::try_from(offset).ok();
         let top = dict_entries(top_dicts.get(0)?)?;
         let first = |wanted| at(*find(&top, wanted)?.first()?);
+        let whole = |index: usize| {
+            let end = Index::new(cff, index)?.end(cff)?;
+            (end <= cff.len()).then_some(index)
+        };
         // The Private DICT tells its subroutines, counted from itself.
         let local = |entries: &[(u16, Vec<i32>)]| {
-            let &[size, start] = find(entries, 18)?.as_slice() else {
-                return None;
+            let (size, start) = match find(entries, 18).as_deref() {
+                Some(&[size, start]) if size != 0 => (at(size)?, at(start)?),
+                _ => return Some(None),
             };
-            let start = at(start)?;
-            let end = start.checked_add(at(size)?.min(1 << 12))?;
-            let private = dict_entries(cff.get(start..end)?)?;
-            start.checked_add(at(*find(&private, 19)?.first()?)?)
+            let private = cff.get(start..start.checked_add(size)?)?;
+            let private = dict_entries(&private[..size.min(1 << 12)]).unwrap_or_default();
+            match find(&private, 19).as_deref() {
+                Some(&[subroutines, ..]) if subroutines != 0 => {
+                    whole(start.checked_add(at(subroutines)?)?).map(Some)
+                }
+                _ => Some(None),
+            }
         };
-        let (mut parts, mut select) = (vec![local(&top)], None);
+        let (mut parts, mut select) = (vec![local(&top)?], None);
         if let Some(fonts) = first(0x0c24) {
-            let fonts = Index::new(cff, fonts)?;
+            let fonts = Index::new(cff, whole(fonts)?)?;
             let of = |font| local(&dict_entries(fonts.get(font)?)?);
-            parts = (0..fonts.count.min(256)).map(of).collect();
+            parts = (0..fonts.count.min(256)).map(of).collect::<Option<_>>()?;
             select = Some(first(0x0c25)?);
         }
         let matrix = ttf_parser::cff::Table::parse(cff).map(|table| table.matrix());
         Some(Self {
-            glyphs: first(17)?,
-            global: strings.end(cff)?,
+            glyphs: whole(first(17)?)?,
+            global: whole(strings.end(cff)?)?,
             local: parts,
             select,
             unit: matrix.map_or(0.001, |matrix| matrix.sy.abs()),

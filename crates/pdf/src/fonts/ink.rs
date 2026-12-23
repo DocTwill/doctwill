@@ -194,6 +194,8 @@ impl TrueType {
             _ if head[12..16] == [0x5f, 0x0f, 0x3c, 0xf5] => true,
             _ => return None,
         };
+        // Nor do they open one with a height that no font can have.
+        let em = number(head, 18).filter(|em| (16..=16384).contains(em))?;
         let count = usize::from(number(&data[maxp?], 4)?);
         let mut places = match (places, &glyphs) {
             (Some(places), _) => places,
@@ -216,7 +218,7 @@ impl TrueType {
             long,
             glyphs: glyphs.unwrap_or_default(),
             codes: codes.unwrap_or_default(),
-            em: f32::from(number(head, 18)?).max(1.0),
+            em: f32::from(em),
         })
     }
 

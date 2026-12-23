@@ -365,6 +365,39 @@ def test_a_font_that_viewers_do_not_open_is_not_judged(tmp_path):
     assert ["SEEN by another font" in text for text in texts] == [True, True]
 
 
+def _private(size, data=b"", away=0):
+    """A CFF font with a Private DICT of a size, which begins with the data at the end of the program."""
+
+    def entry(start):
+        return b"\x1d" + pack(">i", size) + b"\x1d" + pack(">i", start) + b"\x12"
+
+    start = len(_cff(_boxes(), entry(0)))
+    return cff(matrix=entry(start + away), change=lambda program: program + data)
+
+
+WIDTH, CALLED = b"\x8b\x14", b"\x8d\x13"
+# Whether viewers open a program that is damaged, or only odd. They take another font for one that they do not open.
+OPENED = {
+    "a height of 15 units": (truetype(em=15), False),
+    "a height of 16 units": (truetype(em=16), True),
+    "a height of 16384 units": (truetype(em=16384), True),
+    "a height of 16385 units": (truetype(em=16385), False),
+    "without its last byte": (cff(change=lambda program: program[:-1]), False),
+    "a Private DICT": (_private(2, WIDTH), True),
+    "a Private DICT that goes on beyond the end": (_private(3, WIDTH), False),
+    "a Private DICT of no size beyond the end": (_private(0, away=1000), True),
+    "subroutines": (_private(2, CALLED + b"\0\1\1\1\2\x0b"), True),
+    "subroutines that go on beyond the end": (_private(2, CALLED + b"\0\1\1\1\3\x0b"), False),
+}
+
+
+@pytest.mark.parametrize("name", OPENED)
+def test_a_damaged_program_is_only_judged_where_viewers_open_it(tmp_path, name):
+    font, opened = OPENED[name]
+    texts, *_ = read(tmp_path, show(72, 700, _empty("of another font")), font)
+    assert ["of another font" in text for text in texts] == [not opened] * 2
+
+
 def test_a_font_with_a_tiny_scale_shows_nothing(tmp_path):
     # Ten times ten thousand units for the height of a letter.
     matrix = b"\x1e\x0a\x00\x00\x01\xff" + b"\x8b\x8b" + b"\x1e\x0a\x00\x00\x01\xff" + b"\x8b\x8b\x0c\x07"
