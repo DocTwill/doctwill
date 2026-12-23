@@ -1131,9 +1131,9 @@ def test_a_wide_table_says_its_raised_names_once_and_beside_each_value_plain(wor
     texts = [packet["text"] for packet in raised.chunks]
     # A row that takes several passages has no line of names above it.
     line = "Part<sup>[0]</sup> 0, m<sup>2</sup> | Part<sup>[1]</sup> 1, m<sup>2</sup> | "
-    assert texts[0].split("\n")[1].startswith(line if words == "b" else "Part^([0]) 0, m²: a0")
+    assert texts[0].split("\n")[1].startswith(line if words == "b" else "Part^[0] 0, m²: a0")
     assert sum(text.count("<sup>[7]</sup>") for text in texts) == (words == "b")
-    assert sum(text.count("Part^([7]) 7, m²: ") for text in texts) >= 8
+    assert sum(text.count("Part^[7] 7, m²: ") for text in texts) >= 8
     for packet in raised.chunks:
         fields = [cell["field"] for cell in packet["data"]["cells"] if "field" in cell]
         assert all(f"{field}: " in packet["text"] for field in fields)

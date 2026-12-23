@@ -71,7 +71,8 @@ impl Script {
     }
 
     /// Adds the text as it stands where no tag can: `³`, `⁻¹` or `₂` where Unicode has each of its
-    /// signs, else `^(a)` or `_(max)`. A sign such as `*` or `®` says by itself what it is.
+    /// signs, else `^(a)` or `_(max)`, and `^[1]` with the brackets of the text. A sign such as `*` or
+    /// `®` says by itself what it is.
     pub fn push_plain(self, text: &str, out: &mut String) {
         let start = out.len();
         // The raised digits of `10¹⁰⁰` in a raised text are a level of their own.
@@ -80,6 +81,9 @@ impl Script {
             let Some(c) = self.sign(c).filter(|_| !levels) else {
                 out.truncate(start);
                 return match text.contains(char::is_alphanumeric) {
+                    true if inside(text, ['[', ']']).is_some() => {
+                        out.extend([["^", "_"][self as usize], text]);
+                    }
                     true => out.extend([["^(", "_("][self as usize], unbracketed(text), ")"]),
                     false => out.push_str(text),
                 };
@@ -141,12 +145,13 @@ impl Script {
 
 /// `a` for `(a)`.
 fn unbracketed(text: &str) -> &str {
-    let inner = text
-        .strip_prefix('(')
-        .and_then(|text| text.strip_suffix(')'));
-    inner
-        .filter(|text| !text.contains(['(', ')']))
-        .unwrap_or(text)
+    inside(text, ['(', ')']).unwrap_or(text)
+}
+
+/// What stands inside of one pair of brackets, if nothing else is in the text.
+fn inside(text: &str, [open, close]: [char; 2]) -> Option<&str> {
+    let inner = text.strip_prefix(open)?.strip_suffix(close)?;
+    (!inner.contains([open, close])).then_some(inner)
 }
 
 /// The digit or sign that a raised or lowered character of Unicode stands for.
@@ -676,15 +681,27 @@ fn lifted(text: &str, brackets: bool) -> Cow<'_, str> {
     out.into()
 }
 
-/// The text inside of `^(…)` or `_(…)`, and what follows it.
+/// The text of `^(…)`, `^[…]` or the same with `_`, and what follows it.
 fn bracketed(text: &str) -> Option<(Script, &str, &str)> {
-    let script = match text.as_bytes() {
-        [b'^', b'(', ..] => Script::Raised,
-        [b'_', b'(', ..] => Script::Lowered,
+    let script = match text.as_bytes().first()? {
+        b'^' => Script::Raised,
+        b'_' => Script::Lowered,
         _ => return None,
     };
-    let (inner, after) = text[2..].split_once(')')?;
-    let whole = !inner.is_empty() && !inner.contains(['(', '\n']);
+    let (open, close) = match text.as_bytes().get(1)? {
+        b'(' => ('(', ')'),
+        b'[' => ('[', ']'),
+        _ => return None,
+    };
+    let inner = &text[2..2 + text[2..].find(close)?];
+    let after = &text[3 + inner.len()..];
+    let whole = !inner.is_empty() && !inner.contains([open, '\n']);
+    // Round brackets are ours, and square ones those of the text.
+    let inner = if open == '[' {
+        &text[1..text.len() - after.len()]
+    } else {
+        inner
+    };
     whole.then_some((script, inner, after))
 }
 
@@ -961,6 +978,14 @@ mod tests {
             ("Revenue^2^", "Revenue<sup>2</sup>", "Revenue²", "Revenue^2"),
             ("GDP^(1)^", "GDP<sup>(1)</sup>", "GDP⁽¹⁾", "GDP^(1)"),
             ("56^(a)^", "56<sup>(a)</sup>", "56^(a)", "56^a"),
+            ("56^[1]^", "56<sup>[1]</sup>", "56^[1]", "56^[1]"),
+            ("x~[a]~, y", "x<sub>[a]</sub>, y", "x_[a], y", "x[a], y"),
+            (
+                "56^[1][2]^",
+                "56<sup>[1][2]</sup>",
+                "56^([1][2])",
+                "56^[1][2]",
+            ),
             ("^1^ Source", "<sup>1</sup> Source", "¹ Source", "1 Source"),
             ("^1^Source", "<sup>1</sup>Source", "¹Source", "1 Source"),
             (
@@ -986,7 +1011,10 @@ mod tests {
             assert_eq!(plain_of(tags), plain_text);
             assert_eq!([typed_of(tags), typed_title(plain_text)], [search; 2]);
             // Of the plain form only the characters of Unicode are known to be raised or lowered.
-            if !plain_text.contains("^(") && !plain_text.contains("_(") {
+            if !["^(", "_(", "^[", "_["]
+                .iter()
+                .any(|s| plain_text.contains(s))
+            {
                 assert_eq!([typed_of(plain_text), typed_signs(plain_text)], [search; 2]);
             }
         }
