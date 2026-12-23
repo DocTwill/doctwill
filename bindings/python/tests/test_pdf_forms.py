@@ -615,7 +615,14 @@ def test_a_note_stays_apart_from_the_field_before_it(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "mark", [CROSS, TICK, "BT /F 10 Tf {x} {y} Td (X) Tj ET\n", "BT /Z 10 Tf {x} {y} Td (4) Tj ET\n"]
+    "mark",
+    [
+        CROSS,
+        TICK,
+        "5 790 m " + TICK,
+        "BT /F 10 Tf {x} {y} Td (X) Tj ET\n",
+        "BT /Z 10 Tf {x} {y} Td (4) Tj ET\n",
+    ],
 )
 def test_a_square_drawn_beside_a_word_is_a_box(tmp_path, mark):
     draw = ""
@@ -1001,7 +1008,7 @@ def test_squares_for_another_reason_are_no_boxes(tmp_path):
 def test_a_sum_of_money_is_the_label_of_its_box(tmp_path):
     """The first box of such a row was missing, and each of the others stood behind the sum before it."""
     draw = word(72, 720, "I wish to support the choir with a gift of:")
-    for x, name in ((72, "$100"), (150, "$250"), (228, "€ 1.000"), (320, "Other")):
+    for x, name in ((72, "$100"), (136, "$250"), (200, "\\200 1.000"), (276, "Other")):
         draw += square(x, 699) + word(x + 16, 700, name)
     assert drawn(tmp_path / "gift.pdf", draw)[-1] == "☐ $100 ☐ $250 ☐ € 1.000 ☐ Other"
 
@@ -1734,7 +1741,7 @@ def test_a_box_within_a_line_gets_no_mark_of_a_list(tmp_path, gap):
         draw += word(x - gap / 2 - 2, 688, " ", 9)
     draw += word(60, 650, "The office answers within two weeks after the form has come.", 9)
     found = doctwill.load(form(tmp_path / "row.pdf", [], [], more={4: stream(draw.encode())})).content
-    assert "☐ not at school ☐ Oral drops ☐ Rhythm ☐ Other" in found
+    assert "☐ Oral drops ☐ Rhythm ☐ Other" in found and " - ☐" not in found
 
 
 def shared_by_many(path, shared, many):

@@ -428,6 +428,11 @@ impl PathExtractor {
     ///
     /// Begins a new subpath at the specified point.
     pub fn move_to(&mut self, x: f32, y: f32) {
+        // Modified by DocTwill: of two `m` in a row the first leaves no trace (ISO 32000-1, 8.5.2.1). Its
+        // point was counted, and the path seemed to reach as far as that.
+        if let Some(PathOperation::MoveTo(..)) = self.current_operations.last() {
+            self.current_operations.pop();
+        }
         let point = self.transform_point(x, y);
         self.current_operations
             .push(PathOperation::MoveTo(point.x, point.y));
