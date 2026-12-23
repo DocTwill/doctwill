@@ -936,19 +936,24 @@ impl Finish {
         notes: &links::Annotations,
     ) -> Self {
         // Tags which completed the view decide the order themselves. The order of a
-        // trustworthy structure tree is the reading order (ISO 32000-1, 14.8.2.3.1).
+        // trustworthy structure tree is the reading order (ISO 32000-1, 14.8.2.3.1), but
+        // it can run the entries of contents together.
+        let tagged = tagged || pdf.follows_tags(i);
         let better = |view: &str| {
-            if tagged || pdf.follows_tags(i) {
+            if tagged && !contents::shown(view) {
                 return None;
             }
             let spans = paint::rebase_shared(spans, || pdf.extract_chars(i).ok());
             let links = notes.links(pdf, i);
             let marks = pdf.heading_marks(i);
             let pages = || pdf.page_count().unwrap_or(0);
-            let view = (view, listed);
+            let view = (view, listed, tagged);
             compose::recover(&spans, view, &marks, &links, values, geometry, &pages)
         };
-        let whole = || better(md)?.lines();
+        let whole = || match tagged {
+            true => None,
+            false => better(md)?.lines(),
+        };
         let ordered = row_order::recover(spans, md, values, whole);
         let view = ordered.as_deref().unwrap_or(md);
         let complete = super::pdf_signs::restore(spans, view);

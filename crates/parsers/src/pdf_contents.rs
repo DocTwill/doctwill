@@ -123,3 +123,9 @@ pub(super) fn goes_on(lines: &[impl Printed], at: usize) -> bool {
                 && a.bold == b.bold
         })
 }
+
+/// Whether a view names contents, or most of its lines are entries.
+pub(super) fn shown(view: &str) -> bool {
+    super::gaps::named(view)
+        || contents::listed(view.lines().filter(|line| !line.trim().is_empty()))
+}

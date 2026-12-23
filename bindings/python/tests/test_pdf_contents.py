@@ -119,11 +119,11 @@ def test_the_points_of_a_price_list_stay(tmp_path):
 
 
 def tagged(tmp_path, lines):
-    """A page whose lines have tags."""
-    drawn = [
-        f"/{tag}<</MCID {i}>>BDC BT /F {SIZE} Tf {LEFT} {700 - 14 * i} Td ({line}) Tj ET EMC"
-        for i, (tag, line) in enumerate(lines)
-    ]
+    """A page whose lines have tags: the tag and the text, and where it stands if not below the last line."""
+    drawn = []
+    for i, (tag, line, *place) in enumerate(lines):
+        x, y = place or (LEFT, 700 - 14 * i)
+        drawn.append(f"/{tag}<</MCID {i}>>BDC BT /F {SIZE} Tf {x} {y} Td ({line}) Tj ET EMC")
     kids = " ".join(f"{7 + i} 0 R" for i in range(len(lines)))
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 6 0 R/MarkInfo<</Marked true>>>>",
@@ -136,7 +136,7 @@ def tagged(tmp_path, lines):
         5: b"<</Type/Font/Subtype/Type1/BaseFont/Times-Roman>>",
         6: f"<</Type/StructTreeRoot/K[{kids}]>>".encode(),
     }
-    for i, (tag, _) in enumerate(lines):
+    for i, (tag, *_) in enumerate(lines):
         objects[7 + i] = f"<</Type/StructElem/S/{tag}/P 6 0 R/Pg 3 0 R/K {i}>>".encode()
     write(tmp_path / "a.pdf", objects)
     return blocks(tmp_path)

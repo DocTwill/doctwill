@@ -765,12 +765,12 @@ impl Evidence {
             || lost(self.rows.broken(&lines_of(view, true), true))
     }
 
-    /// Whether this reading has more entries of contents that stand by themselves than the first one,
-    /// where they run on or share a line with those of another column, or as many and with them the
-    /// numbers and amounts that the first one separates from their titles.
-    fn listed(&mut self, first: &str, this: &str) -> bool {
+    /// The entries of contents that stand by themselves in this reading, if they are more than in the
+    /// first one, where they run on or share a line with those of another column, or as many and with
+    /// them the numbers and amounts that the first one separates from their titles.
+    fn listed(&mut self, first: &str, this: &str) -> Option<usize> {
         if self.entries.is_empty() {
-            return false;
+            return None;
         }
         let (mut old, mut new) = (contents::alone(first), contents::alone(this));
         if !self.gaps.is_empty() {
@@ -779,7 +779,8 @@ impl Evidence {
             old += self.gaps.iter().filter(|g| lines.contains(*g)).count();
             new += self.gaps.len();
         }
-        new >= old + 3 || new >= old && lost(self.entries.broken(first, true))
+        let more = new >= old + 3 || new >= old && lost(self.entries.broken(first, true));
+        more.then_some(new)
     }
 
     /// Whether a view of the page runs most items of the lists on behind other words, as it does
@@ -1863,10 +1864,12 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
     })
 }
 
-/// Replace a view of the page which separates what was painted together.
+/// Replace a view of the page which separates what was painted together. A view that follows the tags
+/// of the page, `tagged`, has the right order: only contents speak against it, where they are most of
+/// the page.
 pub(super) fn recover(
     spans: &[TextSpan],
-    (view, listed): (&str, &Listed),
+    (view, listed, tagged): (&str, &Listed, bool),
     marks: &HeadingMarks,
     links: &Links,
     values: &super::pdf_numbers::Values,
@@ -1911,9 +1914,18 @@ pub(super) fn recover(
             && in_order(&parts)
     };
     let torn = kept.mended + evidence.text.absent(&before);
-    let worse = torn > 0 || evidence.unlisted(view) || evidence.glued(view);
-    let listed = |e: &mut Evidence| e.listed(&before, &displayed(&text_of(&parts)));
-    if !evidence.against(view) && !(worse && whole()) && !listed(&mut evidence) {
+    let worse = !tagged && (torn > 0 || evidence.unlisted(view) || evidence.glued(view));
+    let against = !tagged && evidence.against(view);
+    // Whether this reading has more entries of contents that stand alone, and so many of them.
+    let mut entries = |few: usize| {
+        let alone = evidence.listed(&before, &displayed(&text_of(&parts)));
+        alone.is_some_and(|alone| alone >= few)
+    };
+    if tagged {
+        if !entries(parts.len().div_ceil(2)) {
+            return None;
+        }
+    } else if !against && !(worse && whole()) && !entries(0) {
         let titled = titles_first(view, &parts);
         let tables = grow::tables(parts);
         let better = titled.is_some() || !tables.is_empty();
@@ -2951,7 +2963,7 @@ pub(super) mod tests {
         let (marks, links) = (HeadingMarks::default(), Links::default());
         let values = super::super::pdf_numbers::Values::in_text("");
         let listed = Listed::of(view);
-        let view = (view, &listed);
+        let view = (view, &listed, false);
         match recover(spans, view, &marks, &links, &values, (792., None), &|| 0)? {
             Better::Page(parts) => Some(parts.len()),
             Better::View(..) => None,

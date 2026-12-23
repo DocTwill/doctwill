@@ -3,6 +3,7 @@
 import doctwill
 import pytest
 from reportlab.pdfgen.canvas import Canvas
+from test_pdf_contents import tagged
 
 FONT, SIZE = "Times-Roman", 11
 LEFT, RIGHT, TOP, STEP = 72, 432, 740, 16
@@ -282,3 +283,36 @@ def test_titles_below_each_other_that_lead_to_no_number_stay_apart(tmp_path):
     found = [line.replace("**", "") for line in blocks(doctwill.load(tmp_path / "a.pdf"))]
     entries = lines(parts, PAGES)
     assert found[1:] == [entries[0], *below, *entries[1:]]
+
+
+def together(titles, numbers):
+    """Entries that one tag holds: a tab before each number, and the next line below."""
+    width = RIGHT - LEFT
+    return "".join(
+        f"{title}) Tj {width} 0 Td ({page}) Tj {-width} -{STEP} Td (" for title, page in zip(titles, numbers)
+    )
+
+
+def test_entries_that_share_a_tag_are_lines(tmp_path):
+    parts = [together(TITLES[:5], PAGES), together(TITLES[5:], PAGES[5:])]
+    places = [(LEFT, 680), (LEFT, 680 - 5 * STEP)]
+    page = [("H1", "Contents", LEFT, 720), *(("P", part, *place) for part, place in zip(parts, places))]
+    name, *entries = tagged(tmp_path, page)
+    assert name.lstrip("# ") == "Contents"
+    assert entries == lines(TITLES, PAGES)
+
+
+def test_tagged_contents_can_go_on_without_a_name(tmp_path):
+    """Leaders show them where one tag holds two entries, and the second one begins with a blank."""
+    led = [f"{title} {'.' * 60} {page}) Tj 252 0 Td ( " for title, page in zip(TITLES, PAGES)]
+    below = f") Tj -252 -{STEP} Td ( ) Tj 18 0 Td ("
+    tags = [("P", below.join(led[i : i + 2]), LEFT, 700 - i * STEP) for i in range(0, 10, 2)]
+    assert tagged(tmp_path, tags) == lines(TITLES, PAGES)
+
+
+def test_the_tags_of_a_page_with_a_few_entries_are_kept(tmp_path):
+    """The order of the tags is the one to read in, and here they put the box at the side last."""
+    text = [f"The {title} is the subject of this part of the letter." for title in TITLES[:6]]
+    page = [("P", line, LEFT + 150, 700 - 40 * i) for i, line in enumerate(text)]
+    box = [("H1", "Contents", LEFT, 700), ("P", together(TITLES[:3], PAGES), LEFT, 680)]
+    assert tagged(tmp_path, [*page, *box])[:6] == text
