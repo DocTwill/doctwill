@@ -6,7 +6,9 @@
 use crate::error::Result;
 use crate::extractors::forms::{has_box, is_field, is_labels};
 use crate::layout::FontWeight;
-use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan};
+use crate::pipeline::{
+    OrderedTextSpan, ReadingOrderSource, StructRole, TextPipelineConfig, TextSpan,
+};
 use crate::structure::table_extractor::Table;
 use crate::text::emphasis;
 use crate::text::ideographs::{line_runs_on, runs_on_below};
@@ -3232,14 +3234,36 @@ fn in_text(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
             if apart(&sorted[at].span, run, step) > SENTENCE_REACH {
                 return false;
             }
-            let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 1;
-            if run.text.split_whitespace().any(word) {
+            if has_word(&run.text) {
                 return true;
             }
             at = next;
         }
         false
     })
+}
+
+/// Whether the tags put a sign of money, its number in run `at` and a word into one paragraph, as in the row of a
+/// menu. They stay together then, however wide the gaps between them are.
+fn in_tagged_text(sorted: &[&OrderedTextSpan], idx: usize, at: usize) -> bool {
+    let tag = |run: &OrderedTextSpan| {
+        run.block_id
+            .filter(|_| run.order_info.source == ReadingOrderSource::StructureTree)
+    };
+    let Some(block) = tag(sorted[idx]) else {
+        return false;
+    };
+    let near = idx.saturating_sub(MAX_RUNS_BETWEEN)..(idx + MAX_RUNS_BETWEEN).min(sorted.len());
+    tag(sorted[at]) == Some(block)
+        && sorted[near]
+            .iter()
+            .any(|run| tag(run) == Some(block) && has_word(&run.span.text))
+}
+
+/// Whether a text has a word of two letters and more.
+fn has_word(text: &str) -> bool {
+    let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 1;
+    text.split_whitespace().any(word)
 }
 
 /// A price that touches its sign of money stands closer to it than this.
@@ -3550,7 +3574,10 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
             })
         });
         return number.is_some_and(|at| {
-            text.starts_with('%') || in_text(sorted, idx) || price_alone(sorted, idx, at)
+            text.starts_with('%')
+                || in_text(sorted, idx)
+                || in_tagged_text(sorted, idx, at)
+                || price_alone(sorted, idx, at)
         });
     }
     let of_word = |at: &usize| sorted[*at].span.text.chars().any(char::is_letter_or_digit);

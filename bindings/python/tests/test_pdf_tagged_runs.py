@@ -122,3 +122,27 @@ def test_a_number_inside_a_line_does_not_move_indented_lines_ahead_of_it(tmp_pat
     assert key(doc.content) == key("".join(expected))
     if footer:
         assert doc.metadata["page_furniture"] == [{"page": 1, "place": "footer", "text": "9842"}]
+
+
+@pytest.mark.parametrize("sign", ["$", "£"])
+@pytest.mark.parametrize("gap", [2, 60, 250])
+def test_the_sign_of_a_price_stays_in_its_tagged_row(tmp_path, sign, gap):
+    """A sign in a type of its own. Its loss called for a reading of the page that has no headings."""
+    data = b"/P <</MCID 0>> BDC " + t(72, 60, "Soups and starters", 20) + b"EMC "
+    rows = [
+        ("Tomato soup", "5.00"),
+        ("Onion soup", "5.50"),
+        ("Fried shrimps", "13.50"),
+        ("Garlic bread", "4.00"),
+    ]
+    for i, (name, price) in enumerate(rows, 1):
+        top, x = 70 + 40 * i, 72 + width("Fried shrimps", 10) + gap
+        data += b"/P <</MCID %d>> BDC " % i + t(72, top, name, 10)
+        data += t(x, top, sign, 10, b"F2") + t(x + width(sign, 10), top, price, 10)
+        data += t(72, top + 12, "with bread and butter", 10) + b"EMC "
+    path = tagged_page(tmp_path / "menu.pdf", data, range(5))
+    text = doctwill.load(path).content.replace("\\", "").replace("*", "")
+    assert "# Soups and starters\n" in text
+    for name, price in rows:
+        at = text.index(name)
+        assert at < text.index(sign + price) < text.index("bread and butter", at), text

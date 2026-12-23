@@ -4006,7 +4006,27 @@ struct MarkedContentContext {
     /// MCID-bearing scope (the PDF spec specifies marked-content
     /// nesting at §14.6).
     own_mcid: Option<u32>,
+    within: Within,
 }
+
+/// Modified by DocTwill: what holds inside a mark because of it or of a mark around it. Each one takes it over
+/// from the one around it, so that nobody has to look through all of them: a page can leave thousands open.
+#[derive(Debug, Clone, Copy, Default)]
+struct Within {
+    artifact: bool,
+    excluded_layer: bool,
+    placed_pdf: bool,
+    illustration: bool,
+    reversed_chars: bool,
+    mcid: Option<u32>,
+    /// The place in the stack of the innermost mark with an `/ActualText`.
+    actual_text: Option<usize>,
+    /// The same for one that says which kind of artifact it is.
+    artifact_type: Option<usize>,
+}
+
+/// How many marks are followed into each other. Text deeper than that counts to the last one that is.
+const OPEN_MARKS: usize = 10_000;
 
 /// A form can paint using the font already selected by its caller. Retain
 /// the allocation identity without keeping an unused font program alive.
@@ -4185,6 +4205,8 @@ pub struct TextExtractor<'doc> {
     /// Tracks nested marked content tags to enable artifact filtering.
     /// When content is marked as `/Artifact`, it should be excluded from text extraction.
     marked_content_stack: Vec<MarkedContentContext>,
+    /// How many marks are open above [`OPEN_MARKS`].
+    deeper_marks: usize,
     /// True once a `/ReversedChars` marked-content sequence (ISO 32000-1
     /// §14.8.2.3.3) has been seen on this page. Such producers draw RTL glyphs
     /// individually with explicit positioning and mark real word boundaries with
@@ -4370,6 +4392,7 @@ impl<'doc> TextExtractor<'doc> {
             arabic_runs: HashMap::new(),
             arabic_proofs: HashSet::new(),
             marked_content_stack: Vec::new(), // Track marked content contexts
+            deeper_marks: 0,
             saw_reversed_chars: false,
             reversed_chars_runs: HashSet::new(),
             inside_artifact: false, // Track artifact state
@@ -4679,13 +4702,45 @@ impl<'doc> TextExtractor<'doc> {
     /// by checking if any ancestor in the marked_content_stack has is_artifact=true.
     /// Per PDF Spec Section 14.6, artifact content should be excluded from text extraction.
     ///
-    /// # Performance
-    ///
-    /// This is O(n) where n is the depth of the marked content stack (typically 1-5).
     /// Called each time a marked content boundary is crossed (BMC/BDC/EMC).
     fn update_artifact_state(&mut self) {
         // True if ANY ancestor in the stack is an artifact
-        self.inside_artifact = self.marked_content_stack.iter().any(|ctx| ctx.is_artifact);
+        self.inside_artifact = self.within().artifact;
+    }
+
+    /// What holds here because of the marks that are open.
+    fn within(&self) -> Within {
+        self.marked_content_stack
+            .last()
+            .map_or_else(Within::default, |mark| mark.within)
+    }
+
+    /// Open a mark, with all that the marks around it say.
+    fn open_mark(&mut self, mut mark: MarkedContentContext) {
+        let at = self.marked_content_stack.len();
+        let mut within = self.within();
+        within.artifact |= mark.is_artifact;
+        within.excluded_layer |= mark.is_excluded_layer;
+        within.placed_pdf |= mark.tag == "PlacedPDF";
+        within.illustration |= matches!(mark.tag.as_str(), "Figure" | "Artifact");
+        within.reversed_chars |= mark.tag == "ReversedChars";
+        within.mcid = mark.own_mcid.or(within.mcid);
+        if mark.actual_text.is_some() {
+            within.actual_text = Some(at);
+        }
+        if mark.artifact_type.is_some() {
+            within.artifact_type = Some(at);
+        }
+        mark.within = within;
+        self.marked_content_stack.push(mark);
+        self.update_artifact_state();
+        self.update_layer_state();
+    }
+
+    /// The innermost open mark with an `/ActualText`.
+    fn replacing_mark(&mut self) -> Option<&mut MarkedContentContext> {
+        let at = self.within().actual_text?;
+        self.marked_content_stack.get_mut(at)
     }
 
     /// Update the excluded-layer state based on the marked content stack.
@@ -4693,21 +4748,12 @@ impl<'doc> TextExtractor<'doc> {
     /// True if any ancestor in the stack is an excluded OCG layer.
     /// Called each time a marked content boundary is crossed (BMC/BDC/EMC).
     fn update_layer_state(&mut self) {
-        self.inside_excluded_layer = self
-            .marked_content_stack
-            .iter()
-            .any(|ctx| ctx.is_excluded_layer);
-        let placed = self
-            .marked_content_stack
-            .iter()
-            .any(|ctx| ctx.tag == "PlacedPDF");
+        let within = self.within();
+        self.inside_excluded_layer = within.excluded_layer;
+        let placed = within.placed_pdf;
         if placed && !self.inside_placed_pdf {
             let start = self.span_fonts.len();
-            let illustrated = self
-                .marked_content_stack
-                .iter()
-                .any(|ctx| matches!(ctx.tag.as_str(), "Figure" | "Artifact"));
-            self.placements.push((start..start, illustrated));
+            self.placements.push((start..start, within.illustration));
         } else if !placed && self.inside_placed_pdf {
             if let Some((region, _)) = self.placements.last_mut() {
                 region.end = self.span_fonts.len();
@@ -4926,12 +4972,13 @@ impl<'doc> TextExtractor<'doc> {
     ///   still runs so positioning stays consistent.
     /// - `(None, _)` when no `/ActualText` is active.
     fn peek_current_actual_text(&self) -> (Option<String>, bool) {
-        for ctx in self.marked_content_stack.iter().rev() {
-            if let Some(ref text) = ctx.actual_text {
-                return (Some(text.clone()), ctx.actual_text_emitted);
-            }
-        }
-        (None, false)
+        let mark = self
+            .within()
+            .actual_text
+            .and_then(|at| self.marked_content_stack.get(at));
+        mark.map_or((None, false), |mark| {
+            (mark.actual_text.clone(), mark.actual_text_emitted)
+        })
     }
 
     /// Shaped words may have one complete logical destination and a
@@ -5008,11 +5055,8 @@ impl<'doc> TextExtractor<'doc> {
     /// Mark the innermost scope's `/ActualText` as emitted. See
     /// [`Self::peek_current_actual_text`].
     fn mark_actual_text_emitted(&mut self) {
-        for ctx in self.marked_content_stack.iter_mut().rev() {
-            if ctx.actual_text.is_some() {
-                ctx.actual_text_emitted = true;
-                return;
-            }
+        if let Some(mark) = self.replacing_mark() {
+            mark.actual_text_emitted = true;
         }
     }
 
@@ -5077,11 +5121,8 @@ impl<'doc> TextExtractor<'doc> {
             size,
         };
         self.place_replacement(replaced, false);
-        for ctx in self.marked_content_stack.iter_mut().rev() {
-            if ctx.actual_text.is_some() {
-                ctx.replaced = Some(replaced);
-                break;
-            }
+        if let Some(mark) = self.replacing_mark() {
+            mark.replaced = Some(replaced);
         }
         Ok(())
     }
@@ -5089,12 +5130,7 @@ impl<'doc> TextExtractor<'doc> {
     /// Spread the characters of the innermost `/ActualText` again, over all
     /// glyphs that its scope has drawn so far on the line where it began.
     fn stretch_replacement(&mut self) {
-        let replaced = self
-            .marked_content_stack
-            .iter()
-            .rev()
-            .find(|ctx| ctx.actual_text.is_some())
-            .and_then(|ctx| ctx.replaced);
+        let replaced = self.replacing_mark().and_then(|mark| mark.replaced);
         if let Some(replaced) = replaced {
             self.place_replacement(replaced, true);
         }
@@ -5489,10 +5525,11 @@ impl<'doc> TextExtractor<'doc> {
     ///
     /// Every such filter is evaluated against interpreted state that the
     /// text-only parser's >256 KB prescan route does not deliver: it keeps
-    /// only `BT..ET`/`Do` regions and discards everything between them.
+    /// only `BT..ET`/`Do` regions and the marks that are open there, and
+    /// discards everything else between them.
     /// Ink filtering needs the colour operators (`cs`, `rg`, `g`, `k`); layer
-    /// exclusion needs the `BDC`/`EMC` pairs that carry optional-content
-    /// membership. Both must therefore take the full parser.
+    /// exclusion must hold for a damaged stream too, whose `BDC`/`EMC` pairs
+    /// two scans may count differently. Both therefore take the full parser.
     ///
     /// This is one predicate rather than a condition per filter because the
     /// list had already been forgotten once: the gate tested inks alone, so
@@ -9960,12 +9997,16 @@ impl<'doc> TextExtractor<'doc> {
                 // order, tree-scope ActualText suppression,
                 // table-cell membership).
                 self.flush_tj_span_buffer()?;
+                if self.marked_content_stack.len() >= OPEN_MARKS {
+                    self.deeper_marks += 1;
+                    return Ok(());
+                }
                 if tag == "ReversedChars" {
                     self.saw_reversed_chars = true;
                 }
                 // BMC doesn't have properties, but the tag can indicate artifacts
                 let is_artifact = tag == "Artifact";
-                self.marked_content_stack.push(MarkedContentContext {
+                self.open_mark(MarkedContentContext {
                     tag: tag.clone(),
                     is_artifact,
                     artifact_type: None, // No artifact classification; None for backward compatibility
@@ -9975,9 +10016,8 @@ impl<'doc> TextExtractor<'doc> {
                     expansion: None,          // BMC doesn't have expansion
                     is_excluded_layer: false, // BMC cannot carry OCG properties
                     own_mcid: None,           // BMC carries no MCID
+                    within: Within::default(),
                 });
-                self.update_artifact_state();
-                self.update_layer_state();
 
                 if is_artifact {
                     log::debug!("Entered /Artifact marked content (BMC, no subtype)");
@@ -9988,6 +10028,10 @@ impl<'doc> TextExtractor<'doc> {
                 // See `BeginMarkedContent` for the rationale; same
                 // reasoning applies to BDC.
                 self.flush_tj_span_buffer()?;
+                if self.marked_content_stack.len() >= OPEN_MARKS {
+                    self.deeper_marks += 1;
+                    return Ok(());
+                }
                 // BDC can have properties including MCID, artifact indicators, ActualText, and expansion
                 // Properties can be an inline dictionary or a name referencing /Properties resource
                 let mut actual_text = None;
@@ -10047,7 +10091,7 @@ impl<'doc> TextExtractor<'doc> {
 
                 // Check if this is an artifact (per PDF Spec Section 14.6)
                 let is_artifact = tag == "Artifact";
-                self.marked_content_stack.push(MarkedContentContext {
+                self.open_mark(MarkedContentContext {
                     tag: tag.clone(),
                     is_artifact,
                     artifact_type: artifact_type.clone(),
@@ -10057,9 +10101,8 @@ impl<'doc> TextExtractor<'doc> {
                     expansion,
                     is_excluded_layer,
                     own_mcid,
+                    within: Within::default(),
                 });
-                self.update_artifact_state();
-                self.update_layer_state();
 
                 if is_artifact {
                     if let Some(ref atype) = artifact_type {
@@ -10083,16 +10126,16 @@ impl<'doc> TextExtractor<'doc> {
                 // attribute to its enclosing scope. Blanking
                 // `current_mcid` here would orphan that `Tj`'s span
                 // (MAJOR-1 regression #...).
+                if self.deeper_marks > 0 {
+                    self.deeper_marks -= 1;
+                    return Ok(());
+                }
                 if !self.marked_content_stack.is_empty() {
                     self.marked_content_stack.pop();
                     self.update_artifact_state();
                     self.update_layer_state();
                 }
-                let restored = self
-                    .marked_content_stack
-                    .iter()
-                    .rev()
-                    .find_map(|ctx| ctx.own_mcid);
+                let restored = self.within().mcid;
                 if let Some(prev) = self.current_mcid {
                     log::debug!(
                         "Exited marked content with MCID: {} -> restoring to {:?}",
@@ -10281,10 +10324,7 @@ impl<'doc> TextExtractor<'doc> {
             && !self.is_content_suppressed()
             && self.pending_clip.is_none()
             && !self.complex_path
-            && self
-                .marked_content_stack
-                .iter()
-                .all(|ctx| ctx.actual_text.is_none());
+            && self.within().actual_text.is_none();
         let mcid = self.current_mcid;
         let artifact = self.current_artifact_type();
         let taken = text_state(self.state_stack.current());
@@ -10736,10 +10776,10 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Get the current artifact type from the marked content stack.
     fn current_artifact_type(&self) -> Option<ArtifactType> {
-        self.marked_content_stack
-            .iter()
-            .rev()
-            .find_map(|ctx| ctx.artifact_type.clone())
+        let mark = self
+            .marked_content_stack
+            .get(self.within().artifact_type?)?;
+        mark.artifact_type.clone()
     }
 
     /// When a run carries strong negative character spacing (`Tc <= -0.15 * Tfs`),
@@ -10794,10 +10834,7 @@ impl<'doc> TextExtractor<'doc> {
             .unwrap_or_else(|| "Unknown".to_string());
 
         let seq = self.span_fonts.len();
-        let in_reversed_chars = self
-            .marked_content_stack
-            .iter()
-            .any(|ctx| ctx.tag == "ReversedChars");
+        let in_reversed_chars = self.within().reversed_chars;
         let (text, rtl_draw_logical, still_visual) = buffer.take_text(
             &mut self.arabic_runs,
             &mut self.arabic_proofs,
@@ -12718,10 +12755,7 @@ impl<'doc> TextExtractor<'doc> {
                 }
 
                 let seq = self.span_fonts.len();
-                let in_reversed_chars = self
-                    .marked_content_stack
-                    .iter()
-                    .any(|ctx| ctx.tag == "ReversedChars");
+                let in_reversed_chars = self.within().reversed_chars;
                 let (text, rtl_draw_logical, still_visual) = buffer.take_text(
                     &mut self.arabic_runs,
                     &mut self.arabic_proofs,

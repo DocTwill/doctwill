@@ -20,6 +20,7 @@ use nom::IResult;
 use nom::Parser;
 use smallvec::SmallVec;
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// Default maximum number of operators to parse from a single content
 /// stream. Prevents pathological inputs (e.g., Isartor 6.1.12) from
@@ -1145,10 +1146,14 @@ enum PrescanResult {
 ///
 /// Returns `None` if the forward scan fails, signaling the caller to fall back
 /// to full stream parsing.
-fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
-    let (text_positions, ends) = text_objects(data)?;
+fn prescan_text_regions(data: &[u8]) -> Option<(PrescanResult, Vec<Mark>)> {
+    let TextObjects {
+        starts: text_positions,
+        ends,
+        marks,
+    } = text_objects(data)?;
     if text_positions.is_empty() {
-        return Some(PrescanResult::Empty);
+        return Some((PrescanResult::Empty, marks));
     }
 
     // `Do` dominating `BT` means chart/figure graphics whose regions would
@@ -1218,7 +1223,7 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
         let region_starts: Vec<usize> = text_positions
             .iter()
             .map(|&tp| {
-                let mc = find_preceding_marked_content(data, tp);
+                let mc = find_preceding_marked_content(&marks, tp);
                 let start = if has_unbalanced_restore(data, mc, tp) {
                     tp
                 } else {
@@ -1249,7 +1254,7 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
         let mut ctm_regions: Vec<(usize, usize)> = Vec::new();
         for ((&tp, &region_start), &end) in text_positions.iter().zip(&region_starts).zip(&ends) {
             let region_end = if data[tp] == b'B' {
-                find_following_emc(data, end)
+                find_following_emc(&marks, end)
             } else {
                 end
             };
@@ -1286,10 +1291,11 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
             (closed, followed, saves) = (end, r.0, 0);
         }
 
-        return Some(PrescanResult::RegionsWithCtm {
+        let result = PrescanResult::RegionsWithCtm {
             regions: merged,
             region_states: merged_states,
-        });
+        };
+        return Some((result, marks));
     }
 
     regions.sort_unstable_by_key(|r| r.0);
@@ -1304,7 +1310,7 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
         merged.push(r);
     }
 
-    Some(PrescanResult::Regions(merged))
+    Some((PrescanResult::Regions(merged), marks))
 }
 
 /// Scan backwards from `pos` to find the start of the graphics state context.
@@ -1408,34 +1414,16 @@ fn find_region_start(data: &[u8], pos: usize, window: usize) -> (usize, bool) {
     (best_q_pos, hit_limit)
 }
 
-/// Scan backward from `pos` to find any immediately preceding BDC/BMC operator.
-/// Returns the position of the BDC/BMC if found within 256 bytes, otherwise `pos`.
-fn find_preceding_marked_content(data: &[u8], pos: usize) -> usize {
-    let scan_start = pos.saturating_sub(256);
-    for offset in memchr::memrchr_iter(b'C', &data[scan_start..pos]) {
-        let i = scan_start + offset;
-        // Look for 'C' which ends BDC or BMC
-        if i >= 2 && data[i - 2] == b'B' && (data[i - 1] == b'D' || data[i - 1] == b'M') {
-            let op_start = i - 2;
-            // Verify operator boundary
-            let before_ok = op_start == 0 || !data[op_start - 1].is_ascii_alphanumeric();
-            let after_ok = i + 1 >= data.len() || !data[i + 1].is_ascii_alphanumeric();
-            if before_ok && after_ok {
-                // For BDC, scan further back to include the tag and properties dict
-                // e.g., "/Span << /MCID 0 >> BDC"
-                // Find the start of the line/command
-                let mut line_start = op_start;
-                while line_start > scan_start
-                    && data[line_start - 1] != b'\n'
-                    && data[line_start - 1] != b'\r'
-                {
-                    line_start -= 1;
-                }
-                return line_start;
-            }
-        }
-    }
-    pos
+/// Where the last `BDC` or `BMC` within 256 bytes before `pos` begins with its operands, otherwise `pos`.
+/// What stands between the two, such as a colour, is read with the text.
+fn find_preceding_marked_content(marks: &[Mark], pos: usize) -> usize {
+    let before = marks.partition_point(|mark| mark.at.end <= pos);
+    let mut near = marks[..before]
+        .iter()
+        .rev()
+        .take_while(|mark| pos - mark.at.end < 256);
+    near.find(|mark| mark.opens)
+        .map_or(pos, |mark| mark.at.start)
 }
 
 /// Start of the `/Name` operand immediately preceding the operator at `pos`.
@@ -1520,29 +1508,38 @@ fn follow_saves(data: &[u8], saves: &mut usize) -> bool {
     true
 }
 
-/// Scan forward from `pos` to find any immediately following EMC operator.
-/// Returns the position after the EMC if found within 256 bytes, otherwise `pos`.
-fn find_following_emc(data: &[u8], pos: usize) -> usize {
-    let scan_end = (pos + 256).min(data.len());
-    for offset in memchr::memchr_iter(b'C', &data[pos..scan_end]) {
-        if offset >= 2 && &data[pos + offset - 2..pos + offset] == b"EM" {
-            let i = pos + offset - 2;
-            let before_ok = i == 0 || data[i - 1].is_ascii_whitespace();
-            let after_ok = i + 3 >= data.len() || data[i + 3].is_ascii_whitespace();
-            if before_ok && after_ok {
-                return i + 3;
-            }
-        }
-    }
-    pos
+/// Where the first `EMC` within 256 bytes behind `pos` ends, otherwise `pos`.
+fn find_following_emc(marks: &[Mark], pos: usize) -> usize {
+    let behind = marks.partition_point(|mark| mark.at.end <= pos);
+    let mut near = marks[behind..]
+        .iter()
+        .take_while(|mark| mark.at.end - pos <= 256);
+    near.find(|mark| !mark.opens)
+        .map_or(pos, |mark| mark.at.end)
+}
+
+/// What [`text_objects`] finds in a stream.
+struct TextObjects {
+    /// Where the text objects begin, and the operators that draw a form.
+    starts: Vec<usize>,
+    /// Where each of them ends.
+    ends: Vec<usize>,
+    marks: Vec<Mark>,
+}
+
+/// An operator that opens or closes marked content, with its operands.
+#[derive(Debug, Clone)]
+struct Mark {
+    at: Range<usize>,
+    opens: bool,
 }
 
 /// Where the text objects of a stream begin and end, from each `BT` to behind
-/// its `ET`, and the operators that draw a form. The same letters in a string,
-/// a name, a comment or a picture are no operators. `None` if a string or a
-/// picture has no end, so that the page is read in full, as a short one is.
-fn text_objects(data: &[u8]) -> Option<(Vec<usize>, Vec<usize>)> {
-    let (mut starts, mut ends) = (Vec::new(), Vec::new());
+/// its `ET`, the operators that draw a form, and the marks. The same letters in
+/// a string, a name, a comment or a picture are no operators. `None` if a string
+/// or a picture has no end, so that the page is read in full, as a short one is.
+fn text_objects(data: &[u8]) -> Option<TextObjects> {
+    let (mut starts, mut ends, mut marks) = (Vec::new(), Vec::new(), Vec::new());
     let mut scan = Scan::new(data);
     while let Some((operator, operands)) = scan.next() {
         // Text objects do not nest: each has an end before the next begins.
@@ -1554,11 +1551,86 @@ fn text_objects(data: &[u8]) -> Option<(Vec<usize>, Vec<usize>)> {
                 starts.push(operands.end);
                 ends.push(scan.at);
             }
+            b"BDC" | b"BMC" | b"EMC" => marks.push(Mark {
+                at: operands.start..scan.at,
+                opens: operator[0] == b'B',
+            }),
             _ => {}
         }
     }
     ends.resize(starts.len(), data.len());
-    (!scan.is_broken()).then_some((starts, ends))
+    let found = TextObjects {
+        starts,
+        ends,
+        marks,
+    };
+    (!scan.is_broken()).then_some(found)
+}
+
+/// Modified by DocTwill: the marks of a stream of which only the parts with text are read. A mark holds as far as
+/// its `EMC` (ISO 32000-1 §14.6), however many drawings stand between the two. It can say that a text is a heading,
+/// that it belongs to a layer, or what it reads.
+struct Marks<'a> {
+    data: &'a [u8],
+    /// Those that are not passed yet.
+    rest: &'a [Mark],
+    /// How many are open.
+    open: usize,
+}
+
+impl<'a> Marks<'a> {
+    /// The next one that ends before a place.
+    fn next(&mut self, to: usize) -> Option<&'a Mark> {
+        let (mark, rest) = self.rest.split_first()?;
+        (mark.at.end <= to).then(|| {
+            self.rest = rest;
+            mark
+        })
+    }
+
+    /// Go on to the start of a part with text, and give `handler` the marks before it. Those that close again
+    /// before it hold for no text.
+    fn skip_to<F>(&mut self, to: usize, handler: &mut F) -> Result<()>
+    where
+        F: FnMut(Operator) -> Result<()>,
+    {
+        let mut opened = Vec::new();
+        while let Some(mark) = self.next(to) {
+            if mark.opens {
+                opened.push(mark.at.clone());
+            } else if opened.pop().is_none() && self.open > 0 {
+                self.open -= 1;
+                handler(Operator::EndMarkedContent)?;
+            }
+        }
+        self.open += opened.len();
+        for at in opened {
+            handler(match LiteralRecovery::default().parse(&self.data[at]) {
+                Ok((
+                    _,
+                    op @ (Operator::BeginMarkedContent { .. }
+                    | Operator::BeginMarkedContentDict { .. }),
+                )) => op,
+                // Its operands are damaged, and its `EMC` still comes.
+                _ => Operator::BeginMarkedContent { tag: String::new() },
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Go on to the end of a part that is read, and say how many marks it leaves open.
+    fn read_to(&mut self, to: usize) -> usize {
+        let mut opened = 0;
+        while let Some(mark) = self.next(to) {
+            match (mark.opens, opened) {
+                (true, _) => opened += 1,
+                (false, 0) => self.open = self.open.saturating_sub(1),
+                (false, _) => opened -= 1,
+            }
+        }
+        self.open += opened;
+        opened
+    }
 }
 
 /// Streaming text-only parser: parse operators and call handler immediately.
@@ -1568,7 +1640,8 @@ fn text_objects(data: &[u8]) -> Option<(Vec<usize>, Vec<usize>)> {
 ///
 /// Not equivalent to [`parse_content_stream_text_only`]: for streams over 256KB
 /// this parser prescans for text regions and reconstructs the graphics state
-/// around each one by injecting synthetic `q`/`cm`/`Tf`/`Q` operators, while the
+/// around each one by injecting synthetic `q`/`cm`/`Tf`/`Q` operators and the
+/// marks that are open there, while the
 /// vec-building parser walks the whole stream sequentially. The two can emit the
 /// same text operators and still leave the handler with a different CTM, and
 /// they truncate differently on hostile bytes between text regions. Extraction
@@ -1590,15 +1663,22 @@ where
     // For large streams (>256KB), use SIMD pre-scan to identify text regions.
     // This avoids byte-by-byte scanning of megabytes of path/color operators.
     if data.len() > 256 * 1024 {
-        if let Some(result) = prescan_text_regions(data) {
+        if let Some((result, marks)) = prescan_text_regions(data) {
             let mut lost = Lost::default();
+            let mut marks = Marks {
+                data,
+                rest: &marks,
+                open: 0,
+            };
             match result {
                 PrescanResult::Empty => return Ok(lost),
                 PrescanResult::Regions(regions) => {
-                    for (start, end) in &regions {
-                        lost |= parse_region_text_only(&data[*start..*end], &mut handler, false)?;
+                    for (start, end) in regions {
+                        marks.skip_to(start, &mut handler)?;
+                        let open = marks.read_to(end);
+                        lost |=
+                            parse_region_text_only(&data[start..end], &mut handler, false, open)?;
                     }
-                    return Ok(lost);
                 }
                 PrescanResult::RegionsWithCtm {
                     regions,
@@ -1608,6 +1688,8 @@ where
                     // Each region is wrapped in SaveState/RestoreState so state
                     // from one region doesn't leak into the next.
                     for (i, (start, end)) in regions.iter().enumerate() {
+                        marks.skip_to(*start, &mut handler)?;
+                        let open = marks.read_to(*end);
                         let state = &region_states[i];
                         let (a, b, c, d, e, f) = state.ctm;
                         handler(Operator::SaveState)?;
@@ -1624,12 +1706,16 @@ where
                         for op in state.text.operators() {
                             handler(op)?;
                         }
-                        lost |= parse_region_text_only(&data[*start..*end], &mut handler, true)?;
+                        lost |=
+                            parse_region_text_only(&data[*start..*end], &mut handler, true, open)?;
                         handler(Operator::RestoreState)?;
                     }
-                    return Ok(lost);
                 }
             }
+            for _ in 0..marks.open {
+                handler(Operator::EndMarkedContent)?;
+            }
+            return Ok(lost);
         }
         // Fallback: pre-scan inconclusive, use full scan below
     }
@@ -1765,17 +1851,16 @@ where
 /// Used by the pre-scan path to parse only identified text-bearing regions.
 ///
 /// Each region is bracketed in `SaveState`/`RestoreState` by the caller, and
-/// CTM/font state is injected fresh per region — but the marked-content
-/// stack gets no such treatment, and a scope this region *opens* (BDC/BMC)
-/// without also *closing* (EMC) before the region ends would otherwise leak
-/// into every subsequent region indefinitely (#1033). Tracks this region's own
-/// BDC/BMC vs EMC balance and emits synthetic `EndMarkedContent` operators
-/// for anything still open when the region ends — closing only what THIS
-/// region itself opened, never touching scopes open when it started (the
-/// safer half of a full cross-region marked-content-state carry, which
-/// isn't needed for the reported failure mode: it can only ever end scopes
-/// this region opened, never fabricate a scope's original tag/properties).
-fn parse_region_text_only<F>(data: &[u8], handler: &mut F, bracketed: bool) -> Result<Lost>
+/// CTM/font state is injected fresh per region. A mark that a region opens
+/// (BDC/BMC) can close (EMC) behind it, and [`Marks`] counted those: `open`.
+/// More of them stay open if a damaged region ends before its last operator.
+/// They would hold for all text behind it, so they are closed here.
+fn parse_region_text_only<F>(
+    data: &[u8],
+    handler: &mut F,
+    bracketed: bool,
+    open: usize,
+) -> Result<Lost>
 where
     F: FnMut(Operator) -> Result<()>,
 {
@@ -1785,7 +1870,7 @@ where
     let mut lost = Lost::default();
     let mut inside_text = false;
     let mut op_count: usize = 0;
-    let mut mc_depth: u32 = 0;
+    let mut mc_depth: usize = 0;
     let mut q_depth: u32 = 0;
     let mut call = |op: Operator, handler: &mut F| -> Result<()> {
         match &op {
@@ -1914,12 +1999,7 @@ where
         }
     }
 
-    // Balance any marked-content scope this region opened but did not
-    // close (BDC/BMC with no matching EMC before the region ended) — see
-    // the function doc comment. Closing only what this region itself
-    // opened is always safe: it never affects a scope that was already
-    // open when the region started.
-    for _ in 0..mc_depth {
+    for _ in open..mc_depth {
         handler(Operator::EndMarkedContent)?;
     }
 
@@ -4628,15 +4708,15 @@ mod literal_tests {
             let mut data = b"BT (one) Tj ET ".to_vec();
             data.resize(length, b' ');
             data.extend_from_slice(b"BT (two) Tj ET");
-            let found = prescan_text_regions(&data).unwrap();
+            let (found, _) = prescan_text_regions(&data).unwrap();
             assert_eq!(
                 matches!(found, PrescanResult::RegionsWithCtm { .. }),
                 length > 4096
             );
         }
-        let data = b"q\n/X BMC BT ET EMC Q";
-        assert_eq!(find_preceding_marked_content(data, 9), 2);
-        assert_eq!(find_following_emc(data, 14), 18);
+        let marks = text_objects(b"q\n/X BMC BT ET EMC Q").unwrap().marks;
+        assert_eq!(find_preceding_marked_content(&marks, 9), 1);
+        assert_eq!(find_following_emc(&marks, 14), 18);
     }
 
     #[test]
@@ -4881,7 +4961,7 @@ mod literal_tests {
                 emitted |= shows(&op);
                 Ok(())
             };
-            parse_region_text_only(data.as_bytes(), &mut visit, false).unwrap();
+            parse_region_text_only(data.as_bytes(), &mut visit, false, 0).unwrap();
             assert!(emitted, "{broken}");
         }
     }
@@ -4958,7 +5038,7 @@ mod literal_tests {
             Ok(())
         };
         assert!(
-            parse_region_text_only(&bytes, &mut visit, false)
+            parse_region_text_only(&bytes, &mut visit, false, 0)
                 .unwrap()
                 .operand
         );
@@ -4995,6 +5075,7 @@ mod literal_tests {
                 Ok(())
             },
             false,
+            0,
         )
         .unwrap();
         check(&ops);
