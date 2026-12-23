@@ -407,6 +407,31 @@ def test_speaker_notes_stay_a_unit_of_their_own_also_in_a_short_deck():
     assert len(deck((1, "Boats", False), (2, "Piers", False), (3, "Cranes", False)).units) == 1
 
 
+@pytest.mark.parametrize("rows", [0, 5])
+@pytest.mark.parametrize("count", [1, 2, 3, 5, 12])
+def test_the_slide_below_the_title_of_a_deck_is_found_by_its_words(tmp_path, count, rows):
+    # The title of the deck leads the search text of that slide, which then reads like the passage of both slides.
+    from pptx import Presentation
+
+    book = Presentation()
+    book.slides.add_slide(book.slide_layouts[5]).shapes.title.text = "Yearly talks with the crews of the harbour"
+    slide = book.slides.add_slide(book.slide_layouts[1])
+    slide.shapes.title.text = "How the talks were held until now"
+    words = [f"Crew {k} was asked by post and answered {k + 2} weeks later, on one page" for k in range(count)]
+    slide.placeholders[1].text = "\n".join(words)
+    if rows:
+        cells = [["Pier", "Talks held", "What was missing"]]
+        cells += [[f"Pier {k}", f"All in week {k}, in groups", f"Time for {k} questions"] for k in range(rows)]
+        table = slide.shapes.add_table(len(cells), 3, 0, 5000000, 8000000, 1500000).table
+        for r, c in itertools.product(range(len(cells)), range(3)):
+            table.cell(r, c).text = cells[r][c]
+        words += itertools.chain(*cells)
+    book.save(tmp_path / "talks.pptx")
+    (item,) = doctwill.ingest(tmp_path / "talks.pptx")
+    searched = "\n".join(unit["text"] for packet in item.chunks for unit in packet.units)
+    assert [line for line in words if line not in searched] == []
+
+
 def test_a_table_and_the_text_beside_it_never_give_the_same_text_twice(tmp_path):
     def words(topic, count):
         return " ".join(

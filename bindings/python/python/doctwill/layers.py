@@ -218,12 +218,12 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
 
     def add(kind: LayerKind, text, sources, span=None, given=None, names=""):
         key = " ".join(text.split())
-        # A unit is dropped only for the content layer, or for another unit that gives the same words too: a search
-        # may embed the units alone, and they must cover the passage even where the scope layer repeats one of them,
-        # as the column names of a table do. The search text of two sums can leave out all that tells them apart.
+        # A unit is dropped only for another one that gives the same words too: a search may embed the units alone, and
+        # they must cover the passage even where the scope layer repeats one of them, as the column names of a table
+        # do. The search text of two sums can leave out all that tells them apart.
         before = seen.setdefault(key, set())
         same = tuple(f"{names}\n{packet['text'][slice(*span)]}".split()) if kind == "detail" else ()
-        if not key or (before & {"content", same} if kind == "detail" else before):
+        if not key or (same in before if kind == "detail" else before):
             return
         before |= {kind, same}
         counts[kind] = counts.get(kind, 0) + 1
@@ -262,7 +262,8 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         anchor = header
     named = "\n".join(_unique([scope, anchor]))
     # The search units: those the native reader cut (packed worksheet rows), else the units of a long
-    # passage. A passage that fits in one unit is searched by its content layer.
+    # passage. A passage that fits in one unit is searched by its content layer, and so is one of which a unit reads
+    # like all of it, as that of the slide below the title of a deck can: the others have no word of their own.
     native = getattr(packet, "_units", None)
     pieces = heads(native, packet["text"]) if native is not None else units(packet, primary, UNIT, measure)
     blocks = packet.get("evidence", ())
@@ -270,10 +271,10 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     slides = bool(notes) or len({e["slide"] for e in blocks if e.get("slide") is not None}) > 1
     of = {"tall": getattr(packet, "_tall", False), "sheet": packet.get("kind") == "row"}
     pieces = told(packet["text"], pieces, measure, **of, slides=slides, notes=notes)
-    if native is None and len(pieces) < 2:
-        pieces = []
-    # A unit of nothing but titles and names says the same, and has a place in the passage.
     own = {" ".join(piece[0].split()) for piece, _ in pieces}
+    if (native is None and len(pieces) < 2) or " ".join(primary.split()) in own:
+        pieces, own = [], set()
+    # A unit of nothing but titles and names says the same as they, and has a place in the passage.
     if named and " ".join(named.split()) not in own and _fits(named, budget):
         add("scope", named, _unique(parents + evidence) if anchor else parents or evidence)
     # Keep the original passage intact. The units of a long passage are finer search keys, each for the
