@@ -99,6 +99,7 @@ class Document:
             tuple[int, int] | None,
             tuple[int, int] | None,
             list[tuple[int, int]] | None,
+            int | None,
         ]
     ]: ...
     def passages(

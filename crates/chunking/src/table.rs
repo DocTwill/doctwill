@@ -70,7 +70,7 @@ impl Room<'_> {
         Line { text, index, size }
     }
 
-    /// Where to cut a text to fit: between two cells or words if that leaves most of the room full.
+    /// Where to cut a text to fit: between two lines, cells or words if that leaves most of the room full.
     fn cut(&self, text: &str, room: usize) -> usize {
         let end = |count: usize| {
             let next = text.char_indices().nth(count);
@@ -103,10 +103,23 @@ impl Room<'_> {
         if end == text.len() {
             return end;
         }
-        let cell = text[..end].rfind(" | ").filter(|at| *at >= end / 3);
-        let word = text[..end].rfind([' ', '\n']).filter(|at| *at > end / 2);
-        cell.map(|at| at + 3)
-            .or(word.map(|at| at + 1))
+        let last = |sign: &str| {
+            let at = text[..end].rfind(sign).filter(|at| *at > end / 2);
+            at.map(|at| at + sign.len())
+        };
+        let cell = || {
+            let at = text[..end].rfind(" | ").filter(|at| *at >= end / 3);
+            at.map(|at| at + 3)
+        };
+        // A line break in a cell is not cut in two.
+        let whole = || {
+            let tag = text[..end].rfind('<').filter(|at| *at > 0 && at + 4 > end);
+            tag.filter(|at| text[*at..].starts_with("<br>"))
+        };
+        last("\n")
+            .or_else(cell)
+            .or_else(|| last(" ").max(last("<br>")))
+            .or_else(whole)
             .unwrap_or(end)
     }
 }
@@ -122,6 +135,9 @@ pub struct Piece {
     pub columns: Option<Vec<Range<usize>>>,
     /// Counts the pages that the table has gone through.
     pub area: usize,
+    /// So many lines at its start are titles and labels, in a part of a row that is too long for one
+    /// passage. The lines below them are text of the row, also where they read like others.
+    pub above: Option<usize>,
 }
 
 /// How passages show what they repeat.
@@ -266,7 +282,7 @@ impl Row<'_> {
     /// The labels of the row as the groups after the first one repeat them: the start of a long one.
     fn brief<'r>(&self, labels: &[&'r Cell]) -> Vec<Cell<'r>> {
         let again = |cell: &&'r Cell| match self.below(cell) {
-            true => cell.with(cell.text.as_ref()),
+            true => cell.same(),
             false => brief(cell),
         };
         labels.iter().map(again).collect()
@@ -280,7 +296,7 @@ impl Row<'_> {
                 row: self.number,
                 ..brief(cell)
             },
-            false => cell.with(cell.text.as_ref()),
+            false => cell.same(),
         };
         cells.iter().map(again).collect()
     }
@@ -293,7 +309,7 @@ fn brief<'r>(cell: &'r Cell) -> Cell<'r> {
             &index::plain(&cell.text),
             LABEL - 1,
         ))),
-        false => cell.with(cell.text.as_ref()),
+        false => cell.same(),
     }
 }
 
@@ -330,6 +346,8 @@ struct Open {
     /// The rows below the names, and where the last of them stand that go with those to come.
     rows: usize,
     mark: Option<Mark>,
+    /// See [`Piece::above`].
+    above: Option<usize>,
 }
 
 /// A place in an open passage. From there on, its rows go with the ones that follow: the last row with
@@ -1163,7 +1181,7 @@ impl<'a> Filler<'a> {
             let whole = names && self.head.len() == 1 && self.groups.len() == 1;
             let cells: Vec<_> = row.filled().collect();
             let mut text = match cells[..] {
-                [cell] if !names && !self.grid.told(cell) => index::plain(&cell.text),
+                [cell] if !names && !self.grid.told(cell) => cell.prose(),
                 _ => {
                     let row = self.markdown(row.number, &cells, &(0..self.width), self.grid.signs);
                     self.doc.plain_rows(&row).into_owned()
@@ -1242,6 +1260,7 @@ impl<'a> Filler<'a> {
                 blocks,
                 columns: None,
                 area: 0,
+                above: None,
             };
             self.done.push((0, piece));
         }
@@ -1555,7 +1574,7 @@ impl<'a> Filler<'a> {
                         if amount && !(begins && at == from) {
                             out.push(SAME);
                         }
-                        out.push_str(&cell.text);
+                        out.push_str(cell.shown());
                     }
                 }
                 out.push(' ');
@@ -1725,7 +1744,7 @@ impl<'a> Filler<'a> {
                 above.push(&line, if amount { "" } else { &line }, size);
                 above.columns.push(columns);
             } else {
-                fields.push((name, text, amount, columns));
+                fields.push((name, cell.prose(), amount, columns));
             }
         }
         let limit = self.room.size + 1;
@@ -1747,6 +1766,7 @@ impl<'a> Filler<'a> {
             columns: above.columns.clone(),
             size: above.size,
             named: true,
+            above: Some(above.text.lines().count()),
             ..Open::default()
         };
         // The first part shows what stands above the row, and the others only repeat it.
@@ -1769,7 +1789,7 @@ impl<'a> Filler<'a> {
                         continue;
                     }
                     end = self.room.cut(rest, left.saturating_sub(self.room.of(name)));
-                    line = format!("{name}{}", &rest[..end]);
+                    line = format!("{name}{}", rest[..end].trim_end_matches('\n'));
                     size = self.room.of(&line);
                 }
                 let index = if *amount {
@@ -1792,6 +1812,8 @@ impl<'a> Filler<'a> {
             let mut open = self.titled(own, self.room.size / 2);
             let room = self.room.size.saturating_sub(open.size);
             let (part, rest) = text.split_at(self.room.cut(text, room));
+            open.above = Some(open.text.lines().count());
+            let part = part.trim_end_matches('\n');
             open.push(part, &index::plain_rows(part), 0);
             open.blocks.push(block);
             open.columns = self.columns(g);
@@ -1840,6 +1862,7 @@ impl<'a> Filler<'a> {
             blocks: open.blocks,
             columns: together(open.columns).filter(|all| all[0] != (0..self.width)),
             area: self.area,
+            above: open.above,
         };
         self.done.push((g, piece));
     }

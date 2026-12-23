@@ -81,7 +81,55 @@ def test_line_breaks_keep_words_apart(tmp_path):
     for text in (doc.content, doc.content.replace("<br> ", "<br>")):
         chunk = doctwill.split_table_text(text, max_size=500, measure=len, split_text=lambda s: [s])[-1]
         assert "R1C1:R1C3=Net sales" in chunk and "R2C1=North region" in chunk and "a<br>b" in chunk
-    assert any("| North region | 12 | a<br>b |" in passage["text"] for passage in doc.passages(400))
+    assert any("| North<br>region | 12 | a<br>b |" in passage["text"] for passage in doc.passages(400))
+
+
+def passages(path, size):
+    (item,) = doctwill.ingest(path, chunk_size=size)
+    return [(chunk["text"], chunk["index_text"]) for chunk in item.chunks]
+
+
+def test_the_rows_of_a_merged_table_keep_the_lines_of_their_cells(tmp_path):
+    path = tmp_path / "form.html"
+    form = "Impact Assessment (IA)<br>Date: 21 May 2012<br>Stage: Final"
+    rows = f"<tr><td rowspan=2>Title:<br>Boats</td><td colspan=2>{form}</td></tr><tr><td>Source</td><td>A<br>B</td></tr>"
+    path.write_text(f"<table>{rows}</table>")
+    ((text, index),) = passages(path, 4096)
+    assert text.split("\n") == [
+        f"| Title:<br>Boats | {form} | {form} |",
+        "| Title:<br>Boats | Source | A<br>B |",
+    ]
+    # A search reads words, not tags.
+    form = form.replace("<br>", " ")
+    assert index == f"Title: Boats  {form}  {form}\nTitle: Boats  Source  A B"
+
+
+def test_a_long_cell_goes_on_line_by_line_outside_of_its_row(tmp_path):
+    path = tmp_path / "duties.html"
+    duties = [f"Duty {n}: keep the log of boat {n} and sign it | twice." for n in range(60)]
+    head = "<tr><th>Post</th><th colspan=2>Duties of the post</th></tr>"
+    rows = f"<tr><td>Harbour<br>master</td><td>{'<br>'.join(duties)}</td><td>Full time</td></tr>"
+    path.write_text(f"<table>{head}{rows}<tr><td>Cook</td><td>Meals</td><td>Half</td></tr></table>")
+    texts = [text for text, _ in passages(path, 200)]
+    lines = [line.removeprefix("Duties of the post: ") for text in texts for line in text.split("\n")]
+    # Each line stands in one passage, whole, and the label of the row above each part.
+    assert [line for line in lines if line.startswith("Duty")] == duties
+    assert sum("Post: Harbour master\n" in text for text in texts) == len(texts) - 1 > 3
+
+
+@pytest.mark.parametrize("wide", [1, 2])
+def test_equal_lines_of_a_long_cell_all_stay(tmp_path, wide):
+    path = tmp_path / "log.html"
+    lines = "<br>".join(["quiet"] * 2000)
+    head = "<tr><th>Boat</th><th>Watch</th><th>Mate</th></tr>"
+    rows = f"<tr><td>Elsa</td><td colspan={wide}>{lines}</td>{'<td>Kim</td>' * (2 - wide)}</tr>"
+    # The row below begins with the same label and the same lines.
+    path.write_text(f"<table>{head}{rows}{rows}<tr><td>Ida</td><td colspan=2>storm</td></tr></table>")
+    texts = [text for text, _ in passages(path, 300)]
+    assert sum(text.count("quiet") for text in texts) == 4000
+    # Each part says its label once, and no empty line stands where a part ends.
+    assert all(text.count("Boat: Elsa") == 1 for text in texts if "quiet" in text)
+    assert not any("quiet\n\n" in text or text.endswith("\n") for text in texts)
 
 
 def test_an_area_past_the_limit_is_left_out_of_the_table(tmp_path):
