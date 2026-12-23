@@ -88,12 +88,24 @@ fn description<'a>(node: Element<'a>) -> Option<&'a str> {
                     | "http://www.w3.org/2000/svg"
             )
         )
-        || !node.parent_element().is_some_and(is_drawing)
+        || !node
+            .parent_element()
+            .is_some_and(|parent| is_drawing(parent) && !holds_text(parent))
     {
         return None;
     }
     let text = node.text()?.trim();
     crate::office::pictures::written(text).then_some(text)
+}
+
+/// Whether a frame is a text box and no picture. Its words stand in it, and no program shows what is
+/// said about it, which can be a note of another program for itself.
+fn holds_text(frame: Element<'_>) -> bool {
+    let holds = |name: &str| frame.children().any(|child| tag(child) == name);
+    holds("text-box")
+        && !["image", "object", "object-ole"]
+            .iter()
+            .any(|name| holds(name))
 }
 
 /// The family of the style that a drawing names.
