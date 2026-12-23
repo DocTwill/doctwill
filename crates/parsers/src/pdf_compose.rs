@@ -1123,31 +1123,30 @@ fn overlaid(line: &Line) -> bool {
 /// small letters are 0.43 of the size high, and those of Helvetica 0.52.
 const TYPED: f32 = 1.2;
 
-/// Whether most letters of a line are those of a typewriter. These are as wide as each other, which is
-/// not so in every font that claims it.
-fn typewritten(line: &Line) -> bool {
-    let one_width = |b: &Bit| {
-        let widths = b.span.text.chars().zip(&b.span.char_widths);
-        let widths = widths.filter(|(c, _)| c.is_alphanumeric()).map(|w| *w.1);
-        let (least, most) = widths.fold((f32::MAX, 0f32), |(a, b), w| (a.min(w), b.max(w)));
-        most - least < 0.05 * b.em
-    };
-    let (mut all, mut typed) = (0, 0);
+/// How large the letters of a line look beside text in other letters. If most of them are those of a
+/// typewriter, the size that most of these have tells it: a scan gives each word a size of its own.
+fn seen(line: &Line) -> f32 {
+    let mut sizes: BTreeMap<i32, usize> = BTreeMap::new();
+    let mut other = 0;
     // A run can have many pieces.
     let mut last = (std::ptr::null(), false);
     for b in line.pieces.iter().flat_map(|p| &p.bits) {
         let span = std::ptr::from_ref(b.span);
         if last.0 != span {
-            last = (span, b.span.is_monospace && one_width(b));
+            last = (span, b.span.typewritten());
         }
-        all += b.text.len();
-        typed += if last.1 { b.text.len() } else { 0 };
+        let letters = match last.1 {
+            true => sizes.entry((4. * b.em).round() as i32).or_default(),
+            false => &mut other,
+        };
+        *letters += b.text.len();
     }
-    2 * typed > all
+    let most = sizes.iter().max_by_key(|(_, letters)| **letters);
+    let typed = most.filter(|_| sizes.values().sum::<usize>() > other);
+    typed.map_or(line.em, |(size, _)| *size as f32 / 4. / TYPED)
 }
 
-fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
-    let ratio = line.em / body;
+fn level(line: &Line, text: &str, ratio: f32) -> Option<u8> {
     let mut bits = line.pieces.iter().flat_map(|p| &p.bits);
     // What somebody wrote into a form is no title of it.
     if !title(text, ratio >= 1.4) || bits.all(|b| is_field(b.span)) || line.typed {
@@ -1912,12 +1911,13 @@ impl Composer<'_> {
             };
             alike && lines.len() > 1 && mostly_caseless(&plain) && !lines.windows(2).all(set)
         };
-        let body = match !self.typewriter && typewritten(&lines[0]) {
-            true => TYPED * self.body,
-            false => self.body,
+        let size = if self.typewriter {
+            lines[0].em
+        } else {
+            seen(&lines[0])
         };
         let level = known
-            .or_else(|| level(&lines[0], &plain, body).filter(|_| !amid()))
+            .or_else(|| level(&lines[0], &plain, size / self.body).filter(|_| !amid()))
             .filter(|_| !signed && !lines.iter().any(|l| l.entry) && !overlaid(&lines[0]));
         let own = known.is_none() && level.is_some() && own();
         let look = Look {
@@ -5808,11 +5808,12 @@ The door stays open until the last boat is in.";
         for span in &mut spans[1..4] {
             (span.is_monospace, span.font_size, span.bbox.height) = (true, 14., 14.);
         }
-        // Its number is in other letters.
+        // Its number is in other letters, which a scan can take for larger ones.
         let (words, number) = typed[0].split_at(25);
         let line = [run(words, 72., 660., 6., 1), run(number, 222., 660., 6., 1)];
         for (i, mut span) in line.into_iter().enumerate() {
-            (span.is_monospace, span.font_size, span.bbox.height) = (i == 0, 14., 14.);
+            let size = if i == 0 { 14. } else { 17. };
+            (span.is_monospace, span.font_size, span.bbox.height) = (i == 0, size, size);
             spans.insert(1 + i, span);
         }
         spans.remove(3);
