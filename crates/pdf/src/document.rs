@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::extractors::raised::Scripts;
 use crate::extractors::scopes::Key;
 use crate::layout::{slanted::body_len, slanted_lines, TextChar, TextSpan};
-use crate::object::{Held, Object, ObjectRef};
+use crate::object::{Dict, Held, Object, ObjectRef};
 use crate::parser::parse_object;
 
 use crate::pipeline::{
@@ -36,6 +36,21 @@ const MAX_RECURSION_DEPTH: u32 = 100;
 // Largest measured debug frame on AArch64 was 4,288 bytes. Allow 8 KiB
 // per level and leave half of the 2 MiB stack for parsing and callers.
 const MAX_PAGE_DEPTH: usize = (2 << 20) / 2 / (8 << 10);
+
+/// Modified by DocTwill: what a node hands down to the pages below it. There can
+/// be a hundred thousand, and each gets a copy, so nothing long goes with it but
+/// a dictionary, whose copies share their entries. A box has four sides.
+fn handed_down(value: &Object) -> Object {
+    let short = |value: &Object| match value {
+        Object::Integer(_) | Object::Real(_) | Object::Reference(_) => value.clone(),
+        _ => Object::Null,
+    };
+    match value {
+        Object::Dictionary(_) => value.clone(),
+        Object::Array(sides) => Object::Array(sides.iter().take(4).map(short).collect()),
+        _ => short(value),
+    }
+}
 
 /// Page information for rendering.
 #[derive(Debug, Clone)]
@@ -779,6 +794,9 @@ pub struct PdfDocument {
     /// dictionary stands in them (false). Neither these nor the next ones are
     /// copied for each page or form.
     font_set_cache: Mutex<BoundedEntryCache<(ObjectRef, bool), Arc<crate::fonts::FontList>>>,
+    /// Modified by DocTwill: the same by the entries of the dictionary, which
+    /// pages can take from the node above them without a reference.
+    known_fonts: Mutex<BoundedEntryCache<usize, (Dict, Arc<crate::fonts::FontList>)>>,
     /// Fingerprint-based font set cache for direct /Font dictionaries.
     /// Keyed by sorted font ObjectRefs hash, catches pages with different
     /// /Resources but same font references. Bounded at 256 entries.
@@ -1624,6 +1642,7 @@ impl PdfDocument {
             program_cmaps: Mutex::new(BoundedEntryCache::new(512)),
             program_weights: Mutex::new(BoundedEntryCache::new(512)),
             font_set_cache: Mutex::new(BoundedEntryCache::new(256)),
+            known_fonts: Mutex::new(BoundedEntryCache::new(256)),
             font_fingerprint_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_name_set_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_identity_cache: Mutex::new(BoundedEntryCache::new(512)),
@@ -2230,6 +2249,7 @@ impl PdfDocument {
             take(&self.program_cmaps, &before.program_cmaps);
             take(&self.program_weights, &before.program_weights);
             take(&self.font_set_cache, &before.font_set_cache);
+            take(&self.known_fonts, &before.known_fonts);
             take(&self.font_fingerprint_cache, &before.font_fingerprint_cache);
             take(&self.font_name_set_cache, &before.font_name_set_cache);
             take(&self.font_identity_cache, &before.font_identity_cache);
@@ -4835,7 +4855,7 @@ impl PdfDocument {
                             attr_name,
                             attr_value
                         );
-                        inherited.insert(attr_name.to_string(), attr_value.clone());
+                        inherited.insert(attr_name.to_string(), handed_down(attr_value));
                     }
                 }
 
@@ -5147,7 +5167,7 @@ impl PdfDocument {
 
                 for attr_name in &inheritable_attrs {
                     if let Some(attr_value) = node_dict.get(*attr_name) {
-                        inherited.insert(attr_name.to_string(), attr_value.clone());
+                        inherited.insert(attr_name.to_string(), handed_down(attr_value));
                     }
                 }
 
@@ -18701,6 +18721,21 @@ impl PdfDocument {
                 _ => None,
             };
             let font_dict_obj = self.held(font_obj)?;
+            let entries = font_dict_obj.entries();
+            if let Some(entries) = entries {
+                let mut known = self.known_fonts.lock_or_recover();
+                if let Some((_, fonts)) = known.get(&entries.address()) {
+                    extractor.add_fonts(Arc::clone(fonts));
+                    return Ok(());
+                }
+            }
+            let know = |fonts: &Arc<crate::fonts::FontList>| {
+                if let Some(entries) = entries {
+                    let known = (entries.clone(), Arc::clone(fonts));
+                    let mut all = self.known_fonts.lock_or_recover();
+                    all.insert(entries.address(), known);
+                }
+            };
 
             // Layer 2: Check font set cache for the /Font dictionary.
             // Pages sharing the same /Font dict skip the entire per-font loop.
@@ -18711,6 +18746,7 @@ impl PdfDocument {
                     .get(&font_dict_ref)
                     .cloned();
                 if let Some(cached_set) = cached_set_opt {
+                    know(&cached_set);
                     extractor.add_fonts(cached_set);
                     return Ok(());
                 }
@@ -18752,6 +18788,7 @@ impl PdfDocument {
                     None
                 };
                 if let Some(cached_set) = cached_fingerprint_opt {
+                    know(&cached_set);
                     extractor.add_fonts(cached_set);
                     return Ok(());
                 }
@@ -18804,6 +18841,7 @@ impl PdfDocument {
                         h.finish()
                     };
                     if current_combined == check_hash {
+                        know(&cached_set);
                         extractor.add_fonts(cached_set);
                         return Ok(());
                     }
@@ -18952,6 +18990,7 @@ impl PdfDocument {
                 if font_set.keys().any(|name| !font_dict.contains_key(name)) {
                     Arc::make_mut(&mut font_set).retain(|name, _| font_dict.contains_key(name));
                 }
+                know(&font_set);
                 if let Some(fdr) = font_dict_ref {
                     self.font_set_cache
                         .lock_or_recover()

@@ -45,9 +45,11 @@ pub enum Object {
 pub struct Dict(Arc<HashMap<String, Object>>);
 
 impl Dict {
-    /// Whether both are copies of one dictionary that nobody has changed.
-    pub fn is(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+    /// The same for all copies until one is changed. Keep a copy as long as this
+    /// stands for the dictionary, since a later one can get the place of one
+    /// that is gone.
+    pub fn address(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
     }
 }
 

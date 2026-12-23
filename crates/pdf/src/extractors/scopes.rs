@@ -87,7 +87,7 @@ mod tests {
         let within = Object::Dictionary([("XObject".to_owned(), list)].into());
         let of = |resources| Names::of(resources, &doc).unwrap();
         let (one, other) = (of(&whole), of(&within));
-        assert!(one.0.is(&other.0));
+        assert_eq!(one.0.address(), other.0.address());
         assert_eq!(one.get("X"), Some(ObjectRef::new(9, 0)));
         assert_eq!((one.get("Y"), one.get("Z")), (None, None));
         assert_eq!(of(&Object::Null).get("X"), None);
