@@ -910,6 +910,25 @@ def test_a_text_over_all_that_a_table_holds_is_its_title(tmp_path):
     assert of_merged(tmp_path, [*years, *([name, "7.1", "7.4", "8.2"] for name in MEMBERS)])[1] == [1, 2]
 
 
+def test_values_that_reach_down_many_rows_make_no_names_of_these(tmp_path):
+    bands = [bold("Band", "Use", "Band abroad", "Use abroad", "Service")]
+    bands += [["110-112 kHz", ("110-130 kHz", 1, 6), "112 kHz", ("112-130 kHz", 1, 6), ("Maritime", 1, 7)]]
+    bands += [[f"{n}-{n + 3} kHz", f"{n}-{n + 2} kHz"] for n in range(112, 127, 3)]
+    bands += [["129-130 kHz", "5.61", "129 kHz", "5.64"], ["130-148 kHz", "Fixed", "130 kHz", "Fixed", "Radio"]]
+    assert of_merged(tmp_path, bands)[1] == [1]
+    # Without names of its own such a table has none in its first rows.
+    assert len(of_merged(tmp_path, [bold(*bands[1]), *bands[2:]])[1]) < 2
+
+
+def test_lines_of_a_form_above_an_empty_row_are_no_groups(tmp_path):
+    names = [["Month", ("Pay", 2, 1), "Extra"] * 2]
+    values = [[f"{n}", ("", 2, 1), "", f"{n + 12}", ("", 2, 1), ""] for n in range(1, 13)]
+    groups = [[("First year", 4, 1), ("Second year", 4, 1)], [("", 8, 1)]]
+    assert of_merged(tmp_path, [*groups, *names, *values])[1] == [1, 3]
+    form = [[("Name (last, first)", 5, 1), ("Number", 3, 1)], *groups]
+    assert of_merged(tmp_path, [*form, *names, *values])[1] == [4]
+
+
 JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:", "Ruler, pencil"]]
 
 

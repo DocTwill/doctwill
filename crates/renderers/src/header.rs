@@ -12,6 +12,8 @@ use std::ops::Range;
 const SAMPLE: usize = 64;
 /// A header has at most this many rows.
 const DEPTH: usize = 8;
+/// Names reach down over so many rows more than the other names beside them, at most.
+const REACH: usize = 3;
 /// Whether the names look like the values below them shows in the first rows.
 const LOOKS: usize = 16;
 /// The names of columns are rarely longer than this, and a shorter text with a full stop can be one.
@@ -987,7 +989,8 @@ impl<'a> Lines<'a> {
             let ends = line.iter().map(|name| name.bottom);
             let tall: Vec<_> = ends.filter(|&end| end > last).collect();
             let Some(&end) = tall.iter().min() else { break };
-            if tall.len() < 2 || end - rows.start >= DEPTH || end + 1 >= self.cells.len() {
+            let far = end - last > REACH || end - rows.start >= DEPTH;
+            if tall.len() < 2 || far || end + 1 >= self.cells.len() {
                 break;
             }
             let value = |cell: &Cell| {
@@ -1823,7 +1826,9 @@ impl<'a> Lines<'a> {
         let above = |top: usize| {
             let row = (0..top).rev().find(|&row| !empty(row))?;
             let far = row.checked_sub(1).filter(|_| lines[row].is_empty());
-            let far = far.filter(|&far| groups_above(&self.line(far, top), &self.named(top)));
+            let far = far.filter(|&far| {
+                groups_above(&self.line(far, top), &self.named(top)) && !self.cut_across(far)
+            });
             Some(far.unwrap_or(row))
         };
         let mut top = head;
@@ -1835,6 +1840,16 @@ impl<'a> Lines<'a> {
             top = row;
         }
         top
+    }
+
+    /// Whether the next row above this one ends its cells in other places. Groups of groups end where these do,
+    /// and the lines of a form anywhere.
+    fn cut_across(&self, row: usize) -> bool {
+        let line = self.own(row);
+        let mut above = (0..row).rev().map(|row| self.own(row));
+        let above = above.find(|line| !line.is_empty()).unwrap_or_default();
+        let ends = |cell: &&Cell| line.iter().any(|own| own.right == cell.right);
+        above.len() > 1 && !above.iter().all(ends)
     }
 
     /// The names right above a row that counts the columns, as in official forms. The rows below are cut
