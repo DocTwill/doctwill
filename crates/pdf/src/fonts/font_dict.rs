@@ -3711,6 +3711,11 @@ impl FontInfo {
                 self.std14_width(std14, is_times, is_bold, code)
             }
             Encoding::Standard(name) => {
+                // Only the encoding of Adobe has curly quotes in these two places.
+                let straight = ["WinAnsiEncoding", "MacRomanEncoding", "PDFDocEncoding"];
+                if matches!(code, 39 | 96) && straight.contains(&name.as_str()) {
+                    return self.std14_unicode_width(std14, is_times, is_bold, char::from(code));
+                }
                 if (32..=126).contains(&code) {
                     return self.std14_width(std14, is_times, is_bold, code);
                 }
@@ -3724,6 +3729,17 @@ impl FontInfo {
         }
     }
 
+    /// Modified by DocTwill: the width of the straight quote, about half that of a curly one.
+    fn straight_quote_width(std14: Std14Flags) -> f32 {
+        match (std14.is_times, std14.is_bold, std14.is_italic) {
+            (true, true, _) => 278.0,
+            (true, false, true) => 214.0,
+            (true, false, false) => 180.0,
+            (false, true, _) => 238.0,
+            (false, false, _) => 191.0,
+        }
+    }
+
     /// Adobe Core-14 AFM widths for any Unicode character reachable via
     /// WinAnsiEncoding, MacRomanEncoding, StandardEncoding, PDFDocEncoding,
     /// or `/Encoding /Differences` (ISO 32000-1:2008 §9.6.2.2, Annex D).
@@ -3734,8 +3750,11 @@ impl FontInfo {
         is_bold: bool,
         ch: char,
     ) -> Option<f32> {
-        if ch.is_ascii() {
-            return self.std14_width(std14, is_times, is_bold, ch as u8);
+        match ch {
+            '\'' => return Some(Self::straight_quote_width(std14)),
+            '`' => return Some(333.0),
+            _ if ch.is_ascii() => return self.std14_width(std14, is_times, is_bold, ch as u8),
+            _ => {}
         }
         // In Adobe Core-14 AFM, all accented Latin letters share their ASCII
         // base letter's exact width except lowercase accented `i` (`ì í î ï`),
