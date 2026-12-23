@@ -414,38 +414,43 @@ def test_names_are_as_deep_as_the_label_at_their_left(tmp_path, below):
     assert fields["D5"] == "Limit Category 6"
 
 
+MEASURE = ["Measure", "Overall", "Small firms", "New firms"]
+
+
 @pytest.mark.parametrize(
     ("beside", "header"),
     [
-        # Below a name for each column stand rows of data, also where the label at the left goes on beside them.
-        ([["Bidders", 41, 17, 9], ["Winners", 12, 5, 3], ["Visitors", 230, 88, 61]], [1, 2]),
-        ([["Bidders", 41, 17, 9]], [1, 2]),
-        # Some names are missing.
-        ([[None, "Overall", "Small", "New"], ["Bidders", 41, 17, 9], ["Winners", 12, 5, 3]], [1, 2]),
-        # One more row says the units or the years.
-        ([[None, "number", "percent", "percent"]], [1, 2, 3]),
-        ([["name", 2023, 2024, 2025]], [1, 2, 3]),
+        # Numbers below words are data, also where the label at the left goes on beside them.
+        ([MEASURE, ["Bidders", 41, 17, 9], ["Winners", 12, 5, 3], ["Visitors", 230, 88, 61]], [1, 2]),
+        ([MEASURE, ["Bidders", 41, 17, 9]], [1, 2]),
+        ([[None, *MEASURE[1:]], ["Bidders", 41, 17, 9], ["Winners", 12, 5, 3]], [1, 2]),
+        # One more row says the units, the years or a part of a name.
+        ([MEASURE, [None, "number", "percent", "percent"]], [1, 2, 3]),
+        ([MEASURE, [None, "number", "percent", "percent"], ["Bidders", 41, 17, 9]], [1, 2, 3]),
+        ([MEASURE, ["name", 2023, 2024, 2025]], [1, 2, 3]),
+        ([MEASURE, [None, None, "of these in towns"]], [1, 2, 3]),
+        # The names are numbers themselves.
+        ([["Months", 12, 24, 36], ["Miles x 1,000", 10, 20, 30], ["Km x 1,000", 15, 30, 45]], [1, 2, 3, 4]),
     ],
 )
 @pytest.mark.parametrize("kind", ["xlsx", "html"])
 def test_a_label_beside_names_and_data_makes_no_names_of_data(tmp_path, beside, header, kind):
     path = tmp_path / f"t.{kind}"
-    names = [["Measure", "Overall", "Small firms", "New firms"]] if beside[0][1] != "Overall" else []
-    rows, below = [*names, *beside], [["Spend", 900, 300, 80], ["Loans", 70, 40, 20]]
+    title, below = "Who took part in the tenders?", [["Spend", 900, 300, 80], ["Loans", 70, 40, 20]]
     if kind == "xlsx":
         writer = pytest.importorskip("xlsxwriter")
         with writer.Workbook(path) as book:
             sheet = book.add_worksheet()
-            sheet.merge_range(0, 0, len(rows), 0, "Goals 1 and 2")
-            sheet.merge_range("B1:E1", "Who took part in the tenders?")
-            for r, row in enumerate(rows, 1):
+            sheet.merge_range(0, 0, len(beside), 0, "Goals 1 and 2")
+            sheet.merge_range("B1:E1", title)
+            for r, row in enumerate(beside, 1):
                 sheet.write_row(r, 1, row)
-            for r, row in enumerate(below, len(rows) + 1):
+            for r, row in enumerate(below, len(beside) + 1):
                 sheet.write_row(r, 0, ["Goal 3", *row])
     else:
-        first = f'<td rowspan="{len(rows) + 1}">Goals 1 and 2</td><td colspan="4">Who took part in the tenders?</td>'
-        lines = [first, *("".join(f"<td>{'' if c is None else c}</td>" for c in row) for row in rows)]
-        lines += ["<td>Goal 3</td>" + "".join(f"<td>{c}</td>" for c in row) for row in below]
+        lines = [f'<td rowspan="{len(beside) + 1}">Goals 1 and 2</td><td colspan="4">{title}</td>']
+        lines += ["".join(f"<td>{'' if text is None else text}</td>" for text in row) for row in beside]
+        lines += ["".join(f"<td>{text}</td>" for text in ["Goal 3", *row]) for row in below]
         path.write_text("<table>" + "".join(f"<tr>{line}</tr>" for line in lines) + "</table>")
     (table,) = doctwill.load(path).tables
     assert table["header_rows"] == header

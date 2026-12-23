@@ -3,7 +3,7 @@
 //! A title and notes often stand above the names, and the names can take several rows. What the
 //! cells show has to tell: a name is a text, or a year or date above numbers.
 use doctwill_core::{Merge, Shown};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// Rows to look at. Notes above a header and the first values below it are among them.
@@ -148,22 +148,32 @@ pub struct Beside {
     pub column: usize,
     /// Whether it covers several columns.
     pub spans: bool,
-    pub number: bool,
+    pub kind: Shown,
 }
 
 /// How many of these rows hold names, where one name at their left is merged down over all of them.
-/// They do as long as most texts of a row stand in columns without a name of their own. Below them
-/// stand data, or units and years in one last row: the name at the left can be the label of a group.
+/// It can be the label of a group, too, which stands beside the names and beside data: numbers below
+/// the words of their own column, or two rows with words below words. One such row holds units or
+/// parts of a name.
 pub fn names_beside(rows: &[Vec<Beside>]) -> usize {
-    let mut named = HashSet::new();
+    let mut named: HashMap<usize, Shown> = HashMap::new();
     for (at, row) in rows.iter().enumerate() {
-        let new = row.iter().filter(|text| !named.contains(&text.column));
-        if 2 * new.count() < row.len() {
-            let units = at + 1 == rows.len() && !row.iter().any(|text| text.number);
-            return at + usize::from(units);
+        let below_words = |row: &[Beside], kind: Shown| {
+            let below = row.iter().filter(|text| {
+                let name = named.get(&text.column);
+                text.kind == kind && name.is_some_and(|&name| name != Shown::Number)
+            });
+            2 * below.count() >= row.len().max(1)
+        };
+        let words = |at: usize| {
+            rows.get(at)
+                .is_some_and(|row| below_words(row, Shown::Text))
+        };
+        if below_words(row, Shown::Number) || words(at) && words(at + 1) {
+            return at;
         }
         let own = row.iter().filter(|text| !text.spans);
-        named.extend(own.map(|text| text.column));
+        named.extend(own.map(|text| (text.column, text.kind)));
     }
     rows.len()
 }
@@ -568,7 +578,7 @@ impl<'a> Lines<'a> {
             let texts = self.own(row).into_iter().map(|cell| Beside {
                 column: cell.column,
                 spans: cell.spans(),
-                number: cell.kind == Shown::Number,
+                kind: cell.kind,
             });
             texts.collect()
         };

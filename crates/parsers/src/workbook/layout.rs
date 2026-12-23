@@ -614,7 +614,10 @@ impl<'a> Reader<'a, '_> {
                 let text = |cell: &Cell| Beside {
                     column: cell.column as usize,
                     spans: across(cell.row, cell.column).is_some(),
-                    number: !is_label(cell) || Shown::of(self.sheet.plain(cell)) == Shown::Number,
+                    kind: match cell.kind {
+                        Kind::Number if !is_year(cell) => Shown::Number,
+                        _ => Shown::of(self.sheet.plain(cell)),
+                    },
                 };
                 let texts = |line: &Line<'_>| line.cells.iter().map(text).collect();
                 let texts: Vec<Vec<_>> = lines[at..to].iter().map(texts).collect();
