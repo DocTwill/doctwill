@@ -116,6 +116,32 @@ def test_a_raised_number_in_the_letters_of_the_text_tears_no_paragraph(tmp_path,
     assert text.replace(" [", "[") == f"{WORDS}{note} {MORE}"
 
 
+@pytest.mark.parametrize("most", [10, 12], ids=["wide", "wider than usual"])
+@pytest.mark.parametrize("wide", [range(2, 4), range(3, 6), range(2, 6)], ids=["two", "three", "four"])
+def test_words_far_apart_in_some_lines_tear_no_paragraph(tmp_path, wide, most):
+    """Below a table without lines such words look like the fields of another one."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30
+    canvas.setFont(FONT, SIZE)
+    text = f"{WORDS} {MORE} {WORDS}"
+    words, at = text.split(), 0
+    while words:
+        # Lines of a narrow column, or of long words, hold few of them.
+        line = wrap(canvas, " ".join(words))[0].split()
+        line = line[: most if at in wide else None]
+        words = words[len(line) :]
+        room = RIGHT - LEFT - sum(canvas.stringWidth(w, FONT, SIZE) for w in line)
+        space = room / max(1, len(line) - 1) if words else canvas.stringWidth(" ", FONT, SIZE)
+        x = LEFT
+        for word in line:
+            canvas.drawString(x, y, word)
+            x += canvas.stringWidth(word, FONT, SIZE) + space
+        y -= 13.2
+        at += 1
+    canvas.save()
+    assert blocks(tmp_path)[1:] == [text]
+
+
 def test_a_quotation_has_a_step_of_its_own(tmp_path):
     """The lines around it stand twice as far apart, and are fewer."""
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
