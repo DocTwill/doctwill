@@ -230,7 +230,14 @@ impl Session<'_> {
         }
         let text = join(&texts);
         out.reading = Some(index);
-        let written = write(out, &text, &place.source, callback(|| provider.markdown()));
+        let marks = match callback(|| provider.markdown()) {
+            false => Marks::None,
+            // A page or a file that is a picture has the headings of the document. What a picture
+            // in a document says is part of that picture.
+            true if place.object == "picture" => Marks::Figure,
+            true => Marks::Document,
+        };
+        let written = write(out, &text, &place.source, marks);
         out.reading = None;
         written?;
         reading.end_block = out.doc.blocks.len();
@@ -478,10 +485,22 @@ pub(crate) fn join(parts: &[String]) -> String {
     lines.join("\n").trim().to_owned()
 }
 
+/// What the marks of Markdown in an answer mean.
+#[derive(Clone, Copy, PartialEq)]
+enum Marks {
+    /// Nothing: the answer is plain text.
+    None,
+    /// The parts of a document, with its headings.
+    Document,
+    /// The parts of a figure. Its title names the figure alone: as a heading it would close the
+    /// section around the figure and open one for the text behind it.
+    Figure,
+}
+
 /// Markdown into blocks: headings, paragraphs, list entries, code, formulas
 /// and tables, each with the place of the picture as its source. Plain
 /// answers, such as those of Tesseract, are paragraphs of lines.
-fn write(out: &mut Builder, text: &str, source: &Source, markdown: bool) -> Result<()> {
+fn write(out: &mut Builder, text: &str, source: &Source, marks: Marks) -> Result<()> {
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     let mut paragraph: Vec<&str> = Vec::new();
     let mut i = 0;
@@ -493,7 +512,7 @@ fn write(out: &mut Builder, text: &str, source: &Source, markdown: bool) -> Resu
             i += 1;
             continue;
         }
-        if !markdown {
+        if marks == Marks::None {
             paragraph.push(trimmed);
             i += 1;
             continue;
@@ -551,7 +570,16 @@ fn write(out: &mut Builder, text: &str, source: &Source, markdown: bool) -> Resu
             continue;
         }
         let level = trimmed.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&level) && trimmed[level..].starts_with(' ') {
+        if (1..=6).contains(&level) && marks == Marks::Figure {
+            if let Some(title) = title(&trimmed[level..]) {
+                flush(out, &mut paragraph, source)?;
+                if !title.is_empty() {
+                    out.block(&format!("**{title}**"), Kind::Text, source.clone(), None)?;
+                }
+                i += 1;
+                continue;
+            }
+        } else if (1..=6).contains(&level) && trimmed[level..].starts_with(' ') {
             flush(out, &mut paragraph, source)?;
             out.block(trimmed, Kind::Heading, source.clone(), Some(level as u8))?;
             i += 1;
@@ -581,6 +609,19 @@ fn write(out: &mut Builder, text: &str, source: &Source, markdown: bool) -> Resu
         i += 1;
     }
     flush(out, &mut paragraph, source)
+}
+
+/// The words of a heading behind its signs, without the signs that can close it and without marks
+/// of bold type. None if the signs are part of a word, as in `#5`.
+fn title(rest: &str) -> Option<String> {
+    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let words = rest.trim();
+    let open = words.trim_end_matches('#');
+    let closed = open.is_empty() || open.ends_with([' ', '\t']);
+    let words = if closed { open } else { words };
+    Some(words.replace("**", "").trim().to_owned())
 }
 
 fn flush(out: &mut Builder, paragraph: &mut Vec<&str>, source: &Source) -> Result<()> {
@@ -793,7 +834,7 @@ mod tests {
         let source = Source::Page { page: 2 };
         let text = "# Invoice 78421\n\nBilled to ACME\nMain Street 1\n\n- first\n- second\n  continued\n\n| Item | Qty |\n|---|---:|\n| Bolt | 4 |\n| Nut | 10 |\n\n$$\nE = mc^2\n$$\n\n<table><tr><td rowspan=\"2\">A</td><td>B</td></tr><tr><td>C</td></tr></table>";
         out.reading = Some(0);
-        write(&mut out, text, &source, true).unwrap();
+        write(&mut out, text, &source, Marks::Document).unwrap();
         let kinds: Vec<Kind> = out.doc.blocks.iter().map(|b| b.kind).collect();
         assert_eq!(
             kinds[..4],
@@ -822,13 +863,37 @@ mod tests {
     }
 
     #[test]
+    fn a_title_in_a_figure_is_bold_text_and_no_heading() {
+        let mut out = builder();
+        let text = "Axis\n## **Water** use ##\n#5 bolts\n\n# Costs of C#\n###\nEnd";
+        write(&mut out, text, &Source::Document, Marks::Figure).unwrap();
+        let blocks = out.doc.blocks.iter();
+        assert!(
+            blocks
+                .clone()
+                .all(|b| b.kind == Kind::Text && b.level.is_none())
+        );
+        let texts: Vec<_> = blocks.filter_map(|b| out.doc.block_text(b)).collect();
+        assert_eq!(
+            texts,
+            [
+                "Axis",
+                "**Water use**",
+                "#5 bolts",
+                "**Costs of C#**",
+                "End"
+            ]
+        );
+    }
+
+    #[test]
     fn plain_answers_are_paragraphs_even_with_signs() {
         let mut out = builder();
         write(
             &mut out,
             "# 12 bolts\n| not a table |\n\nNext",
             &Source::Document,
-            false,
+            Marks::None,
         )
         .unwrap();
         assert_eq!(out.doc.blocks.len(), 2);

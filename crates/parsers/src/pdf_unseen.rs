@@ -1,4 +1,5 @@
-//! Pages without the text that they hold but do not show.
+//! Pages without the text that they hold but do not show, and with that of
+//! pictures of letters that the tags tell.
 //!
 //! The PDF library follows the drawing of a page, finds the glyphs that
 //! nobody sees and writes the content again without them. Put that in the
@@ -17,7 +18,7 @@ use super::{
 };
 use doctwill_core::{Builder, cancel, quietly};
 use doctwill_pdf::{
-    PdfDocument, ShownForm, ShownPage,
+    PdfDocument, ShownForm, ShownPage, TOLD_FONT,
     object::{Object, ObjectRef},
 };
 use std::collections::HashMap;
@@ -45,6 +46,9 @@ pub(super) struct Unseen {
     /// Pages that still hold their hidden text, because the file does not let
     /// them be written again.
     closed: Vec<usize>,
+    /// Pages with words that show as pictures and were not read, although the tags
+    /// tell a text for them.
+    untold: Vec<usize>,
 }
 
 impl Unseen {
@@ -63,15 +67,23 @@ impl Unseen {
                 index + 1
             ));
         }
+        if !self.untold.is_empty() {
+            let plural = if self.untold.len() > 1 { "s" } else { "" };
+            let pages: Vec<_> = self.untold.iter().map(|index| index + 1).collect();
+            out.warn(format!(
+                "Words drawn as pictures on page{plural} {} were not read. OCR may be required.",
+                super::without_text::ranges(&pages)
+            ));
+        }
         let why = "its hidden text could not be left out";
         skipped.extend(self.closed.into_iter().map(|index| (index, why)));
         skipped.sort_unstable();
     }
 }
 
-/// The document without hidden text. With `steady`, other threads may read
-/// its pages in any order. They look for turned text at once then, which
-/// serves as long as the document stays as it is.
+/// The document with the text that its pages show. With `steady`, other threads
+/// may read its pages in any order. They look for turned text at once then,
+/// which serves as long as the document stays as it is.
 pub(super) fn shown(
     pdf: PdfDocument,
     pages: usize,
@@ -82,7 +94,7 @@ pub(super) fn shown(
     let (looks, changed) = (update.as_ref().map(Looks::of), AtomicBool::new(false));
     let read = |page| {
         let shown = quietly(|| pdf.shown_page(page)).ok().flatten();
-        changed.fetch_or(shown.is_some(), Relaxed);
+        changed.fetch_or(shown.as_ref().is_some_and(ShownPage::is_new), Relaxed);
         let looks = looks.as_ref().filter(|_| !changed.load(Relaxed));
         (shown, looks.map(|looks| looks.page(page)))
     };
@@ -98,19 +110,22 @@ pub(super) fn shown(
             let Some(shown) = shown else {
                 continue;
             };
-            found.push(page);
+            if !shown.is_new() {
+                unseen.untold.extend(shown.untold.then_some(page));
+                continue;
+            }
+            let (hides, untold) = (shown.hides, shown.untold);
+            found.push((page, hides));
             torn |= shown.torn;
             unseen.withheld += shown.withheld;
             unseen.pages.extend((shown.withheld > 0).then_some(page));
             unseen.unclear.extend(shown.unclear.then_some(page));
             let copies: &mut Option<_> = copies.get_or_insert_with(|| Copies::of(&pdf, pages));
-            if copies
-                .as_mut()
-                .and_then(|all| all.page(page, shown))
-                .is_none()
-            {
-                unseen.closed.push(page);
-            }
+            let written = copies.as_mut().and_then(|all| all.page(page, shown));
+            let fails = written.is_none();
+            unseen.closed.extend((fails && hides).then_some(page));
+            let untold = untold || fails && !hides;
+            unseen.untold.extend(untold.then_some(page));
         }
         copies.flatten()
     });
@@ -119,7 +134,12 @@ pub(super) fn shown(
     if found.is_empty() {
         return (pdf, unseen, seen);
     }
-    match copies.and_then(|copies| copies.update.open_pages(pages)) {
+    let copy = copies.and_then(|copies| match copies.font {
+        // The first document can know the fonts of a page, and this one is not among them.
+        Some(_) => copies.update.open_fonts(pages),
+        None => copies.update.open_pages(pages),
+    });
+    match copy {
         Some(copy) => {
             if torn {
                 copy.note_incomplete_operands();
@@ -127,7 +147,11 @@ pub(super) fn shown(
             (copy, unseen, Vec::new())
         }
         None => {
-            unseen.closed = found;
+            let pages = |hides| found.iter().filter(move |page| page.1 == hides);
+            unseen.closed = pages(true).map(|page| page.0).collect();
+            unseen.untold.extend(pages(false).map(|page| page.0));
+            unseen.untold.sort_unstable();
+            unseen.untold.dedup();
             (pdf, unseen, Vec::new())
         }
     }
@@ -143,6 +167,8 @@ struct Copies<'a> {
     /// The forms that were written, with those that they leave to the list of
     /// what draws them.
     forms: HashMap<String, (ObjectRef, Drawn)>,
+    /// The font for the text of pictures.
+    font: Option<ObjectRef>,
 }
 
 impl<'a> Copies<'a> {
@@ -158,6 +184,7 @@ impl<'a> Copies<'a> {
             update,
             ids,
             forms: HashMap::new(),
+            font: None,
         })
     }
 
@@ -177,6 +204,11 @@ impl<'a> Copies<'a> {
         }
         if !drawn.is_empty() {
             self.update.let_draw(&mut page, drawn)?;
+        }
+        if let Some(name) = shown.told {
+            let update = &mut self.update;
+            let font = *self.font.get_or_insert_with(|| told_font(update));
+            update.let_use(&mut page, "Font", vec![(name, font)])?;
         }
         if !shown.notes.is_empty() {
             let notes = pdf.resolve_object(page.get("Annots")?).ok()?;
@@ -253,6 +285,46 @@ impl<'a> Copies<'a> {
         }
         Some(Object::Array(notes))
     }
+}
+
+/// The font of a text layer over pictures: each code is the character's own.
+fn told_font(update: &mut Update) -> ObjectRef {
+    let name = |name: &str| Object::Name(name.into());
+    let dict = |entries: Vec<(&str, Object)>| {
+        let entries = entries.into_iter();
+        Object::Dictionary(entries.map(|(key, value)| (key.into(), value)).collect())
+    };
+    let glyphs = dict(vec![
+        ("Type", name("Font")),
+        ("Subtype", name("CIDFontType2")),
+        ("BaseFont", name(TOLD_FONT)),
+        (
+            "CIDSystemInfo",
+            dict(vec![
+                ("Registry", Object::String(b"Adobe".into())),
+                ("Ordering", Object::String(b"Identity".into())),
+                ("Supplement", Object::Integer(0)),
+            ]),
+        ),
+        ("DW", Object::Integer(500)),
+        // Both kinds of blank.
+        (
+            "W",
+            Object::Array([32, 32, 250, 160, 160, 250].map(Object::Integer).into()),
+        ),
+    ]);
+    let glyphs = update.add(&glyphs);
+    update.add(&dict(vec![
+        ("Type", name("Font")),
+        ("Subtype", name("Type0")),
+        ("BaseFont", name(TOLD_FONT)),
+        ("Encoding", name("Identity-H")),
+        (
+            "DescendantFonts",
+            Object::Array(vec![Object::Reference(glyphs)]),
+        ),
+        ("ToUnicode", name("Identity-H")),
+    ]))
 }
 
 #[cfg(test)]

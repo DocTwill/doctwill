@@ -1344,7 +1344,7 @@ mod tests {
                 spans.push(run(text, *x, y, 5., spans.len()));
             }
         }
-        let pieces = pieces_over(&spans, &[]).unwrap();
+        let pieces = pieces_over(&spans, &[], false).unwrap();
         let (pieces, paired) = super::paired(pieces, |_| true, |_| false);
         let texts: Vec<String> = pieces.iter().map(|p| p.text()).collect();
         paired.then(|| texts.join(" "))

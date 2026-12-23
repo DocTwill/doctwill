@@ -612,7 +612,10 @@ LOSS = ("Loss of power in percent, by the distance from the coast in kilometres"
         ),
         # The other names go on beside those that reach down.
         (
-            [["No. of", ("Ship", 1, 2), ("Length", 1, 2), "Owner and", ("Crew", 1, 2)], ["the list", "harbour"]]
+            [
+                ["No. of", ("Ship", 1, 2), ("Length", 1, 2), "Owner and", ("Crew", 1, 2)],
+                ["the list", "harbour"],
+            ]
             + [[f"{n}", f"Boat {n}", f"{n}7.5", f"Town of Hook {n}", f"{n + 3}"] for n in range(1, 7)],
             ["No. of / the list", "Ship", "Length", "Owner and / harbour", "Crew"],
             [1, 2],
@@ -624,7 +627,10 @@ LOSS = ("Loss of power in percent, by the distance from the coast in kilometres"
             [1, 2],
         ),
         (
-            [["Canton", ("People", 1, 2), ("Homes", 1, 2), ("Homes by number of people", 3, 1)], ["", "1", "2", "3"]]
+            [
+                ["Canton", ("People", 1, 2), ("Homes", 1, 2), ("Homes by number of people", 3, 1)],
+                ["", "1", "2", "3"],
+            ]
             + [[f"Town {n}", f"{n}7,833", f"{n},420", f"{n}86", f"{n}10", f"{n}39"] for n in range(1, 7)],
             ["Canton", "People", "Homes", *(f"Homes by number of people / {n}" for n in (1, 2, 3))],
             [1, 2],
@@ -706,12 +712,18 @@ def balance(fields, *counts):
         line("", "Assets", "Line", "At the start of the year", end="At its end"),
         *count,
         ["", ("I. Fixed assets", 10, 1)],
-        *(line(str(n), f"Asset {n}", str(n), f"{n + 7},134", end=f"{n * 2},569") for n in range(1000, 1040, 10)),
+        *(
+            line(str(n), f"Asset {n}", str(n), f"{n + 7},134", end=f"{n * 2},569")
+            for n in range(1000, 1040, 10)
+        ),
     ]
 
 
 BLANK = [""] * 5
-DATE = [["", "", "", "as of", "2025-12-31", "(day)", *BLANK], [*BLANK, "Form 1", "", "Code", ("1801001", 3, 1)]]
+DATE = [
+    ["", "", "", "as of", "2025-12-31", "(day)", *BLANK],
+    [*BLANK, "Form 1", "", "Code", ("1801001", 3, 1)],
+]
 BUDGET = [["", ("on 1 April 2026", 6, 1), "Form no.", ("2 (budget)", 3, 1)], ["", ("Office: Ferries", 10, 1)]]
 
 
@@ -748,9 +760,20 @@ def test_the_names_above_the_count_can_leave_rows_empty_beside_taller_ones(tmp_p
     ]
     names, header = of_merged(tmp_path, rows)
     assert header == [1, 2, 3]
-    assert names == ["Item", "Code / or / part", "Line", "Approved for the year", *["Paid / in the period"] * 2]
+    assert names == [
+        "Item",
+        "Code / or / part",
+        "Line",
+        "Approved for the year",
+        *["Paid / in the period"] * 2,
+    ]
     # A row with a gap right above the count is no part of such names.
-    log = [["a", "b", "c", "d"], ["Some", "Log", "", "bold"], ["1", "2", "3", "4"], ["fixed", "20", "30", "40"]]
+    log = [
+        ["a", "b", "c", "d"],
+        ["Some", "Log", "", "bold"],
+        ["1", "2", "3", "4"],
+        ["fixed", "20", "30", "40"],
+    ]
     assert of_merged(tmp_path, log)[1] == [1]
 
 

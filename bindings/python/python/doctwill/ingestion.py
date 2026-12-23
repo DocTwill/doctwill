@@ -44,7 +44,12 @@ Status = Literal["ok", "partial", "needs_ocr", "empty", "unsupported", "failed",
 
 @dataclass
 class IngestedDocument:
-    """One input’s status, packets, warnings and hidden counts. Video processing can add metadata and readings."""
+    """One input’s status, packets, warnings and hidden counts.
+
+    With OCR or recordings, `readings` holds what was read, refused or left out, and `reading` in the evidence of
+    a packet counts in it from zero. `metadata` then has the counts of OCR and the tokens, or all that a recording
+    adds.
+    """
 
     path: str
     status: Status
@@ -68,6 +73,16 @@ class IngestedDocument:
 
 
 _ordinary = count_tokens
+
+# What OCR says of a whole document.
+_OCR = ("ocr", "token_usage", "token_usage_cached")
+
+
+def _told(meta):
+    """The metadata that the result of a document shows: all with recordings, else what OCR did."""
+    if "video" in meta:
+        return meta
+    return {key: meta[key] for key in _OCR if key in meta} if "ocr" in meta else {}
 
 
 def _broken_zip():
@@ -411,8 +426,8 @@ def _workbook(name, reader_name, size, notices, doc, packets, lost):
         chunks,
         list(dict.fromkeys([*notices, *lost, *doc.warnings])),
         hidden_content=meta.get("hidden_content", {}),
-        metadata=meta if "video" in meta else {},
-        readings=doc.readings if "video" in meta else [],
+        metadata=_told(meta),
+        readings=doc.readings,
     )
 
 
@@ -479,9 +494,9 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         meta["sha256"],
         warnings=notices + list(doc.warnings),
         hidden_content=meta.get("hidden_content", {}),
+        metadata=_told(meta),
+        readings=doc.readings,
     )
-    if "video" in meta:
-        result.metadata, result.readings = meta, doc.readings
     if doc._is_picture() and not any(b.get("reading") is not None for b in doc.blocks):
         result.status = "needs_ocr"
         result.warnings.append("No usable image transcription.")

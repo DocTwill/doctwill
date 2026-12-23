@@ -13,7 +13,7 @@ use doctwill_core::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{BufReader, Write},
     path::{Path, PathBuf},
@@ -771,6 +771,8 @@ pub(crate) struct Session<'a> {
     /// First reading of a single embedded image, keyed by the file bytes.
     /// Only indices are retained, never decoded pixels.
     pub(crate) originals: HashMap<String, usize>,
+    /// The digests of all pictures that came to be read, also of those that cannot be.
+    pub(crate) met: HashSet<String>,
     cache_failed: bool,
     media_full: bool,
     /// Pictures that are not extracted because each is larger than a limit allows: how many, and where
@@ -826,6 +828,7 @@ impl<'a> Session<'a> {
             memo: HashMap::new(),
             seen: HashMap::new(),
             originals: HashMap::new(),
+            met: HashSet::new(),
             cache_failed: false,
             media_full: false,
             too_large: BTreeMap::new(),
@@ -1128,6 +1131,13 @@ fn unread(out: &mut Builder) {
                 let place = match (r.frame, r.object.as_str()) {
                     (Some(frame), _) => format!("page {frame}"),
                     (None, "file") => "the picture".into(),
+                    // Nothing says where in the document it stands.
+                    (None, "picture") if r.source == Source::Document => "a picture".into(),
+                    (None, "picture")
+                        if status == Skipped && matches!(r.source, Source::Slide { .. }) =>
+                    {
+                        format!("a picture on {}", r.source.place())
+                    }
                     _ => r.source.place(),
                 };
                 match &r.reason {

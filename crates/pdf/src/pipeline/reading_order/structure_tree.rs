@@ -257,6 +257,41 @@ pub(crate) fn drawn_row_by_row(spans: &[TextSpan]) -> bool {
     together > apart
 }
 
+/// Modified by DocTwill: whether the eye goes much less far over a page from row to row than in the order of its layout,
+/// from the end of each text to the start of the next one. Columns are nearer one by one. A layout that cuts the rows
+/// where syllables stand far apart goes further. The spans are `ordered` if they stand as the layout reads them.
+pub(crate) fn rows_are_nearer(
+    spans: &[TextSpan],
+    ordered: bool,
+    context: &ReadingOrderContext,
+) -> bool {
+    let way = |order: &[TextSpan]| -> f64 {
+        let steps = order.windows(2).map(|pair| {
+            let (a, b) = (&pair[0].bbox, &pair[1].bbox);
+            f64::from((b.x - a.right()).hypot(b.y - a.y))
+        });
+        steps.sum()
+    };
+    let mut rows: Vec<TextSpan> = spans.iter().filter(is_shown).cloned().collect();
+    let layout = if ordered {
+        way(&rows)
+    } else {
+        let Ok(order) = XYCutStrategy::new().apply(rows.clone(), context) else {
+            return false;
+        };
+        way(&order.into_iter().map(|run| run.span).collect::<Vec<_>>())
+    };
+    rows.sort_by(|a, b| crate::utils::safe_float_cmp(b.bbox.y, a.bbox.y));
+    for row in rows.chunk_by_mut(|a, b| a.bbox.y - b.bbox.y < 0.3 * a.font_size.max(1.0)) {
+        row.sort_by(|a, b| crate::utils::safe_float_cmp(a.bbox.x, b.bbox.x));
+    }
+    way(&rows) < 0.8 * layout
+}
+
+fn is_shown(span: &&TextSpan) -> bool {
+    span.rotation_degrees == 0.0 && !span.text.trim().is_empty()
+}
+
 impl Default for StructureTreeStrategy {
     fn default() -> Self {
         Self::new()

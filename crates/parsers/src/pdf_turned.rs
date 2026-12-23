@@ -8,6 +8,7 @@ use doctwill_pdf::geometry::Rect;
 use std::{
     cell::OnceCell,
     collections::{HashMap, HashSet},
+    ops::Range,
 };
 
 /// The white between two parts of a page that stand apart, in sizes of its text: more than two lines.
@@ -51,8 +52,9 @@ pub(super) struct Better {
 /// A better order of a page, if there is one: its view goes back up in a column of the page, or goes on
 /// below a border before it has read what stands above, while the page as it was painted, `parts`, does
 /// not. That a column at the side comes after the text is no fault. If the view goes back up, the page is
-/// read as it was painted, unless that was row by row, which weaves its columns; else from one border to the
-/// next, with the order of the view between them. Numbers that count up tell the order better than any place.
+/// read as it was painted, unless that was row by row, which weaves its columns, or has two titles in one
+/// line; else from one border to the next, with the order of the view between them. Columns of which each
+/// goes on for itself keep that of the view. Numbers that count up tell the order better than any place.
 pub(super) fn better(parts: &[Part], view: &str, page: &Page) -> Option<Better> {
     let body = page.body;
     let level = places_of(parts);
@@ -66,7 +68,8 @@ pub(super) fn better(parts: &[Part], view: &str, page: &Page) -> Option<Better> 
         return None;
     }
     let heads = view.lines().filter(|line| line.starts_with('#'));
-    let heads: HashSet<String> = heads.map(letters).collect();
+    let level_of = |line: &str| line.bytes().take_while(|c| *c == b'#').count();
+    let heads: HashMap<String, usize> = heads.map(|l| (letters(l), level_of(l))).collect();
     let mut blocks: Vec<Block> = parts.iter().map(|p| Block::of(p, &heads)).collect();
     let seen = seen(&texts, begins, &edges, &mut blocks, view);
     let floors = floors(&blocks, page);
@@ -103,9 +106,15 @@ pub(super) fn better(parts: &[Part], view: &str, page: &Page) -> Option<Better> 
         let ((a, floor), (b, next)) = (two[0], two[1]);
         floor == next && b.x + b.width <= a.x
     });
-    let woven = rows.count() * 7 > inner.len();
-    let as_painted = worse(&up) && !woven;
-    let ordered = as_painted || worse(&across) && !no_border;
+    let rows = rows.count();
+    let woven = rows * 7 > inner.len();
+    // Columns of which each goes on for itself, and two titles beside each other: a painting that goes from
+    // one side to the other says nothing about what belongs together there.
+    let alone = rows > 0 && go_on(&blocks, &floors, body);
+    let titled = titles_beside(&blocks, &texts, &heads);
+    let by_borders = worse(&across) && !no_border && !alone;
+    let as_painted = worse(&up) && !woven && !alone && !(titled && by_borders);
+    let ordered = as_painted || by_borders;
     if !ordered || !in_order(&these) || falls(&text_of(parts)) > falls(view) {
         return None;
     }
@@ -115,7 +124,64 @@ pub(super) fn better(parts: &[Part], view: &str, page: &Page) -> Option<Better> 
         } else {
             floors
         },
-        painted: !woven,
+        painted: !woven && !titled,
+    })
+}
+
+/// Whether a line of the page as it was painted is two titles of its view, which stand beside each other.
+fn titles_beside(blocks: &[Block], texts: &[String], heads: &HashMap<String, usize>) -> bool {
+    /// Lines that are looked at, and the letters of one.
+    const LINES: usize = 64;
+    const LETTERS: usize = 200;
+    let torn = blocks
+        .iter()
+        .zip(texts)
+        .filter(|(b, text)| b.torn && text.len() < LETTERS);
+    let two = |text: &str| {
+        let mut cuts = text.char_indices().skip(1);
+        cuts.any(|(at, _)| heads.contains_key(&text[..at]) && heads.contains_key(&text[at..]))
+    };
+    !heads.is_empty() && torn.take(LINES).any(|(_, text)| two(text))
+}
+
+/// Whether two columns beside each other go on across the borders of a page: in one of them a larger title
+/// stands below the text of a smaller one. A card has its largest title at its head. Titles in such columns
+/// stand at the same height by chance, and each column is a text of its own.
+fn go_on(blocks: &[Block], floors: &[usize], body: f32) -> bool {
+    /// Titles that are looked at.
+    const TITLES: usize = 64;
+    let below = |a: &Block, b: &Block| a.rect.x + body < b.right() && b.rect.x + body < a.right();
+    let titles = (0..blocks.len()).filter(|i| blocks[*i].level > 0);
+    let titles: Vec<usize> = titles.take(TITLES).collect();
+    let on = |i: usize| {
+        let same = blocks.iter().zip(floors);
+        same.filter(move |(_, floor)| **floor == floors[i])
+            .map(|(b, _)| b)
+    };
+    // The titles that have a text beside them, not only below them.
+    let beside = |i: &&usize| {
+        let title = &blocks[**i];
+        on(**i).any(|b| !below(title, b) && b.rect.y < title.top() && b.top() > title.rect.y)
+    };
+    let small: Vec<usize> = titles.iter().filter(beside).copied().collect();
+    titles.iter().any(|&i| {
+        let title = &blocks[i];
+        if !small.iter().any(|s| blocks[*s].level > title.level) || on(i).all(|b| below(title, b)) {
+            return false;
+        }
+        // The text right above it.
+        let texts =
+            on(i).filter(|b| b.level == 0 && below(title, b) && b.rect.y + body >= title.top());
+        let text = texts.min_by(|a, b| a.rect.y.total_cmp(&b.rect.y));
+        text.is_some_and(|text| {
+            small.iter().any(|&s| {
+                let smaller = &blocks[s];
+                floors[s] == floors[i]
+                    && smaller.level > title.level
+                    && below(title, smaller)
+                    && smaller.rect.y + body >= text.top()
+            })
+        })
     })
 }
 
@@ -132,6 +198,8 @@ struct Block {
     rect: Rect,
     /// It is a title, by its own look or in the view of the page.
     title: bool,
+    /// Its level as a heading of the view, 1 for the largest one, or 0.
+    level: usize,
     /// Its text ends within a sentence.
     open: bool,
     /// The view of the page has it in one piece. Two titles that stand beside each other can be one line of
@@ -142,17 +210,22 @@ struct Block {
 }
 
 impl Block {
-    fn of(part: &Part, heads: &HashSet<String>) -> Self {
+    fn of(part: &Part, heads: &HashMap<String, usize>) -> Self {
         let (title, text) = match &part.body {
             Body::Heading(text, level) => (*level > 0, text.as_str()),
             Body::Text(text) => (false, text.as_str()),
             _ => (false, ""),
         };
-        let head = || !heads.is_empty() && text.len() < 400 && heads.contains(&letters(text));
+        let level = if heads.is_empty() || text.len() >= 400 {
+            0
+        } else {
+            heads.get(&letters(text)).copied().unwrap_or_default()
+        };
         let last = text.trim_end().chars().next_back();
         Self {
             rect: part.rect,
-            title: title || head(),
+            title: title || level > 0,
+            level,
             open: last.is_some_and(|c| c.is_letter_or_digit() || ",-‐‑–—".contains(c)),
             known: true,
             torn: false,
@@ -336,12 +409,16 @@ fn places_in(view: &str, texts: &[String], end: End) -> Vec<Option<usize>> {
 }
 
 /// Finds the texts that begin like others, or are too short to be found by their first letters: each is one
-/// part of a page or a few that follow each other. Texts that are the same can take each other's places.
+/// part of a page or a few that follow each other. Of texts that are the same, each is the one that stands on
+/// the page beside the text before it or behind it, as the lines of cards do. What is left takes the places
+/// that are left.
 fn whole(texts: &[String], parts: &[String], at: &mut [Option<usize>]) {
     /// Letters of such a text, and parts.
     const LETTERS: usize = 64;
     const PARTS: usize = 8;
-    let mut wanted: HashMap<&str, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    // The texts that are the same, and where they begin and end among the parts.
+    type Group = (Vec<usize>, Vec<Range<usize>>);
+    let mut wanted: HashMap<&str, Group> = HashMap::new();
     for (n, text) in texts.iter().enumerate() {
         if at[n].is_none() && !text.is_empty() && text.len() <= LETTERS {
             wanted.entry(text).or_default().0.push(n);
@@ -350,21 +427,64 @@ fn whole(texts: &[String], parts: &[String], at: &mut [Option<usize>]) {
     let mut key = String::new();
     for from in 0..parts.len() {
         key.clear();
-        for part in parts[from..].iter().take(PARTS) {
+        for (n, part) in parts[from..].iter().take(PARTS).enumerate() {
             if part.is_empty() || key.len() + part.len() > LETTERS {
                 break;
             }
             key.push_str(part);
             if let Some((_, places)) = wanted.get_mut(key.as_str()) {
-                places.push(from);
+                places.push(from..from + n + 1);
             }
         }
     }
-    for (texts, places) in wanted.into_values().filter(|(a, b)| a.len() == b.len()) {
-        texts
-            .iter()
-            .zip(places)
-            .for_each(|(text, place)| at[*text] = Some(place));
+    let mut same = vec![None; texts.len()];
+    let (mut begins, mut ends) = (HashMap::new(), HashMap::new());
+    let groups = wanted.into_values().filter(|(a, b)| a.len() == b.len());
+    let mut groups: Vec<Group> = groups.collect();
+    for (n, (texts, places)) in groups.iter().enumerate() {
+        if let ([text], [place]) = (&texts[..], &places[..]) {
+            at[*text] = Some(place.start);
+            continue;
+        }
+        for (text, place) in texts.iter().zip(places) {
+            same[*text] = Some(n);
+            begins.insert((n, place.start), place.start);
+            ends.insert((n, place.end), place.start);
+        }
+    }
+    // Where the part behind a text begins.
+    let behind = |text: usize, from: usize| {
+        let mut left = texts[text].len();
+        let shorter = parts[from..].iter().take(LETTERS).take_while(|part| {
+            let more = left > 0;
+            left = left.saturating_sub(part.len());
+            more
+        });
+        from + shorter.count()
+    };
+    let mut taken = HashSet::new();
+    for n in 1..texts.len() {
+        if let (Some(group), Some(before)) = (same[n], at[n - 1])
+            && let Some(place) = begins.get(&(group, behind(n - 1, before)))
+            && taken.insert(*place)
+        {
+            at[n] = Some(*place);
+        }
+    }
+    for n in (1..texts.len()).rev() {
+        if let (Some(group), None, Some(next)) = (same[n - 1], at[n - 1], at[n])
+            && let Some(place) = ends.get(&(group, next))
+            && taken.insert(*place)
+        {
+            at[n - 1] = Some(*place);
+        }
+    }
+    for (texts, places) in &mut groups {
+        texts.retain(|text| at[*text].is_none());
+        places.retain(|place| !taken.contains(&place.start));
+        for (text, place) in texts.iter().zip(places) {
+            at[*text] = Some(place.start);
+        }
     }
 }
 
@@ -738,6 +858,7 @@ mod tests {
         Block {
             rect,
             title: false,
+            level: 0,
             open: false,
             known: true,
             torn: false,
@@ -902,6 +1023,165 @@ mod tests {
         assert!(floors(&[], &at(10., 792.)).is_empty());
     }
 
+    /// Parts of a page by their text, the two ends of it from left to right, their foot and their top.
+    fn painted(parts: &[(&str, [f32; 4])]) -> Vec<Part> {
+        let part = |(text, [x, right, foot, top]): &(&str, [f32; 4])| Part {
+            rect: Rect::new(*x, *foot, right - x, top - foot),
+            body: Body::Text((*text).into()),
+        };
+        parts.iter().map(part).collect()
+    }
+
+    #[test]
+    fn a_line_that_several_cards_have_stays_in_its_card() {
+        // Two rows of two cards. The view goes down the left column first.
+        let card = |name: &'static str, kind, place| [name, kind, "Open all year", place];
+        let cards = [
+            card("Bridge", "Made of stone", "By the river"),
+            card("Harbour", "Made of wood", "By the sea"),
+            card("Tower", "Made of wood", "On the hill"),
+            card("Gate", "Made of stone", "In the wall"),
+        ];
+        let named: Vec<String> = cards.iter().flatten().map(|line| letters(line)).collect();
+        let order = [0, 2, 1, 3];
+        let texts: Vec<String> = order.iter().flat_map(|n| cards[*n]).map(letters).collect();
+        let mut at = vec![None; texts.len()];
+        whole(&texts, &named, &mut at);
+        let own = order.iter().flat_map(|n| 4 * n..4 * n + 4).map(Some);
+        assert_eq!(at, own.collect::<Vec<_>>());
+        // A line alone has nothing beside it that is known: then the places are taken in their order.
+        let same = ["Open".to_string(), "Open".to_string()];
+        let mut at = [None, None];
+        whole(&same, &same, &mut at);
+        assert_eq!(at, [Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn two_lists_with_titles_beside_each_other_are_read_one_after_the_other() {
+        // Word painted each line of the page whole, from the left list to the right one.
+        let parts = painted(&[
+            ("The office of the town", [237., 375., 707., 723.]),
+            ("Head of the office Those who plan", [58., 386., 662., 678.]),
+            ("Anna Berger", [58., 157., 648., 659.]),
+            ("Carl Finke, roads and bridges", [274., 520., 648., 659.]),
+            ("Jakob Gilm, schools and gardens", [274., 497., 622., 633.]),
+            (
+                "Tilda Gode, letters to the papers",
+                [274., 551., 584., 608.],
+            ),
+            ("Jens Holm, buses and trains", [274., 462., 559., 570.]),
+            (
+                "At the front desk Mark Kaskel, harbour",
+                [58., 458., 520., 534.],
+            ),
+            ("Olga Dorn, accounts", [58., 221., 505., 516.]),
+            (
+                "Jan Pohl, letters Matti Muller, maps",
+                [58., 472., 480., 503.],
+            ),
+            ("Hanna Sauer, parks of the north", [274., 448., 454., 465.]),
+            ("Edda Wells, woods and lakes", [274., 471., 429., 440.]),
+            ("The notes to both lists", [58., 161., 391., 402.]),
+            (
+                "Each of them can be asked by letter or by mail",
+                [58., 489., 377., 389.],
+            ),
+            (
+                "Whoever comes later than noon is asked to ring",
+                [58., 453., 364., 376.],
+            ),
+        ]);
+        let left = [
+            "# The office of the town",
+            "## Head of the office",
+            "Anna Berger",
+            "### At the front desk",
+            "Olga Dorn, accounts",
+            "Jan Pohl, letters",
+        ];
+        let notes = [
+            "The notes to both lists",
+            "Each of them can be asked by letter or by mail",
+            "Whoever comes later than noon is asked to ring",
+        ];
+        let right = [
+            "## Those who plan",
+            "Carl Finke, roads and bridges",
+            "Jakob Gilm, schools and gardens",
+            "Tilda Gode, letters to the papers",
+            "Jens Holm, buses and trains",
+            "Mark Kaskel, harbour",
+            "Matti Muller, maps",
+            "Hanna Sauer, parks of the north",
+            "Edda Wells, woods and lakes",
+        ];
+        let page = |parts: &[&[&str]]| parts.concat().join("\n\n");
+        // The first view of the page has the right list below the notes.
+        let view = page(&[&left, &notes, &right]);
+        let order = better(&parts, &view, &at(11., 792.)).expect("a better order");
+        assert!(!order.painted);
+        let text = reordered(&view, &parts, &order.places, 11.);
+        assert_eq!(text, Some(page(&[&left, &right, &notes])));
+        // Where the view knows of no titles, nothing says that each has a list of its own below it.
+        let view = view.replace("## Those", "Those").replace("## Head", "Head");
+        let order = better(&parts, &view, &at(11., 792.)).expect("a better order");
+        assert!(order.painted);
+    }
+
+    #[test]
+    fn columns_in_which_a_larger_title_stands_below_a_smaller_one_are_no_cards() {
+        // Two columns of courses, which were painted from one side to the other. A day begins in each.
+        let course = |day: &str| {
+            let parts = [
+                ("The house at the old bridge", [153., 440., 691., 707.]),
+                ("The old people", [31., 171., 614., 628.]),
+                (
+                    "They meet in the hall and drink tea",
+                    [31., 228., 588., 612.],
+                ),
+                ("The club of the old mill", [31., 186., 508., 544.]),
+                ("Drawing for small ones", [320., 503., 634., 664.]),
+                (
+                    "Colours and paper for all children",
+                    [320., 521., 608., 632.],
+                ),
+                ("From four to six", [356., 422., 588., 599.]),
+                ("The house at the river", [320., 376., 553., 564.]),
+                ("Karin Carden", [320., 398., 515., 551.]),
+                ("Young people", [28., 150., 481., 495.]),
+                ("They write letters and speak", [28., 248., 442., 479.]),
+                ("The office of the young", [28., 142., 349., 411.]),
+                ("An hour of silence", [320., 494., 480., 494.]),
+                ("To sit and to hear what is there", [320., 565., 454., 478.]),
+                ("Aude Raymond", [320., 452., 377., 425.]),
+                ("On Tuesday", [36., 88., 317., 333.]),
+                ("On Wednesday", [326., 411., 329., 345.]),
+                ("Slow walks", [28., 99., 284., 298.]),
+                ("Walks for all who like them", [28., 264., 245., 282.]),
+                ("The walkers of the bridge", [28., 157., 137., 198.]),
+                ("Needles and paint", [319., 572., 295., 309.]),
+                ("To sew and to paint together", [319., 529., 282., 293.]),
+                ("The town office", [319., 477., 188., 250.]),
+            ];
+            // The first view reads the title of the second course at the right together with its neighbour.
+            let order = [
+                0, 1, 2, 3, 9, 12, 10, 11, 15, 17, 18, 19, 4, 5, 6, 7, 8, 13, 14, 16, 20, 21, 22,
+            ];
+            let mark = |i: usize| match i {
+                0 => "# ",
+                15 | 16 => day,
+                1 | 4 | 9 | 12 | 17 | 20 => "### ",
+                _ => "",
+            };
+            let view = order.map(|i| format!("{}{}", mark(i), parts[i].0));
+            better(&painted(&parts), &view.join("\n\n"), &at(11., 842.)).is_some()
+        };
+        // What stands below Tuesday would follow Wednesday.
+        assert!(!course("## "));
+        // Where the days are no larger than the courses, the page is read as it was painted.
+        assert!(course("### "));
+    }
+
     #[test]
     fn a_running_line_between_the_columns_is_no_fault_of_a_view() {
         let texts = [
@@ -917,7 +1197,7 @@ mod tests {
             .map(|(text, (x, y))| part(text, x, y))
             .collect();
         let look = |view: &str| {
-            let heads = HashSet::new();
+            let heads = HashMap::new();
             let mut blocks: Vec<Block> = parts.iter().map(|p| Block::of(p, &heads)).collect();
             let texts: Vec<String> = parts.iter().map(text).collect();
             let begins = places_in(view, &texts, End::First);

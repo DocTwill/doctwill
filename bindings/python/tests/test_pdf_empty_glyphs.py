@@ -5,6 +5,7 @@ without an outline. The file says for both what they stand for.
 """
 
 import warnings
+import zlib
 from struct import pack
 
 import doctwill
@@ -396,6 +397,22 @@ def test_a_damaged_program_is_only_judged_where_viewers_open_it(tmp_path, name):
     font, opened = OPENED[name]
     texts, *_ = read(tmp_path, show(72, 700, _empty("of another font")), font)
     assert ["of another font" in text for text in texts] == [not opened] * 2
+
+
+@pytest.mark.parametrize("damaged", [False, True], ids=["sound", "damaged"])
+@pytest.mark.parametrize("name", ["TrueType", "CFF", "two bytes for each letter"])
+def test_a_program_whose_data_is_damaged_hides_no_letters(tmp_path, name, damaged):
+    # Its glyphs are not those of the author: some draw nothing, and others stand for other letters.
+    font = FONTS[name]()
+    program = font[12].split(b"stream\n", 1)[1].rsplit(b"\nendstream", 1)[0]
+    data = zlib.compress(program)
+    # The last four bytes are the sum of the data.
+    data = data[:-1] + bytes([data[-1] ^ damaged])
+    font[12] = _stream(data, b"/Filter/FlateDecode" + b"/Subtype/Type1C" * (name == "CFF"))
+    content = show(72, 700, _empty("the harbour master"), wide=name.startswith("two"))
+    texts, *_ = read(tmp_path, content + _t(72, 400, "SEEN_last"), font)
+    assert ["the harbour master" in text for text in texts] == [damaged] * 2
+    assert all("SEEN_last" in text for text in texts)
 
 
 def test_a_font_with_a_tiny_scale_shows_nothing(tmp_path):
