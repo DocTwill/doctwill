@@ -918,7 +918,8 @@ def test_the_title_below_a_stamped_number_stays(tmp_path):
         top = "THE CORPORATION OF THE TOWN" if page in (5, 7) else f"Paper {page} of the council"
         rows = [(738 if page in (5, 7) else 745, top), (712, f"Order {31 + page}")]
         rows += [
-            (680 - 14 * n, f"Line {n} of paper {page} says something of its own, {n * page}.") for n in range(14)
+            (680 - 14 * n, f"Line {n} of paper {page} says something of its own, {n * page}.")
+            for n in range(14)
         ]
         draw = "".join(f"BT /F 11 Tf 72 {y} Td ({row}) Tj ET\n" for y, row in rows)
         if page in (5, 7):
