@@ -24,6 +24,8 @@ const LACKING: f32 = 0.7;
 const FULL: f32 = 0.93;
 /// What is this near to a straight line lies on it, in ems.
 const GRAIN: f32 = 0.01;
+/// The closed lines of a box, at most: a frame, the parts of its hole and those of a cross.
+const PARTS: usize = 8;
 
 /// A point of a closed line in em, and whether the line begins there.
 type Corner = (f32, f32, bool);
@@ -130,6 +132,10 @@ fn is_tick(line: &[Corner]) -> bool {
     let (left, right) = edges(&mut line.iter().map(|p| p.0));
     let (low, high) = edges(&mut line.iter().map(|p| p.1));
     let (width, height) = (right - left, high - low);
+    // A bar is neither.
+    if width.min(height) < 0.5 * width.max(height) {
+        return false;
+    }
     let above = edges(
         &mut line
             .iter()
@@ -150,16 +156,155 @@ fn is_tick(line: &[Corner]) -> bool {
     !is_square && (is_cross || is_hook)
 }
 
+/// Twice the area that a closed line goes around, below 0 if it turns to the right.
+fn twice(line: &[Corner]) -> f32 {
+    let next = line.iter().cycle().skip(1);
+    let parts = line.iter().zip(next).map(|(a, b)| a.0 * b.1 - b.0 * a.1);
+    parts.sum()
+}
+
+/// What stands in a frame, seen at some points of the square within it: whether there is ink, from the left and from below.
+struct Ink([[bool; DOTS]; DOTS]);
+
+/// The points of a side.
+const DOTS: usize = 15;
+
+impl Ink {
+    /// `None` if the lines draw no frame around a square. A cross can touch the frame: the hole is parted then, and its
+    /// parts still reach each side.
+    fn within(lines: &[(f32, &[Corner])], least: f32) -> Option<Self> {
+        let (area, outer) = *lines.first()?;
+        let outer = Around::of(outer, least)?;
+        let holes = lines
+            .iter()
+            .filter(|(own, _)| own * area < 0.)
+            .flat_map(|(_, line)| line.iter());
+        let ends = |mut all: (f32, f32, f32, f32), p: &Corner| {
+            all = (
+                all.0.min(p.0),
+                all.1.min(p.1),
+                all.2.max(p.0),
+                all.3.max(p.1),
+            );
+            all
+        };
+        let start = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let (left, low, right, high) = holes.fold(start, ends);
+        let breadths = [
+            left - outer.left,
+            low - outer.low,
+            outer.right - right,
+            outer.high - high,
+        ];
+        let least = breadths.into_iter().fold(f32::MAX, f32::min);
+        let most = breadths.into_iter().fold(f32::MIN, f32::max);
+        // The end of a tick goes over the edge above and on the right.
+        let (out, over) = (0.1 * outer.width(), 0.35 * outer.width());
+        let is_near = |p: &Corner| {
+            (outer.left - out..=outer.right + over).contains(&p.0)
+                && (outer.low - out..=outer.high + over).contains(&p.1)
+        };
+        let is_frame = WIDTHS.contains(&outer.width())
+            && lines.iter().all(|(_, line)| line.iter().all(is_near))
+            && outer.part.abs() > FULL
+            && !outer.is_bent
+            && least > 0.
+            && most <= 2. * least + GRAIN
+            && right - left > 0.6 * outer.width();
+        is_frame.then(|| {
+            let at = |dot: usize, from: f32, to: f32| {
+                from + (to - from) * (dot as f32 + 0.5) / DOTS as f32
+            };
+            let row = |y: usize| {
+                std::array::from_fn(|x| is_ink(lines, at(x, left, right), at(y, low, high)))
+            };
+            Self(std::array::from_fn(row))
+        })
+    }
+
+    /// The points with ink, by their place in the smallest rectangle around all of them, from 0 to 1 both ways. Nothing for
+    /// a sign that takes less than half of the square, such as a point.
+    fn sign(&self) -> Vec<(f32, f32)> {
+        let dots = (0..DOTS).flat_map(|y| (0..DOTS).map(move |x| (x, y)));
+        let own: Vec<(usize, usize)> = dots.filter(|&(x, y)| self.0[y][x]).collect();
+        let ends = |of: fn(&(usize, usize)) -> usize| {
+            let least = own.iter().map(of).min().unwrap_or(0);
+            (least, own.iter().map(of).max().unwrap_or(0) - least)
+        };
+        let ((left, wide), (low, high)) = (ends(|dot| dot.0), ends(|dot| dot.1));
+        if wide.min(high) + 1 < DOTS.div_ceil(2) {
+            return Vec::new();
+        }
+        let part = |at: usize, from: usize, all: usize| (at - from) as f32 / all as f32;
+        let parts = own.into_iter();
+        parts
+            .map(|(x, y)| (part(x, left, wide), part(y, low, high)))
+            .collect()
+    }
+
+    /// Whether a cross or a tick stands there. A cross goes from corner to corner and has a notch at each side, where a square
+    /// has ink and the inside of a Chinese character, 因 or 図, a stroke. A tick ends above on the right, and leaves the corners
+    /// beside this way free.
+    fn is_ticked(&self) -> bool {
+        let sign = self.sign();
+        let has = |x: f32, y: f32, near: f32| {
+            let is_near = |dot: &(f32, f32)| (dot.0 - x).abs().max((dot.1 - y).abs()) <= near;
+            sign.iter().any(is_near)
+        };
+        let is_clear = |own: &dyn Fn(f32, f32) -> bool| !sign.iter().any(|&(x, y)| own(x, y));
+        let is_middle = |at: f32| (0.45..=0.55).contains(&at);
+        let is_side = |at: f32| !(0.15..=0.85).contains(&at);
+        let mut ways = (2..=8).map(|step| step as f32 / 10.);
+        let is_cross = ways.all(|at| has(at, at, 0.12) && has(1. - at, at, 0.12))
+            && is_clear(&|x, y| is_middle(x) && is_side(y) || is_middle(y) && is_side(x));
+        // The way from where it turns, below and left of the middle, to its end.
+        let way = [(0.3, 0.1), (0.55, 0.4), (0.8, 0.75), (1., 1.)];
+        let is_hook = way.into_iter().all(|(x, y)| has(x, y, 0.2))
+            && is_clear(&|x, y| x < 0.5 && y > 0.65 || x > 0.65 && y < 0.35);
+        is_cross || is_hook
+    }
+}
+
+/// Whether the lines of a glyph leave ink at a point: they go around it, all in all.
+fn is_ink(lines: &[(f32, &[Corner])], x: f32, y: f32) -> bool {
+    let mut turns = 0;
+    for (_, line) in lines {
+        for (a, b) in line.iter().zip(line.iter().cycle().skip(1)) {
+            if (a.1 > y) != (b.1 > y) && a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0) > x {
+                turns += if b.1 > a.1 { 1 } else { -1 };
+            }
+        }
+    }
+    turns != 0
+}
+
+/// What a glyph draws.
+enum Drawn {
+    Box(char),
+    /// A box with a sign in it that is neither a cross nor a tick.
+    Unknown,
+}
+
 /// The box that a glyph is, if it is one, with sides that differ by the part `least`.
-fn box_of(path: &Path, least: f32) -> Option<char> {
-    let twice = |line: &[Corner]| {
-        let next = line.iter().cycle().skip(1);
-        let parts = line.iter().zip(next).map(|(a, b)| a.0 * b.1 - b.0 * a.1);
-        parts.sum::<f32>().abs()
-    };
-    let lines = path.chunk_by(|_, next| !next.2).take(4);
+fn box_of(path: &Path, least: f32) -> Option<Drawn> {
+    let lines = path.chunk_by(|_, next| !next.2).take(PARTS + 1);
     let mut lines: Vec<(f32, &[Corner])> = lines.map(|line| (twice(line), line)).collect();
-    lines.sort_by(|a, b| b.0.total_cmp(&a.0));
+    lines.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
+    if lines.len() > PARTS {
+        return None;
+    }
+    if let Some(found) = plain_box(&lines, least) {
+        return Some(Drawn::Box(found));
+    }
+    let ink = Ink::within(&lines, least)?;
+    Some(match ink.is_ticked() {
+        true => Drawn::Box(TICKED),
+        false => Drawn::Unknown,
+    })
+}
+
+/// The same for a box of a frame, its hole, and a sign of one line that touches neither.
+fn plain_box(lines: &[(f32, &[Corner])], least: f32) -> Option<char> {
     let (outer, hole, sign) = match lines[..] {
         [(_, outer), (_, hole)] => (outer, hole, None),
         [(_, outer), (_, hole), (_, sign)] => (outer, hole, Some(sign)),
@@ -186,7 +331,8 @@ fn box_of(path: &Path, least: f32) -> Option<char> {
 
 impl FontInfo {
     /// The text of a glyph, or the box that it draws instead. The font is asked only where the file tells nothing, or
-    /// a sign that hardly any text has.
+    /// a sign that hardly any text has. No text is given back if that sign is wrong and the box holds an unknown one, so
+    /// that the page is known to say more.
     pub(super) fn box_drawn(
         &self,
         code: u32,
@@ -205,21 +351,26 @@ impl FontInfo {
         let first = text.as_deref().and_then(|text| text.chars().next());
         let is_unset = self.is_pictures && matches!(first, Some('\u{f07f}'..='\u{f09f}'));
         let drawn = || {
-            let program = self.embedded_font_data.as_deref()?;
+            self.embedded_font_data.as_ref()?;
             let key = self.key_of(code, width)?;
             // At the first place a font keeps the picture for what it does not have.
             let place = self.place_of(key).filter(|place| *place != 0);
             let place = place.or(is_unset.then_some(0))?;
-            let mut outlines = Outlines::new(program, &self.glyph_steps)?;
+            let mut outlines = Outlines::of(self)?;
             // To open the program takes some time for each of its glyphs.
             self.glyph_steps
                 .take(LOOK + usize::from(outlines.count()) / 8)?;
             let least = if place == 0 { LACKING } else { SQUARE };
-            Some(box_of(&outlines.path(place)?, least)?.to_string())
+            box_of(&outlines.path(place)?, least)
         };
         let found = (can_be_box && self.subtype != "Type3")
             .then(drawn)
             .flatten();
-        found.or(text)
+        let is_key = |c: char| matches!(c, '\u{e000}'..='\u{f8ff}' | '¡'..='¿');
+        match found {
+            Some(Drawn::Box(own)) => Some(own.to_string()),
+            Some(Drawn::Unknown) => text.filter(|text| !text.starts_with(is_key)),
+            None => text,
+        }
     }
 }

@@ -167,7 +167,7 @@ LISTS = "".join(
                 entry("stop"),
                 style="Steps",
             ),
-            "1. open\n    a) seal\n    b) dial\n        (i) deep\n2. start\n\n    and wait\n\n3. stop",
+            "1. open\n    - a) seal\n    - b) dial\n        - (i) deep\n2. start\n\n    and wait\n\n3. stop",
         ),
         (
             entries(entry("one", entries(entry("two"))), entry("three"), style="Dots"),
@@ -178,14 +178,14 @@ LISTS = "".join(
             entries(
                 entry("a", entries(entry("b"), entry("c"))), entry("d", entries(entry("e"))), style="Clauses"
             ),
-            "1 a\n    1.1. b\n    1.2. c\n2 d\n    2.1. e",
+            "- 1 a\n    - 1.1. b\n    - 1.2. c\n- 2 d\n    - 2.1. e",
         ),
         (
             entries(entry("a", entries(entry("b"))), entry("c"), style="Rules"),
-            "Rule 1: a\n    1-A b\nRule 2: c",
+            "- Rule 1: a\n    - 1-A b\n- Rule 2: c",
         ),
         # Levels that hold only a deeper list show no label and count as begun.
-        (entries(entry(entries(entry("deep"))), entry("top"), style="Clauses"), "1.1. deep\n2 top"),
+        (entries(entry(entries(entry("deep"))), entry("top"), style="Clauses"), "- 1.1. deep\n- 2 top"),
         # A list goes on where another one stopped, if it says so and looks the same.
         (
             entries(entry("a"), entry("b"), style="Steps")
@@ -200,7 +200,7 @@ LISTS = "".join(
             entries(entry("a"), style="Steps").replace("<text:list ", '<text:list xml:id="x" ')
             + entries(entry("b"), style="Clauses")
             + entries(entry("c"), style="Steps", continue_list="x"),
-            "1. a\n1 b\n2. c",
+            "1. a\n- 1 b\n2. c",
         ),
         (
             entries(entry("a", start_value=5), entry("b"), entry("c", start_value=9), style="Steps")
@@ -213,14 +213,17 @@ LISTS = "".join(
                 entry("a", entries(entry("b"), entry("<text:p/>"), entry("c")), entries(entry("d"))),
                 style="Steps",
             ),
-            "1. a\n    a) b\n    c) c\n    a) d",
+            "1. a\n    - a) b\n    - c) c\n    - a) d",
         ),
         (
             entries(entry("y", start_value=26), entry("z"), entry("y"), style="Letters")
             + entries(entry("y", start_value=26), entry("z"), entry("y"), style="Doubled"),
-            "z. y\naa. z\nab. y\nZ. y\nAA. z\nBB. y",
+            "- z. y\n- aa. z\n- ab. y\n- Z. y\n- AA. z\n- BB. y",
         ),
-        (entries(entry("甲方", start_value=11), entry("乙方"), style="Counted"), "十一、 甲方\n十二、 乙方"),
+        (
+            entries(entry("甲方", start_value=11), entry("乙方"), style="Counted"),
+            "- 十一、 甲方\n- 十二、 乙方",
+        ),
         (entries(entry("a"), entry("b"), style="Dashes"), "- a\n- b"),
         # An entry can have a look of its own. It counts with the others, and a list in it looks as before.
         (
@@ -230,7 +233,7 @@ LISTS = "".join(
                 entry("d"),
                 style="Steps",
             ),
-            "1. a\n2 b\n    a) c\n\n3\\. d",
+            "1. a\n- 2 b\n    - a) c\n3. d",
         ),
         (entries(entry("a", entries(entry("b"))), style="Plain"), "a\n\nb"),
         (
@@ -249,7 +252,7 @@ LISTS = "".join(
         # What stands between two entries ends the list, and code would begin four spaces in.
         (
             entries(entry("a", table(row("k")), entries(entry("b")), "c"), entry("d"), style="Steps"),
-            "1. a\n\n| k |\n| --- |\n\na) b\n\n    c\n\n2. d",
+            "1. a\n\n| k |\n| --- |\n\n- a) b\n\n    c\n\n2. d",
         ),
     ],
 )
@@ -321,7 +324,7 @@ def test_passages_keep_the_depth_of_a_list(tmp_path):
             f"<office:body><office:text>{body}</office:text></office:body></office:document-content>",
         )
     (item,) = doctwill.ingest([path])
-    assert item.chunks[0]["text"] == "1. one\n    a) two\n        (i) three\n2. four"
+    assert item.chunks[0]["text"] == "1. one\n    - a) two\n        - (i) three\n2. four"
 
 
 def test_what_stands_beside_a_paragraph_is_read_once():
@@ -686,7 +689,7 @@ def test_notes_have_a_mark_where_the_text_names_them():
         "Empty note, hidden[^3] note",
         "See [the plan](https://example.org/)[^5].",
         "[^5]: Draft",
-        "1. one[^*-2]\n    a) two\n- three[^iv]",
+        "1. one[^*-2]\n    - a) two\n- three[^iv]",
         "[^*-2]: - First",
         "**Comment:** check",
         "[^iv]: Third",

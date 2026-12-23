@@ -282,8 +282,10 @@ impl Words<'_> {
     }
 
     /// Makes a link of what was written from `begin` on. Only the first line of it is one, as no link
-    /// reaches over the end of a line. An address says nothing beside itself.
-    fn link(&mut self, begin: usize, address: &str) {
+    /// reaches over the end of a line. An address says nothing beside itself. Programs cut a link in
+    /// pieces: words right behind a link to the same address belong to it, on a web page only where a
+    /// word goes on there ([`elements::goes_on`]).
+    fn link(&mut self, begin: usize, address: &str, web: bool) {
         let text = &self.text[begin..];
         let start = begin + text.len() - text.trim_start().len();
         let label = self.text[start..].lines().next().unwrap_or_default();
@@ -294,9 +296,13 @@ impl Words<'_> {
             return;
         }
         let end = start + label.len();
+        let next = label.chars().next();
         self.text
             .insert_str(end, &marks::own(&format!("]({address})")));
-        self.text.insert_str(start, &marks::own("["));
+        let more = |words: &str| !web || elements::goes_on(words.chars().next_back(), next);
+        if start > begin || !marks::rejoin(&mut self.text, begin, address, more) {
+            self.text.insert_str(start, &marks::own("["));
+        }
     }
 
     /// The text with the marks of [`scripts`] around what is raised and lowered in it.
@@ -494,6 +500,8 @@ impl<'a> Node<'a> {
         if self.table() {
             words.tables.push(self.clone());
             words.places.push(words.text.len());
+            // What stands behind it begins a line.
+            words.line();
             return Ok(());
         }
         let tag = self.tag();
@@ -566,6 +574,7 @@ impl<'a> Node<'a> {
             "mfenced" => ("(", ")"),
             "label" => ("", " "),
             _ => match self {
+                Self::Html(node) if tag == "button" => elements::apart(node),
                 Self::Html(node) => match lifted::script(node) {
                     Some(script) => script.marks().into(),
                     None => elements::signs(tag),
@@ -790,6 +799,8 @@ fn sign(value: &str) -> String {
 struct Plan<T = Option<Look>> {
     headers: usize,
     caption: String,
+    /// The tables in the caption, which stand above this one
+    above: Vec<Plan<T>>,
     rows: Vec<Vec<(usize, String)>>,
     /// What else its reader asked of each cell in the rows, in their order
     more: Vec<T>,
@@ -915,7 +926,7 @@ impl<T: More> Plan<T> {
             .children()
             .find(|n| matches!(n.tag(), "caption" | "title"))
         {
-            plan.caption = label.cell(&mut vec![], T::ADDRESSES)?;
+            (plan.caption, plan.above) = Self::fill(&label, left, limits, depth, more)?;
         }
         let group = node.children().find(|n| n.tag() == "tgroup");
         let table = group.as_ref().unwrap_or(node);
@@ -1132,7 +1143,8 @@ impl<T: More> Plan<T> {
 
     /// The lines of a small list in a cell. A table with a caption or with tables inside is none.
     fn list(&self) -> Option<String> {
-        if !self.caption.is_empty() || !self.nested.is_empty() || self.hidden_cols > 0 {
+        let inside = !self.nested.is_empty() || !self.above.is_empty();
+        if !self.caption.is_empty() || inside || self.hidden_cols > 0 {
             return None;
         }
         self.inner().lines(&mut |row| self.looks(row))
@@ -1177,13 +1189,17 @@ impl Plan {
     fn texts(&self, give: &mut impl FnMut(&str)) {
         give(&self.caption);
         self.rows.iter().flatten().for_each(|(_, text)| give(text));
-        for (.., child) in &self.nested {
+        let nested = self.nested.iter().map(|(.., child)| child);
+        for child in self.above.iter().chain(nested) {
             child.texts(give);
         }
     }
 
     fn emit(self, out: &mut Builder, parent: Option<ParentCell>) -> Result<()> {
         html::note_hidden(out, &[("columns", self.hidden_cols)]);
+        for child in self.above {
+            child.emit(out, None)?;
+        }
         let index = out.doc.tables.len();
         let source = Source::Element {
             element: out.doc.blocks.len() + 1,

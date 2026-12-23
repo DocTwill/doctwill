@@ -310,6 +310,35 @@ def test_a_line_that_several_cards_have_stays_in_its_card(tmp_path, count, step,
     assert order([TITLE], *cards) in key(text), text
 
 
+@pytest.mark.parametrize(("count", "step"), [(4, 190), (6, 190), (6, 160)])
+def test_steps_that_stand_in_rows_are_read_by_their_numbers(tmp_path, count, step):
+    """A picture stands below each step of a manual, and only the numbers say that it goes on beside it."""
+    texts = [
+        ["Take the cord off its hook, and then", "the screen with the small key."],
+        ["Lift the cover off the wheel, and take", "the clip and the black ring out as", "shown."],
+        [
+            "Take the wheel and the ring out, then",
+            "the end of the cord from the wheel,",
+            "and pull it out at the foot.",
+        ],
+        ["Put the new cord in from below and tie", "its strap to the wheel."],
+        ["Tie the ring to the end of the strap", "and use the lug to lead the strap", "into the frame."],
+        [
+            "Hang the hook at the end of the rail,",
+            "put the ring, the clip and the cover",
+            "back, and try it.",
+        ],
+    ]
+    content, steps = t(60, 60, "A new cord for the rower", 18), []
+    for n, lines in enumerate(texts[:count]):
+        lines = [f"{n + 1}. {lines[0]}", *lines[1:]]
+        for m, line in enumerate(lines):
+            content += t(60 + 270 * (n % 2) + (14 if m else 0), 110 + step * (n // 2) + 14 * m, line, 11)
+        steps.append(lines)
+    text = doctwill.load(page(tmp_path / "a.pdf", content)).content
+    assert order(["A new cord for the rower"], *steps) in key(text), text
+
+
 @pytest.mark.parametrize("turns", [False, True], ids=["in-turn", "by-paragraph"])
 @pytest.mark.parametrize("gap", [12, 30])
 def test_a_law_in_two_languages_is_read_one_after_the_other(tmp_path, gap, turns):
