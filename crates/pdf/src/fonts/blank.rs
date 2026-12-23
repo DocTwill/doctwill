@@ -2,7 +2,7 @@
 //! invalid index or an outline we cannot parse is not such proof.
 use super::cff_encoding::{cff_table, glyph_program};
 use super::font_dict::{Encoding, FontInfo};
-use crate::{document::PdfDocument, object::Object};
+use crate::{document::PdfDocument, object::Object, text::bidi::rtl_letter};
 use std::collections::HashMap;
 use ttf_parser::{RawFace, Tag};
 
@@ -32,6 +32,9 @@ fn empty_glyf(data: &[u8], gid: u16) -> Option<bool> {
     };
     Some(a == b && offset <= table(b"glyf")?.len())
 }
+
+/// The part of a font that a file needs has fewer glyphs than this.
+const PART: usize = 2000;
 
 /// The longest program of a blank. It tells the width and perhaps some stems.
 const LONGEST: usize = 128;
@@ -133,14 +136,7 @@ impl FontInfo {
         let data = self.embedded_font_data.as_deref()?;
         let cid = u16::try_from(code).ok()?;
         let gid = if self.subtype == "Type0" {
-            let cid = if let Some(mapping) = &self.code_to_cid {
-                mapping.cid_for_width(cid, width)?
-            } else if matches!(&self.encoding, Encoding::Identity) {
-                cid
-            } else {
-                return None;
-            };
-            self.glyph_place(cid)?
+            self.glyph_by_place(cid, width)?
         } else if self.is_truetype_font {
             self.truetype_cmap()?.code_to_gid(cid)?
         } else {
@@ -164,6 +160,40 @@ impl FontInfo {
             None => empty_glyf(data, gid)?,
         };
         blank.then(|| self.blank_advance(cid, width))
+    }
+
+    fn glyph_by_place(&self, code: u16, width: usize) -> Option<u16> {
+        let cid = match (&self.code_to_cid, &self.encoding) {
+            (Some(mapping), _) => mapping.cid_for_width(code, width)?,
+            (None, Encoding::Identity) => code,
+            _ => return None,
+        };
+        self.glyph_place(cid)
+    }
+
+    /// Modified by DocTwill: whether a glyph that the table of the file calls a blank is an
+    /// accent on the letter before it: it has ink, and moves nothing. For an "o" and its two
+    /// dots Word writes "ö" for the "o" and a blank for the dots.
+    ///
+    /// In Thai and Lao such a glyph is the first half of the vowel "ำ", see `vowel_signs`. In
+    /// a script that goes to the left it can stand on either side of its letter.
+    pub(crate) fn is_accent(&self, code: u32, width: usize) -> bool {
+        let other =
+            |c: char| matches!(c, '\u{e32}' | '\u{e33}' | '\u{eb2}' | '\u{eb3}') || rtl_letter(c);
+        let table = self.to_unicode.as_ref().and_then(|table| table.get());
+        let is_drawn = |code: u16| {
+            let data = self.embedded_font_data.as_deref()?;
+            let gid = self.glyph_by_place(code, width)?;
+            match cff_table(data) {
+                Some(cff) => glyph_program(cff, gid).map(|program| !draws_nothing(program)),
+                None => empty_glyf(data, gid).map(|empty| !empty),
+            }
+        };
+        let code = u16::try_from(code).ok();
+        let code = code.filter(|_| self.subtype == "Type0");
+        let code = code.filter(|code| self.width_for_code(*code, width) == 0.0);
+        code.and_then(is_drawn) == Some(true)
+            && table.is_some_and(|table| table.len() < PART && !table.has(other))
     }
 }
 

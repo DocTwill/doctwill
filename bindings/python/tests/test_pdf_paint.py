@@ -6,6 +6,8 @@ import re
 
 import doctwill
 import pytest
+from test_pdf_columns import prose
+from test_pdf_order import key
 
 TABLE = [
     ["Region", "Programme", "Budget", "Status"],
@@ -609,3 +611,24 @@ def test_coordinates_out_of_range_keep_the_first_reading(tmp_path):
     doc = doctwill.load(path)
     assert rows(doc.content) == TABLE
     assert not doc.metadata.get("reflowed_pages")
+
+
+@pytest.mark.parametrize(("size", "upper", "lower"), [(9, 16, 10), (10, 16, 10), (11, 20, 8)])
+def test_a_page_whose_lower_part_is_painted_first_begins_at_its_top(tmp_path, size, upper, lower):
+    wide = [line.capitalize() for line in prose(1, 30, upper, size)[0]]
+    left, right = prose(2, 30, lower)
+    path = tmp_path / "form.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica-Bold", 16)
+    page.drawString(72, 756, "Disclosure of interests")
+    foot = 610 - 13 * upper
+    page.setFont("Helvetica-Bold", 12)
+    page.drawString(72, foot, "Definitions")
+    lines(page, 72, foot - 20, left, 9, 11)
+    lines(page, 318, foot - 20, right, 9, 11)
+    table(page, lines(page, 72, 730, wide, size) - 8)
+    page.save()
+    text = key(doctwill.load(path).content)
+    parts = ["Disclosure of interests", *wide, "North coast", "Definitions", *left, *right]
+    places = [text.find(key(part)) for part in parts]
+    assert places[0] >= 0 and places == sorted(places), text

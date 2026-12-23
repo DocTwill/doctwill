@@ -451,6 +451,11 @@ pub struct Document {
     #[doc(hidden)]
     #[serde(skip)]
     pub pictures: Option<Vec<usize>>,
+    /// The native model of a drawing in `cad` has none of the signs that no viewer shows. Its reader
+    /// looks for them, so that nobody walks the whole model once more.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub plain_model: bool,
 }
 
 impl Document {
@@ -467,6 +472,7 @@ impl Document {
             readings: vec![],
             unescaped: BTreeMap::new(),
             pictures: None,
+            plain_model: false,
         }
     }
 }

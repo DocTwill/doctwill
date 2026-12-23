@@ -548,6 +548,8 @@ pub(crate) struct Colours {
 }
 
 enum Kept {
+    /// A picture without colours, such as a mask.
+    Gray(Vec<u8>),
     Rgb(Vec<u8>),
     /// Samples, and the colours of the rows that were asked for.
     Rows(Box<Plane>, RefCell<HashMap<u32, Option<Vec<u8>>>>),
@@ -559,11 +561,10 @@ impl Colours {
     /// The colour of a pixel that is kept.
     pub fn at(&self, doc: &PdfDocument, x: u32, y: u32) -> Option<[u8; 3]> {
         let pixel = |pixels: &[u8], at: usize| pixels.as_chunks::<3>().0.get(at).copied();
+        let place = y as usize * self.size[0] as usize + x as usize;
         match &self.kept {
-            Kept::Rgb(pixels) => {
-                let at = y as usize * self.size[0] as usize + x as usize;
-                pixel(pixels, at)
-            }
+            Kept::Gray(pixels) => pixels.get(place).map(|gray| [*gray; 3]),
+            Kept::Rgb(pixels) => pixel(pixels, place),
             Kept::Rows(plane, rows) => {
                 let mut rows = rows.borrow_mut();
                 let row = rows.entry(y).or_insert_with(|| plane.row(doc, y).ok());
@@ -584,6 +585,9 @@ impl Colours {
     pub fn whole(&self, doc: &PdfDocument) -> Option<DynamicImage> {
         let [wide, high] = self.size;
         let pixels = match &self.kept {
+            Kept::Gray(pixels) => {
+                return GrayImage::from_raw(wide, high, pixels.clone()).map(DynamicImage::from);
+            }
             Kept::Rgb(pixels) => pixels.clone(),
             Kept::Rows(plane, _) => {
                 let object = Object::Stream {
@@ -606,6 +610,7 @@ impl Colours {
     pub fn bytes(&self) -> usize {
         match &self.kept {
             Kept::Jpeg(points, _) => points.bytes(),
+            Kept::Gray(pixels) => pixels.len(),
             _ => 3 * self.size[0] as usize * self.size[1] as usize,
         }
     }
@@ -687,13 +692,18 @@ pub(crate) fn colours(
     };
     let image = extract_image_from_xobject_at(Some(doc), &object, None, None, Some(most.into()))?;
     drop(object);
-    let image = image.to_dynamic_image()?.into_rgb8();
+    let image = image.to_dynamic_image()?;
     let all = [image.width(), image.height()];
     let size = few(all);
-    let kept = Kept::Rgb(match size == all {
-        true => image.into_raw(),
-        false => thin(image.as_raw(), 24, all, size),
-    });
+    let pick = |pixels: Vec<u8>, bits| match size == all {
+        true => pixels,
+        false => thin(&pixels, bits, all, size),
+    };
+    // Gray stays gray: a mask has no colours, and many pixels.
+    let kept = match image {
+        DynamicImage::ImageLuma8(gray) => Kept::Gray(pick(gray.into_raw(), 8)),
+        image => Kept::Rgb(pick(image.into_rgb8().into_raw(), 24)),
+    };
     Ok(Colours { size, kept })
 }
 
@@ -711,6 +721,11 @@ fn thin(samples: &[u8], bits: usize, size: [u32; 2], few: [u32; 2]) -> Vec<u8> {
     };
     let row = |count: u32| (count as usize * bits).div_ceil(8);
     let (columns, wide) = (places(0), row(size[0]));
+    // The byte of each sample of one bit, and how far that lies from its end.
+    let single: Vec<_> = match bits {
+        1 => columns.iter().map(|x| (x / 8, 7 - x % 8)).collect(),
+        _ => Vec::new(),
+    };
     let mut kept = vec![0; row(few[0]) * few[1] as usize];
     for (y, out) in places(1)
         .into_iter()
@@ -718,9 +733,9 @@ fn thin(samples: &[u8], bits: usize, size: [u32; 2], few: [u32; 2]) -> Vec<u8> {
     {
         let line = &samples[y * wide..][..wide];
         if bits == 1 {
-            for (columns, out) in columns.chunks(8).zip(out) {
-                let bits = columns.iter().map(|x| line[x / 8] >> (7 - x % 8) & 1);
-                *out = bits.fold(0, |all, bit| all << 1 | bit) << (8 - columns.len());
+            for (places, out) in single.chunks(8).zip(out) {
+                let bits = places.iter().map(|(at, turn)| line[*at] >> turn & 1);
+                *out = bits.fold(0, |all, bit| all << 1 | bit) << (8 - places.len());
             }
             continue;
         }

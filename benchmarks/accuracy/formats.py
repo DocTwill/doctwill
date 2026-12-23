@@ -201,14 +201,14 @@ def evaluate(args):
             for j, tag in enumerate(tags):
                 expected = str(23071 + i * 9001 + j * 887)
                 # Preserve order and adjacency. Only separators and formatting may intervene.
-                raw = re.sub(r"<[^>]+>", " ", body)
+                raw = re.sub(r"</?[A-Za-z][^<>]*>", " ", body)
                 matched += bool(
                     re.search(r"\b" + tag + r"\b[\W_]{1,24}" + expected + r"\b", raw, re.IGNORECASE)
                 )
                 adjacent = any(
                     re.search(
                         r"\b" + tag + r"\b[\W_]{1,24}" + expected + r"\b",
-                        re.sub(r"<[^>]+>", " ", c["text"]),
+                        re.sub(r"</?[A-Za-z][^<>]*>", " ", c["text"]),
                         re.IGNORECASE,
                     )
                     for c in chunks

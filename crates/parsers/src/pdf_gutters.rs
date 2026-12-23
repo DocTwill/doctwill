@@ -131,6 +131,7 @@ pub(super) fn recover(
         }
     }
     let (parts, across) = columns.parts(&pieces);
+    let texts = columns.texts();
     let grade = |columns: &Columns, read: &Read| {
         let placed = columns.placed(read);
         Grade {
@@ -138,17 +139,22 @@ pub(super) fn recover(
             torn: parts.iter().filter(|part| !read.holds(part)).count(),
             crossed: across.iter().filter(|pair| read.holds(pair)).count(),
             jumps: columns.jumps(&placed),
-            raised: Columns::raised(&placed),
+            raised: Columns::raised(&placed, texts),
         }
     };
     // The page is composed again only if its lines are better in this order.
     let plan = |columns: &Columns| {
-        let order = columns.order()?;
+        let (order, fits) = columns.order()?;
         let was = grade(columns, &old);
+        // The rows of a list or of a table can be what one reads. Where no text runs on both sides of the white, a reading
+        // with most lines whole stays, unless it goes from one side to the other again and again.
+        if !texts && 5 * was.joins >= 4 * joins.len() && was.jumps < NEAR {
+            return None;
+        }
         let keys = order.iter().map(|&i| columns.lines[i].key.as_str());
         let new = grade(columns, &Read::new(&keys.collect::<String>()));
         let good = new.better(&was, joins.len());
-        good.then_some((order, was))
+        good.then_some((order, was, fits))
     };
     // The words that are written from the right stay whole.
     let from_right = |text: &str| {
@@ -171,7 +177,7 @@ pub(super) fn recover(
             held.iter().all(kept) && view.keys().all(|c| held.contains_key(c))
         })
     };
-    let composed = |columns: &Columns, (order, was): &(Vec<usize>, Grade), tags: bool| {
+    let composed = |columns: &Columns, (order, was, _): &(Vec<usize>, Grade, bool), tags: bool| {
         let mut runs = columns.runs(&pieces, order);
         for line in &turned {
             let low = |run: &TextSpan| run.bbox.y < line.y - 0.5 * line.em;
@@ -197,7 +203,7 @@ pub(super) fn recover(
     };
     // The tags of the page can put the lines into another order again. That stays unless it tears them.
     let tagged = spans.iter().any(|run| run.mcid.is_some());
-    let compose = |columns: &Columns, found: &(Vec<usize>, Grade)| {
+    let compose = |columns: &Columns, found: &(Vec<usize>, Grade, bool)| {
         let by_tags = composed(columns, found, true);
         let held = by_tags.as_ref().map_or(0, |text| text.1);
         let own = (tagged && 20 * held < 19 * joins.len() && columns.texts())
@@ -208,22 +214,11 @@ pub(super) fn recover(
     };
     let mut found = plan(&columns);
     // Rows that do not fit into the order of the page are none of a table.
-    if columns.cells.contains(&true)
-        && !found
-            .as_ref()
-            .is_some_and(|(order, _)| !columns.raises(order))
-    {
+    if columns.cells.contains(&true) && !found.as_ref().is_some_and(|found| found.2) {
         columns.cells.fill(false);
         found = plan(&columns);
     }
-    let mut text = found.as_ref().and_then(|found| compose(&columns, found));
-    // Or white across the page parts the columns above it from others below it.
-    if text.is_none() {
-        columns.apart = true;
-        let other =
-            plan(&columns).filter(|(order, _)| !found.is_some_and(|found| found.0 == *order));
-        text = other.and_then(|found| compose(&columns, &found));
-    }
+    let text = found.and_then(|found| compose(&columns, &found));
     let shapes = painted.unwrap_or_default().iter().filter_map(shape);
     Some((text?, shapes.collect()))
 }
@@ -993,8 +988,6 @@ struct Columns<'a> {
     cells: Vec<bool>,
     /// Gutters behind the names of a form.
     forms: Vec<bool>,
-    /// Whether white across the page parts the columns above it from the ones below it.
-    apart: bool,
 }
 
 /// The line right below another one in its column.
@@ -1227,7 +1220,6 @@ impl<'a> Columns<'a> {
             below,
             cells,
             forms,
-            apart: false,
         })
     }
 
@@ -1308,25 +1300,26 @@ impl<'a> Columns<'a> {
     }
 
     /// Lines that come before others above them in their column, or lines that come behind others below them, if these
-    /// are fewer: one line at a wrong place stands in the way of many.
-    fn raised(placed: &[&Line]) -> usize {
+    /// are fewer: one line at a wrong place stands in the way of many. Where no text runs on both sides of the white, all
+    /// pairs of such lines: the rows of a list or of a table can be what one reads there.
+    fn raised(placed: &[&Line], texts: bool) -> usize {
         let mut late = vec![false; placed.len()];
-        let mut early = 0;
+        let (mut early, mut pairs) = (0, 0);
         for (n, line) in placed.iter().enumerate() {
             let mut raised = false;
             for (k, later) in placed.iter().enumerate().skip(n + 1) {
                 if later.y > line.y + 0.5 * line.em && line.above(later) {
                     (late[k], raised) = (true, true);
+                    pairs += 1;
                 }
             }
             early += usize::from(raised);
         }
-        early.min(late.into_iter().filter(|&late| late).count())
-    }
-
-    /// Whether an order brings a line before one that stands above it.
-    fn raises(&self, order: &[usize]) -> bool {
-        Self::raised(&order.iter().map(|&i| &self.lines[i]).collect::<Vec<_>>()) > 0
+        if texts {
+            early.min(late.into_iter().filter(|&late| late).count())
+        } else {
+            pairs
+        }
     }
 
     /// How often the lines go from one side of a gutter to the other. The rows of a table do.
@@ -1398,7 +1391,7 @@ impl<'a> Columns<'a> {
     /// The order of the lines, from the one of their paragraphs (T. M. Breuel, High Performance Document
     /// Layout Analysis, 2003): a paragraph comes before the ones below it, and before those on its right if no
     /// other one lies across both of their columns between them.
-    fn order(&self) -> Option<Vec<usize>> {
+    fn order(&self) -> Option<(Vec<usize>, bool)> {
         let lines = &self.lines;
         let (blocks, strips) = self.blocks();
         if blocks.len() > MAX_BLOCKS {
@@ -1435,7 +1428,27 @@ impl<'a> Columns<'a> {
                 places[b.strip] = 2;
             }
         }
-        // But one with the text of a column beside it is.
+        // But a column can go on below the end of the white beside it. Only what stands across both columns ends it. Lines
+        // that stand alone are no column: the title of the next text, or the number of the page.
+        let mut texts = vec![false; strips.len()];
+        let mut crossed = vec![false; strips.len()];
+        for (n, b) in blocks.iter().enumerate() {
+            texts[b.strip] |= b.lines.len() > 1;
+            crossed[b.strip] |= across.contains(&n);
+        }
+        let below = |s: &usize| places[*s] == 2;
+        let bar = (0..strips.len()).filter(|s| below(s) && crossed[*s]);
+        let bar = bar.map(|s| strips[s].0).fold(f32::MIN, f32::max);
+        let on = |s: &usize| below(s) && !crossed[*s] && strips[*s].0 > bar;
+        let last = (0..strips.len()).filter(|s| on(s) && texts[*s]);
+        let last = last.map(|s| strips[s].0).fold(f32::MAX, f32::min);
+        let on: Vec<usize> = (0..strips.len())
+            .filter(|s| on(s) && strips[*s].0 >= last)
+            .collect();
+        for s in on {
+            places[s] = 1;
+        }
+        // And one with the text of a column beside it is.
         let beside: Vec<(f32, f32)> = (blocks.iter())
             .filter(|b| places[b.strip] == 1)
             .map(|b| (b.top, b.low))
@@ -1465,11 +1478,6 @@ impl<'a> Columns<'a> {
             }
         }
         let crosses: Vec<bool> = (0..blocks.len()).map(|n| across.contains(&n)).collect();
-        let bands = if self.apart {
-            bands(&blocks, &gutters)
-        } else {
-            Vec::new()
-        };
         // Those that go on to the right of the end of each one.
         let over: Vec<Vec<&Block>> = (blocks.iter())
             .map(|a| {
@@ -1507,14 +1515,6 @@ impl<'a> Columns<'a> {
                 };
                 return before.then_some(Before::Always);
             }
-            // White across both columns parts them as a title does.
-            let (upper, lower) = if a.low > b.low { (a, b) } else { (b, a) };
-            let parted = |&(x0, x1, y): &(f32, f32, f32)| {
-                lower.top <= y && y < upper.low && x0 <= a.x0.min(b.x0) && a.x1.max(b.x1) <= x1
-            };
-            if bands.iter().any(parted) {
-                return (a.low > b.low).then_some(Before::Rather);
-            }
             let between = |c: &&Block| {
                 let level = c.low < a.top.max(b.top) && c.top > a.low.min(b.low);
                 level && c.x1 > b.x0 && !std::ptr::eq(*c, b)
@@ -1537,16 +1537,17 @@ impl<'a> Columns<'a> {
             let (a, b) = (&blocks[a], &blocks[b]);
             b.top.total_cmp(&a.top).then(a.x0.total_cmp(&b.x0))
         });
-        let mut out = Vec::with_capacity(lines.len());
+        let (mut out, mut fits) = (Vec::with_capacity(lines.len()), true);
         // Where the columns of several articles stand in the way of each other, the one that the fewest lines hold up.
         while let Some(at) = (0..rest.len()).min_by_key(|&at| open[rest[at]]) {
             let next = rest.remove(at);
+            fits &= open[next] == [0; 2];
             for &(n, rule) in &after[next] {
                 open[n][rule as usize] -= blocks[next].lines.len();
             }
             out.extend(&blocks[next].lines);
         }
-        Some(out)
+        Some((out, fits))
     }
 
     /// The lines at which a text beside the names of a form starts: each one starts where its name does.
@@ -1623,28 +1624,6 @@ impl<'a> Columns<'a> {
         }
         (blocks, strips)
     }
-}
-
-/// White right above a paragraph that goes over a gutter and is higher than the one between the paragraphs of a column:
-/// where it begins and ends, and its foot.
-fn bands(blocks: &[Block], gutters: &[(f32, f32)]) -> Vec<(f32, f32, f32)> {
-    let band = |b: &Block| {
-        let (mut x0, mut x1) = (f32::MIN, f32::MAX);
-        for c in blocks {
-            if c.top > b.top && c.low < b.top + NEXT * b.em.max(c.em) {
-                if c.x1 <= b.x0 {
-                    x0 = x0.max(c.x1);
-                } else if c.x0 >= b.x1 {
-                    x1 = x1.min(c.x0);
-                } else {
-                    return None;
-                }
-            }
-        }
-        let over = |g: &(f32, f32)| x0 < g.0 - b.em && x1 > g.1 + b.em;
-        gutters.iter().any(over).then_some((x0, x1, b.top))
-    };
-    blocks.iter().filter_map(band).take(MAX_OPEN).collect()
 }
 
 /// Whether a paragraph comes before another one wherever the page allows it, or always.
@@ -2369,38 +2348,6 @@ mod tests {
         assert!(form(6));
         assert!(form(5));
         assert!(!form(4));
-    }
-
-    #[test]
-    fn white_above_a_paragraph_and_the_column_beside_it_is_a_band() {
-        let block = |x0: f32, top: f32, low: f32| Block {
-            x0,
-            x1: x0 + 200.,
-            top,
-            low,
-            em: 10.,
-            strip: 0,
-            lines: Vec::new(),
-        };
-        let gutters = [(250., 270.)];
-        // Two columns, 40 points of white, and the next two.
-        let page = |right: f32| {
-            [
-                block(50., 700., 500.),
-                block(270., 700., right),
-                block(50., 460., 300.),
-                block(270., 460., 300.),
-            ]
-        };
-        let feet = |right| {
-            bands(&page(right), &gutters)
-                .iter()
-                .map(|b| b.2)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(feet(500.), [700., 700., 460., 460.]);
-        // The column on the right goes on almost to the next one.
-        assert_eq!(feet(470.), [700., 700.]);
     }
 
     #[test]

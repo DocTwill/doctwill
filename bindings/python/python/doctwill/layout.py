@@ -1627,6 +1627,30 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
         from ._workflows import formula_evidence
 
         formula_evidence(graph)
+    # The typed cells are those of the file, with the signs that no viewer shows.
+    for block in graph.blocks:
+        text, block.source = _without_signs(block.text), _without_signs(block.source)
+        # The values of a row are parts of its text.
+        clean = "values" if text is block.text else None
+        block.attributes = {
+            key: value if key == clean else _without_signs(value) for key, value in block.attributes.items()
+        }
+        block.text = text
+    graph.relations = _without_signs(graph.relations)
+    graph.warnings = _without_signs(graph.warnings)
+
+
+def _without_signs(value):
+    """The same without the signs that no viewer shows, however deep they lie."""
+    if isinstance(value, str):
+        return value if value.isascii() else _cleared(value)
+    if isinstance(value, dict):
+        return {_without_signs(key): _without_signs(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_without_signs(item) for item in value]
+    if type(value) is tuple:
+        return tuple(_without_signs(item) for item in value)
+    return value
 
 
 def _cached_chart_series(root):

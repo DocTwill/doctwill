@@ -159,6 +159,31 @@ def test_a_drawing_between_a_tag_and_its_text_takes_no_tag_away(tmp_path: Path, 
     assert "- Leave your coat at the desk\n" in long.content
 
 
+def test_tags_that_go_back_up_a_long_page_tell_no_order(tmp_path: Path) -> None:
+    """All of them are paragraphs. They name the last column of a menu first, and each column from its foot to its head."""
+    starters = ["Tomato soup with bread and butter", "Onion soup with cheese", "Garlic bread for two persons"]
+    starters += [
+        "Fried shrimps in a hot sauce",
+        "Thin slices of raw beef with nuts",
+        "Goat cheese with honey",
+    ]
+    desserts = ["Brownie with ice and cream", "Cheesecake with red berries", "Panna cotta from Greek yoghurt"]
+    desserts += ["Tiramisu after an old recipe", "Two kinds of chocolate", "Ice cream for the children"]
+    lines = []
+    for x, title, dishes in ((60, "Starters", starters), (330, "Desserts", desserts)):
+        lines += [(x, 700, title, 18), *((x, 670 - 40 * i, dish, 11) for i, dish in enumerate(dishes))]
+    drawing = DRAWING[: len(DRAWING) // 6]
+    texts = [f"BT /F1 {size} Tf {x} {y} Td ({words}) Tj ET" for x, y, words, size in lines]
+    marked = "\n".join(f"/P <</MCID {n}>> BDC {drawing} {text} EMC" for n, text in enumerate(texts))
+    order = [*range(len(lines))][::-1]
+    tree = [f"<</Type/StructTreeRoot/K[{' '.join(f'{7 + n} 0 R' for n in order)}]>>"]
+    tree += [f"<</Type/StructElem/S/P/P 6 0 R/Pg 3 0 R/K {n}>>" for n in range(len(lines))]
+    tagged = doctwill.load(page(tmp_path, "tagged", marked, tuple(tree))).content
+    plain = "\n".join(f"{drawing} {text}" for text in texts)
+    assert tagged == doctwill.load(page(tmp_path, "plain", plain)).content
+    assert [tagged.index(dish) for dish in starters] == sorted(tagged.index(dish) for dish in starters)
+
+
 def test_a_text_in_other_words_behind_a_drawing_is_read_once(tmp_path: Path) -> None:
     text = (
         "BT /F1 11 Tf 72 700 Td (The price is) Tj ET /Span <</ActualText (10 EUR)>> BDC\n{draw}"

@@ -154,13 +154,14 @@ struct Found {
     name: Option<String>,
 }
 
-/// The glyphs with ink that a font shows, each with its form and its numbers.
-pub(super) fn shown_glyphs(font: &FontInfo) -> Option<Vec<Shown>> {
+/// The glyphs with ink that a font shows, each with its form and its numbers. `all` are
+/// also those for codes that only the font program knows.
+pub(super) fn shown_glyphs(font: &FontInfo, all: bool) -> Option<Vec<Shown>> {
     let program = font.embedded_font_data.as_deref().map(Vec::as_slice);
     let outlines = program.and_then(|program| Outlines::new(program, &font.glyph_steps));
     let found = match font.subtype == "Type0" {
         true => of_cids(font, outlines?),
-        false => of_bytes(font, outlines),
+        false => of_bytes(font, outlines, all),
     };
     let names: Vec<Option<&str>> = found.iter().map(|glyph| glyph.name.as_deref()).collect();
     let decimal = common_numbers(&names, 10);
@@ -186,12 +187,12 @@ pub(super) fn shown_glyphs(font: &FontInfo) -> Option<Vec<Shown>> {
 }
 
 /// The glyphs of a font with codes of one byte.
-fn of_bytes(font: &FontInfo, mut outlines: Option<Outlines>) -> Vec<Found> {
+fn of_bytes(font: &FontInfo, mut outlines: Option<Outlines>, all: bool) -> Vec<Found> {
     let program = font.embedded_font_data.as_deref().map(Vec::as_slice);
     let face = program.and_then(|program| Face::parse(program, 0).ok());
     let names = program.and_then(cff_table).and_then(cff::Table::parse);
     let found = (0..=u8::MAX)
-        .filter(|byte| font.lists_width(*byte))
+        .filter(|byte| font.lists_width(*byte) && (all || !font.program_codes.contains(byte)))
         .filter_map(|byte| {
             let key = u16::from(byte);
             let name = font.diff_glyph_names.get(&byte).cloned();
