@@ -3176,6 +3176,40 @@ fn in_text(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     })
 }
 
+/// A price that touches its sign of money stands closer to it than this.
+const PRICE_REACH: f32 = 0.12;
+/// Lines above and below a price that are looked through for another amount. The sum
+/// of a column stands below a rule or an empty line.
+const LINES_OF_COLUMN: f32 = 6.0;
+/// Runs before and behind a price that are looked through for them.
+const MAX_RUNS_OF_COLUMN: usize = 512;
+
+/// Whether a price stands alone, as in an advertisement: its sign touches the
+/// number in run `at`, and no other amount is above or below the two. Small print
+/// below a price is no part of a column.
+fn price_alone(sorted: &[&OrderedTextSpan], idx: usize, at: usize) -> bool {
+    let (sign, number) = (&sorted[idx].span, &sorted[at].span);
+    let step = if at < idx { -1 } else { 1 };
+    if apart(sign, number, step).abs() > PRICE_REACH {
+        return false;
+    }
+    let em = sign.font_size.max(number.font_size);
+    let from = sign.bbox.x.min(number.bbox.x) - em;
+    let to = sign.bbox.right().max(number.bbox.right()) + em;
+    let near = idx.saturating_sub(MAX_RUNS_OF_COLUMN)..sorted.len().min(idx + MAX_RUNS_OF_COLUMN);
+    !sorted[near].iter().any(|run| {
+        let run = &run.span;
+        let rise = (run.bbox.y - sign.bbox.y).abs();
+        let amount = |c: char| c.is_numeric() || "$€£¥".contains(c);
+        (em * 0.3..=em * LINES_OF_COLUMN).contains(&rise)
+            && (0.5..=2.0).contains(&(run.font_size / em))
+            && run.bbox.x < to
+            && run.bbox.right() > from
+            && run.text.contains(amount)
+            && !run.text.contains(char::is_alphabetic)
+    })
+}
+
 /// The next run on the line of a sign that is not blank, seen from run `at`.
 fn on_line(
     sorted: &[&OrderedTextSpan],
@@ -3438,8 +3472,8 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         if of_price(sorted, idx) {
             return true;
         }
-        let number = [-1, 1].into_iter().any(|step| {
-            beside(sorted, sign, idx, step).is_some_and(|n| {
+        let number = [-1, 1].into_iter().find_map(|step| {
+            beside(sorted, sign, idx, step).filter(|&n| {
                 let run = &sorted[n].span;
                 let number = if step < 0 {
                     run.text.trim_end().ends_with(char::is_numeric)
@@ -3449,7 +3483,9 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
                 number && apart(sign, run, step) <= VALUE_REACH
             })
         });
-        return number && (text.starts_with('%') || in_text(sorted, idx));
+        return number.is_some_and(|at| {
+            text.starts_with('%') || in_text(sorted, idx) || price_alone(sorted, idx, at)
+        });
     }
     let of_word = |at: &usize| sorted[*at].span.text.chars().any(char::is_alphanumeric);
     let sums = text.chars().all(|c| "=+−×÷<>≤≥".contains(c));
