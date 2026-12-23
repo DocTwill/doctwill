@@ -10520,12 +10520,13 @@ impl PdfDocument {
             .collect()
     }
 
-    /// Modified by DocTwill: whether the tags name any heading, so that the levels are the author's. Ask
-    /// after the pages have been read.
-    pub fn tags_name_headings(&self) -> bool {
-        let pages = self.structure_content_cache.get().into_iter();
-        let mut parts = pages.flat_map(HashMap::values).flatten();
-        parts.any(|part| part.heading_level.is_some())
+    /// Modified by DocTwill: the pages (0-based) on which the tags name a heading, so that the levels are the
+    /// author's. Ask after the pages have been read.
+    pub fn pages_with_tagged_headings(&self) -> HashSet<u32> {
+        let pages = self.structure_content_cache.get().into_iter().flatten();
+        let named =
+            pages.filter(|(_, parts)| parts.iter().any(|part| part.heading_level.is_some()));
+        named.map(|(page, _)| *page).collect()
     }
 
     /// Page's MCID reading order from the all-pages traversal cache
