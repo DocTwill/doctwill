@@ -554,7 +554,7 @@ pub(crate) fn colours(
         bytes: room,
     };
     let mut plane = Plane::new(doc, doc.load_object(id)?, Some(id), limit(8 * room))?;
-    let inks = plane.space(doc, &Dict::new())?.components();
+    let inks = plane.space(doc, &Entries::new())?.components();
     let named = plane.dict.get("ColorSpace").and_then(devicen_ink_count);
     let bits = inks * usize::from(plane.depth);
     let fits = |plane: &Plane, more: usize| {
