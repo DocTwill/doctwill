@@ -389,6 +389,70 @@ def test_a_title_in_capitals_and_a_part_of_a_longer_word(tmp_path):
     assert "the state-of-the-art pumps" in text, text
 
 
+PROSE = [
+    "The vessel is filled at noon and closed by",
+    "hand. A lamp shows that the lid is shut, and",
+    "the pump then starts to run by itself. In the",
+    "first hour the solid falls apart, and all that",
+    "is left of it stays at the bottom. The two men",
+    "write down what they see, hour after hour,",
+    "and in the evening they clean the vessel.",
+    "Nobody opens the upper pipe before that.",
+]
+
+
+def sheets(path, *pages):
+    """Pages of columns, each with its place at the left and its lines."""
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
+        str(path), pagesize=(612, 792), invariant=1
+    )
+    for columns in pages:
+        canvas.setFont("Times-Roman", 11)
+        for x, lines in columns:
+            for i, line in enumerate(lines):
+                canvas.drawString(x, 700 - 13 * i, line)
+        canvas.showPage()
+    canvas.save()
+    doc = doctwill.load(path)
+    raw = doc.content.encode()
+    texts = [raw[b["start"] : b["end"]].decode() for b in doc.blocks]
+    assert all(t and t == t.strip() for t in texts), texts
+    return " ".join(doc.content.split())
+
+
+@pytest.mark.parametrize("turn", [False, True])
+def test_a_word_divided_at_the_foot_of_a_column_or_a_page(tmp_path, turn):
+    """The next column begins with its second part. The file has the word in one piece elsewhere."""
+    first = ["The decomposition of the solid needs heat.", *PROSE, "On the next day they weigh the decompo-"]
+    second = ["sition gases again and close the book.", *PROSE]
+    pages = [[(72, first)], [(72, second)]] if turn else [[(72, first), (330, second)]]
+    out = sheets(tmp_path / "foot.pdf", *pages)
+    assert "they weigh the decomposition gases again and close the book." in out, out
+
+
+def test_a_compound_divided_at_the_foot_of_a_column(tmp_path):
+    first = ["The long-range order of the solid is lost.", *PROSE, "On the next day they look for the long-"]
+    second = ["range order again and close the book.", *PROSE]
+    out = sheets(tmp_path / "compound.pdf", [(72, first), (330, second)])
+    assert "they look for the long-range order again" in out, out
+
+
+def test_a_column_that_goes_on_with_another_word_keeps_it(tmp_path):
+    """The next column can begin with a text of its own, and the word goes on somewhere else."""
+    first = ["The decomposition of the solid needs heat.", *PROSE, "On the next day they weigh the decompo-"]
+    second = ["the gases again, and they close the book.", *PROSE]
+    out = sheets(tmp_path / "other.pdf", [(72, first), (330, second)])
+    assert "they weigh the decompo- the gases again" in out, out
+
+
+def test_a_second_part_that_is_no_word_belongs_to_the_word_on_the_page_before(tmp_path):
+    first = [*PROSE, "On the next day they weigh the decompo-"]
+    out = sheets(
+        tmp_path / "page.pdf", [(72, first)], [(72, ["sition gases again and close the book.", *PROSE])]
+    )
+    assert "they weigh the decomposition gases again" in out, out
+
+
 def bold(path, lines, top=700, lead=13, size=11):
     """Lines of runs, each a text in bold or not."""
     canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
