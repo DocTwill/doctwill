@@ -588,21 +588,26 @@ def test_a_note_does_not_take_the_second_part_of_a_word_above_it(tmp_path, notes
 
 
 @pytest.mark.parametrize(
-    ("feet", "joined"),
+    ("feet", "notes", "joined"),
     [
-        ([(22, 39), (38, 23)], False),
-        ([(22, 23), (24, 25)], True),
-        ([(22, 73), (24, 25)], True),
-        ([(22,), (23,)], True),
+        ([(22, 39), (38, 23)], 1, False),
+        ([(36, 25), (26, 35)], 0, True),
+        ([(36, 25), (26, 35)], 1, False),
+        ([(22, 23), (24, 25)], 1, True),
+        ([(22, 73), (24, 25)], 1, True),
+        ([(22,), (23,)], 1, True),
     ],
-    ids=["booklet", "double pages", "a number read wrongly", "pages"],
+    ids=["booklet", "goes on", "left page", "double pages", "a number read wrongly", "pages"],
 )
-def test_the_next_sheet_of_a_booklet_does_not_go_on_with_a_word(tmp_path, feet, joined):
-    """Two pages that do not follow each other stand on each sheet, and their numbers have the same sum on all of them. The
-    next sheet begins with another page. The file knows none of the words."""
+def test_the_numbers_of_a_booklet_tell_whether_the_next_sheet_goes_on_with_a_word(
+    tmp_path, feet, notes, joined
+):
+    """Two pages that do not follow each other stand on each sheet, and their numbers have the same sum on all of them.
+    Every second sheet begins with the page that follows the last one, but not with the one that follows its left page.
+    The file knows none of the words."""
     first = [*PROSE, "On the next day the unions wrote to all of their undersi-"]
     second = ["gned members, and nobody answered before noon.", *PROSE]
-    texts = far_apart(tmp_path / "sheet.pdf", first, ["Plate 4 The lamp."], second, feet=feet)
+    texts = far_apart(tmp_path / "sheet.pdf", first, ["Plate 4 The lamp."] * notes, second, feet=feet)
     assert any("undersigned" in t for t in texts) == joined, texts
     assert any(t.endswith("undersi-") for t in texts) != joined, texts
 
