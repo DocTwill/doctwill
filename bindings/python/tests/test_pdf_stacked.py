@@ -144,6 +144,20 @@ def test_an_open_corner_is_an_empty_cell(tmp_path):
     assert rows(doc.content) == fields
 
 
+@pytest.mark.parametrize("walls", [[130], [130, 170, 220]])
+def test_a_title_in_a_box_over_the_first_columns_leaves_its_line_open(tmp_path, walls):
+    # Forms draw the name of a table like a tab. Its line has no upper rule and no side behind the box.
+    names = ["Name", "Size", "Pieces", "Price"]
+    boxes = [[f"Box {n}", str(n), str(4 * n), str(n + 0.5)] for n in range(1, 5)]
+    places = [-62, 150, 195, 265]
+    lines = [list(zip(places, row)) for row in [["Goods"], names, *boxes]]
+    level = [(0, SIDES[0], walls[0]), *((n, *SIDES) for n in range(1, 7))]
+    upright = [(SIDES[0], 0, 6), (walls[0], 0, 6), *((x, 1, 6) for x in [*walls[1:], SIDES[1]])]
+    doc = load(draw(tmp_path / "tab.pdf", lines, level, upright))
+    assert [[f for f in r if f] for r in rows(doc.content)] == [["Goods"], names, *boxes]
+    assert len(doc.tables) == 1
+
+
 def test_a_narrower_table_above_leaves_no_corner(tmp_path):
     # Both have their own names. The upper one begins further right.
     lines = [line(NAMES), *map(line, BODY[:3])]

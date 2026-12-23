@@ -339,25 +339,22 @@ fn open_corners(
 ) -> bool {
     let (nr, nc) = (ys.len() - 1, xs.len() - 1);
     let middle = |at: &[f32], k: usize| (at[k] + at[k + 1]) / 2.;
-    let open = |r: &usize| !drawn(v, xs[0], middle(ys, *r));
-    let deep = (0..nr).take_while(open).count();
-    // Two tables below each other that share a rule can begin at different places.
-    if deep == 0 || deep * 2 >= nr {
-        return false;
-    }
     let mut closed = false;
     for left in [true, false] {
+        let edge = if left { xs[0] } else { xs[nc] };
+        let open = |r: &usize| !drawn(v, edge, middle(ys, *r));
+        let deep = (0..nr).take_while(open).count();
+        // Two tables below each other that share a rule can begin at different places.
+        if deep == 0 || deep * 2 >= nr {
+            continue;
+        }
         let column = |k: usize| if left { k } else { nc - 1 - k };
         let open = |k: &usize| !drawn(h, ys[0], middle(xs, column(*k)));
         let wide = (0..nc).take_while(open).count();
         if wide == 0 || wide == nc {
             continue;
         }
-        let (side, end) = if left {
-            (xs[0], xs[wide])
-        } else {
-            (xs[nc], xs[nc - wide])
-        };
+        let (side, end) = (edge, xs[if left { wide } else { nc - wide }]);
         let (lo, hi) = (side.min(end), side.max(end));
         let inside = |p: &Point| lo < p.x && p.x < hi && ys[deep] < p.y && p.y < ys[0];
         if (0..deep).all(|r| drawn(v, end, middle(ys, r)) && !drawn(v, side, middle(ys, r)))
