@@ -2738,6 +2738,20 @@ impl Reading {
             kept,
         })
     }
+
+    /// The reading with the blocks that break these printed lines read line by line.
+    fn by_line(
+        spans: &[TextSpan],
+        ctx: &Context,
+        plain: &Plain,
+        breaks: &[crate::pdf_lines::Break],
+    ) -> Option<Reading> {
+        let plain = Plain {
+            apart: plain.apart,
+            ..regions(breaks, &plain.first)
+        };
+        Reading::of(spans, ctx, &plain)
+    }
 }
 
 /// What is better than a view of a page.
@@ -2925,7 +2939,7 @@ pub(super) fn recover(
         let reading = Reading::of(spans, &ctx, plain)?;
         let (covers, cut) = (reading.evidence.covers, reading.kept.broken());
         let reading = match cut {
-            true => reading.mended(spans, &ctx, plain)?,
+            true => Reading::by_line(spans, &ctx, plain, &reading.kept.breaks)?,
             false => reading,
         };
         Some((reading, covers, cut))
@@ -3058,14 +3072,7 @@ fn painted(spans: &[TextSpan], ctx: &Context, plain: &Plain) -> Option<(Reading,
         return Some((reading, 0));
     }
     let torn = reading.kept.lost + reading.kept.merged;
-    // The reading with the blocks that break these printed lines read line by line.
-    let by_line = |breaks: &[crate::pdf_lines::Break]| {
-        let plain = Plain {
-            apart: plain.apart,
-            ..regions(breaks, &plain.first)
-        };
-        Reading::of(spans, ctx, &plain)
-    };
+    let by_line = |breaks: &[crate::pdf_lines::Break]| Reading::by_line(spans, ctx, plain, breaks);
     let breaks = std::mem::take(&mut reading.kept.breaks);
     if let Some(whole) = by_line(&breaks).filter(|r| !r.kept.broken()) {
         let mut parted = |other: &Reading| {
