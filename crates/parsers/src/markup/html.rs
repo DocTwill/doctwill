@@ -1,7 +1,9 @@
 //! HTML as Markdown blocks. Tables leave the converter as numbered slots and
 //! come back through the shared grid renderer.
 use super::{
-    Node, Plan, citations, elements, lists,
+    Node, Plan, citations, elements,
+    lifted::{self, Lifted},
+    lists,
     unseen::{self, Unseen},
     xhtml,
 };
@@ -217,7 +219,7 @@ impl Reader {
     fn build(limits: Limits, written: Option<Written>) -> Self {
         let tables = Arc::new(Mutex::new((0, Vec::new())));
         let pictures = Arc::new(AtomicUsize::new(0));
-        let converter = converter(limits, &tables, &pictures, &written, &[]);
+        let converter = converter(limits, &tables, &pictures, &written, &[], &[]);
         Self {
             converter,
             limits,
@@ -241,6 +243,8 @@ impl Reader {
         // What nothing on the page can show is left out of all that reads it.
         let mut unseen = Unseen::find(&tree.root(), changes.styled.then_some(&*text));
         let _page = unseen.enter();
+        let mut lifted = Lifted::find(&tree.root(), &text);
+        let _lifts = lifted.enter();
         walk(tree.root(), |node| match &mut links {
             Some(links) => links.visit(node, limits.max_blocks),
             None => Ok(()),
@@ -256,7 +260,7 @@ impl Reader {
         self.lock()?.0 = *left;
         self.pictures.store(0, Ordering::Relaxed);
         let skipping;
-        let converter = if unseen.tags.is_empty() {
+        let converter = if unseen.tags.is_empty() && lifted.tags.is_empty() {
             &self.converter
         } else {
             skipping = converter(
@@ -264,6 +268,7 @@ impl Reader {
                 &self.tables,
                 &self.pictures,
                 &self.written,
+                &lifted.tags,
                 &unseen.tags,
             );
             &skipping
@@ -377,13 +382,14 @@ fn stated(head: &htmd::node::Node) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// The converter of a reader, which passes over the elements of the tags `skipped` that nothing on
-/// the page being read can show.
+/// The converter of a reader, which raises and lowers the text of elements of the tags `lifted`, and
+/// passes over those of the tags `skipped` that nothing on the page being read can show.
 fn converter(
     limits: Limits,
     tables: &Arc<Mutex<Tables>>,
     pictures: &Arc<AtomicUsize>,
     written: &Option<Written>,
+    lifted: &[&'static str],
     skipped: &[String],
 ) -> HtmlToMarkdown {
     let store = tables.clone();
@@ -447,6 +453,9 @@ fn converter(
             ],
             move |handlers: &dyn Handlers, el: &Element| wrapper(&found, handlers, el),
         );
+    }
+    if !lifted.is_empty() {
+        builder = builder.add_handler(lifted.to_vec(), elements::lift);
     }
     if !skipped.is_empty() {
         // What nothing on the page can show is passed over, whatever its tag.
@@ -1094,6 +1103,9 @@ struct Told {
     words: HashSet<String>,
     /// Whether a table in it tells by the places of its values what they are.
     table: bool,
+    /// The numbers with a raised or lowered one right behind them, as a text without the difference
+    /// has them: `103` for `10³`.
+    joined: HashSet<String>,
 }
 
 /// Compares the HTML versions of a message with the plain ones. A version can hold others, so each
@@ -1119,12 +1131,14 @@ impl Versions {
     }
 
     /// Whether the HTML version, these numbered parts, says more than the plain one, `said`: a table in
-    /// it tells by the places of its values what they are, and few words are missing. In plain text the
-    /// cells of a table are just words one after the other. Gives the number of words that are missing.
+    /// it tells by the places of its values what they are, or it raises a figure that the plain one
+    /// joins to the number before it, and few words are missing. In plain text the cells of a table are
+    /// just words one after the other. Gives the number of words that are missing.
     pub(super) fn tell_more(&mut self, pages: &[(usize, &str)], said: &str) -> Option<usize> {
         let mut may = false;
         for &(id, page) in pages {
-            may |= *self.places.entry(id).or_insert_with(|| may_place(page));
+            let more = || may_place(page) || lifted::may(page);
+            may |= *self.places.entry(id).or_insert_with(more);
         }
         if !may {
             return None;
@@ -1145,25 +1159,57 @@ impl Versions {
         }
         let missing = wanted.iter().filter(|word| !found.contains(word)).count();
         let few = missing * 10 <= wanted.len() || wanted.len() * 2 <= found.len();
-        (few && told.iter().any(|told| told.table)).then_some(missing)
+        let mut numbers = said.split_whitespace().map(number);
+        let joins = numbers.any(|number| told.iter().any(|told| told.joined.contains(number)));
+        (few && (joins || told.iter().any(|told| told.table))).then_some(missing)
     }
 
     fn read(&mut self, page: &str) -> Option<Told> {
         let reader = (self.reader).get_or_insert_with(|| Reader::new(self.limits));
         let page = reader.read(&markup(page), self.limits, &mut self.left, None);
         let page = page.ok()?;
-        let (mut found, mut table) = (HashSet::new(), false);
-        words(&page.text, &mut found);
+        let mut told = Told {
+            words: HashSet::new(),
+            table: false,
+            joined: HashSet::new(),
+        };
+        told.add(&scripts::untagged(&page.text));
         for plan in page.tables.into_iter().flatten() {
             let plan = plan.ok()?;
-            table |= plan.places();
-            plan.texts(&mut |text| words(text, &mut found));
+            told.table |= plan.places();
+            plan.texts(&mut |text| told.add(text));
         }
-        Some(Told {
-            words: found,
-            table,
-        })
+        Some(told)
     }
+}
+
+impl Told {
+    /// Add a text of the page, with marks around its raised and lowered parts.
+    fn add(&mut self, text: &str) {
+        words(text, &mut self.words);
+        if !scripts::marked(text) {
+            return;
+        }
+        let figure = |c: char| c.is_ascii_digit();
+        for word in scripts::words(text).filter(|word| scripts::marked(word)) {
+            let raised = scripts::parts(word).zip(scripts::parts(word).skip(1));
+            let joined = raised.into_iter().any(|((_, before), (script, part))| {
+                let part = part.trim_start_matches(['+', '-', '−', '–']);
+                script.is_some() && before.ends_with(figure) && part.starts_with(figure)
+            });
+            // What the plain version has for it is no word that is missing here.
+            let bare = scripts::bare(word);
+            words(&bare, &mut self.words);
+            if joined {
+                self.joined.insert(number(&bare).to_owned());
+            }
+        }
+    }
+}
+
+/// A word without the signs around it, such as brackets, stars and the end of a sentence.
+fn number(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
 }
 
 /// Collects the words of a text in small letters, and each sign of a script without spaces.

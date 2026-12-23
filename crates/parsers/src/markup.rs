@@ -3,6 +3,7 @@ mod charset;
 mod citations;
 mod elements;
 mod html;
+mod lifted;
 mod lists;
 mod mail;
 mod nodes;
@@ -564,9 +565,14 @@ impl<'a> Node<'a> {
             "msqrt" => ("√(", ")"),
             "mfenced" => ("(", ")"),
             "label" => ("", " "),
-            // In XML, `s` or `q` can be the name of any field.
-            _ if matches!(self, Self::Html(_)) => elements::signs(tag),
-            _ => ("", ""),
+            _ => match self {
+                Self::Html(node) => match lifted::script(node) {
+                    Some(script) => script.marks().into(),
+                    None => elements::signs(tag),
+                },
+                // In XML, `s` or `q` can be the name of any field.
+                Self::Xml(_) => ("", ""),
+            },
         };
         words.sign(start);
         let opened = words.text.len();

@@ -272,6 +272,39 @@ fn beside(before: &str, raised: &str) -> bool {
     }
 }
 
+/// What a text is that a file moves off its line by a length, in the unit of its size. One that is
+/// moved by less than a sixth of its size stands on its line; Word raises its own by a third.
+pub fn moved(by: i32, size: i32) -> Option<Script> {
+    match by.saturating_abs().saturating_mul(6) >= size {
+        _ if by == 0 => None,
+        true if by > 0 => Some(Script::Raised),
+        true => Some(Script::Lowered),
+        false => None,
+    }
+}
+
+/// Whether a text that a file only moves off its line is an exponent or a mark: a few signs without a
+/// gap that touch other text, `before` or `after` it. A longer one was moved to its place, as on a
+/// form, and letters between letters are an ornament.
+pub fn attached(text: &str, before: Option<char>, after: Option<char>) -> bool {
+    let sign = |c: &char| !c.is_whitespace() && !c.is_control();
+    let letter = |c: Option<char>| c.is_some_and(char::is_alphabetic);
+    let shown = text.trim();
+    let (mut signs, mut letters) = (0, letter(before) && letter(after));
+    for c in shown.chars() {
+        signs += 1;
+        letters &= c.is_alphabetic();
+        if signs > 8 || !sign(&c) {
+            return false;
+        }
+    }
+    let (first, last) = (text.chars().next(), text.chars().next_back());
+    let touches = |one: Option<char>, two: Option<char>| {
+        one.as_ref().is_some_and(sign) && two.as_ref().is_some_and(sign)
+    };
+    signs > 0 && !letters && (touches(before, first) || touches(last, after))
+}
+
 /// Whether a text holds one of the marks.
 pub fn marked(text: &str) -> bool {
     // In UTF-8 they are EF B7 92 to EF B7 95. Few texts have the first of these bytes.

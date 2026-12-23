@@ -2,7 +2,7 @@
 use super::{
     Node, Words, fenced, hidden_columns,
     html::{hashes, marks, plain},
-    lists, row_groups,
+    lifted, lists, row_groups,
 };
 use doctwill_core::{
     Result,
@@ -93,13 +93,27 @@ pub(super) fn signs(tag: &str) -> (&'static str, &'static str) {
 
 fn inline(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     let body = handlers.walk_children_content(el.node, el.context);
+    Some(signed(body, signs(el.tag), el).into())
+}
+
+/// The text of an element between two signs.
+fn signed(body: String, (start, end): (&str, &str), el: &Element) -> String {
     let text = body.trim();
     if text.is_empty() || text.contains('\n') || el.context.literal {
-        return Some(body.into());
+        return body;
     }
-    let (start, end) = signs(el.tag);
-    let (before, after) = body.split_once(text)?;
-    Some(format!("{before}{start}{text}{end}{after}").into())
+    let before = body.len() - body.trim_start().len();
+    let after = &body[before + text.len()..];
+    format!("{}{start}{text}{end}{after}", &body[..before])
+}
+
+/// The text of an element that a style raises or lowers ([`lifted`]).
+pub(super) fn lift(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    let part = handlers.fallback(el)?;
+    match lifted::script(el.node) {
+        Some(script) => Some(signed(part.content, script.marks().into(), el).into()),
+        None => Some(part),
+    }
 }
 
 /// The sign around the text of an element that is bold or italic
