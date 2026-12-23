@@ -2,6 +2,7 @@
 use super::{
     arrange, clean_key, columns, contents, gaps, grow,
     heads::{self, Rules},
+    level,
     listed::{Listed, Shown},
     paint, several, weave,
 };
@@ -2777,20 +2778,22 @@ pub(super) struct Ruled {
     /// Whether it was painted in layers that do not go down the page, or has a number behind the name
     /// of another row.
     doubt: bool,
+    /// Whether it tears rows of names and values that the reading by place keeps.
+    rows: bool,
     text: Joints,
 }
 
 impl Ruled {
     /// The page, unless another reading of the text around its tables is better: one that separates fewer
     /// places than this one breaks lines, or any if this one is in doubt. Without another one the page
-    /// would be read from the top, each run as a paragraph.
+    /// would be read from the top, each run as a paragraph: that keeps the rows which both readings tear.
     pub fn unless(mut self, other: impl FnOnce() -> Option<String>) -> Option<Vec<Part>> {
-        if self.torn == 0 && !self.doubt {
+        if self.torn == 0 && !self.doubt && !self.rows {
             return Some(self.parts);
         }
         let better = match other() {
             Some(other) => self.doubt || self.text.broken(&displayed(&other), false).0 < self.torn,
-            None => self.torn > 0 && self.torn >= self.joined,
+            None => self.rows || self.torn > 0 && self.torn >= self.joined,
         };
         (!better).then_some(self.parts)
     }
@@ -2830,13 +2833,14 @@ pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Opti
         })
         .cloned()
         .collect();
-    let doubt = evidence.layered && !in_order(&parts)
-        || super::level::mispaired(&around, &rows_of(&parts).join("\n"));
+    let shown = rows_of(&parts).join("\n");
+    let doubt = evidence.layered && !in_order(&parts) || level::mispaired(&around, &shown);
     Some(Ruled {
         parts,
         torn,
         joined,
         doubt,
+        rows: level::tears(&around, &shown),
         text: evidence.text,
     })
 }
