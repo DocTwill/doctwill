@@ -127,6 +127,8 @@ const MAX_OWN: (usize, usize) = (64, 100_000);
 const MAX_ROWS: usize = 5_000;
 /// Rows of a table that are looked at for text on both sides of a line.
 const MAX_CELLS: usize = 64;
+/// So many cells of a line can name the columns of a table below it.
+const NAMES: usize = 16;
 /// Lines in the margins of a page that are compared with the pages close by,
 /// at each edge from the edge inwards. Furniture stands at the edges.
 const MAX_MARKS: usize = 32;
@@ -580,6 +582,16 @@ impl<'a> Row<'a> {
         })
     }
 
+    /// What each cell says and where it stands: a quad or more parts the cells.
+    fn cells(&self) -> impl Iterator<Item = (String, Rect)> {
+        let near = |a: &&TextSpan, b: &&TextSpan| b.bbox.x - a.bbox.right() < QUAD * self.size;
+        self.spans.chunk_by(near).filter_map(|runs| {
+            let area = runs.iter().map(|run| run.bbox).reduce(|a, b| a.union(&b))?;
+            let said: Vec<&str> = runs.iter().map(|run| run.text.trim()).collect();
+            Some((said.join(" "), area))
+        })
+    }
+
     /// The line has text on both sides of `x`.
     fn parted(&self, x: f32) -> bool {
         let boxes = || self.spans.iter().map(|s| &s.bbox);
@@ -997,6 +1009,12 @@ fn brief(text: &str) -> bool {
     let year = |n: &str| n.parse().is_ok_and(|n: usize| (1900..2100).contains(&n));
     let short = |n: &str| n.len() < 5 && !year(n);
     letters(text) == 0 && numbers.by_ref().take(2).all(short) && numbers.next().is_none()
+}
+
+/// A cell with nothing but a number and the signs of money.
+fn amount(text: &str) -> bool {
+    let number = |c: char| c.is_numeric() || c.is_whitespace() || ".,'’()+-–−%$€£¥".contains(c);
+    text.contains(char::is_numeric) && text.chars().all(number)
 }
 
 /// A line with nothing but a year, unless that is the number of its page.
@@ -2226,6 +2244,43 @@ impl Furniture {
             last && edges.iter().filter(crossed).any(cells)
                 || lines.iter().filter(crossed).any(|s| cells(s) || under(s))
         };
+        // The years and the units of a report come again on each of its pages. Two cells are years or say the
+        // same, and two have their middle or their right edge in common with the amounts of two rows below.
+        let years = |a: &Row, b: &Row| {
+            let cells: Vec<(String, Rect)> = a.cells().take(NAMES).collect();
+            let unit = |c: char| c.is_alphanumeric() || "%$€£¥".contains(c);
+            let twice = |i: usize| {
+                let said = &cells[i].0;
+                said.contains(unit) && cells[..i].iter().any(|c| c.0 == *said)
+            };
+            let years = cells.iter().filter(|c| year(&c.0, page)).count();
+            if years < FEW && !(1..cells.len()).any(twice) {
+                return false;
+            }
+            let named = |r: &&Row| {
+                let amounts: Vec<Rect> = r.cells().filter(|c| amount(&c.0)).map(|c| c.1).collect();
+                let near = |a: f32, b: f32| (a - b).abs() <= PLACE;
+                let there = |a: &Rect, b: &Rect| {
+                    near(a.center().x, b.center().x) || near(a.right(), b.right())
+                };
+                let over = |c: &&(String, Rect)| amounts.iter().any(|at| there(&c.1, at));
+                cells.iter().filter(over).nth(FEW - 1).is_some()
+            };
+            let below = rows.iter().filter(|r| r.y <= b.y);
+            below.filter(named).nth(FEW - 1).is_some()
+        };
+        // Names of groups of columns, "Group" and "Parent", stand right above the years.
+        let group = |a: &Row, b: &Row| {
+            let above = |next: &&Row| {
+                let more = 2. * a.size;
+                let sides =
+                    a.rect.x >= next.rect.x - more && a.rect.right() <= next.rect.right() + more;
+                sides && a.y - next.y <= APART * pitch
+            };
+            !a.whole() && after(a).filter(above).is_some_and(|next| years(next, b))
+        };
+        let joined =
+            |a: &Row, b: &Row, last: bool| joined(a, b, last) || years(a, b) || group(a, b);
         let top = visible.y + height;
         let order: Vec<usize> = (0..rows.len()).collect();
         // The title of a form stands right over what is written there, that of
@@ -2251,6 +2306,23 @@ impl Furniture {
                 || r.whole() && everywhere(r) && text(next) && !margins.labels(next, page)
         };
         let mut head = edge(&rows, &order, pitch, head, cue, joined, over);
+        // Under the title of a chapter, which not most pages have, a line with cells over two rows with as many
+        // of them is the head of a table.
+        let chapter = |r: &Row| r.size > NOT_LARGER * wide && !most(r, true);
+        if let Some(title) = head.iter().position(|(i, _)| chapter(&rows[*i])) {
+            let last = head.last().map_or(title, |(i, _)| *i);
+            let table = |r: &Row| {
+                let cells = r.cells().count();
+                let mut below = rows[last + 1..]
+                    .iter()
+                    .filter(|row| row.cells().count() >= cells);
+                cells > 1 && below.nth(FEW - 1).is_some()
+            };
+            let names =
+                |(i, cue): &(usize, Cue)| !cue.counts && !most(&rows[*i], true) && table(&rows[*i]);
+            let names = head.iter().skip(title + 1).position(names);
+            head.truncate(names.map_or(head.len(), |at| title + 1 + at));
+        }
         // Below the title of every page stands the text.
         head.retain(|(_, cue)| standing.is_empty() || cue.counts || cue.said);
         let order: Vec<usize> = (0..rows.len()).rev().collect();
