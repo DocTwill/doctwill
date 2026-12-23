@@ -1655,6 +1655,9 @@ impl Joints {
     /// How often the letters around each place stand on the page, and in the other reading.
     fn found(&mut self, text: &str, rows: bool) -> HashMap<&[char], (usize, usize)> {
         self.close();
+        if self.windows.is_empty() {
+            return HashMap::new();
+        }
         let page: Vec<char> = text
             .chars()
             .filter(|c| c.is_alphanumeric() || rows && *c == '\n')
