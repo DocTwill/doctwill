@@ -819,6 +819,14 @@ fn seen(
     let paragraphs: Vec<usize> = paragraphs.collect();
     let paragraph = |at: usize| paragraphs.partition_point(|end| *end <= at);
     let lines: HashSet<String> = view.lines().map(letters).collect();
+    let shown = OnceCell::new();
+    // How many letters of a text the view has one behind the other, from its first ones on.
+    let along = |text: &str, from: usize| {
+        let all = || -> Vec<char> { view.chars().filter(|c| c.is_letter_or_digit()).collect() };
+        let shown = shown.get_or_init(all).iter();
+        let own = shown.skip((from + 1).saturating_sub(paint::WINDOW));
+        own.zip(text.chars()).take_while(|(a, b)| **a == *b).count()
+    };
     for (i, block) in blocks.iter_mut().enumerate() {
         let n = texts[i].chars().count();
         // Links and marks have letters as well, but other paragraphs stand between two texts.
@@ -827,7 +835,18 @@ fn seen(
             let most = if one { n.max(LETTERS) } else { paint::WINDOW };
             (from + n - paint::WINDOW).abs_diff(to) > most
         };
-        block.torn = places[i].zip(ends[i]).is_some_and(apart);
+        // Its end can have the letters of others, as "in the pool" has. Then it is torn if the view goes
+        // another way behind more than half of it: the last line of a paragraph and a caption beside it
+        // are one line of the page. A name before its text is short.
+        let ends_alone = |from: usize| {
+            let same = along(&texts[i], from);
+            same * 2 > n && same + paint::WINDOW <= n
+        };
+        block.torn = match (places[i], ends[i]) {
+            (Some(from), Some(to)) => apart((from, to)),
+            (Some(from), None) => ends_alone(from),
+            _ => false,
+        };
         let short = (paint::WINDOW..=LETTERS).contains(&n);
         let lost = places[i].is_none() && short && !lines.contains(&texts[i]);
         block.known = !block.torn && !lost;
@@ -1424,6 +1443,43 @@ mod tests {
             falls("Figure 1: A mill\n\nTable 3: Mills\n\nFigure 2. A road\n\nTable 2: Roads"),
             1
         );
+    }
+
+    #[test]
+    fn a_paragraph_and_the_caption_beside_its_last_line_are_no_wide_text() {
+        let known = |first: &str, second: &str| {
+            let line = format!("{first} {second}");
+            let page = [
+                ("The garden behind the house", [60., 536., 700., 720.]),
+                (&*line, [60., 536., 72., 114.]),
+                (
+                    "Nobody has seen the pool in the garden from above in the snow of the winter",
+                    [310., 536., 500., 560.],
+                ),
+                ("The house at the river", [60., 536., 20., 30.]),
+            ];
+            let parts = painted(&page);
+            // The view has the two apart, and the last letters stand on the page twice.
+            let view = [page[0].0, first, page[2].0, second, page[3].0].join("\n\n");
+            let mut blocks: Vec<Block> = parts
+                .iter()
+                .map(|p| Block::of(p, &HashMap::new()))
+                .collect();
+            let texts: Vec<String> = parts.iter().map(text).collect();
+            let begins = places_in(&view, &texts, End::First);
+            seen(&texts, begins, &edges(&parts, 10.), &mut blocks, &view);
+            blocks[1].known
+        };
+        let long = "In winter the water is as warm as in summer, and the lamps burn until ten";
+        assert!(!known(
+            long,
+            "The pool in the garden from above in the snow of the winter"
+        ));
+        // A name before its text is no paragraph.
+        assert!(known(
+            "The view",
+            "How we see the pool in the garden from above in the snow of the winter"
+        ));
     }
 
     #[test]
