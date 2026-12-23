@@ -39,6 +39,39 @@ Deskripsi dibuat secara otomatis|Konten yang dihasilkan AI mungkin salah
 تم إنشاء الوصف تلقائياً|قد يكون المحتوى الذي تم إنشاؤه بواسطة الذكاء الاصطناعي غير صحيح
 התיאור נוצר באופן אוטומטי|תוכן בינה מלאכותית גנרטיבית עשוי להיות שגוי";
 
+/// What programs call a picture that has a number and no words.
+const COUNTED: [&str; 8] = [
+    "image",
+    "picture",
+    "graphic",
+    "grafik",
+    "imagen",
+    "imagem",
+    "immagine",
+    "afbeelding",
+];
+
+/// What Office says about a piece of the screen, and search engines about what they find, in public files.
+const STANDING: [&str; 8] = [
+    "screen clipping",
+    "bildschirmausschnitt",
+    "related image",
+    "see the source image",
+    "quellbild anzeigen",
+    "imagen relacionada",
+    "imagem relacionada",
+    "gambar terkait",
+];
+
+/// How a name of Google Slides begins, an address inside a browser or a help file, and the sentence of
+/// PubMed Central about each of its pictures.
+const PLACED: [&str; 4] = [
+    "google shape;",
+    "blob:",
+    "mk:@",
+    "an external file that holds a picture, illustration, etc.",
+];
+
 /// Take a picture out of a frame that holds nothing else.
 pub(super) fn unframe(elements: &mut [Element]) {
     for element in elements {
@@ -87,13 +120,6 @@ pub(super) fn holds(element: &Element) -> bool {
 /// Whether Office supplied a file name in place of alternative text. A caption can
 /// mention an image by name, even as its last word. Keep that sentence intact.
 fn image_name(text: &str) -> bool {
-    // Office assigns image1, image2, ... to media in a package.
-    if let Some(number) = text.strip_prefix("image")
-        && !number.is_empty()
-        && number.bytes().all(|c| c.is_ascii_digit())
-    {
-        return true;
-    }
     let Some((stem, extension)) = text.rsplit_once('.') else {
         return false;
     };
@@ -110,6 +136,7 @@ fn image_name(text: &str) -> bool {
         ':', '?', '#', '"', '<', '>', '/', '\\', '\n', '\r', '!', '。', '！', '？',
     ]) || first.starts_with(char::is_uppercase)
         && words.any(|word| word.chars().all(char::is_lowercase))
+        && !taken(stem)
     {
         return false;
     }
@@ -131,6 +158,39 @@ fn image_name(text: &str) -> bool {
             | "heif"
             | "avif"
     )
+}
+
+/// Whether a name holds a day and a time to the second, which no sentence does:
+/// `Screen Shot 2026-03-04 at 10.55.08 AM`.
+fn taken(name: &str) -> bool {
+    let has = |digits: [[usize; 2]; 3]| {
+        let mut words = name.split(|c: char| c.is_whitespace() || c == '@');
+        words.any(|word| {
+            let parts: Vec<&str> = word.splitn(4, ['-', '.']).collect();
+            parts.len() == 3
+                && parts.iter().zip(digits).all(|(part, [least, most])| {
+                    (least..=most).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_digit())
+                })
+        })
+    };
+    has([[4, 4], [2, 2], [2, 2]]) && has([[1, 2], [2, 2], [2, 2]])
+}
+
+/// Whether a program put this where it had no description. It says nothing about the picture.
+fn placed(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let counted = COUNTED.iter().any(|kind| {
+        text.strip_prefix(kind).is_some_and(|rest| {
+            let number = rest.trim_start_matches([' ', '_', '-']);
+            !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())
+        })
+    });
+    // The picture of a mail: `cid:image001.png@01D2083B.876BD750`.
+    let mail = text.starts_with("cid:") && text.contains('@') && !text.contains(' ');
+    counted
+        || mail
+        || STANDING.contains(&text.as_str())
+        || PLACED.iter().any(|start| text.starts_with(start))
 }
 
 /// A full local path can have spaces. A file URI's scheme ignores case.
@@ -166,6 +226,7 @@ pub(crate) fn written(description: &str) -> bool {
         && !local_path(text)
         && !image_name(text)
         && !picture_itself(text)
+        && !placed(text)
         && !tags
         && !SIGNATURES.split(['\n', '|']).any(|s| text.contains(s))
 }
@@ -198,6 +259,18 @@ mod tests {
             "Ein Bild, das Text enthält.\n\nBeschreibung automatisch generiert.",
             "Imagen que contiene texto\n\nDescripción generada con confianza alta",
             "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+            "Screen Shot 2026-03-04 at 10.55.08\u{202f}AM.png",
+            "Captura de Tela 2026-03-04 às 9.05.08.png",
+            "CleanShot 2026-03-04 at 10.55.08@2x.png",
+            "Screenshot from 2026-03-04 10-55-08.png",
+            "Picture 16",
+            "Grafik_7",
+            "Screen Clipping",
+            "Related image",
+            "Google Shape;319;p56",
+            "cid:image001.jpg@01D2083B.876BD750",
+            r"mk:@MSITStore:C:\Program%20Files\Help.chm::/pump.png",
+            "An external file that holds a picture, illustration, etc. Object name is nn1.jpg",
         ] {
             assert!(!written(text), "{text}");
         }
@@ -218,6 +291,14 @@ mod tests {
             "file formats",
             "data: sales of 2025",
             "4.5 °C",
+            "Pump on 2026-03-04, see version 1.05.png",
+            "Seen at 10.55.08 in gauge.png",
+            "Screen clipping of the portal",
+            "Related image of the pump",
+            "CID: dissociation of ions @ 30 eV",
+            "Figure 2",
+            "Picture 16 shows the seals",
+            "Image result for pump",
         ] {
             assert!(written(text), "{text}");
         }

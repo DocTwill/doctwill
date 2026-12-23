@@ -20,6 +20,9 @@ CAPTIONS = (
     "Picture of the valve in section",
     "A picture containing the pressure reading at startup.",
     "C: coarse adjustment",
+    "The gauge on 2026-03-04 at 10.55.08",
+    "CID: dissociation of ions @ 30 eV",
+    "Image result for pump",
 )
 OMITTED = (
     r"Z:\Private drawings\Inlet.BMP",
@@ -37,6 +40,13 @@ OMITTED = (
     "一張含有 文字 的圖片\n\n自動產生的描述",
     "Obsah obrázku mapa\n\nPopis vygenerován s vysokou mírou spolehlivosti",
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+    "Bildschirmfoto 2026-03-04 um 10.55.08.png",
+    "Picture 16",
+    "Bildschirmausschnitt",
+    "See the source image",
+    "Google Shape;319;p56",
+    "cid:image001.jpg@01D2083B.876BD750",
+    r"mk:@MSITStore:C:\Private%20files\Help.chm::/pump.png",
 )
 
 
