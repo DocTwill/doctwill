@@ -162,7 +162,7 @@ fn class(c: char) -> char {
 }
 
 /// The sign that faces the other way.
-fn mirrored(c: char) -> Option<char> {
+pub(crate) fn mirrored(c: char) -> Option<char> {
     const PAIRS: [(char, char); 7] = [
         ('(', ')'),
         ('[', ']'),

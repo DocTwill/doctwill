@@ -1496,6 +1496,7 @@ mod tests {
                 along: body.along,
                 length: body.length,
                 height: body.size,
+                exact: true,
             },
             span: body.span().unwrap(),
             body,

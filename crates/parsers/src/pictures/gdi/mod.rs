@@ -797,14 +797,15 @@ impl Drawing<'_> {
         };
         let scene = self.scene.take().unwrap_or_default();
         let (pieces, hidden, whole) = scene.settle(self.budget);
-        // An equation without one of its runs is another one.
-        let fits = match whole && self.unread == 0 && !cut {
+        // An equation without one of its runs is another one, and so is a number without a sign.
+        let whole = whole && self.unread == 0 && !cut;
+        let fits = match whole {
             true => words::fits(&pieces),
             false => Vec::new(),
         };
         Ok(Words {
             fits,
-            lines: words::lines(pieces),
+            lines: words::lines(pieces, whole),
             unread: self.unread,
             cut,
             hidden,
@@ -961,6 +962,7 @@ impl Drawing<'_> {
             along,
             length: body.length,
             height: size,
+            exact: stored.is_some(),
         };
         // Of a run that is cut, the words that stand inside still show. A run that is read from
         // right to left does not say which those are.
