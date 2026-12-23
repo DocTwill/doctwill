@@ -383,6 +383,17 @@ def test_visible_drawings_keep_written_descriptions_and_their_place(fmt):
         assert doc.content == "Here today\n\n河口\n\nFlood stages & gates\n\nNext"
 
 
+@pytest.mark.parametrize("fmt", ["odt", "ods"])
+def test_a_span_or_a_repetition_of_nought_counts_as_one(fmt):
+    """LibreOffice reads it so. The whole file was refused."""
+    first = row(cell("Pier", number_columns_spanned=0, number_rows_spanned=0), cell("Boats", number_columns_repeated=0))
+    rows = first + row("North", "4", number_rows_repeated=0)
+    column = tag("table-column", number_columns_repeated=0) * 2
+    doc = load(fmt, table(column, rows), include_table_cells=True)
+    cells = [(c["row"], c["column"], c["rowspan"], c["colspan"], c["text"]) for c in doc.tables[0]["cells"]]
+    assert cells == [(1, 1, 1, 1, "Pier"), (1, 2, 1, 1, "Boats"), (2, 1, 1, 1, "North"), (2, 2, 1, 1, "4")]
+
+
 def test_descriptions_in_a_table_and_title_fields_have_distinct_roles():
     body = p("Field <text:title>Report</text:title>")
     body += table(row(tag("table-cell", "<draw:g><svg:desc>River mouth</svg:desc></draw:g>")))

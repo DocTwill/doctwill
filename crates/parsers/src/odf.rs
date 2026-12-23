@@ -51,13 +51,12 @@ pub(super) fn tag<'a>(node: Element<'a>) -> &'a str {
 }
 
 /// How many rows or cells an element stands for, or covers.
+/// How often a cell, a row or a column stands there, or how many of them it takes. Some programs write 0,
+/// which others read as 1.
 pub(super) fn count(node: Element<'_>, key: &str) -> Result<usize> {
-    attr(node, key)
-        .unwrap_or("1")
-        .parse()
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| invalid("invalid OpenDocument repetition"))
+    let count = attr(node, key).unwrap_or("1").parse::<usize>();
+    let count = count.map_err(|_| invalid("invalid OpenDocument repetition"))?;
+    Ok(count.max(1))
 }
 
 /// The level of a heading, from 1.
