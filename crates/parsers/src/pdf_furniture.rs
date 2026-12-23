@@ -106,9 +106,6 @@ const AROUND: usize = 5;
 /// more. Of 73 other large lines in the margins of these files four do, and
 /// they are running heads that the file did not tag, no titles or headings.
 const MANY: (usize, f32) = (3, 2. / 3.);
-/// Pages one after the other, or every second one, that have the same line in letters larger than the
-/// text. It is the title of the chapter then, and its first copy the heading.
-const CHAPTER: usize = 4;
 /// The title of a chapter over its pages has letters less than so many times as large as the text, and
 /// less than this share of the height of the page. That of a page of a catalogue, or of a slide, is larger.
 const CHAPTERED: (f32, f32) = (1.6, 0.03);
@@ -347,13 +344,11 @@ impl<'a> Row<'a> {
     /// the same but for a page number that counts on, while it is not larger
     /// than the text or ends with that number; or it is said once and ends
     /// with the number of its page. A caption, whose number counts on from
-    /// page to page, is none. A larger line can stand `low` at the foot of many
-    /// pages, or be the title of a chapter that is `whole` in one line.
+    /// page to page, is none.
     fn cue(
         &self,
         wide: f32,
         (page, only, numbered): (usize, bool, bool),
-        (low, whole): (bool, bool),
         again: &[Copy],
         margins: &Margins,
     ) -> Option<Cue> {
@@ -398,18 +393,9 @@ impl<'a> Row<'a> {
             if copies().any(|c| c.before) {
                 cue.leaves = Leaves::Always;
             }
-            // Below a heading stands its text, so that a line at the foot of many pages is none.
-            // Two letters of a file can have the same signature there.
-            let often = |c: &Copy| {
-                let pages = margins.pages(c.mark, false);
-                pages >= MANY.0 && 3 * pages >= margins.marks.len()
-            };
             let furniture = not_larger
-                || low && copies().any(often)
                 || number.is_some()
-                || copies().any(|c| margins.pages(c.mark, true) >= margins.many())
-                || copies().any(|c| margins.parted(c.mark) >= margins.many())
-                || whole && copies().any(|c| c.row >= CHAPTER);
+                || copies().any(|c| margins.pages(c.mark, true) >= margins.many());
             return furniture.then_some(cue);
         }
         let own = number.is_some_and(|(own, value)| own && value == Some(page + 1));
@@ -855,8 +841,6 @@ struct Mark {
     /// The same with its parts in the order of their letters, if it has several. The left and the right
     /// page of a book show them the other way round.
     turned: Vec<String>,
-    /// The letters and digits of each of these parts.
-    parts: Vec<String>,
     /// Its words with the number at one end of it moved to the other one, however close it stands.
     moved: Vec<String>,
     /// A number at one end of it stands apart from the words, as that of a page.
@@ -880,7 +864,6 @@ impl Mark {
             key: words.concat(),
             words,
             turned: Vec::new(),
-            parts: Vec::new(),
             moved: Vec::new(),
             apart: false,
         }
@@ -970,7 +953,6 @@ fn marks_of(runs: &[(Rect, String)]) -> Vec<Mark> {
             key: squeeze(&shown),
             words: words(&shown),
             turned: parts.iter().flat_map(|part| words(part)).collect(),
-            parts: parts.iter().map(|part| squeeze(part)).collect(),
             moved,
         }
     };
@@ -1227,8 +1209,6 @@ pub(super) struct Margins {
     /// On how many pages a line stands, by its key and its place, and the
     /// same for keys without their digits.
     pages: OnceLock<[QuickMap<(String, i32), usize>; 2]>,
-    /// The same for the parts of the lines that have several.
-    parts: OnceLock<QuickMap<(String, i32), usize>>,
     /// The words of their lines and of each run, and how tall they stand on
     /// the page with the tallest of them and on the others.
     words: OnceLock<HashMap<String, Tallest>>,
@@ -1242,7 +1222,6 @@ impl Margins {
             runs,
             marks,
             pages: OnceLock::new(),
-            parts: OnceLock::new(),
             words: OnceLock::new(),
             stands: OnceLock::new(),
         }
@@ -1333,35 +1312,6 @@ impl Margins {
         let near = (at.saturating_sub(1)..=at.saturating_add(1)).map(|at| (key.clone(), at));
         near.filter_map(|at| pages[usize::from(!exact)].get(&at))
             .sum()
-    }
-
-    /// The most pages that have one of the parts of this line at its height: beside the title of a journal
-    /// stands that of the article.
-    fn parted(&self, mark: &Mark) -> usize {
-        let place = |m: &Mark| (m.y / PLACE).floor() as i32;
-        let pages = self.parts.get_or_init(|| {
-            let mut pages: QuickMap<(String, i32), usize> = QuickMap::default();
-            for page in 0..self.marks.len() {
-                let marks = self.page(page).unwrap_or_default();
-                let parts = marks
-                    .iter()
-                    .flat_map(|m| m.parts.iter().map(|part| (part.clone(), place(m))));
-                for part in parts.collect::<HashSet<_>>() {
-                    *pages.entry(part).or_default() += 1;
-                }
-            }
-            pages
-        });
-        let at = place(mark);
-        let on = |part: &String| -> usize {
-            let near = (at.saturating_sub(1)..=at.saturating_add(1)).map(|at| (part.clone(), at));
-            near.filter_map(|at| pages.get(&at)).sum()
-        };
-        let parts = mark
-            .parts
-            .iter()
-            .filter(|part| letters(part) >= MIN_LETTERS);
-        parts.map(on).max().unwrap_or_default()
     }
 
     /// Whether the lowest line of page `page` is its number, wherever the text above it ends. The lowest
@@ -1548,8 +1498,6 @@ struct Copy<'a> {
     beside: bool,
     /// Its number stands at the other end on a page close by.
     turns: bool,
-    /// So many pages have it one after the other, or every second one.
-    row: usize,
 }
 
 /// Titles, captions and labels have numbers too, "Rule 8", and stand in one
@@ -1740,19 +1688,6 @@ fn repeated<'a>(
             beside =
                 labelled(&steps, at, dense, true) && numbers.get_or_init(count).iter().any(other);
         }
-        let same = |j: Option<usize>| copies.iter().any(|c| Some(c.0) == j && !c.1);
-        // Where every second page of a book has it, those between have a running line of their own.
-        let other = |j: usize| {
-            let mut marks = margins.page(j).unwrap_or_default().iter();
-            marks.any(|o| (o.y - mark.y).abs() <= PLACE && margins.pages(o, false) >= FEW)
-        };
-        let ahead = (1..=page).take_while(|n| same(Some(page - n))).count();
-        let behind = (1..).take_while(|n| same(Some(page + n))).count();
-        let second = |j: Option<usize>, between: usize| same(j) && other(between);
-        let left =
-            (1..).take_while(|n| second(page.checked_sub(2 * n), (page + 1).saturating_sub(2 * n)));
-        let right = (1..).take_while(|n| second(Some(page + 2 * n), page + 2 * n - 1));
-        let row = 1 + (ahead + behind).max(left.count() + right.count());
         Some(Copy {
             mark,
             before,
@@ -1762,7 +1697,6 @@ fn repeated<'a>(
             label,
             beside,
             turns,
-            row,
         })
     };
     own.iter().filter_map(find).collect()
@@ -2308,11 +2242,6 @@ impl Furniture {
         let text = |r: &Row| !again.iter().any(|c| c.mark.under(r));
         let after = |r: &Row| rows.iter().find(|next| next.y < r.y);
         let foot = |r: &Row| (r.y - visible.y) / height;
-        // The title of a chapter, or a line of most pages.
-        let steady = |r: &Row| {
-            let mut copies = again.iter().filter(|c| c.mark.under(r));
-            copies.any(|c| c.row >= CHAPTER || margins.pages(c.mark, true) >= margins.many())
-        };
         let ends = rows
             .last()
             .is_some_and(|r| alone(&r.text) && margins.ends(r, page));
@@ -2329,17 +2258,7 @@ impl Furniture {
                     apart: true,
                 });
             }
-            // The title of a page can go on in a second line, which fewer pages have.
-            let size = |next: &&Row| next.size.max(r.size) <= NOT_LARGER * next.size.min(r.size);
-            let goes_on = |next: &Row| r.y - next.y <= APART * LEADING * r.size && !steady(next);
-            let small = r.size < CHAPTERED.0 * wide && r.size < CHAPTERED.1 * height;
-            let whole = || small && !after(r).filter(size).is_some_and(goes_on);
-            let at = if r.y > middle {
-                (false, whole())
-            } else {
-                (foot(r) <= BAND, false)
-            };
-            let cue = r.cue(wide, (page, only, numbered), at, &again, margins);
+            let cue = r.cue(wide, (page, only, numbered), &again, margins);
             cue.filter(|cue| !title(r, cue) && (r.short() || most(r, false)))
         };
         let sides = OnceCell::new();
@@ -2420,11 +2339,10 @@ impl Furniture {
         let blanks = |r: &Row| r.whole() && r.cells(true).nth(1).is_some();
         let parted = |next: &Row| blanks(next) || after(next).is_some_and(blanks);
         let piece = |r: &Row| r.whole() && !(blanks(r) && after(r).is_some_and(parted));
-        let line = |r: &Row| {
+        let full = |r: &Row| {
             let wide = 2. * r.rect.width >= visible.width;
-            wide && (r.size - body).abs() <= 0.15 * body && piece(r)
+            wide && (r.size - body).abs() <= 0.15 * body && piece(r) && text(r)
         };
-        let full = |r: &Row| line(r) && text(r);
         let head = |r: &Row| (top - r.y) / height;
         // Two full lines are no rows of a table, so that a line with parts over them has no names of columns.
         let lines = |r: &Row| full(r) && after(r).is_some_and(|next| piece(next) && text(next));
