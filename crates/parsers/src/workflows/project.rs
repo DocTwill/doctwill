@@ -1,11 +1,14 @@
 //! MS-OVBA 2.3.4.2 (dir), 2.3.4.3 (module streams) and 2.4.1 (compression).
 //! Bound expansion *while* decoding. Reading the entire project first and checking
 //! the size afterwards would let many directory entries expand the same bytes.
-use super::{MAX_PART, forms};
-use cfb::CompoundFile;
+use super::{
+    MAX_PART,
+    container::{self, Container},
+    forms,
+};
 use std::{
     collections::{HashMap, HashSet},
-    io::{Cursor, Read},
+    io::Read,
 };
 
 pub(super) struct Project {
@@ -202,11 +205,12 @@ fn expand(mut input: &[u8], limit: usize) -> Option<Vec<u8>> {
 }
 
 fn stream(
-    file: &mut CompoundFile<Cursor<&[u8]>>,
+    file: &mut Container,
     prefix: &str,
     name: &str,
     offset: usize,
-    left: &mut usize,
+    packed: &mut usize,
+    left: usize,
 ) -> Option<Vec<u8>> {
     if name.contains(['/', '\\', '\0']) || name.is_empty() {
         return None;
@@ -214,11 +218,11 @@ fn stream(
     let mut bytes = vec![];
     file.open_stream(format!("{prefix}VBA/{name}"))
         .ok()?
-        .take(*left as u64 + 1)
+        .take(*packed as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    *left = left.checked_sub(bytes.len())?;
-    expand(bytes.get(offset..)?, *left)
+    *packed = packed.checked_sub(bytes.len())?;
+    expand(bytes.get(offset..)?, left)
 }
 
 pub(super) fn decode(page: u16, bytes: &[u8]) -> String {
@@ -240,9 +244,7 @@ pub(super) fn read(bytes: Vec<u8>) -> Option<Project> {
 
 /// Whether a legacy BIFF8 `.xls` CFB container holds an embedded VBA project storage.
 pub(super) fn has_xls_vba(bytes: &[u8]) -> bool {
-    CompoundFile::open(Cursor::new(bytes))
-        .ok()
-        .is_some_and(|file| file.is_storage("_VBA_PROJECT_CUR"))
+    container::open(bytes).is_some_and(|file| file.is_storage("_VBA_PROJECT_CUR"))
 }
 
 /// Read the VBA project embedded inside a legacy `.xls` CFB file (`_VBA_PROJECT_CUR/`).
@@ -251,9 +253,12 @@ pub(super) fn read_xls(bytes: &[u8]) -> Option<Project> {
 }
 
 fn read_in(bytes: &[u8], prefix: &str) -> Option<Project> {
-    let mut file = CompoundFile::open(Cursor::new(bytes)).ok()?;
-    let mut left = MAX_PART * 2; // compressed streams, metadata and decoded source share this budget
-    let directory = stream(&mut file, prefix, "dir", 0, &mut left)?;
+    let mut file = container::open(bytes)?;
+    // A stream holds the compiled form of its code too, which can be longer than the code. All streams
+    // together are not longer than the file, unless the directory names one of them again and again.
+    let mut packed = bytes.len();
+    let mut left = MAX_PART * 2; // The directory and the code of all modules.
+    let directory = stream(&mut file, prefix, "dir", 0, &mut packed, left)?;
     left = left.checked_sub(directory.len())?;
     let mut data = directory.as_slice();
     let wide = |bytes: &[u8]| {
@@ -284,7 +289,8 @@ fn read_in(bytes: &[u8], prefix: &str) -> Option<Project> {
                 if !super::lex::identifier(&name) || !seen.insert(name.to_lowercase()) {
                     return None;
                 }
-                let raw = stream(&mut file, prefix, &part.take()?, offset.take()?, &mut left)?;
+                let (part, offset) = (part.take()?, offset.take()?);
+                let raw = stream(&mut file, prefix, &part, offset, &mut packed, left)?;
                 let code = decode(page?, &raw);
                 if code.trim().is_empty() || code.contains('\0') {
                     return None;
@@ -409,6 +415,53 @@ mod tests {
         // Without sound sizes inside, the whole one is all there is.
         let read = tags(&[0x0d, 0, 4, 0, 0, 0, 9, 9, 9, 9, 0x10, 0, 0, 0, 0, 0], 950);
         assert_eq!(read.unwrap(), [(0x0d, 4), (0x10, 0)]);
+    }
+    /// Chunks of 4,096 bytes as they are, with blanks behind the last ones.
+    fn packed(data: &[u8]) -> Vec<u8> {
+        let mut all = vec![1];
+        for chunk in data.chunks(4096) {
+            all.extend(0x3fff_u16.to_le_bytes());
+            all.extend(chunk);
+            all.extend(vec![b' '; 4096 - chunk.len()]);
+        }
+        all
+    }
+    /// A project whose modules all name one stream, with so many bytes in front of the code.
+    fn compiled(before: usize, modules: usize, code: &str) -> Vec<u8> {
+        let mut dir = vec![];
+        let mut add = |tag: u16, data: &[u8]| {
+            dir.extend(tag.to_le_bytes());
+            dir.extend((data.len() as u32).to_le_bytes());
+            dir.extend(data);
+        };
+        add(3, &1252_u16.to_le_bytes());
+        add(15, &(modules as u16).to_le_bytes());
+        for i in 0..modules {
+            add(0x19, format!("Module{i}").as_bytes());
+            add(0x1a, b"Code");
+            add(0x31, &(before as u32).to_le_bytes());
+            add(0x21, &[]);
+            add(0x2b, &[]);
+        }
+        add(0x10, &[]);
+        let mut file = cfb::CompoundFile::create(std::io::Cursor::new(vec![])).unwrap();
+        file.create_storage("VBA").unwrap();
+        let stream = [vec![0; before], packed(code.as_bytes())].concat();
+        for (name, data) in [("VBA/dir", packed(&dir)), ("VBA/Code", stream)] {
+            std::io::Write::write_all(&mut file.create_stream(name).unwrap(), &data).unwrap();
+        }
+        file.into_inner().into_inner()
+    }
+    #[test]
+    fn the_compiled_form_of_the_code_does_not_count_as_code() {
+        let found = |bytes| read(bytes).map(|project| project.modules.len());
+        let code = "Sub A()\r\nEnd Sub\r\n";
+        assert_eq!(found(compiled(MAX_PART * 2 + 1, 1, code)), Some(1));
+        // The code itself does, and no directory makes the reader go through a stream again and again.
+        let long = code.repeat(MAX_PART / code.len());
+        assert_eq!(found(compiled(0, 1, &long)), Some(1));
+        assert_eq!(found(compiled(0, 3, &long)), None);
+        assert_eq!(found(compiled(MAX_PART, 3, code)), None);
     }
     #[test]
     fn overlapping_backreferences_are_local_to_the_chunk_and_bounded() {

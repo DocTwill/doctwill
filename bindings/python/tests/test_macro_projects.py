@@ -14,11 +14,15 @@ def record(tag, data=b"", size=None):
     return struct.pack("<HI", tag, len(data) if size is None else size) + data
 
 
-def container(*streams):
+def by_length(stream):
+    # Shorter names come first in a compound file.
+    return len(stream[0]), stream[0].upper()
+
+
+def container(*streams, order=by_length):
     """A compound file with the storage VBA. Every stream takes whole sectors, eight of them at least."""
     table, body, entries = [1, END, FAT], b"", []
-    # Shorter names come first in a compound file.
-    streams = sorted(streams, key=lambda stream: (len(stream[0]), stream[0].upper()))
+    streams = sorted(streams, key=order)
     for name, data in [("Root Entry", None), ("VBA", None), *streams]:
         start, size = END, 0
         if data is not None:
@@ -46,7 +50,7 @@ def container(*streams):
     return bytes(header) + listed.ljust(1024, b"\0") + table + body
 
 
-def project(*modules, page=936, codec=None, characters=False, references=b""):
+def project(*modules, page=936, codec=None, characters=False, references=b"", order=by_length):
     """`modules` are (name, code). With `characters` the sizes of names count these and not their bytes."""
     codec = codec or f"cp{page}"
 
@@ -62,7 +66,7 @@ def project(*modules, page=936, codec=None, characters=False, references=b""):
         directory += name(0x19, title) + record(0x47, wide) + name(0x1A, title) + record(0x32, wide)
         directory += record(0x31, bytes(4)) + record(0x21) + record(0x2B)
         streams.append((title, packed(code.encode(codec))))
-    return container(("dir", packed(directory + record(0x10) + bytes(4))), *streams)
+    return container(("dir", packed(directory + record(0x10) + bytes(4))), *streams, order=order)
 
 
 def macros(path):
@@ -111,6 +115,15 @@ def test_an_unknown_code_page_keeps_what_is_safe(tmp_path):
     assert "Cena" in told["Module1.First"] and "Cena" in text
     # A text that is not fully known is not told, but where it goes is.
     assert "writes to Data!B2" in told["Module1.Second"] and "�" not in text
+
+
+def test_a_container_whose_names_stand_in_another_order(tmp_path):
+    # Shorter names come first in a compound file. Some programs put capital letters first.
+    path = tmp_path / "order.xlsm"
+    code = CODE.format(name="First", word="Price")
+    path.write_bytes(macro_book(project(("Module1", code), page=1252, order=lambda stream: stream[0])))
+    told, text = macros(path)
+    assert "“Price”" in told["Module1.First"] and "Price" in text
 
 
 def test_a_reference_to_a_workbook_in_a_folder_with_an_east_asian_name(tmp_path):

@@ -4,9 +4,8 @@
 //! Reads only visible form titles and control captions (buttons, labels, check boxes, option
 //! buttons, toggle buttons). Hidden controls (`SiteBitFlags` bit 5 == 0) and non-public text
 //! values are skipped. Any malformed stream simply yields no designer metadata for that form.
-use super::values::public;
-use cfb::CompoundFile;
-use std::io::{Cursor, Read};
+use super::{container::Container, values::public};
+use std::io::Read;
 
 const MAX_FORM_STREAM: usize = 512 << 10;
 const MAX_CONTROLS: usize = 128;
@@ -29,7 +28,7 @@ pub(super) struct FormDesign {
 /// Read the form caption (`\x03VBFrame`) and visible control captions (`f`/`o` streams) of a
 /// UserForm storage `<prefix><form_name>`.
 pub(super) fn read(
-    file: &mut CompoundFile<Cursor<&[u8]>>,
+    file: &mut Container,
     prefix: &str,
     form_name: &str,
     codepage: u16,
@@ -44,11 +43,7 @@ pub(super) fn read(
     design
 }
 
-fn open_bounded(
-    file: &mut CompoundFile<Cursor<&[u8]>>,
-    path: &str,
-    left: &mut usize,
-) -> Option<Vec<u8>> {
+fn open_bounded(file: &mut Container, path: &str, left: &mut usize) -> Option<Vec<u8>> {
     let cap = (*left).min(MAX_FORM_STREAM);
     if cap == 0 {
         return None;
@@ -90,7 +85,7 @@ fn parse_vbframe_caption(bytes: &[u8], codepage: u16) -> Option<String> {
 }
 
 fn read_container(
-    file: &mut CompoundFile<Cursor<&[u8]>>,
+    file: &mut Container,
     storage: &str,
     depth: usize,
     left: &mut usize,
