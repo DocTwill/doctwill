@@ -85,6 +85,26 @@ fn one_bare_form_can_inherit_two_different_namespaces() {
 }
 
 #[test]
+fn a_damaged_form_does_not_end_the_count_of_the_others() {
+    let names = "/Resources<</XObject<</bad 3 0 R/top 4 0 R>>>>";
+    let file = |form: &str| {
+        let bad = stream(&format!("{FORM}/Filter/FlateDecode"), "no packed stream");
+        let objects = [bad, stream(&format!("{FORM}{names}"), form)];
+        let body = "BT (Forecast) Tj ET /bad Do /top Do";
+        bounded(pages(&[(names.into(), body.into())], &objects), 1, 1 << 20).unwrap()
+    };
+    // A form that draws itself stands behind one that nobody can unpack.
+    let cycle = file("/top Do");
+    assert_eq!(
+        (cycle.skipped.len(), cycle.partial),
+        (0, vec![(0, OMITTED)])
+    );
+    // Where the others are no work, the reader recovers what it can of the page.
+    let good = file("0 0 9 9 re f");
+    assert!(good.skipped.is_empty() && good.partial.is_empty() && good.actual);
+}
+
+#[test]
 fn a_form_counts_among_the_instructions_each_time_that_it_is_painted() {
     let (twice, once, form) = ("/X Do /X Do", "/X Do", "0 0 9 9 re f");
     let page = |body: &str| ("/Resources<</XObject<</X 3 0 R>>>>".into(), body.into());
