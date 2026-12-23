@@ -76,6 +76,12 @@ impl Area {
         (x1 - x0).max(0.0) * (y1 - y0).max(0.0)
     }
 
+    /// The same with some room around it.
+    pub fn wider(&self, room: f32) -> Self {
+        let [x0, y0, x1, y1] = self.0;
+        Self([x0 - room, y0 - room, x1 + room, y1 + room])
+    }
+
     /// Whether it is at least so wide and high.
     pub fn spans(&self, size: f32) -> bool {
         let [x0, y0, x1, y1] = self.0;
@@ -209,6 +215,16 @@ pub(super) struct Shape {
 }
 
 impl Shape {
+    pub fn plain(area: Area) -> Self {
+        Self {
+            area,
+            plain: true,
+            lines: Vec::new(),
+            points: 0,
+            even_odd: false,
+        }
+    }
+
     pub fn new(mut lines: Vec<Vec<Point>>, even_odd: bool) -> Self {
         lines.retain(|line| line.len() > 2);
         let area = Area::around(lines.iter().flatten().copied());
@@ -307,13 +323,8 @@ impl Shape {
             return None;
         }
         let [x, y, w, h] = numbers(&path[operands])?;
-        Some(Self {
-            area: Area::around([on(matrix, [x, y]), on(matrix, [x + w, y + h])]),
-            plain: true,
-            lines: Vec::new(),
-            points: 0,
-            even_odd: false,
-        })
+        let ends = [on(matrix, [x, y]), on(matrix, [x + w, y + h])];
+        Some(Self::plain(Area::around(ends)))
     }
 
     /// Whether an area lies inside, as far as that is easy to tell.
