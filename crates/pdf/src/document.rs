@@ -10374,10 +10374,17 @@ impl PdfDocument {
             // Collect all link rects overlapping this span, with vertical overlap
             // and total overlap area.
             let mut overlapping: Vec<([f32; 4], f32, f32, &std::sync::Arc<str>)> = Vec::new();
+            // Modified by DocTwill: the area of a link often reaches into the lines above and below
+            // it. A line belongs to it with at least half of the height of one of the two.
+            let upright = s.span.rotation_degrees.abs() < 1.0 && s.span.wmode == 0;
             for (r, uri) in &links {
                 let wide = sx1.min(r[2]) - sx0.max(r[0]);
                 let high = sy1.min(r[3]) - sy0.max(r[1]);
-                if wide > 0.0 && high > 0.0 {
+                let least = match upright {
+                    true => 0.5 * (sy1 - sy0).min(r[3] - r[1]),
+                    false => 0.0,
+                };
+                if wide > 0.0 && high > least {
                     overlapping.push((*r, high, wide * high, uri));
                 }
             }

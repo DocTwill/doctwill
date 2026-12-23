@@ -104,6 +104,29 @@ def test_a_link_over_part_of_one_run_wraps_only_its_words(tmp_path):
     assert "[Read the full report" not in text, text
 
 
+def test_an_area_that_touches_the_next_line_links_no_word_of_it(tmp_path):
+    """Word draws the area of a link from line to line, so it reaches into the letters above and below it."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    path = tmp_path / "touches.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Helvetica", 10)
+    lines = (
+        "The committee reads each letter and answers it in the same week.",
+        "Please read the yearly report of the harbour before the meeting.",
+        "Nobody has to come in person, and no form is needed for all that.",
+    )
+    for n, words in enumerate(lines):
+        canvas.drawString(72, 700 - 12 * n, words)
+    left = 72 + stringWidth("Please read the ", "Helvetica", 10)
+    right = left + stringWidth("yearly report", "Helvetica", 10)
+    canvas.linkURL("https://example.org/report", (left, 683, right, 699), relative=0, thickness=0)
+    canvas.save()
+    wanted = " ".join(lines).replace("yearly report", "[yearly report](https://example.org/report)")
+    assert doctwill.load(path).content.strip() == wanted
+
+
 @pytest.mark.parametrize("font", ["Helvetica", "Courier"])
 def test_a_link_over_a_blank_leaves_nothing(tmp_path, font):
     """A blank has no words that lead to an address. In a font of equal widths it even was a block of code."""
