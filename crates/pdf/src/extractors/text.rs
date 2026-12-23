@@ -5073,7 +5073,7 @@ impl<'doc> TextExtractor<'doc> {
         let state = self.state_stack.current();
         let plain = state.char_space == 0.0 && state.word_space == 0.0 && state.text_wmode == 0;
         let columns = self.columns.as_ref().filter(|_| plain)?;
-        columns.parted(array, state.font.as_deref()?, state.font_size)
+        columns.parted(array, state.font.as_deref()?, state.font_size.abs())
     }
 
     fn run_operators(&mut self, content_stream: &[u8]) -> Result<()> {
@@ -8005,7 +8005,45 @@ impl<'doc> TextExtractor<'doc> {
         }
     }
 
+    /// Modified by DocTwill: some programs turn the page upside down and set the letters
+    /// upright again by a negative size and a negative scale. While a text operator works,
+    /// both are positive here and the lines of text space count the other way, which paints
+    /// the same letters at the same places (ISO 32000-1, 9.4.4): every rule that measures by
+    /// the size of the letters needs the one that they have on the page.
     fn execute_operator(&mut self, op: Operator) -> Result<()> {
+        let state = self.state_stack.current();
+        if state.font_size >= 0.0 || state.horizontal_scaling >= 0.0 {
+            return self.carry_out(op);
+        }
+        let op = match op {
+            Operator::Tm { a, b, c, d, e, f } => {
+                let (c, d) = (-c, -d);
+                Operator::Tm { a, b, c, d, e, f }
+            }
+            Operator::Td { tx, ty } => Operator::Td { tx, ty: -ty },
+            Operator::TD { tx, ty } => Operator::TD { tx, ty: -ty },
+            Operator::DoubleQuote {
+                word_space,
+                char_space,
+                text,
+            } => Operator::DoubleQuote {
+                word_space: -word_space,
+                char_space: -char_space,
+                text,
+            },
+            Operator::TStar
+            | Operator::Tj { .. }
+            | Operator::TJ { .. }
+            | Operator::Quote { .. } => op,
+            _ => return self.carry_out(op),
+        };
+        self.state_stack.current_mut().turn_text_space();
+        let done = self.carry_out(op);
+        self.state_stack.current_mut().turn_text_space();
+        done
+    }
+
+    fn carry_out(&mut self, op: Operator) -> Result<()> {
         match op {
             // Text state operators
             Operator::Tf { font, size } => {

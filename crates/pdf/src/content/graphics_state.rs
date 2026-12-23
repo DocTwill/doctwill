@@ -296,6 +296,29 @@ pub struct SoftMaskForm {
 }
 
 impl GraphicsState {
+    /// Modified by DocTwill: count the lines of text space the other way, and write the
+    /// size and the scale of the letters with the other sign. The letters stay where they
+    /// are and as they are (ISO 32000-1, 9.4.4), and a second turn undoes the first.
+    pub(crate) fn turn_text_space(&mut self) {
+        for matrix in [
+            &mut self.text_matrix,
+            &mut self.text_line_matrix,
+            &mut self.glyph_matrix,
+        ] {
+            (matrix.c, matrix.d) = (-matrix.c, -matrix.d);
+        }
+        for value in [
+            &mut self.font_size,
+            &mut self.horizontal_scaling,
+            &mut self.char_space,
+            &mut self.word_space,
+            &mut self.text_rise,
+            &mut self.leading,
+        ] {
+            *value = -*value;
+        }
+    }
+
     /// Create a new graphics state with default values.
     pub fn new() -> Self {
         Self {
