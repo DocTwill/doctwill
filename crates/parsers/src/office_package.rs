@@ -82,6 +82,12 @@ pub(super) fn align_times(package: &mut Package<'_>, bytes: &[u8]) -> Result<Opt
     Ok(copy)
 }
 
+/// A copy of a package with one time for each part, where its two headers tell different ones.
+pub(crate) fn aligned(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let zip = ZipArchive::new(bytes.into()).map_err(invalid)?;
+    align_times(&mut Package::new(zip), bytes)
+}
+
 /// Read one XML part. The caller has already checked the declared sizes, so a
 /// part that holds more or less than it declares is refused. `None` leaves an
 /// absent part or an encoding other than UTF-8 to the shared reader. A part
