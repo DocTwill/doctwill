@@ -2,7 +2,7 @@
 use super::{
     layout::{Line, Table, cell_at},
     model::{Book, Cell, Formula, Kind, Sheet},
-    packet::{CELL, Maker, Packet, letters, node, placed, range},
+    packet::{CELL, Maker, Packet, Unit, letters, node, placed, range},
 };
 use crate::{folders, spreadsheet::address};
 use calamine::Dimensions;
@@ -315,6 +315,9 @@ struct Frame<'a> {
     sheet: usize,
     table: &'a Table<'a>,
     titles: Vec<String>,
+    /// The title of the sheet that stands above this table further up, and as it stands in the head.
+    over: Vec<String>,
+    shared: String,
     /// The sheet and the titles, in one line.
     head: String,
     sheet_id: String,
@@ -375,7 +378,10 @@ pub(super) fn passages(
     told: &RefCell<Told>,
 ) {
     let name = &book.sheets[sheet].name;
-    let (head, titles) = heading(maker, table, clip);
+    let (mut head, titles) = heading(maker, table, clip);
+    let over = title_above(maker, table, &head, &titles);
+    let shared: String = over.iter().map(|title| format!(" › {title}")).collect();
+    head.insert_str(clip(name, TITLE).len(), &shared);
     let (&left, &right) = (
         table.columns.first().unwrap(),
         table.columns.last().unwrap(),
@@ -388,6 +394,8 @@ pub(super) fn passages(
         table,
         head,
         titles,
+        over,
+        shared,
         sheet_id: sheet_id.into(),
         table_id: maker.id(),
         range: range((first, left), (last, right)),
@@ -443,6 +451,26 @@ pub(super) fn heading(
         titles.push(title);
     }
     (head, titles)
+}
+
+/// The title of the sheet above a table further down, as far as there is room beside its own ones.
+fn title_above(maker: &Maker<'_>, table: &Table<'_>, head: &str, titles: &[String]) -> Vec<String> {
+    let mut over: Vec<String> = Vec::new();
+    let (mut bytes, mut cost) = (head.len(), 0);
+    for cell in &table.over {
+        let title = clip(table.sheet.shown(cell), TITLE);
+        let again = titles.contains(&title) || over.contains(&title);
+        if title.is_empty() || again || title.to_lowercase() == table.sheet.name.to_lowercase() {
+            continue;
+        }
+        bytes += title.len();
+        cost += maker.count(&title);
+        if bytes > ABOVE || maker.count(head) + cost > maker.size / 4 {
+            break;
+        }
+        over.push(title);
+    }
+    over
 }
 
 impl<'a> Frame<'a> {
@@ -1017,9 +1045,11 @@ impl<'a> Frame<'a> {
         let mut packet = self.packet(maker, group, rows, top, &text, over);
         packet.lead = text[..self.lead(&text)].to_owned();
         let first = top.header;
-        let (index, units) = self.index(
+        let (index, mut units) = self.index(
             maker, group, names, above, under, rows, &starts, &text, first,
         );
+        self.share(&mut units);
+        packet.over.clone_from(&self.shared);
         packet.cost = (cost.0, 2 * cost.0 + cost.1);
         packet.index = Some(index);
         packet.units = units;
@@ -1134,6 +1164,27 @@ impl<'a> Frame<'a> {
         match text.starts_with(&name) {
             true => name.len(),
             false => 0,
+        }
+    }
+
+    /// A line about this table without the title of the sheet.
+    fn nearer(&self, line: &str) -> String {
+        let (sheet, rest) = line.split_at(self.lead(line));
+        format!(
+            "{sheet}{}",
+            rest.strip_prefix(&*self.shared).unwrap_or(rest)
+        )
+    }
+
+    /// Notes the title of the sheet in the units that begin with it.
+    fn share(&self, units: &mut [Unit]) {
+        if self.shared.is_empty() {
+            return;
+        }
+        for unit in units {
+            if unit.text[self.lead(&unit.text)..].starts_with(&self.shared) {
+                unit.over.clone_from(&self.shared);
+            }
         }
     }
 
@@ -1338,7 +1389,7 @@ impl<'a> Frame<'a> {
             },
         ];
         let mut context = vec![sheet.clone()];
-        context.extend(self.titles.iter().cloned());
+        context.extend(self.over.iter().chain(&self.titles).cloned());
         let mut packet = Packet {
             category: "data",
             kind: "row",
@@ -1529,6 +1580,8 @@ impl<'a> Frame<'a> {
                 }
             }
             packet.lead = packet.text[..self.lead(&packet.text)].to_owned();
+            self.share(&mut packet.units);
+            packet.over.clone_from(&self.shared);
             let cost = maker.count(&packet.text);
             packet.cost = (cost, maker.budget);
             maker.packets.push(packet);

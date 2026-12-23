@@ -175,6 +175,7 @@ Valve type 1 | Maker 1 | 1,000.25 | 12.5% | 2023-03-16
 ~~~
 
 - The first line identifies the sheet, the range and available titles. Column headings follow when present. Tables combined in one packet can share a sheet name.
+- The title above the first table of a sheet is the title of the sheet. Passages from the tables further down say it too, before the title of the table, as in `Orders!A80:E96 › Orders of the northern plant › Spare parts`, until a title comes that is not in smaller type. Tables that share a packet say it once. Where a search unit has no room for all titles, the outer ones go first.
 - A cell of `packet["data"]["cells"]` has a `cell` address and a stored `value`. It can have a display string in `shown` and a column name in `field`. An unnamed column has no `field`.
 - A row packet can carry the `expression` and `range` of a copied formula in `program.formulas`. Look for `value_source="cached"` on cells with stored results.
 - Rows below a gap that have no header of their own carry the names of the nearest header above, as in [load()](tables.md#interpreting-coordinates). The `header_rows` of the evidence then lie above its `range`.

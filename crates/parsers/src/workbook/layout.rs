@@ -26,6 +26,8 @@ const TITLE_GAP: u32 = 4;
 pub(super) const NAMES: usize = 6;
 pub(super) const TITLE_ROWS: usize = 8;
 const TITLE_BYTES: usize = 300;
+/// A title has at most this many lines.
+const TITLE_LINES: usize = 4;
 /// The name of a column has at most this many characters.
 const SHORT: usize = 80;
 /// Bytes of the name of a column for which there is room everywhere.
@@ -86,6 +88,8 @@ pub(crate) struct Table<'a> {
     spans: Spans,
     /// Text above the table that says what it is, from the outside in.
     pub titles: Vec<&'a Cell>,
+    /// The title of the sheet, where it stands above this table too and other tables between them.
+    pub over: Vec<&'a Cell>,
     /// Positions in `lines`.
     pub header: Range<usize>,
     /// The lines of the header of a table further up, where only that one names these columns.
@@ -278,6 +282,7 @@ pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec
     }
     found.extend(waiting);
     pass_names(&mut found);
+    reader.pass_title(&mut found);
     found
 }
 
@@ -319,6 +324,46 @@ impl<'a> Reader<'a, '_> {
         self.book.look(cell)
     }
 
+    /// The title above the first table of a sheet is that of the sheet. It stands above the tables
+    /// further down too, until a title comes that is not in smaller type. A text right on the first
+    /// table is the title of that table alone where another one stands apart above it.
+    fn pass_title(&self, tables: &mut [Table<'a>]) {
+        let several = |table: &Table<'_>| {
+            table.columns.len() > 1 && table.lines.len() > 1 || !table.header.is_empty()
+        };
+        let mut below = tables.iter_mut();
+        let first = below.find(|table| !table.titles.is_empty() || several(table));
+        let Some(first) = first.filter(|first| !first.titles.is_empty()) else {
+            return;
+        };
+        let (top, end) = (first.lines[0].row, first.lines[first.lines.len() - 1].row);
+        let place = |cell: &Cell| (cell.row, cell.column);
+        let known: Vec<_> = first.titles.iter().map(|cell| place(cell)).collect();
+        let mut title = first.titles.clone();
+        let outer = title.partition_point(|cell| cell.row < top);
+        let count = if outer > 0 { outer } else { title.len() };
+        title.truncate(count.min(TITLE_LINES));
+        let size = |cell: &Cell| self.look(cell).size;
+        for table in below {
+            let same = |cell: &Cell| known.contains(&place(cell));
+            let others = table.titles.iter().filter(|cell| !same(cell));
+            if let Some(largest) = others.map(|cell| size(cell)).max() {
+                title.retain(|cell| size(cell) > largest);
+            }
+            if title.is_empty() {
+                return;
+            }
+            // One beside the first table can be without a title.
+            let beside = outer == 0 && table.lines[0].row <= end;
+            if beside || !several(table) || table.titles.iter().any(|cell| same(cell)) {
+                continue;
+            }
+            let right = *table.columns.last().unwrap();
+            let over = title.iter().copied().filter(|cell| cell.column <= right);
+            table.over = over.collect();
+        }
+    }
+
     fn stands_out(&self, cell: &Cell) -> bool {
         let look = self.look(cell);
         look.bold || look.fill.is_some()
@@ -338,7 +383,7 @@ impl<'a> Reader<'a, '_> {
             .flat_map(|l| l.cells)
             .map(|c| self.sheet.plain(c).len())
             .sum();
-        lines.len() <= 4
+        lines.len() <= TITLE_LINES
             && table.header.is_empty()
             && bytes <= TITLE_BYTES
             && lines.iter().all(|line| self.single(line))
@@ -424,6 +469,7 @@ impl<'a> Reader<'a, '_> {
             lines,
             merges,
             titles: part.titles,
+            over: Vec::new(),
             header: 0..0,
             above: Vec::new(),
             names: Vec::new(),

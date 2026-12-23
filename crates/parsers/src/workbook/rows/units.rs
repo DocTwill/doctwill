@@ -10,7 +10,7 @@ use super::{
     Frame, REPEAT, Row, Under, clip, flat,
 };
 use doctwill_core::{SAME, is_amount};
-use std::ops::Range;
+use std::{iter, ops::Range};
 
 /// Bytes of a column name that stands with a word.
 const NAME: usize = 80;
@@ -96,6 +96,16 @@ impl<'a> Frame<'a> {
         about
     }
 
+    /// A line about this table with fewer titles, where there is no room for all: without that of the
+    /// sheet, and with the nearest one alone.
+    fn fewer(&self, about: &str) -> impl Iterator<Item = String> {
+        let sheet = &about[..self.lead(about)];
+        let nearer = (!self.shared.is_empty()).then(|| self.nearer(about));
+        let last = self.titles.last().filter(|_| self.titles.len() > 1);
+        let last = last.map(|title| format!("{sheet} › {title}{}", &about[self.head.len()..]));
+        nearer.into_iter().chain(last)
+    }
+
     /// The text to search for, as a whole and in units. Each unit starts with the titles and the
     /// column names, which are shortened to half of it. Where that is not possible, each word has its
     /// own name instead.
@@ -115,7 +125,8 @@ impl<'a> Frame<'a> {
         first: bool,
     ) -> (String, Vec<Unit>) {
         // Names and titles take two thirds of a unit at most.
-        let most = (maker.unit * 2 / 3).saturating_sub(maker.line(&self.head) + 1);
+        let most = maker.line(&self.nearer(&self.head)) + 1;
+        let most = (maker.unit * 2 / 3).saturating_sub(most);
         let most = most.clamp(maker.unit / 3, maker.unit / 2);
         let brief = (!self.paired).then(|| maker.shorter(names, most)).flatten();
         let whole = brief.as_deref() == Some(names);
@@ -162,9 +173,15 @@ impl<'a> Frame<'a> {
             let lead = lead.take();
             let (unit, _) = open.get_or_insert_with(|| {
                 let brief = brief.as_deref().unwrap_or("");
-                let head = below(&self.about(row, under), brief);
-                let head = maker.top(&head).map_or(brief, |_| &*head);
-                let mut open = maker.open(head);
+                let about = self.about(row, under);
+                let mut head = below(&about, brief);
+                if maker.top(&head).is_none() {
+                    let mut fewer = self.fewer(&about).map(|about| below(&about, brief));
+                    head = fewer
+                        .find(|head| maker.top(head).is_some())
+                        .unwrap_or_else(|| brief.to_owned());
+                }
+                let mut open = maker.open(&head);
                 // Where each value has its name beside it, the line of names says nothing new.
                 let names = if self.paired { "" } else { names };
                 open.names = below(&self.above(row.at, under), names);
@@ -205,7 +222,8 @@ impl<'a> Frame<'a> {
         let label = label.join(" | ");
         let whole = below(above, &label);
         // The label before the titles, where a unit has no room for both.
-        let heads = [whole.clone(), label].into_iter();
+        let heads = iter::once(whole.clone()).chain(self.fewer(&whole));
+        let heads = heads.chain([label]);
         let mut heads = heads.filter(|head| maker.line(head) * 2 <= maker.unit);
         let head = heads.next().unwrap_or_default();
         let room = [maker.unit - maker.line(&head), maker.stretch];
@@ -248,6 +266,7 @@ impl<'a> Frame<'a> {
                     cites: 0..1,
                     names,
                     top: top && units.is_empty(),
+                    over: String::new(),
                     area: Some(self.area(&columns, row.row, row.row)),
                 });
                 from = start + pieces.get(n).map_or(end, |piece| piece.span.start);
