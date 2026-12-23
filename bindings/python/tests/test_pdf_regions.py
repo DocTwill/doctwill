@@ -82,6 +82,21 @@ def test_a_word_painted_apart_leaves_the_columns_above_a_grid(tmp_path, line):
     assert fields(doc.content) == CATCH
 
 
+def test_the_cells_of_a_row_that_a_page_cuts_are_no_titles(tmp_path):
+    """The end of a table on the next page has no line around it, and larger type than the notes in it."""
+    cells = ["Secteur Affaires", "Service commun", "Bureau central", "Proces verbal", "Risque moyen"]
+    content = t(44, 60, "Mesures de prevention", 14)
+    for i, cell in enumerate(cells):
+        content += b"".join(t(44 + 76 * i, 100 + 11 * k, word, 8) for k, word in enumerate(cell.split()))
+    note = "alteration ou usage impropre de documents"
+    content += b"".join(t(440, 100 + 9 * i, f"{note} {i}", 5) for i in range(14))
+    content += grid(44, 260, [210, 136, 136], CATCH, 18)
+    doc = doctwill.load(page(tmp_path / "cut.pdf", content))
+    titles = [line.lstrip("# ") for line in doc.content.split("\n") if line.startswith("#")]
+    assert titles == ["Mesures de prevention"], doc.content
+    assert key(" ".join(cells)) in key(doc.content), doc.content
+
+
 def test_aligned_sentences_with_repeated_words_stay_in_rows(tmp_path):
     pairs = [
         ["Les oies quittent la plage au petit matin.", "Une barque traverse le port en silence."],

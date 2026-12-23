@@ -605,8 +605,9 @@ struct Composer<'c> {
     parts: Vec<Part>,
     /// How the texts among the parts look, with their first letters.
     looks: HashMap<usize, (Look, String)>,
-    /// Numbered lines that only their type makes headings, as the paragraphs that they are in a list.
-    numbered: Vec<(usize, String)>,
+    /// The lines that only their type makes headings, as the paragraphs that they are in a list or in
+    /// a table, and whether they begin with a number.
+    typed: Vec<(usize, String, bool)>,
     evidence: Evidence,
 }
 
@@ -927,8 +928,9 @@ impl Composer<'_> {
         self.looks.insert(place, (look, start));
         let body = match level {
             Some(n) => {
-                if known.is_none() && numbered_title(&plain).is_some() {
-                    self.numbered.push((place, paragraph()));
+                if known.is_none() {
+                    let numbered = numbered_title(&plain).is_some();
+                    self.typed.push((place, paragraph(), numbered));
                 }
                 // The size of a title shows that it is one, but not what it stands under.
                 Body::Heading(plain, tagged().unwrap_or(n))
@@ -963,9 +965,43 @@ impl Composer<'_> {
         }
     }
 
+    /// Titles do not stand in rows of four. Texts in large type that do are the cells of a table, with
+    /// their further lines.
+    fn cells(&mut self) {
+        let size = |at: usize| self.looks.get(&at).map_or(0., |(look, _)| look.size);
+        let place = |at: usize| (self.parts[at].rect, size(at));
+        let mut lines: Vec<_> = self
+            .typed
+            .iter()
+            .map(|line| (place(line.0), line))
+            .collect();
+        let top = |r: &Rect| r.y + r.height;
+        lines.sort_by(|a, b| top(&b.0.0).total_cmp(&top(&a.0.0)));
+        let rows = lines.chunk_by(|(a, _), (b, _)| top(&a.0) - top(&b.0) < 0.25 * a.1);
+        let mut cells: Vec<bool> = rows
+            .flat_map(|row| std::iter::repeat_n(row.len() >= 4, row.len()))
+            .collect();
+        for i in 0..lines.len() {
+            let (rect, size) = lines[i].0;
+            let below = |k: usize| {
+                let (above, same) = lines[k].0;
+                cells[k]
+                    && (same - size).abs() < 0.1 * size
+                    && above.y - top(&rect) < 0.6 * size
+                    && above.x < rect.x + rect.width
+                    && rect.x < above.x + above.width
+            };
+            if cells[i] || (0..i).rev().take(32).any(below) {
+                cells[i] = true;
+                let (at, text, _) = lines[i].1;
+                self.parts[*at].body = Body::Text(no_title(text).into_owned());
+            }
+        }
+    }
+
     /// The items of a list in large type are no headings.
     fn lists(&mut self) {
-        if self.numbered.is_empty() {
+        if !self.typed.iter().any(|(_, _, numbered)| *numbered) {
             return;
         }
         let mut items = Items::default();
@@ -975,11 +1011,8 @@ impl Composer<'_> {
                 None => items.end(),
             }
         }
-        for (at, text) in self
-            .numbered
-            .drain(..)
-            .filter(|(at, _)| items.contains(*at))
-        {
+        let numbered = self.typed.drain(..).filter(|(_, _, numbered)| *numbered);
+        for (at, text, _) in numbered.filter(|(at, ..)| items.contains(*at)) {
             self.parts[at].body = Body::Text(text);
         }
     }
@@ -1310,7 +1343,7 @@ fn compose<'a>(
         rules: HashMap::new(),
         parts: Vec::new(),
         looks: HashMap::new(),
-        numbered: Vec::new(),
+        typed: Vec::new(),
         evidence: Evidence::default(),
     };
     let level = pieces.iter().filter(|p| p.level());
@@ -1458,6 +1491,7 @@ fn compose<'a>(
             _ => (),
         }
     }
+    composer.cells();
     composer.lists();
     composer.numbers();
     Some((composer.parts, composer.evidence))
