@@ -1935,7 +1935,7 @@ fn write<'p>(
                     let last = Finish::of(pdf, i, &spans, view, &settled.values, geometry, notes)
                         .with(&regions);
                     let view = last.view(&settled.text);
-                    if settled.regions.is_empty() && around.worse(&view, &spans) {
+                    if settled.regions.is_empty() && around.worse(&view, &texts, &spans) {
                         if settled.restored {
                             restored.push(page);
                         }
