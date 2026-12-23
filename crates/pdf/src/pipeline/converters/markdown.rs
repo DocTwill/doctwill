@@ -30,6 +30,27 @@ static RE_URL: LazyLock<Regex> =
 static RE_EMAIL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})").unwrap());
 
+/// Added by DocTwill: a printed address without the brackets, quotation marks and stops behind it that belong
+/// to the text around it, as in "(see https://example.org/a)". A bracket that the address opens stays.
+fn address(text: &str) -> &str {
+    let mut address = text;
+    loop {
+        let closed = |open: char, close: char| {
+            let count = |sign: char| address.matches(sign).count();
+            address.ends_with(close) && count(close) > count(open)
+        };
+        let shorter = if closed('(', ')') || closed('{', '}') {
+            &address[..address.len() - 1]
+        } else {
+            address.trim_end_matches(['.', ',', ';', ':', '!', '?', '"', '\'', '”', '’', '»'])
+        };
+        if shorter.len() == address.len() || shorter.ends_with('/') && shorter.len() < 9 {
+            return address;
+        }
+        address = shorter;
+    }
+}
+
 /// The text with every whitespace character removed.
 ///
 /// Used to compare what a table rendered against what a span carries when the
@@ -722,8 +743,9 @@ impl MarkdownOutputConverter {
         let mut result = if might_have_url {
             RE_URL
                 .replace_all(text, |caps: &regex::Captures| {
-                    let url = &caps[0];
-                    format!("[{}]({})", url, url)
+                    // Modified by DocTwill: what closes the sentence around it stands behind the link.
+                    let (url, rest) = caps[0].split_at(address(&caps[0]).len());
+                    format!("[{}]({}){}", url, url, rest)
                 })
                 .to_string()
         } else {

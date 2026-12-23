@@ -326,7 +326,10 @@ impl Kit {
         mut links: Option<&mut citations::Html>,
     ) -> Result<Page> {
         let (text, changes) = super::shallow::prepare(text);
-        let text = elements::parted(text);
+        let text = match changes.buttons {
+            true => elements::parted(text),
+            false => text,
+        };
         let tree = self.converter.html_to_tree(&text)?;
         // What nothing on the page can show is left out of all that reads it.
         let mut unseen = Unseen::find(&tree.root(), changes.styled.then_some(&*text));
@@ -363,6 +366,9 @@ impl Kit {
         };
         let text = converter.convert(&tree)?;
         let mut text = scripts::tagged(&text).into_owned();
+        if changes.beside {
+            text = elements::joined(text);
+        }
         // A hint where a word may break is not part of the word.
         if text.contains('\u{ad}') {
             text = text.replace('\u{ad}', "");
