@@ -149,17 +149,16 @@ def test_only_the_letters_whose_rims_are_drawn_are_read(tmp_path):
     assert loaded.metadata["hidden_content"]["text"] == 1
 
 
-def test_many_hidden_letters_under_many_lines_take_no_longer(tmp_path):
+def test_many_hidden_letters_under_many_lines_end_soon(tmp_path):
     def spent(count):
         lines = "".join(draw(HIDDEN, "S", y=600 - n / 50, size=11) for n in range(4 * count))
         content = RED + "".join(_white(HIDDEN) for _ in range(3 * count)) + lines + LAST
-        seconds = []
-        for _ in range(2):
-            start = time.process_time()
-            texts, *_ = read(tmp_path, content, FONTS["TrueType"])
-            seconds.append(time.process_time() - start)
-            assert ["SEEN_last" in text for text in texts] == [True, True]
-        return min(seconds)
+        start = time.process_time()
+        texts, *_ = read(tmp_path, content, FONTS["TrueType"])
+        assert ["SEEN_last" in text for text in texts] == [True, True]
+        return time.process_time() - start
 
-    # Four times as many of both take about four times as long, and not sixteen times.
-    assert spent(20) < 10 * spent(5) + 0.01
+    # Each text is compared with each line at its place. Two things end that: a text with too
+    # many lines there is not compared at all, and the steps for a page run out. Without both
+    # the larger page took sixteen times as long as the smaller one.
+    assert spent(80) < 10 * spent(20)
