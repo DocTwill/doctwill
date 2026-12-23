@@ -42,6 +42,13 @@ def test_a_bold_line_does_not_stand_in_the_text_below_it(tmp_path, title):
     assert paragraphs(path) == [TEXT, title, TEXT, TEXT]
 
 
+def test_the_notes_of_a_song_are_no_title(tmp_path):
+    """Letters that are set apart make a word, though."""
+    parts = [BELOW, [("C#m E", True)], BELOW, [("S t u d i e s", True)], BELOW]
+    doc = doctwill.load(page_of(tmp_path / "song.pdf", parts))
+    assert [str(b["kind"]) for b in doc.blocks] == ["text", "text", "text", "heading", "text"]
+
+
 def test_a_bold_line_ends_the_text_above_it(tmp_path):
     """No empty line stands between them, only the end of a sentence."""
     titles = ["Study population", "What we found"]

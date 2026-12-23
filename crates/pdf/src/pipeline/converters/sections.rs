@@ -210,7 +210,8 @@ pub(super) fn titled<'a>(
 
 /// Whether a line is the title of nothing, whatever its letters and its tag are: an address on the
 /// net alone, letters without a neighbour, as the notes of a song and what is left of a scan that
-/// nobody could read, or a line to write on, "Signature: ____". Capitals that are set apart make a word.
+/// nobody could read, or a line to write on, "Signature: ____". Capitals that are set apart make a word,
+/// and so do five letters and more with nothing but blanks between them.
 pub fn heads_nothing(line: &str) -> bool {
     let line = line.trim();
     let shown = line
@@ -227,7 +228,9 @@ pub fn heads_nothing(line: &str) -> bool {
         return true;
     }
     let mut words = line.split(|c: char| !c.is_alphabetic());
-    line.contains(char::is_lowercase) && words.all(|word| word.chars().nth(1).is_none())
+    let word = line.split_whitespace().nth(4).is_some()
+        && line.chars().all(|c| c.is_alphabetic() || c.is_whitespace());
+    line.contains(char::is_lowercase) && !word && words.all(|word| word.chars().nth(1).is_none())
 }
 
 /// A line of a text that is no title. A "#" that the page itself has at its start makes one of it for

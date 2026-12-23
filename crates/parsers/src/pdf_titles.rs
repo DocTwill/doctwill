@@ -18,7 +18,7 @@ use doctwill_core::{Document, Kind, Source, parts, titles};
 use doctwill_pdf::extractors::forms::is_labels;
 use doctwill_pdf::geometry::Rect;
 use doctwill_pdf::pipeline::converters::{
-    caption, caption_number, depth, inner_stars, led, numbered_title, written,
+    caption, caption_number, depth, heads_nothing, inner_stars, led, numbered_title, written,
 };
 use serde_json::{Map, Value};
 use std::{
@@ -1182,7 +1182,8 @@ fn plain(doc: &Document, block: usize) -> Option<(String, bool)> {
     Some((words, marked))
 }
 
-/// Whether words can be a title: no sentence, no value, no caption, no address on the net.
+/// Whether words can be a title: no sentence, no value, no caption, no address on the net and no
+/// notes of a song.
 fn title(text: &str) -> bool {
     let words = numbered_title(text).or_else(|| lettered(text));
     let words = words.unwrap_or(text);
@@ -1206,6 +1207,7 @@ fn title(text: &str) -> bool {
         && !(stops || lead || barred || is_labels(words))
         && !(notes(words) || sentences(words) || person(words))
         && !words.ends_with(NOTES)
+        && !heads_nothing(words)
         && !words.contains('@')
         && !["://", "www.", "....", "](", BLANK]
             .iter()
