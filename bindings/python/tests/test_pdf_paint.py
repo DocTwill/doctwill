@@ -632,3 +632,29 @@ def test_a_page_whose_lower_part_is_painted_first_begins_at_its_top(tmp_path, si
     parts = ["Disclosure of interests", *wide, "North coast", "Definitions", *left, *right]
     places = [text.find(key(part)) for part in parts]
     assert places[0] >= 0 and places == sorted(places), text
+
+
+@pytest.mark.parametrize(("size", "count", "wide"), [(9, 13, 0), (9, 13, 6), (10, 10, 6)])
+def test_columns_with_a_picture_at_one_height_stay_whole(tmp_path, size, count, wide):
+    left, right = prose(2, 30, 2 * count, size)
+    above = [line.capitalize() for line in prose(1, 30, 6, size)[0]][:wide]
+    path = tmp_path / "manual.pdf"
+    page = canvas(path)
+    # The number of the page is painted first, the title under each of two pictures after all text.
+    lines(page, 72, 30, ["118"], 9)
+    page.setFont("Helvetica-Bold", 16)
+    page.drawString(72, 750, "The river report of the year")
+    top = lines(page, 72, 730, above, size, size + 3) - 6 if above else 730
+    feet = [top - (size + 2) * count - down for down in (70, 77)]
+    for x, column, foot in zip((72, 312), (left, right), feet):
+        lines(page, x, top, column[:count], size, size + 2)
+        lines(page, x, foot - 18, column[count:], size, size + 2)
+    page.setFont("Helvetica-Bold", 11)
+    page.drawString(72, feet[0], "Work on the harbour")
+    page.drawString(312, feet[1], "Plans of the council")
+    page.save()
+    text = key(doctwill.load(path).content)
+    parts = ["The river report of the year", *above, *left[:count], "Work on the harbour", *left[count:]]
+    parts += [*right[:count], "Plans of the council", *right[count:]]
+    places = [text.find(key(part)) for part in parts]
+    assert places[0] >= 0 and places == sorted(places), text
