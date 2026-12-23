@@ -303,15 +303,16 @@ error". This holds for the lead of every reader, also for those against us, and 
 ends of an interval come from 2,000 draws, and from one run of the program to the next they move by 1.5 % of its width,
 at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2.
 
-20. **Drawings are named among DocTwill's strengths.** *Entered on 23 December 2026, 22:06, after the scores.* Until now
+20. **Drawings are named among DocTwill's strengths.** *Entered on 23 December 2026, 22:05, after the scores.* Until now
     [CONDITIONS.md](CONDITIONS.md) kept DWG and DXF in a block of their own, "without a ranking" (rule 3) and with no
     "better than" sentence. The owner of DocTwill decided this evening that the public texts say plainly what the counts on
     DWG show. The counts were known when this was entered, so the choice to name them is not blind. The counts themselves
     are unchanged, and nothing else was chosen again.
     - **What is said** rests on a count of files: from how many of the 4,473 public DWG files each reader gives text, that
-      is, it did not fail and gave at least 20 characters. DocTwill: 4,454, Tika: 196, MarkItDown: 7, Xberg: 1,
-      Docling: 1. So the texts say that of the six readers only DocTwill reads DWG files. Other programs read them, too;
-      none of them is in this benchmark.
+      is, it did not fail and gave at least 20 characters. DocTwill: 4,454, Tika: 196 (49 characters at the median, 1,453
+      at most), MarkItDown: 7, Xberg: 1, Docling: 1. PyMuPDF4LLM, which is made for PDF, was given no DWG file. So the
+      texts say that of the readers here only DocTwill reads DWG files. Other programs read them, too; none of them is in
+      this benchmark. *The lengths of Tika's texts and the line on PyMuPDF4LLM were added at 22:07.*
     - **The answers stand beside it as numbers**: 325 questions of the six sets, 40 of them blind. No second judge has
       graded them, so no advantage is claimed from them, as with every other format.
     - **Speed.** Where a text says that another reader is quicker on DWG files, it says in the same place how much text that
