@@ -327,7 +327,8 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       texts say that of the readers here only DocTwill reads DWG files. Other programs read them, too; none of them is in
       this benchmark. *The lengths of Tika's texts and the line on PyMuPDF4LLM were added at 22:07.*
     - **The answers stand beside it as numbers**: 325 questions of the six sets, 40 of them blind. No second judge has
-      graded them, so no advantage is claimed from them, as with every other format.
+      graded them, so no advantage is claimed from them, as with every other format. *Since 24 December three language
+      models grade them, and whether a lead is claimed follows from rule 22, as with every other format.*
     - **Speed.** Where a text says that another reader is quicker on DWG files, it says in the same place how much text that
       reader gives.
     - **DXF** stays without such a sentence. Xberg and MarkItDown hand out the raw file there, and that answers some
