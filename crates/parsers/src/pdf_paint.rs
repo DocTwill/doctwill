@@ -14,11 +14,7 @@ use doctwill_pdf::{
     layout::{TextChar, TextSpan, begins, had_room, line_runs_on, runs_on},
     pipeline::converters::{Run, list_sign},
 };
-use std::{
-    borrow::Cow,
-    collections::HashSet,
-    rc::Rc,
-};
+use std::{borrow::Cow, collections::HashSet, rc::Rc};
 
 #[path = "pdf_beside.rs"]
 mod beside;
