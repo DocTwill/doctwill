@@ -550,6 +550,7 @@ def _read(
     max_video_calls=32,
     include_macro_source=False,
     extract_images=False,
+    readings=None,
 ):
     """Read one file. Returns (status, output, notes, format) or raises the reader's exception."""
     # Without OCR, a note on a picture says how to read its text.
@@ -577,6 +578,7 @@ def _read(
                 include_macro_source,
                 limits,
                 extract_images,
+                readings,
             )
             notice = None
         else:
@@ -624,6 +626,7 @@ def convert(
     max_video_calls: int = 32,
     include_macro_source: bool = False,
     extract_images: bool = False,
+    readings: dict[str, str | dict[str, Any]] | None = None,
     limits: Mapping[str, int] | None = None,
 ) -> str: ...
 @overload
@@ -639,6 +642,7 @@ def convert(
     max_video_calls: int = 32,
     include_macro_source: bool = False,
     extract_images: bool = False,
+    readings: dict[str, str | dict[str, Any]] | None = None,
     limits: Mapping[str, int] | None = None,
 ) -> list[Chunk]: ...
 def convert(
@@ -653,6 +657,7 @@ def convert(
     max_video_calls=32,
     include_macro_source=False,
     extract_images=False,
+    readings=None,
     limits=None,
 ):
     """Convert one local path, byte string or binary stream.
@@ -685,6 +690,9 @@ def convert(
     to the list of chunks, as its attribute `images`. The text has a sign such
     as ![a pump](img-3f9c2a81b04d.png) where a picture stands. For another
     output, use Loader(extract_images=True) and the render() of its document.
+
+    readings gives back what you have read in these pictures, for any output:
+    a string or a dictionary with `text` for each id.
     """
     output = _output(to)
     size, chosen = _chunking(output, size, layers)
@@ -699,6 +707,7 @@ def convert(
         max_video_calls=max_video_calls,
         include_macro_source=include_macro_source,
         extract_images=extract_images,
+        readings=readings,
         **limits,
     )
     name, path, data = _source(source)
@@ -718,6 +727,7 @@ def convert(
             max_video_calls=max_video_calls,
             include_macro_source=include_macro_source,
             extract_images=extract_images,
+            readings=readings,
         )
     except (DocumentError, LimitError, UnsupportedFormatError) as exc:
         raise _explain(exc, name) from None
@@ -808,6 +818,7 @@ def convert_all(
     max_batch_bytes=None,
     include_macro_source=False,
     extract_images=False,
+    readings=None,
     limits=None,
 ) -> Iterator[Converted]:
     """Yield one Converted result per input in order, with options as for convert().
@@ -833,6 +844,7 @@ def convert_all(
         max_video_calls=max_video_calls,
         include_macro_source=include_macro_source,
         extract_images=extract_images,
+        readings=readings,
         **limits,
     )
     workers = _workers(ocr, workers, video)

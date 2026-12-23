@@ -48,21 +48,39 @@ struct Pictures {
 struct InlineImage {
     data: String,
     alternative: Option<String>,
+    /// It has a place of its own in the text. Any other one has its sign in the line, or none.
+    slot: bool,
 }
 
 /// How a picture gets its sign while the page is converted.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Signs {
     limits: Limits,
     /// Also the small ones.
     all: bool,
+    /// Whether the caller gets the pictures, and not only gives what is read in them.
+    shown: bool,
+    readings: Option<Arc<HashMap<String, crate::Answer>>>,
+}
+
+/// What stands in the text for a picture of a page.
+enum Shown {
+    Sign(String),
+    /// A place of its own for the text that the caller gives.
+    Slot,
+    Nothing,
 }
 
 impl Signs {
-    /// The id of a picture whose sign stands in the text.
-    fn of(self, base64: &str) -> Option<String> {
-        let bytes = crate::media::unpacked(base64)?;
-        crate::handed::named(&bytes, &self.limits, self.all)
+    fn of(&self, base64: &str) -> Shown {
+        let bytes = crate::media::unpacked(base64);
+        let named = bytes.and_then(|b| crate::handed::named(&b, &self.limits, self.all));
+        let known = |id: &String| self.readings.as_ref().is_some_and(|r| r.contains_key(id));
+        match named {
+            Some((id, _)) if known(&id) => Shown::Slot,
+            Some((id, true)) if self.shown => Shown::Sign(id),
+            _ => Shown::Nothing,
+        }
     }
 }
 
@@ -114,16 +132,29 @@ fn slot(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<Handle
     } else {
         None
     };
-    if let Some(signs) = found.signs {
-        let id = signs.of(&data).filter(|_| !el.context.literal);
+    if let Some(signs) = &found.signs {
+        let shown = match el.context.literal {
+            true => Shown::Nothing,
+            false => signs.of(&data),
+        };
         let words = elements::label(alternative.as_deref().unwrap_or_default());
-        found.images.push(InlineImage { data, alternative });
-        return match id {
-            Some(id) => Some(format!("![{words}]({id}.png)").into()),
-            None => elements::image(handlers, el),
+        let slot = matches!(shown, Shown::Slot);
+        found.images.push(InlineImage {
+            data,
+            alternative,
+            slot,
+        });
+        return match shown {
+            Shown::Sign(id) => Some(format!("![{words}]({id}.png)").into()),
+            Shown::Slot => Some(marker(found.images.len() - 1).into()),
+            Shown::Nothing => elements::image(handlers, el),
         };
     }
-    found.images.push(InlineImage { data, alternative });
+    found.images.push(InlineImage {
+        data,
+        alternative,
+        slot: true,
+    });
     if found.defer {
         return Some(" ".into());
     }
@@ -209,15 +240,17 @@ fn cell_pictures(node: &Node, found: &Written, slots: &mut String) {
         && let Some(data) = img.attr("src").as_deref().and_then(written)
         && let Ok(mut pictures) = found.lock()
     {
-        if let Some(signs) = pictures.signs {
-            let id = signs.of(&data);
-            slots.extend(id.map(|id| format!("\n\n![]({id}.png)\n\n")));
-        } else if !pictures.defer {
+        let shown = pictures.signs.as_ref().map(|signs| signs.of(&data));
+        let slot = matches!(shown, None | Some(Shown::Slot));
+        if let Some(Shown::Sign(id)) = shown {
+            slots.push_str(&format!("\n\n![]({id}.png)\n\n"));
+        } else if slot && !pictures.defer {
             slots.push_str(&marker(pictures.images.len()));
         }
         pictures.images.push(InlineImage {
             data,
             alternative: None,
+            slot,
         });
     }
     for child in node.children() {
@@ -252,12 +285,13 @@ impl Reader {
 
     /// For a caller who gets the pictures: each of them has its sign in the text.
     fn signing(signs: Signs) -> Self {
+        let limits = signs.limits;
         let written = Pictures {
             signs: Some(signs),
             ..Pictures::default()
         };
         let written = Arc::new(Mutex::new(written));
-        Self(Some(Kit::build(signs.limits, Some(written))))
+        Self(Some(Kit::build(limits, Some(written))))
     }
 
     /// Convert one document or fragment. `left` is the number of table cells
@@ -736,10 +770,11 @@ impl Page {
                         // placeholder often stands for many pictures: what
                         // counts for a repeat is what the first one gave.
                         let readings = &out.doc.readings;
-                        let read = readings[index..].iter().any(|r| {
-                            let first = r.same_as.and_then(|i| readings.get(i)).unwrap_or(r);
-                            matches!(first.status, doctwill_core::ReadStatus::Read)
-                        });
+                        let read = pictures.session.ocr()
+                            && readings[index..].iter().any(|r| {
+                                let first = r.same_as.and_then(|i| readings.get(i)).unwrap_or(r);
+                                matches!(first.status, doctwill_core::ReadStatus::Read)
+                            });
                         if let Some(alt) = &image.alternative
                             && !read
                             && !said
@@ -1386,7 +1421,10 @@ pub(crate) fn html_reading(
     let signs = signs.map(|session| Signs {
         limits: out.limits,
         all: session.wants_all(),
+        shown: session.options.extract_images,
+        readings: session.services.readings.clone(),
     });
+    let signing = signs.is_some();
     let reader = match (&session, signs) {
         (_, Some(signs)) => Reader::signing(signs),
         (Some(_), None) => Reader::reading(out.limits),
@@ -1420,17 +1458,27 @@ pub(crate) fn html_reading(
             Some(session) if session.ocr() => session.linked(page.linked),
             _ => crate::without_text::pictures(out, "the document"),
         }
-        if signs.is_none() || !page.text.contains("](img-") {
+        if !signing || !page.text.contains(['\u{1}', '(']) {
             return Ok(shows);
         }
     }
-    match session {
-        Some(session) if signs.is_some() => {
-            let written = std::mem::take(&mut page.written);
-            page.write_reading(out, None)?;
-            give(out, session, written)?;
+    let mut rest = Vec::new();
+    if signing {
+        for image in &mut page.written {
+            if !image.slot {
+                let data = std::mem::take(&mut image.data);
+                let alternative = image.alternative.take();
+                rest.push(InlineImage {
+                    data,
+                    alternative,
+                    slot: false,
+                });
+            }
         }
-        session => page.write_reading(out, session)?,
+    }
+    page.write_reading(out, session.as_deref_mut())?;
+    if let Some(session) = session {
+        give(out, session, rest)?;
     }
     if let Some(links) = links {
         links.finish(out);

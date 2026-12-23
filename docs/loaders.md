@@ -17,6 +17,7 @@ All Python `Loader` arguments are keyword-only. Use the same keywords on `load` 
 | `include_macro_source` | `False` | Add the source code of macros to the workflow information. It can hold [passwords, names and paths](industry.md#the-source-code-of-macros). |
 | `location_markers` | `False` | Add page, slide or sheet comments to Markdown. Block positions are UTF-8 byte offsets. |
 | `extract_images` | `False` | Give [the pictures of the document](ocr.md#pictures-without-ocr) as OCR would get them, with their places, and put a sign into the text where each one stands. For whole files, [`to_png()`](ocr.md#any-image-as-png) returns PNG bytes. |
+| `readings` | `None` | Give back what you have read in the pictures of `extract_images`, as a dictionary from their ids to texts. [Each text stands where its picture does](ocr.md#pictures-without-ocr). |
 | `image_references` | `False` | Request PDF image locations without exporting their pixels. |
 | `estimate_ocr` | `False` | Estimate PDF OCR inputs without OCR or image extraction. |
 | `ocr`, `force_ocr` | `None`, `False` | Choose an [OCR provider](ocr.md). With a recognizer, forcing OCR broadens selection within its scope. |

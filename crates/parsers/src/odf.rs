@@ -2345,7 +2345,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
                     self.block(out, child, depth + 1)?;
                 }
             }
-            if out.doc.blocks.len() > start {
+            let told = out.doc.blocks.len() > start && words.is_none();
+            if told || self.signed.contains(&frame.id()) {
                 return Ok(());
             }
         }
@@ -2541,11 +2542,11 @@ impl<'a> Reader<'a, '_, '_, '_> {
         let words = words(node);
         let Some(name) = name else {
             if let Some(data) = node.children().find(|n| tag(*n) == "binary-data") {
-                let blocks = out.doc.blocks.len();
                 pictures.session.handed.words = words;
+                pictures.session.handed.signed = false;
                 pictures.inline(out, data.text().unwrap_or_default(), source)?;
                 pictures.session.handed.words = None;
-                let signed = out.doc.blocks.len() > blocks;
+                let signed = pictures.session.handed.signed;
                 self.signed.extend(frame.filter(|_| signed));
             }
             return Ok(());

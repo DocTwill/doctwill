@@ -28,6 +28,7 @@ use pyo3::{
 use std::{
     borrow::Cow,
     cell::Cell,
+    collections::HashMap,
     fs::File,
     io::Take,
     path::PathBuf,
@@ -182,6 +183,29 @@ fn answered(response: &Bound<'_, PyAny>) -> PyResult<Answer> {
             error
         }
     })
+}
+
+/// The texts that a caller gives for pictures, by the id of each.
+fn read_by_caller(texts: &Bound<'_, PyDict>) -> PyResult<HashMap<String, Answer>> {
+    let mut readings = HashMap::with_capacity(texts.len());
+    for (id, text) in texts {
+        let name = id.extract::<String>().unwrap_or_default();
+        // The text of a document names the picture by its file.
+        let name = name.strip_suffix(".png").unwrap_or(&name);
+        if !doctwill::is_picture(name) {
+            return Err(PyValueError::new_err(format!(
+                "readings takes the id of a picture, such as img-3f9c2a81b04d, for each text, not {}.",
+                id.repr()?
+            )));
+        }
+        let answer = answered(&text).map_err(|_| {
+            PyValueError::new_err(format!(
+                "readings takes a string or a dictionary with `text` for {name}."
+            ))
+        })?;
+        readings.insert(name.to_owned(), answer);
+    }
+    Ok(readings)
 }
 
 /// What a recognizer raised. A wrong setting stops the read with its own sentence; any other failure is
@@ -762,7 +786,7 @@ fn options(workers: usize, max_batch_bytes: Option<usize>) -> BatchOptions {
 #[pymethods]
 impl PyLoader {
     #[new]
-    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_workflows=false,include_macro_source=false,include_table_cells=false,ocr=None,video=None,max_video_seconds=None,max_video_calls=32,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
+    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,readings=None,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_workflows=false,include_macro_source=false,include_table_cells=false,ocr=None,video=None,max_video_seconds=None,max_video_calls=32,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         delimiter: Option<char>,
@@ -776,6 +800,7 @@ impl PyLoader {
         max_media_bytes: Option<usize>,
         max_pixels: Option<u64>,
         extract_images: bool,
+        readings: Option<Bound<'_, PyDict>>,
         image_references: bool,
         estimate_ocr: bool,
         location_markers: bool,
@@ -823,6 +848,9 @@ impl PyLoader {
             } else if !reader.is_none(py) {
                 loader.services.ocr = Some(Arc::new(Agent::new(py, reader)));
             }
+        }
+        if let Some(texts) = readings {
+            loader.services.readings = Some(Arc::new(read_by_caller(&texts)?));
         }
         if let Some(obj) = video {
             let reader = py

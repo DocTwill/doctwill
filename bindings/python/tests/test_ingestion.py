@@ -72,6 +72,7 @@ def test_one_policy_for_zip_and_directory(tmp_path):
         "max_batch_bytes",
         "include_macro_source",
         "extract_images",
+        "readings",
         "limits",
     ]
     assert signature.parameters["chunk_size"].default == 4096

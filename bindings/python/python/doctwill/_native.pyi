@@ -188,6 +188,7 @@ class Loader:
         max_media_bytes: int | None = None,
         max_pixels: int | None = None,
         extract_images: bool = False,
+        readings: dict[str, str | dict[str, Any]] | None = None,
         image_references: bool = False,
         estimate_ocr: bool = False,
         location_markers: bool = False,

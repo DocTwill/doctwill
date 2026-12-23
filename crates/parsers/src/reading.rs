@@ -14,6 +14,9 @@ use image::RgbImage;
 use regex::Regex;
 use std::sync::{Arc, LazyLock};
 
+/// The reader of a picture whose text the caller gives.
+pub(crate) const CALLER: &str = "caller";
+
 /// Where a picture stands, and what is known of it before it is read.
 pub(crate) struct Place {
     pub source: Source,
@@ -154,6 +157,9 @@ impl Session<'_> {
             Look::Pixels(image) => (image.width(), image.height(), picture::digest(image)),
             Look::Drawn(drawn) => (drawn.width, drawn.height, drawn.sha256.clone()),
         };
+        if let Some(answer) = self.given_text(&sha) {
+            return self.supplied(out, &answer, (width, height, sha), &place);
+        }
         let index = out.doc.readings.len();
         let start = out.doc.blocks.len();
         let mut reading = Reading {
@@ -314,6 +320,77 @@ impl Session<'_> {
             // in a document says is part of that picture.
             true if place.object == "picture" => Marks::Figure,
             true => Marks::Document,
+        };
+        let written = write(out, &text, &place.source, marks);
+        out.reading = None;
+        written?;
+        reading.end_block = out.doc.blocks.len();
+        out.doc.readings.push(reading);
+        Ok(Some(text))
+    }
+
+    /// What the caller has read in the picture with this digest.
+    pub(crate) fn given_text(&self, sha: &str) -> Option<Answer> {
+        let readings = self.services.readings.as_ref()?;
+        readings.get(&crate::handed::named_by(sha)).cloned()
+    }
+
+    /// The text that the caller gives for a picture, at its first place, like the answer of a recognizer.
+    pub(crate) fn supplied(
+        &mut self,
+        out: &mut Builder,
+        answer: &Answer,
+        (width, height, sha): (u32, u32, String),
+        place: &Place,
+    ) -> Result<Option<String>> {
+        if out.doc.readings.len() >= out.limits.max_entries {
+            self.stats.over += 1;
+            self.incomplete = true;
+            return Ok(None);
+        }
+        let index = out.doc.readings.len();
+        let start = out.doc.blocks.len();
+        let mut found = Found::default();
+        add(&mut found, answer);
+        let mut reading = Reading {
+            source: place.source.clone(),
+            object: place.object.into(),
+            start_block: start,
+            end_block: start,
+            status: ReadStatus::Read,
+            provider: CALLER.into(),
+            model: answer.model.clone().unwrap_or_default(),
+            confidence: None,
+            width,
+            height,
+            sha256: sha.clone(),
+            sent: Vec::new(),
+            frame: place.frame,
+            same_as: None,
+            reason: None,
+            found,
+        };
+        if let Some(&first) = self.seen.get(&sha) {
+            reading.status = ReadStatus::Repeat;
+            reading.same_as = Some(first);
+            self.stats.repeats += 1;
+            out.doc.readings.push(reading);
+            return Ok(None);
+        }
+        self.seen.insert(sha, index);
+        self.stats.supplied += 1;
+        let text = normalise(&answer.text);
+        reading.confidence = answer.confidence.map(|c| (c / 100.0).clamp(0.0, 1.0));
+        if text.is_empty() {
+            reading.status = ReadStatus::Empty;
+            reading.reason = Some("The text that was given for it is empty.".into());
+            out.doc.readings.push(reading);
+            return Ok(None);
+        }
+        out.reading = Some(index);
+        let marks = match place.object {
+            "picture" => Marks::Figure,
+            _ => Marks::Document,
         };
         let written = write(out, &text, &place.source, marks);
         out.reading = None;

@@ -444,6 +444,8 @@ fn read(
     // The signs of the pictures that a caller gets stand with the other objects of their sheet.
     let signed = session.hands() && !session.ocr();
     if signed {
+        // The texts that the caller gives for them follow the sheets, as those of OCR do.
+        session.handed.later = Some(Vec::new());
         let shapes = Some(&mut shapes[..]);
         pictures(out, session, bytes, (&names, &visibility), shapes)?;
     }
@@ -866,6 +868,7 @@ fn read(
     if session.media() && !signed {
         pictures(out, session, bytes, (&names, &visibility), None)?;
     }
+    session.tell_later(out)?;
     session.read_media(out, 0)?;
     if merged.lost > 0 {
         let areas = match merged.lost {

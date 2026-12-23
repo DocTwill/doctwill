@@ -3,7 +3,7 @@
 use crate::{
     picture,
     pictures::{self, png},
-    services::{Session, reading::Place},
+    services::{Scope, Session, reading::Place},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use doctwill_core::{
@@ -15,6 +15,8 @@ use std::collections::HashMap;
 /// So many digits of the digest name a picture. Among a million pictures no two share them.
 const DIGITS: usize = 12;
 const START: &str = "img-";
+/// Why OCR does not get a picture whose words the text has already. It can get it at another place.
+pub(crate) const SAID: &str = "the text has what it shows";
 
 /// A picture among those of the file, and its page in a picture file with several.
 pub(crate) type Given = (usize, Option<usize>);
@@ -22,6 +24,8 @@ pub(crate) type Given = (usize, Option<usize>);
 #[derive(Default)]
 pub(crate) struct Handed {
     pictures: Vec<Picture>,
+    /// The digests of their pixels.
+    digests: Vec<String>,
     /// Where each stands among them, by its id.
     known: HashMap<String, usize>,
     /// What each file inside of the document gave, by the digest of its bytes.
@@ -33,22 +37,26 @@ pub(crate) struct Handed {
     /// What somebody wrote about the picture in hand. Its sign takes these words. Where there is no
     /// sign they are left, and the reader writes them as it does without the pictures.
     pub(crate) words: Option<String>,
+    /// Whether the picture in hand has left its sign.
+    pub(crate) signed: bool,
+    /// Pictures whose text the caller gives, while the reader has not come to the place for such texts.
+    pub(crate) later: Option<Vec<(Given, Source)>>,
     /// How many pictures nobody gets, as with OCR, and the first of their places, each with the reason.
     pub(crate) left: (usize, Vec<String>),
 }
 
-fn name(image: &RgbImage) -> String {
-    format!("{START}{}", &picture::digest(image)[..DIGITS])
+/// The id of the picture whose pixels have this digest.
+pub(crate) fn named_by(digest: &str) -> String {
+    format!("{START}{}", &digest[..DIGITS])
 }
 
-/// The id of a picture whose sign stands in the text before the caller gets the picture. None for one that
-/// OCR would not get. `all` counts small ones in.
-pub(crate) fn named(bytes: &[u8], limits: &Limits, all: bool) -> Option<String> {
+/// The id of a picture before the caller gets it, and whether OCR would get it, so that it has a sign.
+/// `all` counts small ones in.
+pub(crate) fn named(bytes: &[u8], limits: &Limits, all: bool) -> Option<(String, bool)> {
     let page = pictures::decode(bytes, limits).ok()?.next()?.ok()?;
     let image = picture::standard(page.image, page.turn);
-    crate::media::idle(&image, all)
-        .is_none()
-        .then(|| name(&image))
+    let id = named_by(&picture::digest(&image));
+    Some((id, crate::media::idle(&image, all).is_none()))
 }
 
 impl Handed {
@@ -68,17 +76,23 @@ impl Session<'_> {
         place: &Place,
         skip: Option<&str>,
     ) -> Result<bool> {
-        let id = name(image);
+        let digest = picture::digest(image);
+        let id = named_by(&digest);
         let index = match self.handed.known.get(&id) {
             Some(&index) => {
                 self.count();
                 index
             }
             None => {
-                let file = png::fit(image, place.png.clone(), out.limits.max_media_bytes)?;
-                if !self.room(out, file.len(), &place.source) {
-                    return Ok(false);
+                // Who only gives texts gets no pictures.
+                let mut file = Vec::new();
+                if self.options.extract_images {
+                    file = png::fit(image, place.png.clone(), out.limits.max_media_bytes)?;
+                    if !self.room(out, file.len(), &place.source) {
+                        return Ok(false);
+                    }
                 }
+                self.handed.digests.push(digest);
                 self.handed.pictures.push(Picture {
                     id: id.clone(),
                     source: place.source.clone(),
@@ -103,6 +117,12 @@ impl Session<'_> {
         Ok(true)
     }
 
+    /// Whether the text has the words of the picture in hand already: those of a chart, or of a page that
+    /// was scanned with its text.
+    pub(crate) fn said(&self) -> bool {
+        self.scope == Scope::Pages && self.services.scope != Scope::Pages
+    }
+
     /// One more place of a picture that the caller gets.
     pub(crate) fn show(
         &mut self,
@@ -111,8 +131,14 @@ impl Session<'_> {
         source: &Source,
     ) -> Result<()> {
         self.handed.given.push((index, frame));
+        let said = self.said();
         let picture = &mut self.handed.pictures[index];
-        let signed = picture.skip.is_none() && !self.options.image_references;
+        if !said && picture.skip.as_deref() == Some(SAID) {
+            picture.skip = None;
+        }
+        let signed =
+            picture.skip.is_none() && self.options.extract_images && !self.options.image_references;
+        self.handed.signed = signed;
         let words = match signed {
             true => self.handed.words.take(),
             false => self.handed.words.clone(),
@@ -129,14 +155,48 @@ impl Session<'_> {
             let words = words.as_deref().unwrap_or_default();
             if let Some(aside) = &mut self.handed.aside {
                 aside.push(sign(&picture.id, words));
-                return Ok(());
+            } else {
+                let id = picture.id.clone();
+                out.figure(&id, words, source.clone())?;
             }
-            let id = picture.id.clone();
-            return out.figure(&id, words, source.clone());
-        }
-        if self.options.image_references {
+        } else if self.options.image_references {
             let text = format!("[Image {} × {}]", picture.width, picture.height);
-            return out.block(&text, Kind::Image, source.clone(), None);
+            out.block(&text, Kind::Image, source.clone(), None)?;
+        }
+        self.tell((index, frame), source, out)
+    }
+
+    /// What the caller has read in a picture stands where the picture does.
+    fn tell(&mut self, given: Given, source: &Source, out: &mut Builder) -> Result<()> {
+        let (index, frame) = given;
+        let digest = &self.handed.digests[index];
+        let Some(answer) = self.given_text(digest).filter(|_| !self.ocr()) else {
+            return Ok(());
+        };
+        if let Some(later) = &mut self.handed.later {
+            later.push((given, source.clone()));
+            return Ok(());
+        }
+        let picture = &self.handed.pictures[index];
+        let object = match picture.object.as_str() {
+            "page" => "page",
+            "file" => "file",
+            _ => "picture",
+        };
+        let place = Place {
+            object,
+            frame,
+            ..Place::picture(source.clone())
+        };
+        let look = (picture.width, picture.height, digest.clone());
+        self.supplied(out, &answer, look, &place)?;
+        Ok(())
+    }
+
+    /// Writes the texts that waited for their place.
+    pub(crate) fn tell_later(&mut self, out: &mut Builder) -> Result<()> {
+        for (given, source) in self.handed.later.take().unwrap_or_default() {
+            self.tell(given, &source, out)?;
         }
         Ok(())
     }
@@ -186,7 +246,7 @@ impl Session<'_> {
             known,
             ..
         } = std::mem::take(&mut self.handed);
-        if pictures.is_empty() {
+        if pictures.is_empty() || !self.options.extract_images {
             return;
         }
         let doc = &mut out.doc;

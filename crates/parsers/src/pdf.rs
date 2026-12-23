@@ -2215,11 +2215,21 @@ fn write<'p>(
                     object: "page",
                     ..Place::picture(source.clone())
                 };
-                let sign = out.doc.blocks.len();
+                let (sign, readings) = (out.doc.blocks.len(), out.doc.readings.len());
                 let skip = picture::no_text(image);
                 session.hand(out, image, &place, skip)?;
-                if out.doc.blocks.len() > sign {
-                    bbox(&mut boxes, sign, area, height);
+                for index in sign..out.doc.blocks.len() {
+                    bbox(&mut boxes, index, area, height);
+                }
+                // What the caller has read on the page takes the place of its text, as with OCR.
+                let given = out.doc.readings.get(readings).filter(|_| !whole);
+                if let Some(reading) = given.filter(|r| r.end_block > r.start_block) {
+                    let from = out.doc.blocks[reading.start_block].start;
+                    let own = dominant && !empty && !poor;
+                    if own && !clean_key(&out.doc.content[from..]).contains(&clean_key(&md)) {
+                        out.block(md.trim(), Kind::Text, source.clone(), None)?;
+                    }
+                    read = true;
                 }
             }
             rendered = true;
@@ -2569,6 +2579,7 @@ fn write<'p>(
                 out.warn(format!("Check page {page} against the original. The rendered text did not match {missing} numeric field(s)."));
             }
         } else if !whole
+            && !read
             && !unmapped
             && let Some(shows) = shows
         {
