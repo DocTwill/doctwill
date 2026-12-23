@@ -129,7 +129,7 @@ def test_headings_are_found_whatever_is_asked_first():
     assert held > 500
 
 
-def test_the_first_character_tells_which_texts_have_no_number():
+def test_the_first_characters_tell_which_texts_have_no_number():
     def plain(text):
         if structure._SCOPE.match(text):
             return 1
@@ -164,8 +164,50 @@ def test_the_first_character_tells_which_texts_have_no_number():
     ]
     texts += [mark + text for mark in ("", " ", "(", "-", "x") for text in texts]
     texts += ["", *map(chr, range(0x250)), *(chr(n) + "ection 4" for n in range(0x250))]
+    texts += ["s" + chr(n) + "ction 4" for n in range(0x250)]
     assert [structure._numbering(text) for text in texts] == [plain(text) for text in texts]
     assert sum(structure._numbering(text) is not None for text in texts) > 100
+
+
+def test_a_line_that_goes_on_joins_its_passage_as_any_other_block():
+    rng = random.Random(7)
+    texts = [
+        "Pump",
+        "",
+        "The valve opens at 4 bar.\nIt closes at 2.",
+        "Größe",
+        "|a|b|\n|---|---|\n|1|2|",
+        "x" * 90,
+    ]
+    kinds = ["text"] * 20 + ["heading", "table", "header", "note", "code", "image", "sheet"]
+    places = [{"page": 1}] * 12 + [{"page_hint": 1}, {"page": 2}, {"slide": 1}, {"layer": "A"}]
+    together = 0
+    for _ in range(1500):
+        rows = [
+            (rng.choice(kinds), rng.choice(texts), rng.choice(places), rng.randrange(20))
+            for _ in range(rng.randrange(2, 16))
+        ]
+        room = rng.choice((30, 60, 120, 400))
+
+        def passages(plain, rows=rows, room=room):
+            graph, parent = DocumentGraph("a.docx", "d"), None
+            for kind, text, place, chance in rows:
+                source = {"type": "sheet", "sheet": "S", **place}
+                named = plain if kind == "text" else kind
+                node = graph.add(named, text, source, parent, **({"level": 2} if chance == 0 else {}))
+                if kind == "heading":
+                    parent = node
+                elif chance == 1:
+                    graph.link(node, "caption", graph.blocks[len(graph.blocks) // 2].id)
+            return [
+                (c.text, c.block_ids, c.sources, c.parent, c.index) for c in graph.chunks(room, measure=len)
+            ]
+
+        # No rule names the second kind, so each question is asked of such a block.
+        found = passages("text")
+        assert found == passages("normal") == passages("paragraph"), rows
+        together += any(len(ids) > 2 for _, ids, *_ in found)
+    assert together > 300
 
 
 def test_the_heading_path_of_a_section_is_measured_once():

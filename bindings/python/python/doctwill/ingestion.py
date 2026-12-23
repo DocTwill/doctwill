@@ -109,20 +109,20 @@ class _Name:
             self.name, self.suffix = name, name[dot:] if 0 < dot < len(name) - 1 else ""
 
 
-def _graph(doc, data, name, ocr, notes=()):
+def _graph(doc, data, name, ocr, notes=(), meta=None):
     # The passages give the speaker notes of each shown slide: what the speaker says there is part of what the
     # deck tells, as the notes of cells are part of what a workbook tells. The native reader gives them beside
     # its document.
-    meta = doc.metadata
+    meta = doc.metadata if meta is None else meta
     fmt = meta["format"]
     graph = DocumentGraph(name.name, meta["sha256"])
     if fmt == "pptx" and ocr is None:
         deck = data if isinstance(data, _DeckArchive) else io.BytesIO(data)
         _slides(graph, deck, None, True, native=doc, notes=notes)
     elif fmt in ("docx", "pdf"):
-        _pages(graph, name, ocr, doc)
+        _pages(graph, name, ocr, doc, meta)
     else:
-        _native_graph(graph, name, ocr, doc, notes)
+        _native_graph(graph, name, ocr, doc, notes, meta)
     return graph
 
 
@@ -474,7 +474,7 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         return result
     linked = []
     try:
-        graph = _graph(doc, data, reader_name, ocr, notes)
+        graph = _graph(doc, data, reader_name, ocr, notes, meta)
         graph.filename = path.name
         result.chunks = _packets(doc, graph, size, meta=meta)
         if meta.get("format") == "xls" and "workflows" in meta:
