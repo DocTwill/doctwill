@@ -227,6 +227,14 @@ def test_a_raised_number_sign_begins_a_note(tmp_path):
     assert "the source. <sup>#</sup> Compared to the untreated group." in text, text
 
 
+def test_the_star_of_a_note_is_no_sign_of_an_item(tmp_path):
+    page = runs(60, 700, body(b"The rule says so and the notes below give the source."))
+    notes = [b"\\(Miller, Ann. The river.\\)", b"\\(Keeper, Paul. The bridge.\\)"]
+    lines = [runs(60, 160 - 14 * at, (b"*", 6, 3.2), (note, 9, 0, 4.5)) for at, note in enumerate(notes)]
+    text = read(tmp_path, page, *lines).replace("\\*", "*")
+    assert "<sup>*</sup> (Miller, Ann." in text and "<sup>*</sup> (Keeper, Paul." in text, text
+
+
 def test_a_small_number_beside_the_middle_of_its_line_is_no_note(tmp_path):
     # A list or the legend of a map, whose numbers stand in boxes.
     names = [b"Hawke Bay Today", b"Baker Tilly Staples Rodway", b"Bramwell Bate Lawyers"]
