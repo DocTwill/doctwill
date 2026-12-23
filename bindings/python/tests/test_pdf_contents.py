@@ -277,6 +277,34 @@ def test_an_entry_can_lead_to_several_pages(tmp_path):
     assert blocks(tmp_path) == [f"{title}\t{page}" for title, page in zip(TITLES * 2, pages)]
 
 
+@pytest.mark.parametrize("inset", [0, 14])
+def test_an_entry_goes_on_by_its_words(tmp_path, inset):
+    """All lines are equally far apart, and the first line of an entry leaves room for more."""
+    lines = [
+        (TITLES[0], 3),
+        ("The Repairs in the Winter,", None),
+        ("the dam and the wheel", 7),
+        (TITLES[1], 9),
+        ("What the Village", None),
+        ("paid for the flour", 12),
+        (TITLES[2], 15),
+        (TITLES[3], 21),
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    canvas.drawRightString(RIGHT, 790, "pages")
+    want = []
+    for i, (title, number) in enumerate(lines):
+        small = title[0].islower()
+        x = LEFT + (inset if small else 0)
+        canvas.drawString(x, 760 - 14 * i, entry(title, number, RIGHT - x) if number else title)
+        want += [title] if not small else []
+        want[-1] += f" {title}" if small else ""
+        want[-1] += f"\t{number}" if number else ""
+    canvas.save()
+    assert blocks(tmp_path) == ["pages", *want]
+
+
 INDEX = [
     ("Abbey, 3", 0),
     ("Bakery, 12, 14–16", 0),
