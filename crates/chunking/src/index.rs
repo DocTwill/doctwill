@@ -22,15 +22,15 @@ pub(super) const GAP: &str = "  ";
 ///   `007` and a whole number that opens a row. A passage that has nothing else keeps its amounts.
 /// - The flat `<tr>` rows DocTwill writes for merged tables are treated the same way.
 /// - Paired `**strong**` marks are dropped where no formula or path could use them.
-/// - Raised and lowered text stands as people type it: `m2`, `CO2`, but `10^3` and `1,234^2`, as a
-///   number must not run into its exponent or the mark of a note.
+/// - Raised and lowered text stands as people type it, whether a tag or a character says so: `m2`,
+///   `CO2`, but `10^3` and `1,234^2`, as a number must not run into its exponent or the mark of a note.
 ///
 /// A passage can start or end inside a row. Fenced code is never edited, and neither is a
-/// passage whose fences do not show where the code is. Apart from the escapes, tags and amounts
-/// of a table, only mark characters go: every other character stays, in order. The result is never
-/// blank unless the input is. A second pass changes nothing, except in malformed fragments where
-/// a removed mark lets another one read differently. Keep the original for display, citations,
-/// offsets and for a search by keywords, which can ask for a number.
+/// passage whose fences do not show where the code is. Apart from raised and lowered text and the
+/// escapes, tags and amounts of a table, only mark characters go: every other character stays, in
+/// order. The result is never blank unless the input is. A second pass changes nothing, except in
+/// malformed fragments where a removed mark lets another one read differently. Keep the original for
+/// display, citations, offsets and for a search by keywords, which can ask for a number.
 pub fn index_text(text: &str) -> Cow<'_, str> {
     prose(text, Written::Markdown)
 }
@@ -45,6 +45,7 @@ pub(super) fn prose(text: &str, written: Written) -> Cow<'_, str> {
     if !["|", "**", "<t", "</t", "<su"]
         .iter()
         .any(|s| text.contains(s))
+        && !scripts::signed(text)
     {
         return Cow::Borrowed(text);
     }
@@ -600,7 +601,7 @@ fn tag(name: &str) -> bool {
 fn inline(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
     // Most cells have none of the signs that mean something, and stay as they are.
     let sign = |b: &u8| matches!(b, b'\\' | b'`' | b'*' | b'&' | b'<');
-    if !text.as_bytes().iter().any(sign) {
+    if !text.as_bytes().iter().any(sign) && !scripts::signed(text) {
         return out.push_str(text);
     }
     match scripted(text) {
@@ -613,11 +614,11 @@ fn inline(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
     }
 }
 
-/// The text with marks around its raised and lowered figures. In code a tag is text. Backticks that
-/// never close open none: people write Oahu with one.
+/// The text with marks around its raised and lowered figures. In code a tag or sign is text. Backticks
+/// that never close open none: people write Oahu with one.
 fn scripted(text: &str) -> Cow<'_, str> {
-    if !text.contains("<su") || !text.contains('`') {
-        return scripts::untagged(text);
+    if !text.contains('`') || !(text.contains("<su") || scripts::signed(text)) {
+        return scripts::raised(text);
     }
     // Where the last backticks of each length stand, so that none looks through the rest in vain.
     let mut last = HashMap::new();
@@ -636,12 +637,12 @@ fn scripted(text: &str) -> Cow<'_, str> {
         if last.get(&size).is_some_and(|&last| last > next)
             && let Some(end) = code(text, next)
         {
-            out.push_str(&scripts::untagged(&text[done..next]));
+            out.push_str(&scripts::raised(&text[done..next]));
             out.push_str(&text[next..end]);
             (done, at) = (end, end);
         }
     }
-    out.push_str(&scripts::untagged(&text[done..]));
+    out.push_str(&scripts::raised(&text[done..]));
     out.into()
 }
 
@@ -820,6 +821,9 @@ impl Parts {
                 out.push('\n');
             }
             out.push_str(&part);
+        }
+        if out.chars().count() > max_chars {
+            out = scripts::brief(&out, text).into_owned();
         }
         if out.trim().is_empty() || out.chars().count() > max_chars {
             return text.into();

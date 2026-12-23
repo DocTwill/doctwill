@@ -1033,9 +1033,11 @@ impl<'a> Filler<'a> {
     /// As many titles as fit into a quarter of a passage, the outermost first.
     fn path(&self, titles: &[String], lines: bool) -> (usize, Line) {
         let mut best = (0, Line::default());
+        let between = if lines { "\n" } else { " › " };
+        let index: Vec<_> = titles.iter().map(|title| index::line(title)).collect();
         for count in 1..=titles.len() {
-            let text = titles[..count].join(if lines { "\n" } else { " › " });
-            let line = self.room.line(text.clone(), text);
+            let text = titles[..count].join(between);
+            let line = self.room.line(text, index[..count].join(between));
             if line.size > self.room.size / 4 {
                 break;
             }

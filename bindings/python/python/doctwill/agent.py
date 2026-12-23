@@ -14,6 +14,7 @@ from ._index import _TABLE as _TABLES
 from ._index import FIGURES, headed, path_line, project, unsigned
 from ._native import (
     Loader,
+    _brief_scripts,
     _fits_bytes,
     _formula_text,
     _json,
@@ -1007,9 +1008,12 @@ class AgentDocument:
                     index = linked
         index = unsigned(index, self.graph._headings)
         plain = project(packet, index)
-        # Spacing can cost a tokenizer more than the marks it replaces. The view must fit the same
-        # budget, and the packet takes the original text before it gives up any context.
-        views = [plain, index] if plain != index and measure(plain) <= text_budget else [index]
+        # Spacing can cost a tokenizer more than the marks it replaces, and `10^2` more than `10²`. The view
+        # must fit the same budget, and the packet takes the original text before it gives up any context.
+        if plain != index and measure(plain) > text_budget:
+            plain = _brief_scripts(plain, index)
+            plain = plain if measure(plain) <= text_budget else index
+        views = [plain, index] if plain != index else [index]
         for view in views:
             extra = {"context_nodes": refs, "index_text": view}
             rest = None if left is None else _json_left(extra, left)

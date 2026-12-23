@@ -24,6 +24,7 @@ from ._native import (
     _DeckArchive,
     _json_left,
     _TokenCounter,
+    _typed_scripts,
     count_tokens,
     route,
     token_ends,
@@ -247,7 +248,9 @@ def _packets(doc, graph, size, kinds=None, meta=None):
         if powerbi and packet.get("kind") == "table" and packet.get("evidence"):
             ref = packet["evidence"][0]
             if ref.get("row", 0) > 2 and (index := packet.get("index_text")):
-                packet["index_text"] = index.removeprefix(f"Stored data · {ref.get('sheet')}\n")
+                packet["index_text"] = index.removeprefix(
+                    _typed_scripts(f"Stored data · {ref.get('sheet')}\n")
+                )
     separate_tables(packets)
     return packets
 

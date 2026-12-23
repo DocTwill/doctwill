@@ -161,6 +161,20 @@ fn unscripted(c: char) -> Option<(Script, char)> {
         })
 }
 
+/// Whether a text holds a raised or lowered digit or sign of Unicode. Their first bytes in UTF-8 are
+/// C2 for the raised 1, 2 and 3, and E2 for all others.
+pub fn signed(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    memchr::memchr2_iter(0xc2, 0xe2, bytes).any(|at| {
+        matches!(
+            bytes[at..],
+            [0xc2, 0xb2 | 0xb3 | 0xb9, ..]
+                | [0xe2, 0x81, 0xb0 | 0xb4..=0xbe, ..]
+                | [0xe2, 0x82, 0x80..=0x8e, ..]
+        )
+    })
+}
+
 fn digit(c: char) -> bool {
     c.is_ascii_digit()
 }
@@ -538,12 +552,13 @@ pub fn typed(text: &str) -> Cow<'_, str> {
         return text.into();
     }
     let mut out = String::with_capacity(text.len());
+    // Whether the piece before is raised or lowered, and if it has a sign.
     let mut last = None;
     for (script, part) in parts(&settled(text)) {
         let Some(script) = script else {
             let apart = match last.take() {
-                Some(Script::Raised) => part.starts_with(char::is_alphanumeric),
-                Some(Script::Lowered) => part.starts_with(digit) && out.ends_with(digit),
+                Some(true) => part.starts_with(char::is_alphanumeric),
+                Some(false) => part.starts_with(digit) && out.ends_with(digit),
                 None => false,
             };
             if apart {
@@ -559,8 +574,7 @@ pub fn typed(text: &str) -> Cow<'_, str> {
             .chars()
             .next_back()
             .is_none_or(char::is_whitespace);
-        let sign = script == Script::Raised && (alone || out[start..].starts_with('^'));
-        last = (sign || script == Script::Lowered).then_some(script);
+        last = Some(script == Script::Raised && (alone || out[start..].starts_with('^')));
     }
     out.into()
 }
@@ -569,8 +583,7 @@ pub fn typed(text: &str) -> Cow<'_, str> {
 /// Unicode that the file itself holds. What stands in brackets, as in `x_(max)`, only where the text
 /// is known to be ours: a file can name a sheet `Table_(old)`.
 fn lifted(text: &str, brackets: bool) -> Cow<'_, str> {
-    let sign = |c| unscripted(c).is_some() || brackets && matches!(c, '^' | '_');
-    if !text.contains(sign) {
+    if !signed(text) && !(brackets && text.contains(['^', '_'])) {
         return text.into();
     }
     let mut out = String::with_capacity(text.len() + 8);
@@ -619,20 +632,60 @@ pub fn plain_of(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// The [`typed`] form of a text with tags.
-pub fn typed_of(text: &str) -> Cow<'_, str> {
+/// The text with marks in place of the tags that DocTwill writes, and around the raised and lowered
+/// digits and signs of Unicode: one file has `m²` where the next one raises the 2 of `m2`.
+pub fn raised(text: &str) -> Cow<'_, str> {
     match untagged(text) {
+        Cow::Borrowed(text) => lifted(text, false),
+        Cow::Owned(marks) => lifted(&marks, false).into_owned().into(),
+    }
+}
+
+/// The [`typed`] form of a text with tags, or with the digits and signs of Unicode.
+pub fn typed_of(text: &str) -> Cow<'_, str> {
+    match raised(text) {
         Cow::Borrowed(text) => text.into(),
         Cow::Owned(marks) => typed(&marks).into_owned().into(),
     }
 }
 
-/// The [`typed`] form of a title, which has no tags but the digits and signs of Unicode. With
-/// `brackets` also of `x^(a)`: to compare a title with a text that may show it, where the same is
-/// done to both.
-pub fn typed_title(text: &str, brackets: bool) -> Cow<'_, str> {
+/// The same where a tag is what the file says, as in the cell of a worksheet.
+pub fn typed_signs(text: &str) -> Cow<'_, str> {
+    match lifted(text, false) {
+        Cow::Borrowed(text) => text.into(),
+        Cow::Owned(marks) => typed(&marks).into_owned().into(),
+    }
+}
+
+/// The [`typed`] form of a text where there is no room for the sign in `10^2`: such a number stays `10²`.
+/// A text that has the sign itself keeps it.
+pub fn brief<'a>(typed: &'a str, text: &str) -> Cow<'a, str> {
+    if text.contains('^') || !typed.contains('^') {
+        return typed.into();
+    }
+    let mut out = String::with_capacity(typed.len());
+    for (n, piece) in typed.split('^').enumerate() {
+        let sign = piece.starts_with(['+', '-']) as usize;
+        let digits = piece[sign..].bytes().take_while(u8::is_ascii_digit).count();
+        let (number, rest) = piece.split_at(if n > 0 && digits > 0 {
+            sign + digits
+        } else {
+            0
+        });
+        match number {
+            "" if n > 0 => out.push('^'),
+            number => Script::Raised.push_plain(number, &mut out),
+        }
+        out.push_str(rest);
+    }
+    out.into()
+}
+
+/// The [`typed`] form of a title, also of `x^(a)` in it: to compare it with a text that may show it,
+/// where the same is done to both.
+pub fn typed_title(text: &str) -> Cow<'_, str> {
     let marks = untagged(text);
-    match (&marks, lifted(&marks, brackets)) {
+    match (&marks, lifted(&marks, true)) {
         (Cow::Borrowed(_), Cow::Borrowed(_)) => text.into(),
         (_, marks) => typed(&marks).into_owned().into(),
     }
@@ -739,6 +792,7 @@ mod tests {
             ("Na^+^ in", "Na<sup>+</sup> in", "Na⁺ in", "Na+ in"),
             ("C~max~", "C<sub>max</sub>", "C_(max)", "Cmax"),
             ("log~2~8", "log<sub>2</sub>8", "log₂8", "log2 8"),
+            ("90m^2^3", "90m<sup>2</sup>3", "90m²3", "90m2 3"),
             ("101~2~", "101<sub>2</sub>", "101₂", "101_2"),
             ("1,234^2^", "1,234<sup>2</sup>", "1,234²", "1,234^2"),
             ("56^a^", "56<sup>a</sup>", "56^(a)", "56^a"),
@@ -769,11 +823,10 @@ mod tests {
             assert_eq!(typed(&text), search);
             assert_eq!(untagged(tags), text);
             assert_eq!(plain_of(tags), plain_text);
-            assert_eq!([typed_of(tags), typed_title(tags, false)], [search; 2]);
-            assert_eq!(typed_title(plain_text, true), search);
-            // In a title only the characters of Unicode are known to be raised or lowered.
+            assert_eq!([typed_of(tags), typed_title(plain_text)], [search; 2]);
+            // Of the plain form only the characters of Unicode are known to be raised or lowered.
             if !plain_text.contains("^(") && !plain_text.contains("_(") {
-                assert_eq!(typed_title(plain_text, false), search);
+                assert_eq!([typed_of(plain_text), typed_signs(plain_text)], [search; 2]);
             }
         }
     }
@@ -874,7 +927,28 @@ mod tests {
             );
             assert_eq!(plain(&m(marks)), text);
         }
-        assert_eq!(typed_title("Halls_(old), m²", false), "Halls_(old), m2");
+        assert_eq!(typed_of("Halls_(old), m²"), "Halls_(old), m2");
+        assert_eq!(typed_of("m² or m<sup>2</sup>"), "m2 or m2");
+        assert_eq!(typed_signs("m² or m<sup>2</sup>"), "m2 or m<sup>2</sup>");
+        // The quick question knows the same characters.
+        for c in '\0'..='\u{ffff}' {
+            assert_eq!(signed(&c.to_string()), unscripted(c).is_some(), "{c:?}");
+        }
+        assert!(!signed("’20 °C\u{a0}½ – naïve ⁿ") && signed("’20 °C\u{a0}½ – naïve ⁿ ₂"));
+    }
+
+    #[test]
+    fn a_full_text_keeps_the_numbers_that_would_need_a_sign() {
+        for (text, short) in [
+            ("10² m² of CO₂", "10² m2 of CO2"),
+            ("10⁻⁶-3, Revenue¹, 5¹²", "10⁻⁶-3, Revenue¹, 5¹²"),
+            ("10² and 2^3", "10^2 and 2^3"),
+            ("56<sup>a</sup> m²", "56^a m2"),
+            ("m²", "m2"),
+            ("", ""),
+        ] {
+            assert_eq!(brief(&typed_of(text), text), short);
+        }
     }
 
     #[test]

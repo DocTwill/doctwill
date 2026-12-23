@@ -282,19 +282,6 @@ fn outside(text: &str, end: usize) -> usize {
     }
 }
 
-/// Raised and lowered text in the words to search for: `m2` and `10^3`, as people type them.
-fn searched(packet: &mut Packet) {
-    let index = scripts::typed_of(packet.index.as_deref().unwrap_or(&packet.text));
-    if let Cow::Owned(index) = index {
-        packet.index = Some(index);
-    }
-    for unit in &mut packet.units {
-        if let Cow::Owned(text) = scripts::typed_of(&unit.text) {
-            unit.text = text;
-        }
-    }
-}
-
 /// What stands below the name of a sheet, without the sign or the line end between them.
 fn title_of(rest: &str) -> &str {
     rest.trim_start_matches(" › ").trim_start_matches('\n')
@@ -1014,8 +1001,37 @@ impl<'m> Maker<'m> {
             }
             packet.units = units;
         }
-        if self.tagged {
-            packets.iter_mut().for_each(searched);
+        packets.iter_mut().for_each(|packet| self.searched(packet));
+    }
+
+    /// Raised and lowered text in the words to search for: `m2` and `10^3`, as people type them.
+    fn searched(&self, packet: &mut Packet) {
+        let typed = |text: &str, limit: usize| {
+            if !self.tagged && !scripts::signed(text) {
+                return None;
+            }
+            let Cow::Owned(typed) = scripts::typed_of(text) else {
+                return None;
+            };
+            // `^2` can take more room than the character `²`, but never more than a tag.
+            let brief = match self.within(&typed, limit) {
+                true => typed,
+                false => scripts::brief(&typed, text).into_owned(),
+            };
+            if self.within(&brief, limit) {
+                return Some(brief);
+            }
+            match scripts::untagged(text) {
+                Cow::Borrowed(_) => None,
+                Cow::Owned(marks) => Some(scripts::typed(&marks).into_owned()),
+            }
+        };
+        let index = typed(packet.index.as_deref().unwrap_or(&packet.text), self.size);
+        packet.index = index.or(packet.index.take());
+        for unit in &mut packet.units {
+            if let Some(text) = typed(&unit.text, PROMISED.min(self.size)) {
+                unit.text = text;
+            }
         }
     }
 

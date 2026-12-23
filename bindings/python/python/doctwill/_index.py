@@ -9,6 +9,7 @@ from ._native import (
     _plain_index_rows,
     _plain_index_text,
     _typed_scripts,
+    _typed_signs,
     count_tokens,
     index_rows,
     index_text,
@@ -21,6 +22,8 @@ GAP = "  "
 LITERAL = {"code", "procedure", "control", "formula", "record", "row", "rule", "note", "workbook"}
 # In these `<sup>` is what the file says. In a note it is the look of a letter.
 CODED = LITERAL - {"note"}
+# These hold what a sheet shows beside its values. There `²` is a raised 2 as anywhere else, and in code it is a character.
+_SAID = {"control", "record", "row", "rule", "workbook"}
 _TABLE = {"table", "table_header", "table_row", "grid"}
 # A small one of these shares its passage with the text beside it (`_beside`).
 FIGURES = frozenset({"table", "chart"})
@@ -66,7 +69,7 @@ def signs(packet: dict) -> set[str]:
         return set()
     index = set((packet.get("index_text") or "").split("\n"))
     lines = {line for line in text.split("\n") if _SIGNS.match(line)} - index
-    return {line for line in lines if heading_text(line) in index or headed(packet, line)}
+    return {line for line in lines if _typed_scripts(heading_text(line)) in index or headed(packet, line)}
 
 
 def path_line(titles) -> str:
@@ -108,17 +111,23 @@ def projections(packet: dict):
     return _plain_index_text, _plain_index_rows
 
 
+def _typed(packet, text):
+    """The text of a packet with its raised and lowered figures as people type them. All else stays."""
+    kind = packet.get("kind")
+    if kind in _SAID:
+        return _typed_signs(text)
+    return text if kind is None or kind in CODED else _typed_scripts(text)
+
+
 def project(packet: dict, text: str) -> str:
     """Drop the marks that only lay out a packet's text. Unknown structure is returned as it is."""
     headings = getattr(packet, "_headings", ())
     text = unsigned(lettered(packet, text), headings)
     prose, rows = projections(packet)
     kind = packet.get("kind")
-    if kind == "note":
-        return _typed_scripts(text)
     # Without a kind, a line of code can look exactly like a table row.
     if kind is None or kind in LITERAL:
-        return text
+        return _typed(packet, text)
     text = unlinked(text)
     place = shared(packet)
     if place is not None:
@@ -145,9 +154,9 @@ def _tabular(packet, text, rows):
     # A Markdown row starts with a pipe. The other two table forms never do.
     if not re.search(r"^\|", text, re.MULTILINE):
         if _ADDRESS.search(text):
-            return _placed(text)
+            return _typed_scripts(_placed(text))
         if "slide" in next(iter(packet.get("evidence", ())), {}):
-            return _slide(text) or text
+            return _slide(text) or _typed_scripts(text)
     return rows(text)
 
 
@@ -160,7 +169,7 @@ def passage(packet: dict) -> str:
     # Spacing can cost a tokenizer slightly more than the pipe it replaces.
     if plain == text or count_tokens(plain) <= count_tokens(text):
         return plain
-    return text if packet.get("kind") in CODED else _typed_scripts(text)
+    return _typed(packet, text)
 
 
 def table(packet: dict, header: str, lines: list[str]) -> tuple[str, list[str]]:
@@ -233,4 +242,6 @@ def _slide(text):
     rows = [line.split(" | ") for line in text.split("\n")]
     if len({len(row) for row in rows if len(row) > 1}) != 1 or sum(len(row) > 1 for row in rows) < 2:
         return _plain_index_text(text)
-    return "\n".join(filter(None, (GAP.join(cell for cell in row if cell.strip()) for row in rows)))
+    return _typed_scripts(
+        "\n".join(filter(None, (GAP.join(cell for cell in row if cell.strip()) for row in rows)))
+    )

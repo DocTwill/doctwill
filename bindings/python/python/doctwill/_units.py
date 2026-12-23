@@ -38,7 +38,14 @@ from ._index import (
     unsigned,
 )
 from ._merged import TITLE, wide
-from ._native import _shorter_names, _TokenCounter, _typed_scripts, count_tokens, token_ends
+from ._native import (
+    _brief_scripts,
+    _shorter_names,
+    _TokenCounter,
+    _typed_scripts,
+    count_tokens,
+    token_ends,
+)
 from ._title import shows
 from ._workflows import stretch_view
 
@@ -640,10 +647,20 @@ def units(packet, primary=None, size=UNIT, measure=None):
     flush()
     if len(result) > 1 and (headers or packet.get("kind") == "table"):
         _distinguish(result, primary, lettering, size, tokens)
-    if "<su" in text and packet.get("kind") not in CODED:
-        # A unit that keeps its layout marks is still searched by `m2` and `10^3`, not by their tags.
-        result = [(_typed_scripts(index), *rest) for index, *rest in result]
+    if packet.get("kind") not in CODED and ("<su" in text or not text.isascii()):
+        # A unit that keeps its layout marks is still searched by `m2` and `10^3`, not by their tags or characters.
+        result = [(_typed(index, size), *rest) for index, *rest in result]
     return result
+
+
+def _typed(index, size):
+    """An index text with its raised and lowered figures as people type them. `10^2` can take a token more than `10²`, but
+    not more than its tags: a full unit keeps such characters."""
+    typed = _typed_scripts(index)
+    if typed == index or "<su" in index or count_tokens(typed) <= size:
+        return typed
+    typed = _brief_scripts(typed, index)
+    return typed if count_tokens(typed) <= size else index
 
 
 def _procedure_headers(packet, text, lines, limit, tokens):
@@ -1300,4 +1317,8 @@ def _compose(packet, stretch, lead, columns, inside, bound):
         body = project(packet, stretch)
     view = "\n".join([*lead, body])
     plain = "\n".join([*lead, *([columns] if columns else []), stretch])
-    return view if view == plain or count_tokens(view) <= bound else plain
+    if view != plain and count_tokens(view) > bound:
+        # Where `10^2` costs what the marks saved, it stands as `10²` until all units are cut (`_typed`).
+        view = _brief_scripts(view, plain)
+        view = view if count_tokens(view) <= bound else plain
+    return view
