@@ -276,3 +276,10 @@ rehearsal it gave the numbers of 0.3.2 again, file by file. Wherever the results
 really there, it gives the value by the rules of 0.3.2 as well, for every reader. The model answers once, from windows
 cut by rule 16. The search without the model is run both ways, and the page says in how many questions its result
 changes.
+
+**What is called clear.** *Written on 23 December 2026, 16:00, before anything of 0.4.0 was scored.* A lead is called clear,
+or beyond the measuring error, only if the nearer end of its interval lies at least a twentieth of the interval's width
+from zero (from 1.00 for ratios of times). Where it lies nearer than that, the text says "on the edge of the measuring
+error". This holds for the lead of every reader, also for those against us, and for all question sets. The reason: the
+ends of an interval come from 2,000 draws, and from one run of the program to the next they move by 1.5 % of its width,
+at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2.
