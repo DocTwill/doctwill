@@ -18,6 +18,7 @@ use doctwill_renderers::{Grid, Look, shows};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::num::IntErrorKind;
 
 mod level;
 mod lists;
@@ -51,12 +52,25 @@ pub(super) fn tag<'a>(node: Element<'a>) -> &'a str {
 }
 
 /// How many rows or cells an element stands for, or covers.
-/// How often a cell, a row or a column stands there, or how many of them it takes. Some programs write 0,
-/// which others read as 1.
+/// How often a cell, a row or a column stands there, or how many of them it takes.
 pub(super) fn count(node: Element<'_>, key: &str) -> Result<usize> {
-    let count = attr(node, key).unwrap_or("1").parse::<usize>();
-    let count = count.map_err(|_| invalid("invalid OpenDocument repetition"))?;
-    Ok(count.max(1))
+    let count = attr(node, key).map_or(Some(1), times);
+    count.ok_or_else(|| invalid("invalid OpenDocument repetition"))
+}
+
+/// Far more rows and columns than any table has, and few enough to be added up
+const MOST: usize = u32::MAX as usize;
+
+/// A number of repetitions. Some programs write 0 or less, which others read as 1.
+pub(crate) fn times(text: &str) -> Option<usize> {
+    match text.parse::<usize>() {
+        Ok(count) => Some(count.max(1)),
+        Err(error) if *error.kind() == IntErrorKind::PosOverflow => Some(MOST),
+        Err(_) => {
+            let less = text.strip_prefix('-')?;
+            (!less.is_empty() && less.bytes().all(|sign| sign.is_ascii_digit())).then_some(1)
+        }
+    }
 }
 
 /// The level of a heading, from 1.
