@@ -425,6 +425,21 @@ pub(super) fn safe_formula(s: &str) -> bool {
     true
 }
 
+/// Whether an entry of a list, a field or a setting that has this name holds a password: `gmailPw`.
+/// What others have can as well be a user, a key, or that a test went well. A name such as `Token`
+/// is not told itself, and neither is the statement around it.
+pub(super) fn entry(name: &str) -> bool {
+    let mut rest = name.to_owned();
+    for word in [
+        "login", "Login", "LOGIN", "clave", "Clave", "CLAVE", "kw", "Kw", "KW",
+    ] {
+        rest = rest.replace(word, "_");
+    }
+    let small = rest.to_ascii_lowercase();
+    let passes = small.contains("pass") && (small.len() < 6 || !small.ends_with("pass"));
+    safe(name) && private(&rest) && !passes
+}
+
 /// Whether words show a text or a longer number of the code, which can be a password.
 pub(super) fn shows(text: &str) -> bool {
     let long = |quote: &str| {

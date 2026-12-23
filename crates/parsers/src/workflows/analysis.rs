@@ -1959,6 +1959,16 @@ impl Line<'_> {
         for (i, word) in t.iter().enumerate() {
             if word.key == "string literal" {
                 self.proc.login = self.proc.login || values::asks(word.raw);
+                // `cfg("gmailPw") = "…"` and `Save "App", "userPin", "…"`
+                let name = word.raw.trim_matches('"');
+                let between = |t: &&lex::Token| {
+                    let field = matches!(&*t.key, "value" | "value2" | "text" | "caption");
+                    field || matches!(&*t.key, ")" | "." | "=" | "<>" | ",")
+                };
+                let at = i + 1 + t[i + 1..].iter().take_while(between).count();
+                if t.key(at) == "string literal" && identifier(name) && values::entry(name) {
+                    self.keeps(&t[at..=at]);
+                }
             }
             if !identifier(word.raw) {
                 continue;

@@ -1912,11 +1912,14 @@ fn names_that_speak_of_a_password_by_their_capitals() {
         "Dim {}\nIf {} = \"LEAK\" Then MsgBox \"SEEN\"",
         "Dim {}\nIf {} = 90210 Then MsgBox \"SEEN\"",
         "Dim {}(3)\n{}(1) = \"LEAK\"\nIf {}(2) = \"LEAK\" Then MsgBox \"SEEN\"",
-        "Dim {}\nSelect Case {}\nCase \"LEAK\"\nMsgBox \"SEEN\"\nEnd Select",
+        "Dim {}\nSelect Case {}\nCase 1, \"LEAK\"\nMsgBox \"SEEN\"\nEnd Select",
         "Settings.{} = \"LEAK\"",
         "{} = 90210",
         "For Each {} In Array(\"LEAK\", \"b\")\nMsgBox \"SEEN\"\nNext",
         "Set {} = CreateObject(\"Scripting.Dictionary\")\n{}.Add \"x\", \"LEAK\"",
+        "cfg(\"{}\") = \"LEAK\"\nIf cfg(\"{}\") = \"LEAK\" Then MsgBox \"SEEN\"",
+        "Range(\"{}\").Value = \"LEAK\"\nMe.Controls(\"{}\").Text = \"LEAK\"",
+        "SaveValue \"App\", \"{}\", \"LEAK\"",
     ] {
         for name in [
             "gmailPw",
@@ -1937,6 +1940,20 @@ fn names_that_speak_of_a_password_by_their_capitals() {
             );
         }
     }
+    for name in ["gmailPw", "user_pin", "adminPass", "pw", "txtLoginPw"] {
+        assert!(values::entry(name), "{name}");
+    }
+    for name in [
+        "PASS",
+        "PassCount",
+        "lastLogin",
+        "claveProducto",
+        "KW",
+        "Header",
+        "TokenKeys",
+    ] {
+        assert!(!values::entry(name), "{name}");
+    }
     let p = read(
         r#"Function GetUserPassword() As String
 GetUserPassword = "LEAK"
@@ -1949,6 +1966,9 @@ Dim passCount As Long
 passCount = 0
 passCount = passCount + 1
 If passCount > 3 Then MsgBox "done"
+Select Case passCount
+Case 1, 2: MsgBox "few"
+End Select
 gmailPw = "LEAK"
 If gmailPw = "" Then MsgBox "none"
 End Sub"#,
@@ -1962,6 +1982,7 @@ End Sub"#,
         "sets passCount to 0",
         "adds 1 to passCount",
         "if passCount is more than 3, shows a message “done”",
+        "if passCount is 1 or 2",
         "sets gmailPw to a value that is not shown",
     ] {
         assert!(text.contains(expected), "{expected}: {text}");

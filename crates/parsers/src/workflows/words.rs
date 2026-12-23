@@ -383,11 +383,12 @@ impl<'a> Teller<'a> {
     /// What `Select Case` compares with its entries.
     pub fn subject(&mut self, t: &Words) -> Option<String> {
         let subject = self.all(t, 0)?.within(Level::Where);
-        // The entries come later, without a look at the name in front of them.
-        (!self.doubt && (self.typed == 0 || !self.places.login)).then_some(subject)
+        (self.typed == 0 || !self.places.login).then_some(subject)
     }
     /// What the subject has to be for the entries of one `Case`.
     pub fn cases(&mut self, x: &str, t: &Words) -> Option<String> {
+        let mut names = x.split(|c: char| !c.is_alphanumeric() && c != '_');
+        self.doubt = self.doubt || names.any(|name| self.places.values.private(name));
         let (mut values, mut tests) = (vec![], vec![]);
         for entry in list(t) {
             // `Select Case True` takes the first condition that holds.
