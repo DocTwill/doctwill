@@ -396,3 +396,20 @@ def test_a_colon_between_label_and_text_is_no_bullet(tmp_path):
     ]
     lines = [[(x, text) for x, text in zip([-60, -160, -172], row, strict=True) if text] for row in fields]
     assert rows(doctwill.load(draw(tmp_path / "safety.pdf", lines, [], [])).content) == fields
+
+
+def test_numbers_in_circles_before_texts_are_a_list(tmp_path):
+    pdfmetrics.registerFont(UnicodeCIDFont("HeiseiMin-W3"))
+    items = ["駅の前で九時に会う", "古い町をゆっくり歩く", "川で昼を食べる", "船に乗って島へ行く"]
+
+    def words(page):
+        page.setFont("HeiseiMin-W3", 10)
+        for n, item in enumerate(items):
+            page.drawString(60, 700 - 16 * n, "①②③④"[n])
+            page.drawString(82, 700 - 16 * n, item)
+
+    doc = doctwill.load(draw(tmp_path / "circles.pdf", [], [], [], before=words))
+    assert doc.tables == []
+    assert [line for line in doc.content.split("\n") if line] == [
+        f"{sign} {item}" for sign, item in zip("①②③④", items, strict=True)
+    ]

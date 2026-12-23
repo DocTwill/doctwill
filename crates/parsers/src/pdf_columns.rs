@@ -58,12 +58,17 @@ pub(super) struct Column {
     pub x1: f32,
 }
 
+/// Whether a sign is a number in a circle, in brackets or with a point, as items have it: ①, ⑴, ⒈, ❶.
+fn circled(c: char) -> bool {
+    matches!(c, '\u{2460}'..='\u{249b}' | '\u{24ea}'..='\u{24ff}' | '\u{2776}'..='\u{2793}' | '\u{3251}'..='\u{325f}' | '\u{32b1}'..='\u{32bf}')
+}
+
 pub(super) fn enumerator(text: &str) -> bool {
     let t = text.trim_matches(|c: char| "()[].:•▪●○■◦‣–—-*".contains(c));
     // Signs without a letter or a digit name nothing, whatever a symbol font shows for them.
     let sign = |c: char| !c.is_alphanumeric();
     text.chars().count() <= 7
-        && (t.chars().all(sign)
+        && (t.chars().all(|c| sign(c) || circled(c))
             || t.bytes().all(|b| b.is_ascii_digit())
             || t.chars().count() == 1 && t.chars().all(char::is_alphabetic)
             || t.len() <= 5 && t.bytes().all(|b| b"ivxIVX".contains(&b)))
@@ -321,10 +326,10 @@ fn numbered(row: &Row) -> bool {
     item(&cell_text(sign)) && Shown::of(&cell_text(words)) == Shown::Text
 }
 
-/// Whether a text is the sign of an item of a list: a bullet, or a number or a letter with a point
-/// or a bracket behind it. A colon stands between a label and its text.
+/// Whether a text is the sign of an item of a list: a bullet, a number in a circle, or a number or a
+/// letter with a point or a bracket behind it. A colon stands between a label and its text.
 pub(super) fn item(text: &str) -> bool {
-    let bullet = !text.contains(char::is_alphanumeric);
+    let bullet = !text.contains(|c: char| c.is_alphanumeric() && !circled(c));
     text.trim() != ":" && enumerator(text) && (bullet || text.ends_with(['.', ')', ']', ':']))
 }
 
