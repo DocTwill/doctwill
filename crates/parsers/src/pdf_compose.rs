@@ -2045,7 +2045,14 @@ pub(super) fn displayed(text: &str) -> String {
     let mut rest = text;
     // Without an end of a link in the rest, none is searched again.
     let mut links = true;
-    while let Some(c) = rest.chars().next() {
+    // All other letters are taken as they are. The last two bytes begin the raised and lowered digits.
+    let stop = |b: u8| matches!(b, b']' | b'<' | b'*' | 0xc2 | 0xe2);
+    while let Some(at) = rest.bytes().position(stop) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let Some(c) = rest.chars().next() else {
+            break;
+        };
         let tag = |r: &str| r.starts_with(|c: char| c.is_ascii_alphabetic() || "/!".contains(c));
         let skip = if links && rest.starts_with("](") {
             let end = rest.find(')');
@@ -2072,6 +2079,7 @@ pub(super) fn displayed(text: &str) -> String {
         }
         rest = &rest[c.len_utf8()..];
     }
+    out.push_str(rest);
     out
 }
 
@@ -2278,6 +2286,16 @@ pub(super) mod tests {
             displayed("[a](b) <i>c</i> **d** 10\u{2077}"),
             "[a   c  d 107"
         );
+        for (text, shown) in [
+            (
+                "m² ¹³ x₀₉ ⁰⁴⁹ ⁿ ₊ ‰ Âµ é 字 a] <3 (*) end",
+                "m2 13 x09 049 ⁿ ₊ ‰ Âµ é 字 a] <3 () end",
+            ),
+            ("[a](b", "[a](b"),
+            ("", ""),
+        ] {
+            assert_eq!(displayed(text), shown);
+        }
     }
 
     const TABLE: [[&str; 4]; 5] = [
