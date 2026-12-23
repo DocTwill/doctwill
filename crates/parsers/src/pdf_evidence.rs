@@ -720,9 +720,9 @@ mod tests {
     fn blanks_between_ideographs_are_no_other_words() {
         let first = "联用方法用于检测校园河水中的目标物，以探究其实际应用性能";
         let second: String = first.chars().flat_map(|c| [c, ' ']).collect();
-        assert!(!credible(first, &second, false));
+        assert!(!super::credible(first, &second, false));
         let more = format!("{second} 说明该方法的准确度与精密度足以满足分析");
-        assert!(credible(first, &more, false));
+        assert!(super::credible(first, &more, false));
     }
 
     #[test]
