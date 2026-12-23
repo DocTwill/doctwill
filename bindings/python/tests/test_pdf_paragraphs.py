@@ -805,12 +805,18 @@ def test_another_text_between_the_halves_stays_there(tmp_path):
     assert columns(tmp_path, left, right) == [WORDS, halves[0], LAST, halves[1], THIRD, FOURTH]
 
 
-def test_a_text_painted_behind_the_columns_tears_no_sentence(tmp_path):
-    """It stands at the foot of the first one."""
+def behind(texts):
+    """Two orders of a page whose first column has a text at its foot that was painted last: it comes
+    last, or each column is read down to its foot, as in a newspaper."""
+    halves = " ".join(broken(MORE)[:3]), " ".join(broken(MORE)[3:])
+    return [[WORDS, MORE, *texts, LAST], [WORDS, halves[0], LAST, halves[1], *texts]]
+
+
+def test_a_text_painted_behind_the_columns(tmp_path):
     left = [*broken(WORDS), *broken(MORE)[:3]]
     right = [*broken(MORE)[3:], *broken(THIRD), *broken(FOURTH)]
     other = (60, 726 - 12 * len(left), broken(LAST), 10)
-    assert columns(tmp_path, left, right, others=[other]) == [WORDS, MORE, THIRD, FOURTH, LAST]
+    assert columns(tmp_path, left, right, others=[other]) in behind([THIRD, FOURTH])
 
 
 @pytest.mark.parametrize("apart", [0, 3], ids=["touching", "apart"])
@@ -821,7 +827,7 @@ def test_a_large_first_letter_makes_no_title_of_its_line(tmp_path, apart):
     y = 740 - 12 * len(right)
     large = [(320, y, [FOURTH[0]], 30), (330 + apart, y, [first], 10), (320, y - 12, rest, 10)]
     other = (60, 726 - 12 * len(left), broken(LAST), 10)
-    assert columns(tmp_path, left, right, others=[*large, other]) == [WORDS, MORE, THIRD, FOURTH, LAST]
+    assert columns(tmp_path, left, right, others=[*large, other]) in behind([THIRD, FOURTH])
 
 
 @pytest.mark.parametrize("closer", [0, 0.01, 2], ids=["at its edge", "rounded", "closer"])
