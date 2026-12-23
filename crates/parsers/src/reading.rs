@@ -350,8 +350,6 @@ impl Session<'_> {
         }
         let index = out.doc.readings.len();
         let start = out.doc.blocks.len();
-        let mut found = Found::default();
-        add(&mut found, answer);
         let mut reading = Reading {
             source: place.source.clone(),
             object: place.object.into(),
@@ -368,7 +366,7 @@ impl Session<'_> {
             frame: place.frame,
             same_as: None,
             reason: None,
-            found,
+            found: Found::default(),
         };
         if let Some(&first) = self.seen.get(&sha) {
             reading.status = ReadStatus::Repeat;
@@ -379,7 +377,8 @@ impl Session<'_> {
         }
         self.seen.insert(sha, index);
         self.stats.supplied += 1;
-        let text = normalise(&answer.text);
+        add(&mut reading.found, answer);
+        let text = figures::shown(&normalise(&answer.text), &reading.found);
         reading.confidence = answer.confidence.map(|c| (c / 100.0).clamp(0.0, 1.0));
         if text.is_empty() {
             reading.status = ReadStatus::Empty;
