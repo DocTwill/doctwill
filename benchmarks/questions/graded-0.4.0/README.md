@@ -28,7 +28,7 @@ counts once, also in Excel with macros; then the mean of the five formats.
 A reply is `correct`, `wrong`, `refused` or `invalid`; `no passage` means that the reader gave no passage to send, so that
 the model was not asked. Where the file holds no answer, the right reply is that it cannot be told: `right` is 1 for it,
 and 0 where the model answered all the same. No share above counts these questions. The page gives them on their own, for
-the five formats: how often the model said so, with passages of the reader before it.
+the five formats without the questions on macros: how often the model said so, with passages of the reader before it.
 
 "Tika, macros on" is Tika with its reading of macros switched on. The page uses it for the questions about macros.
 PyMuPDF4LLM reads PDF files only.
