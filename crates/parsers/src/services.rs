@@ -781,6 +781,8 @@ pub(crate) struct Session<'a> {
     pub(crate) cut: Option<Option<crate::office_cut::Cut>>,
     /// The package that `cut` is looked up in, until then.
     pub(crate) package: Option<crate::office::joined::Joined<bytes::Bytes>>,
+    /// The metafiles whose words are read ahead.
+    pub(crate) drawings: Option<crate::office::held::Drawings>,
     /// The metafiles whose text is not read because parts of it may be hidden.
     pub(crate) drawn_hidden: std::collections::HashSet<String>,
     /// Repairs of a package are behind this pass. It reads what there is.
@@ -812,6 +814,7 @@ impl<'a> Session<'a> {
             drawn_left: DrawnLeft::default(),
             cut: None,
             package: None,
+            drawings: None,
             drawn_hidden: Default::default(),
             settled: false,
         }

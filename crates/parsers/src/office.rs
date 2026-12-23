@@ -295,7 +295,7 @@ fn read(
             };
             // Without OCR or `extract_images` nobody looks at a photo.
             if !session.media() && matches!(format, Format::Docx | Format::Pptx) {
-                photos = Some(held::Photos::look(&bytes));
+                photos = Some(held::Photos::look(&bytes, &out.limits));
             }
             let zip = ZipArchive::new(bytes.view()).map_err(invalid)?;
             package = package::Package::new(zip);
@@ -669,7 +669,7 @@ fn read(
     let (mut whole, mut guesses, mut runs) = (None, None, Vec::new());
     if matches!(kind, Office::Docx | Office::Pptx) && !session.media() {
         let length = package.more.len();
-        (package, guesses) = held::thin(package, photos.take(), true);
+        (package, guesses) = held::thin(package, photos.take(), &out.limits, true);
         let thinned = package.more.len() > length;
         // While nobody else holds the package, it grows in its place.
         if kind == Office::Pptx {
@@ -695,10 +695,13 @@ fn read(
     let name = name.as_str();
     let mut document = names::open(package, runs, kind, &settings, name, &mut fixed);
     // The photos are looked at beside the reader. It tells what is wrong with a damaged one.
-    if let Some(photos) = guesses.and_then(held::Guesses::wrong)
+    let checked = guesses.map(held::Guesses::check).transpose();
+    session.drawings = checked.as_ref().ok().cloned().flatten().flatten();
+    if let Err(photos) = checked
         && let Some(whole) = whole.clone()
     {
-        let (package, _) = held::thin(whole, Some(photos), false);
+        let (package, guesses) = held::thin(whole, Some(photos), &out.limits, false);
+        session.drawings = guesses.and_then(|guesses| guesses.check().ok().flatten());
         session.package = Some(package.clone());
         deck = deck.map(|_| package.clone());
         fixed = names::Fixed::default();
@@ -1138,6 +1141,12 @@ fn tree(
     }
 }
 
+/// Whether a picture is a metafile, or what is left of one.
+fn draws(session: &Session, data: &[u8]) -> bool {
+    let known = |drawings: &held::Drawings| drawings.find(data).is_some();
+    crate::pictures::is_metafile(data) || session.drawings.as_ref().is_some_and(known)
+}
+
 /// A picture of a slide: its sign, and the words of a drawing that says them itself. The number of
 /// signs that say nothing but that there is a picture.
 fn picture(
@@ -1151,7 +1160,7 @@ fn picture(
     let (mut drawing, mut words, mut linked) = (None, String::new(), false);
     if let Element::Image(image) = &mut item {
         let data = image.data.take();
-        drawing = data.filter(|data| crate::pictures::is_metafile(data));
+        drawing = data.filter(|data| draws(session, data));
         words = image.alt_text.clone().unwrap_or_default();
         linked = image.source_url.is_some();
     }
@@ -1208,7 +1217,7 @@ fn render(
             drawing = im
                 .data
                 .as_ref()
-                .filter(|d| crate::pictures::is_metafile(d))
+                .filter(|data| draws(session, data))
                 .cloned();
             (Kind::Text, None)
         }
