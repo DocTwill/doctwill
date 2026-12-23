@@ -26,7 +26,7 @@ use zip::ZipArchive;
 const WORKBOOK: &str = "xl/workbook.xml";
 
 /// A sheet that is there and cannot be read.
-struct Everything;
+pub(crate) struct Everything;
 
 impl Hiding for Everything {
     fn row(&self, _: u32) -> bool {

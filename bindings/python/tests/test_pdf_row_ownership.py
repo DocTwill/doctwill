@@ -16,7 +16,7 @@ def test_one_run_across_cells_is_not_repeated_as_prose(tmp_path, label, values):
     canvas = Canvas(str(path), pagesize=(620, 730), invariant=True)
     canvas.setFont("Helvetica", 13)
     for i, value in enumerate(values):
-        canvas.drawString(72, 620 - i * 21, f"{label} {value}")
+        canvas.drawString(72, 620 - i * 21, f"{label}  {value}")  # one blank would be a line of text
     canvas.showPage()
     canvas.save()
     doc = doctwill.load(path)

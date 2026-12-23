@@ -384,13 +384,25 @@ fn parse_cell_shape(body: &[u8]) -> Option<CellSpec> {
     })
 }
 
-fn cluster_edges(mut values: Vec<i32>) -> Vec<i32> {
+/// The edges of cells that begin and end at `sides`. Edges that lie a little apart are one: up to a
+/// hundredth of the table, or, if it has `thin` cells, up to a third of the thinnest.
+fn cluster_edges(sides: impl Iterator<Item = (i32, i32)> + Clone, thin: bool) -> Vec<i32> {
+    let least = sides
+        .clone()
+        .map(|(from, to)| i64::from(to) - i64::from(from));
+    let least = least.min().unwrap_or(0);
+    let mut values: Vec<i32> = sides.flat_map(|(from, to)| [from, to]).collect();
     if values.is_empty() {
         return Vec::new();
     }
     values.sort_unstable();
     let span = i64::from(*values.last().unwrap()) - i64::from(values[0]);
-    let tol = (span / 100).max(1);
+    let tol = if thin {
+        (span / 100).min(least / 3)
+    } else {
+        span / 100
+    };
+    let tol = tol.max(1);
     let mut clusters: Vec<Vec<i32>> = vec![vec![values[0]]];
     for &v in &values[1..] {
         let last = clusters.last_mut().unwrap();
@@ -409,13 +421,14 @@ fn cluster_edges(mut values: Vec<i32>) -> Vec<i32> {
         .collect()
 }
 
+/// The place of the edge that lies nearest to `v`, the first of two.
 fn nearest_edge(edges: &[i32], v: i32) -> usize {
-    edges
-        .iter()
-        .enumerate()
-        .min_by_key(|&(_, &e)| (i64::from(e) - i64::from(v)).abs())
-        .map(|(i, _)| i)
-        .unwrap_or(0)
+    let after = edges.partition_point(|&edge| edge < v);
+    let far = |at: usize| (edges.get(at)).map(|&edge| (i64::from(edge) - i64::from(v)).abs());
+    match after.checked_sub(1) {
+        Some(before) if far(after).is_none_or(|far_after| far(before) <= Some(far_after)) => before,
+        _ => after,
+    }
 }
 
 fn build_table_spec(cells: Vec<CellSpec>) -> Option<TableSpec> {
@@ -425,8 +438,23 @@ fn build_table_spec(cells: Vec<CellSpec>) -> Option<TableSpec> {
     if cells.iter().all(|c| c.norm.is_empty()) {
         return None;
     }
-    let xs = cluster_edges(cells.iter().flat_map(|c| [c.left, c.right]).collect());
-    let ys = cluster_edges(cells.iter().flat_map(|c| [c.top, c.bottom]).collect());
+    // In a table of more than a hundred rows each one is as thin as the usual distance.
+    let (rows, cols, places) = grid_of(&cells, false).or_else(|| grid_of(&cells, true))?;
+    let cells = (cells.into_iter().zip(places))
+        .map(|(cell, (r0, c0, r1, c1))| (cell.norm, r0, c0, r1, c1))
+        .collect();
+    Some(TableSpec { rows, cols, cells })
+}
+
+/// How many rows and columns the cells of a table make, and where each of them begins and ends.
+/// Nothing if a cell takes no room in the grid or two take the same.
+#[allow(clippy::type_complexity)]
+fn grid_of(
+    cells: &[CellSpec],
+    thin: bool,
+) -> Option<(usize, usize, Vec<(usize, usize, usize, usize)>)> {
+    let xs = cluster_edges(cells.iter().map(|cell| (cell.left, cell.right)), thin);
+    let ys = cluster_edges(cells.iter().map(|cell| (cell.top, cell.bottom)), thin);
     let cols = xs.len().checked_sub(1)?;
     let rows = ys.len().checked_sub(1)?;
     if cols == 0 || rows == 0 || rows.checked_mul(cols)? < 2 || rows * cols > MAX_GRID_CELLS {
@@ -451,13 +479,9 @@ fn build_table_spec(cells: Vec<CellSpec>) -> Option<TableSpec> {
                 occupied[slot] = true;
             }
         }
-        placed.push((cell.norm, r0, c0, r1, c1));
+        placed.push((r0, c0, r1, c1));
     }
-    Some(TableSpec {
-        rows,
-        cols,
-        cells: placed,
-    })
+    Some((rows, cols, placed))
 }
 
 /// Extract visible `[MS-ODRAW]` `gtextUNICODE` (`0x00C0`) WordArt text from a shape,

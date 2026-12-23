@@ -57,27 +57,40 @@ def aside(meta):
     return {n for line in lines for n in range(line.get("start_block", 0), line.get("end_block", 0))}
 
 
+def whole_charts(blocks, meta):
+    """The blocks of a document with the caption, series tables and notes of each chart as one, by its source block
+    range. A heading above them stays a block of its own."""
+    ends = {c["start_block"]: c["end_block"] for c in meta.get("charts", ()) if "start_block" in c}
+    if not ends:
+        return blocks
+    out, charts, lines, end = [], [], [], 0
+    for block in blocks:
+        index, kind, _, source, text = block
+        if index in ends:
+            lines, end = [], ends[index]
+        if index >= end or (index in ends and kind == "heading"):
+            out.append(block)
+            continue
+        if not lines:
+            charts.append([index, "chart", None, source, lines])
+            out.append(charts[-1])
+        lines.append(text)
+    for chart in charts:
+        chart[-1] = "\n".join(chart[-1])
+    return out
+
+
 def by_slide(doc):
-    """Group the caption, series tables and notes of a chart by its source block range."""
+    """The blocks of each slide, with each chart as one."""
     meta = doc.metadata
-    charts = {c["start_block"]: c for c in meta.get("charts", ()) if "start_block" in c}
     ids = meta.get("block_shapes", ())
     tables = {table["start_block"]: (n, table) for n, table in enumerate(doc.tables)}
     slides = defaultdict(list)
-    blocks, away = doc._compat_blocks(plain=True), aside(meta)
-    i = 0
-    while i < len(blocks):
-        index, kind, level, source, text = blocks[i]
-        i += 1
+    blocks, away = whole_charts(doc._compat_blocks(plain=True), meta), aside(meta)
+    for index, kind, level, source, text in blocks:
         if index in away:
             continue
-        if chart := charts.get(index):
-            lines = [text]
-            while i < len(blocks) and blocks[i][0] < chart["end_block"]:
-                lines.append(blocks[i][-1])
-                i += 1
-            reading = Reading("chart", "\n".join(lines), source)
-        elif kind == "table" and index in tables:
+        if kind == "table" and index in tables:
             number, table = tables[index]
             reading = _table(table, source, text)
             reading.table = number
