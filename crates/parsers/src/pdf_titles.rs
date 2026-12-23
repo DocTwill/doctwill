@@ -71,6 +71,9 @@ const LARGER: f32 = 0.4;
 const TIGHT: f32 = 1.5;
 /// A line to write on.
 const BLANK: &str = "____";
+/// The most parts of a title below its first line, and the letters of that line.
+const BEHIND: usize = 5;
+const FIRST: usize = 6;
 
 const OPENING: [char; 11] = ['"', '\'', '“', '‘', '«', '„', '¿', '¡', '「', '『', '《'];
 const CLOSING: [char; 11] = ['"', '\'', '”', '’', '»', '“', ')', ']', '」', '』', '》'];
@@ -316,7 +319,8 @@ impl Titles {
             let listed = near.any(|(words, _)| section(&words) == part);
             let part = part.is_some() && !listed && !cut(doc, (&words, block + 1));
             // The next block can stand in another column than the lines below the title.
-            let sure = known.is_some() || part || running_below(&frame.lines, line);
+            let act = || marked && act(doc, boxes, (&words, place), block + 1..blocks.end);
+            let sure = known.is_some() || part || running_below(&frame.lines, line) || act();
             let below =
                 || heads(doc, &frame.lines, line, (block + 1, next)).filter(|_| next.y0 > place.y0);
             let Some(sure) = sure.then_some(true).or_else(below) else {
@@ -945,6 +949,48 @@ fn cut(doc: &Document, (words, next): (&str, usize)) -> bool {
         || line.is_some()
         || first.starts_with(|c: char| c.is_lowercase() || c == ':')
         || text.contains(".....")
+}
+
+/// Whether a line in capitals begins a title that goes on below it in parts of its own, as that of a law
+/// does: "REGULATION (EU) 2026/787", "of 8 April 2026", "on the sale of boats". All of them are bold and
+/// have the same middle.
+fn act(
+    doc: &Document,
+    boxes: &Map<String, Value>,
+    (words, title): (&str, Place),
+    below: Range<usize>,
+) -> bool {
+    if words.contains(char::is_lowercase) || letters(words) < FIRST {
+        return false;
+    }
+    let bold = |block: usize| {
+        let found = doc.blocks.get(block).filter(|b| b.kind == Kind::Text)?;
+        let text = doc.block_text(found)?.trim();
+        let whole = text.strip_prefix("**")?.strip_suffix("**")?;
+        (!whole.contains("**")).then_some(whole)
+    };
+    let mut parts = below.map_while(|block| Some((bold(block)?, Place::of(boxes, block)?)));
+    let parts: Vec<_> = parts.by_ref().take(BEHIND + 1).collect();
+    let Some((first, _)) = parts.first().filter(|_| parts.len() <= BEHIND) else {
+        return false;
+    };
+    // The next part is no sentence of its own, or a date.
+    let year = |word: &str| {
+        let word = word.trim_matches(|c: char| !c.is_ascii_digit());
+        word.len() == 4 && (word.starts_with("19") || word.starts_with("20"))
+    };
+    let goes_on = first.starts_with(char::is_lowercase)
+        || first.starts_with(|c: char| c == '(' || c.is_ascii_digit())
+            && first.split_whitespace().any(year);
+    let middle = |place: &Place| (place.x0 + place.x1 - title.x0 - title.x1).abs() < 6.;
+    let address = |text: &str| ["@", "www.", "://"].iter().any(|mark| text.contains(mark));
+    goes_on
+        && parts
+            .iter()
+            .all(|(text, place)| middle(place) && !address(text))
+        && parts
+            .iter()
+            .any(|(_, place)| (place.x0 - title.x0).abs() > 6.)
 }
 
 /// What shows a line to be the title of a section, alike for those of one kind: how many numbers it has,
