@@ -19520,7 +19520,7 @@ impl PdfDocument {
                 "Text-only spatial fallback skipped for page {} — document has a structure tree (tagged PDF)",
                 page_index
             );
-            return tables;
+            return crate::structure::from_right::turned(tables, spans);
         }
 
         // Guard 2 — RTL pages: Arabic and Hebrew text naturally aligns horizontally in
@@ -19538,7 +19538,7 @@ impl PdfDocument {
                     page_index,
                     rtl_fraction * 100.0
                 );
-                return tables;
+                return crate::structure::from_right::turned(tables, spans);
             }
         }
 
@@ -19655,7 +19655,7 @@ impl PdfDocument {
         {
             return Vec::new();
         }
-        tables
+        crate::structure::from_right::turned(tables, spans)
     }
 
     /// The merged cells of the tagged tables in the Markdown of a page. A pipe
