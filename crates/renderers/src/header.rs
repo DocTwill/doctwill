@@ -1818,8 +1818,11 @@ impl<'a> Lines<'a> {
     /// Whether the cells of a row belong to the names below them, whatever stands in them. One over
     /// several names stands beside the only name of the first column, as in `Region | Measure: income`
     /// above ` | 2019 | 2020`, or only these cells tell the names apart, as `Men: all | Women: all` do
-    /// above `2019 | 2020 | 2019 | 2020`.
+    /// above `2019 | 2020 | 2019 | 2020`. The number in `4 | Costs: harbour office` is that of a title.
     fn over_names(&self, row: usize) -> bool {
+        if !self.can_name(row) {
+            return false;
+        }
         let line = self.own(row);
         let mut below = (row + 1..self.cells.len()).filter(|&row| self.first(row).is_some());
         let (Some((name, groups)), Some(next)) = (line.split_first(), below.next()) else {

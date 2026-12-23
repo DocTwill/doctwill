@@ -744,6 +744,23 @@ def test_a_heading_with_a_colon_stays_above_its_names(tmp_path, above, names):
     assert of_merged(tmp_path, [*above, *rows]) == (names, list(range(1, len(above) + 1)))
 
 
+def test_a_title_with_its_number_above_the_names_is_none_of_them(tmp_path):
+    """The number of a note in a statement of accounts names no column, and its title can have a colon."""
+    title = ["4", ("Costs of the year: harbour office", 4, 1)]
+    names = [["", "", "2010-11", "", "2009-10"], ["", "", "£000", "", "£000"]]
+    empty = [""] * 5
+    rows = [
+        empty,
+        ["", "Crews", "10", "", "21"],
+        ["", "Other costs", "27", "", "42"],
+        empty,
+        ["", "", "37", "", "63"],
+    ]
+    rows += [empty, ["", ("The harbour office counts the hours of its crews.", 4, 1)]]
+    found = of_merged(tmp_path, [title, *names, *rows])
+    assert found == (["", "", "2010-11 / £000", "", "2009-10 / £000"], [2, 3])
+
+
 def test_notes_merged_over_some_names_are_none(tmp_path):
     names = ["No.", "Goods", "Tons", "Boxes", "Crates", "Bags"]
     rows = [[f"{n}", f"rope {n}", *(f"{n}{c}" for c in range(4))] for n in range(1, 7)]
