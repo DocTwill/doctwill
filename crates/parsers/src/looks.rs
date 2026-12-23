@@ -571,6 +571,23 @@ impl<'a> Line<'a> {
             && (self.letters() >= HEAVY || !self.is_bold())
     }
 
+    /// Whether it is a title in capitals in the middle of the page, which can be as long as a text.
+    fn is_long_title(&self) -> bool {
+        self.centred
+            && self.letters() < 2 * HEAVY
+            && self.is_large()
+            && !stops(self.text())
+            && count(self.text()) <= WORDS
+    }
+
+    /// Whether it is a text that is wholly bold and not long. A line that is louder can name it.
+    fn stressed(&self) -> bool {
+        matches!(self.kind, Kind::Paragraph | Kind::Entry(..))
+            && self.joined.is_none()
+            && self.is_bold()
+            && (self.letters() >= TEXT || self.sentence())
+    }
+
     fn look(&self) -> Look {
         let most = |part: u32| u64::from(part) * 10 >= u64::from(self.letters) * 9;
         Look {
@@ -855,7 +872,8 @@ impl<'a> Seen<'a> {
                 .filter(|way| **way)
                 .count(),
             title,
-            halts: stops && !numbered && count > HALT,
+            // A title in the middle that goes on over several lines can have a stop at its end.
+            halts: stops && !numbered && count > HALT && !(line.joined.is_some() && centred),
             counts: count <= 3 && text.contains(char::is_numeric) || numbered && count <= 1,
             look,
             count,
@@ -1048,13 +1066,15 @@ impl<'a> Page<'a> {
     fn of(lines: &'a [Line<'a>], body: Body) -> Self {
         let shown = |line: &Line| matches!(line.kind, Kind::Table | Kind::Picture);
         let begins = |line: &Line| matches!(line.kind, Kind::Table | Kind::Entry(..));
+        let text = |(at, line): (usize, &Line)| {
+            line.runs() && (at > 0 || !line.is_long_title()) || begins(line)
+        };
         Self {
             seen: (lines.iter().enumerate())
                 .map(|(at, line)| Seen::of(line, &body, at == 0))
                 .collect(),
             body,
-            first: (lines.iter().position(|line| line.runs() || begins(line)))
-                .unwrap_or(lines.len()),
+            first: (lines.iter().enumerate().position(text)).unwrap_or(lines.len()),
             last: (lines.iter().rposition(|line| line.runs() || shown(line))).unwrap_or(0),
             lines,
         }
@@ -1073,7 +1093,17 @@ impl<'a> Page<'a> {
             return false;
         };
         let next = next_entry(&self.lines[at], below);
-        below.runs() && !next && (self.body.capitals || !below.is_large())
+        let louder = || {
+            let size = |line: &Line| match line.size() {
+                0 => self.body.size,
+                size => size,
+            };
+            let own = &self.lines[at];
+            own.look().capitals || size(own) >= size(below) + LARGER
+        };
+        (below.runs() || below.stressed() && louder())
+            && !next
+            && (self.body.capitals || !below.is_large())
     }
 
     /// Whether what stands below `Article 5` is its text, and no title or the next line of a table of
@@ -1121,6 +1151,12 @@ impl<'a> Page<'a> {
         let page = |at: usize| paged(self.lines[at].text());
         // An entry of the contents can have its page on the next line.
         let inside = |at: usize| page(at - 1) && self.seen(at).is_some_and(|seen| seen.numbered);
+        // The first line above the numbers of pages names the contents, also at the head of a document.
+        let contents =
+            || (at + 1..=at + NAMES).all(page) && !page(at) && (at == 0 || !page(at - 1));
+        if at + NAMES < self.lines.len() && contents() {
+            return true;
+        }
         at > self.first
             && at + NAMES < self.lines.len()
             && quiet(at - 1)
@@ -1290,7 +1326,7 @@ impl<'a> Page<'a> {
         let mut all = 0;
         let joined = (0..can.len()).map(|at| {
             let own = self.seen(at).map_or(0, |seen| seen.count);
-            let joins = self.joins(at, &chosen, &titled) && all + own <= WHOLE;
+            let joins = self.joins(at, &chosen, &titled, single) && all + own <= WHOLE;
             all = own + if joins { all } else { 0 };
             joins
         });
@@ -1320,8 +1356,9 @@ impl<'a> Page<'a> {
     }
 
     /// Whether a heading is the next line of the one right above it. Two headings on the left that
-    /// look the same are two.
-    fn joins(&self, at: usize, chosen: &[bool], titled: &[bool]) -> bool {
+    /// look the same are two. So is the last line of a title that names a text, as `Abstract` does,
+    /// unless the look of the title is a `single` one.
+    fn joins(&self, at: usize, chosen: &[bool], titled: &[bool], single: bool) -> bool {
         let pair = at
             .checked_sub(1)
             .filter(|above| chosen[*above] && chosen[at]);
@@ -1330,7 +1367,7 @@ impl<'a> Page<'a> {
         };
         let free = [at - 1, at].map(|at| self.lines[at].kind) == [Kind::Paragraph; 2];
         let same = free && above.look == own.look && !own.numbered;
-        let named = titled[at] && titled[at - 1];
+        let named = titled[at] && titled[at - 1] && (single || !self.proven(at));
         same && !own.counts && (own.look.centred || above.counts || named)
     }
 

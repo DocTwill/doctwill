@@ -383,6 +383,42 @@ def test_the_title_of_a_document_may_end_with_a_stop():
     assert headings(TEXT, (title, BOLD), MORE) == []
 
 
+def test_a_title_over_several_lines_may_end_with_a_stop():
+    title = [("RULES", BOLD, CENTRED), ("for the use of the library and its garden.", BOLD, CENTRED)]
+    found, fees = headings(("No. 248", BOLD), *title, *[TEXT, MORE] * 3, ("Fees", BOLD, CENTRED), TEXT)
+    assert found.replace("<br>", " ") == "# RULES for the use of the library and its garden."
+    assert fees == "# Fees"
+
+
+def test_a_long_title_in_capitals_at_the_head_of_a_document_is_no_text():
+    title = (
+        "LIST OF THE REGULATIONS OF THE HARBOUR ADMINISTRATION THAT THE COUNCIL WITHDREW IN THE COURSE OF THE "
+        "FINANCIAL YEAR"
+    )
+    authors = ("Ann Doe and Bob Roe", "", CENTRED)
+    assert headings((title, "", CENTRED), authors, *[TEXT, MORE] * 3) == ["# " + title]
+    # Further down it needs a text of its own.
+    assert not headings(MORE, (title, "", CENTRED), authors, *[TEXT, MORE] * 3)
+
+
+def test_a_line_that_is_louder_than_a_bold_text_names_it():
+    text = ("The lender has to send these papers to the harbour office.", BOLD)
+    rest = ["A plan of the quay", *[TEXT, MORE] * 3]
+    for look in (BOLD + LARGE, BOLD + CAPITALS):
+        assert headings(MORE, ("Papers", look), text, *rest) == ["# Papers"]
+    assert not headings(MORE, ("Papers", BOLD), text, *rest)
+    # The next line of a title is no text.
+    assert not headings(MORE, ("Papers", BOLD + LARGE), ("The lender", BOLD), *rest)
+
+
+def test_the_last_line_of_a_title_that_names_a_text():
+    title, look = "A study of quays", BOLD + LARGE
+    rows = [(title, look), ("Abstract", look), TEXT, ("Methods", look), MORE]
+    assert headings(*rows) == [f"# {title}", "# Abstract", "# Methods"]
+    # Where no other line looks so, both are the title.
+    assert len(headings(*rows[:3], MORE)) == 1
+
+
 def test_names_in_the_middle_below_a_title_are_not_as_loud_as_it_is():
     names = [(name, "", CENTRED) for name in ("Ann Doe", "School of the harbour", "March 2025")]
     assert headings(("A study of quays", BOLD, CENTRED), *names, TEXT, MORE) == ["# A study of quays"]
@@ -462,6 +498,17 @@ def test_the_title_of_a_table_of_contents_with_bold_entries(gap):
     # The page of a long entry stands on the next line.
     entries[1:1] = [("5. Repair of the harbour", BOLD + LARGE)]
     assert headings(TEXT, *entries, TEXT) == []
+
+
+def test_the_title_of_a_table_of_contents_at_the_head_of_a_document():
+    title = ("Harbour plan", BOLD + LARGER, CENTRED)
+    entries = ["1. Quay\t3", "2. Piles\t4", "3. Roads\t5", "4. Gates\t6"]
+    contents, chapter = ("Contents", BOLD + LARGE), ("Second part", BOLD + LARGE)
+    found = headings(title, "Town of Quay", contents, *entries, TEXT)
+    assert [line.strip("# ") for line in found] == ["Harbour plan", "Contents"]
+    # A line between the entries is one of them.
+    found = headings(title, "Town of Quay", contents, *entries, chapter, *entries, TEXT)
+    assert [line.strip("# ") for line in found] == ["Harbour plan", "Contents"]
 
 
 def test_what_only_has_the_shape_of_the_name_of_a_part():
