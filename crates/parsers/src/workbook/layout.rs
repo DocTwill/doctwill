@@ -236,28 +236,63 @@ fn header_like(line: &Line<'_>) -> bool {
     line.cells.iter().all(is_label)
 }
 
-/// Whether at least half of these cells behind the first one are amounts that a program stored as texts,
-/// and whether three or more of them rise from cell to cell, as a scale does. Amounts are numbers with
-/// decimals or with groups of digits, as `14.549,81` and `5,000` are. Others can be names: `12`, `1.1`.
-pub(super) fn amounts(sheet: &Sheet, cells: &[Cell]) -> Option<bool> {
-    let amount = |cell: &Cell| {
-        let text = sheet.plain(cell).trim();
-        // Most names have no digit at all, and no amount is this long.
-        if cell.kind != Kind::Text || text.len() > 64 || !text.contains(char::is_numeric) {
-            return None;
-        }
-        let signs: Vec<_> = text.chars().collect();
-        let parted = signs.windows(4).any(|four| {
-            let sign = four[1].is_whitespace() || ".,'’٫٬".contains(four[1]);
-            sign && [four[0], four[2], four[3]].iter().all(|c| c.is_numeric())
-        });
-        let digits = signs.iter().filter_map(|c| c.to_digit(10));
-        let value = digits.fold(0.0, |value, digit| value * 10.0 + f64::from(digit));
-        (parted && Shown::of(text) == Shown::Number).then_some(value)
+/// Whether a program stored this amount as a text: a number with decimals or with groups of digits, as
+/// `14.549,81` and `5,000` are. `12` and `1.1` are none.
+fn is_amount(sheet: &Sheet, cell: &Cell) -> bool {
+    let text = sheet.plain(cell).trim();
+    // Most names have no digit at all, and no amount is this long.
+    if cell.kind != Kind::Text || text.len() > 64 || !text.contains(char::is_numeric) {
+        return false;
+    }
+    let signs: Vec<_> = text.chars().collect();
+    let parted = signs.windows(4).any(|four| {
+        let sign = four[1].is_whitespace() || ".,'’٫٬".contains(four[1]);
+        sign && [four[0], four[2], four[3]].iter().all(|c| c.is_numeric())
+    });
+    parted && Shown::of(text) == Shown::Number
+}
+
+/// The amounts among these cells of a line that are texts, if they are at least half of the cells behind
+/// the first one.
+pub(super) fn amounts<'a>(sheet: &Sheet, cells: &'a [Cell]) -> Vec<&'a Cell> {
+    let amounts: Vec<_> = cells.iter().filter(|c| is_amount(sheet, c)).collect();
+    if 2 * amounts.len() + 1 < cells.len() {
+        return Vec::new();
+    }
+    amounts
+}
+
+/// Whether these amounts of line `at` are values, and no names such as `3.11 | 3.12`, which have words or
+/// real numbers below them.
+pub(super) fn are_values(sheet: &Sheet, lines: &[Line<'_>], at: usize, amounts: &[&Cell]) -> bool {
+    !amounts.is_empty() && among_values(lines, at, amounts, |cell| is_amount(sheet, cell))
+}
+
+/// Whether these cells of line `at` stand among values. At least half of the next cells below them are
+/// such texts, too, or there are none, or values stand right above at least half of them.
+fn among_values(
+    lines: &[Line<'_>],
+    at: usize,
+    cells: &[&Cell],
+    stored: impl Fn(&Cell) -> bool,
+) -> bool {
+    let near = lines[at + 1..]
+        .iter()
+        .take_while(|line| line.at <= lines[at].at + NAMES as u32);
+    let next = |cell: &&Cell| near.clone().find_map(|line| cell_at(line, cell.column));
+    let (mut same, mut all) = (0, 0);
+    for cell in cells.iter().filter_map(next) {
+        same += usize::from(stored(cell));
+        all += 1;
+    }
+    let above = lines[..at].last();
+    let above = above.filter(|line| line.at + 1 == lines[at].at);
+    let value = |cell: &Cell| !is_label(cell) || stored(cell);
+    let known = |line: &Line<'_>| {
+        let above = cells.iter().filter_map(|cell| cell_at(line, cell.column));
+        2 * above.filter(|cell| value(cell)).count() >= cells.len()
     };
-    let found: Vec<f64> = cells.iter().filter_map(amount).collect();
-    let rise = found.len() > 2 && found.windows(2).all(|pair| pair[0] < pair[1]);
-    (!found.is_empty() && 2 * found.len() + 1 >= cells.len()).then_some(rise)
+    2 * same >= all || above.is_some_and(known)
 }
 
 struct Reader<'a, 'b> {
@@ -507,17 +542,10 @@ impl<'a> Reader<'a, '_> {
         (table, names)
     }
 
-    /// Whether a line holds amounts that are texts, which name nothing. Only a scale does, and no other
-    /// amounts stand right below one.
-    fn counts(&self, lines: &[Line<'_>], at: usize) -> bool {
-        let amounts = |line: &Line<'_>| amounts(self.sheet, line.cells);
-        amounts(&lines[at])
-            .is_some_and(|rise| !rise || lines.get(at + 1).and_then(amounts).is_some())
-    }
-
-    /// Whether a line can be one of names: words, years and dates.
+    /// Whether a line can be one of names: words, years and dates, but not amounts that are texts.
     fn names_only(&self, lines: &[Line<'_>], at: usize) -> bool {
-        header_like(&lines[at]) && !self.counts(lines, at)
+        let amounts = amounts(self.sheet, lines[at].cells);
+        header_like(&lines[at]) && !are_values(self.sheet, lines, at, &amounts)
     }
 
     /// The last line of the header that the file itself marks.
@@ -844,7 +872,10 @@ impl<'a> Reader<'a, '_> {
         let (header, merges) = self.as_loaded(table, first);
         let (_, rows) = header.read(&merges, 0, None);
         let names = first + rows.first()? - 1..first + rows.last()?;
-        let values = |at| self.answers(&table.lines[at]) || self.counts(&table.lines, at);
+        let values = |at: usize| {
+            let amounts = amounts(self.sheet, table.lines[at].cells);
+            self.answers(&table.lines[at]) || are_values(self.sheet, &table.lines, at, &amounts)
+        };
         if names.end == table.lines.len() || names.clone().any(values) {
             return None;
         }
@@ -929,18 +960,23 @@ impl<'a> Reader<'a, '_> {
         let lines = &table.lines;
         let line = &lines[at];
         // Many programs store what they count as texts. A single number can be a part of the names, and so
-        // can those that go up one by one, as `202101 | 202102` do.
-        let texts = line.cells.iter().filter(|c| c.kind == Kind::Text);
-        let numbers = texts.map(|c| self.sheet.plain(c).trim());
-        let numbers = numbers.filter(|text| Shown::of(text) == Shown::Number);
-        let numbers: Vec<_> = numbers.collect();
-        let next = |pair: &&[&str]| match (pair[0].parse::<u32>(), pair[1].parse::<u32>()) {
-            (Ok(one), Ok(other)) => one.checked_add(1) == Some(other),
-            _ => false,
+        // can years and those that go up one by one, as `202101 | 202102` do.
+        let whole = |cell: &Cell| self.sheet.plain(cell).trim().parse::<u32>().ok();
+        let number = |cell: &Cell| {
+            cell.kind == Kind::Text
+                && !whole(cell).is_some_and(|year| (1900..=2100).contains(&year))
+                && Shown::of(self.sheet.plain(cell).trim()) == Shown::Number
         };
-        let steps = numbers.windows(2).filter(next).count();
-        let values =
-            numbers.len() > 1 && 2 * numbers.len() >= line.cells.len() && 2 * steps < numbers.len();
+        let numbers: Vec<_> = line.cells.iter().filter(|c| number(c)).collect();
+        let steps = numbers.windows(2).filter(|pair| {
+            let (one, other) = (whole(pair[0]), whole(pair[1]));
+            other.is_some() && one.and_then(|one| one.checked_add(1)) == other
+        });
+        let steps = steps.count();
+        let values = numbers.len() > 1
+            && 2 * numbers.len() >= line.cells.len()
+            && 2 * steps < numbers.len()
+            && among_values(lines, at, &numbers, number);
         if !header_like(line) || values || parted(table, at) {
             return false;
         }
