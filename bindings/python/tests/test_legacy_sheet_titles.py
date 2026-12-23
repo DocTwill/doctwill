@@ -51,6 +51,25 @@ def test_a_title_can_have_five_lines(passages):
     assert all("\n".join(lines) in text for text in about(chunks, "truck"))
 
 
+def test_a_unit_has_the_nearest_ones_of_many_titles(passages):
+    lines = [
+        "Republic of Atlantis, Ministry of Transport and of Public Works",
+        "Survey of the year",
+        TITLE,
+        YEAR,
+    ]
+    names = [
+        "Vehicle",
+        "Driver",
+        *(f"Cost of the {part} in the year of the survey" for part in ("fuel", "crew", "yard")),
+    ]
+    rows = [names, *([f"truck {n}", f"truck driver {n}", 100 + n, 7 * n, 9000 - n] for n in range(300))]
+    chunks = passages([*([line] for line in lines), ["All vehicles with a line"], [], *rows])
+    units = [unit["text"] for chunk in chunks for unit in chunk.units]
+    assert len(units) > len(chunks) and all("truck driver" in unit for unit in units)
+    assert all(f"{TITLE}\n{YEAR}\nAll vehicles with a line\n" in unit for unit in units)
+
+
 def test_a_table_without_a_title_has_that_of_the_sheet(passages):
     chunks = passages([[TITLE], [YEAR], [], *table("truck"), [], *table("bus"), [], *table("van")])
     for word in "truck", "bus", "van":
