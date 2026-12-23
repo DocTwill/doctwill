@@ -4,6 +4,7 @@
 //! table, which takes some hundred steps. The text of a page is asked in about
 //! thirty places, one after the other, and it uses a few hundred characters. So
 //! the answers of the standard library are kept, for 64 neighbours at a time.
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Blocks of 64 characters, up to U+FFFF. What lies above is rare.
@@ -83,9 +84,75 @@ impl Letter for char {
     }
 }
 
+/// Characters up to the end of the letters of the languages of Europe that are written in Latin.
+const PLAIN: usize = 0x250;
+
+/// A number for each character, zero at first. Those of most texts need no search.
+#[derive(Clone)]
+pub struct Tally {
+    plain: [isize; PLAIN],
+    others: HashMap<char, isize>,
+}
+
+impl Default for Tally {
+    fn default() -> Self {
+        Self {
+            plain: [0; PLAIN],
+            others: HashMap::new(),
+        }
+    }
+}
+
+impl Tally {
+    #[inline]
+    pub fn of(&mut self, c: char) -> &mut isize {
+        match self.plain.get_mut(c as usize) {
+            Some(number) => number,
+            None => self.others.entry(c).or_default(),
+        }
+    }
+
+    /// The characters with a number that is not zero, in no order.
+    pub fn iter(&self) -> impl Iterator<Item = (char, isize)> {
+        let plain = ('\0'..).zip(self.plain);
+        let others = self.others.iter().map(|(c, number)| (*c, *number));
+        plain.chain(others).filter(|(_, number)| *number != 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_character_has_a_number_of_its_own() {
+        let mut tally = Tally::default();
+        let text = "Größe ɏɐ, 大きさ ab大";
+        for c in text.chars() {
+            *tally.of(c) += 1;
+        }
+        *tally.of('a') -= 1;
+        *tally.of('z') -= 2;
+        let mut numbers: Vec<_> = tally.iter().collect();
+        numbers.sort_unstable();
+        let expected = [
+            (' ', 3),
+            (',', 1),
+            ('G', 1),
+            ('b', 1),
+            ('e', 1),
+            ('r', 1),
+            ('z', -2),
+            ('ß', 1),
+            ('ö', 1),
+            ('ɏ', 1),
+            ('ɐ', 1),
+            ('き', 1),
+            ('さ', 1),
+            ('大', 2),
+        ];
+        assert_eq!(numbers, expected);
+    }
 
     /// Every character twice: for the first of a block the table is empty.
     #[test]

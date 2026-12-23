@@ -8,7 +8,7 @@ use super::{
     services::{Scope, Session, reading::Place},
     without_text::{Shows, WithoutText},
 };
-use doctwill_core::letters::Letter;
+use doctwill_core::letters::{Letter, Tally};
 use doctwill_core::{Builder, Error, Kind, Limits, Result, Source, invalid, quietly};
 use doctwill_pdf::{
     PdfDocument,
@@ -2548,12 +2548,12 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
     {
         return (span.text.trim().to_owned(), false);
     }
-    let mut expected = HashMap::new();
+    let mut expected = Tally::default();
     let mut total = 0usize;
     // The letter "o" alone is the sign of an item, for which the view has a dash.
     for span in spans.iter().filter(|s| s.text.trim() != "o") {
         for c in span.text.chars().filter(|c| c.is_letter_or_digit()) {
-            *expected.entry(c).or_insert(0usize) += 1;
+            *expected.of(c) += 1;
             total += 1;
         }
     }
@@ -2561,10 +2561,9 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
         let mut left = expected.clone();
         let mut lost = total;
         for c in text.chars() {
-            if let Some(n) = left.get_mut(&c)
-                && *n > 0
-            {
-                *n -= 1;
+            let left = left.of(c);
+            if *left > 0 {
+                *left -= 1;
                 lost -= 1;
             }
         }
