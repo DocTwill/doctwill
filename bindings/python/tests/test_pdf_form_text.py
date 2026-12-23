@@ -444,7 +444,9 @@ def test_a_long_list_that_pages_share_costs_time_once(place, tmp_path):
 def test_a_note_whose_forms_have_no_end_takes_no_time(count, tmp_path):
     """The forms of a page are counted before it is read, those of a note were not: one that draws itself, or thirty
     of which each draws the next one twice, took for ever."""
-    lists = f"/Resources<</Font<</F 5 0 R>>/XObject<<{''.join(f'/X{n} {8 + n} 0 R' for n in range(count))}>>>>"
+    lists = (
+        f"/Resources<</Font<</F 5 0 R>>/XObject<<{''.join(f'/X{n} {8 + n} 0 R' for n in range(count))}>>>>"
+    )
     box = "/Type/XObject/Subtype/Form/BBox[0 0 240 100]"
     objects = [
         "<</Type/Catalog/Pages 2 0 R>>",
@@ -454,7 +456,10 @@ def test_a_note_whose_forms_have_no_end_takes_no_time(count, tmp_path):
         FONT,
         "<</Type/Annot/Subtype/FreeText/F 4/Rect[60 100 300 200]/AP<</N 7 0 R>>>>",
         stream(f"{word('SEEN-note', 10, 10)} /X0 Do", box + lists),
-        *(stream(f"/X{(n + 1) % count} Do " * (2 if n + 1 < count or count == 1 else 0), box + lists) for n in range(count)),
+        *(
+            stream(f"/X{(n + 1) % count} Do " * (2 if n + 1 < count or count == 1 else 0), box + lists)
+            for n in range(count)
+        ),
     ]
     start = time.process_time()
     doc, _, _ = read(pdf(objects), tmp_path)
