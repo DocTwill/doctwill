@@ -150,6 +150,13 @@ pub(crate) fn unseen(
         .map_err(super::exception)
 }
 
+/// A name for each sheet of a list that no other has, and a warning about the new ones. `sheets` are
+/// the names and the states in the list. All readers of a workbook give the same names.
+#[pyfunction]
+pub(crate) fn sheet_names(sheets: Vec<(String, String)>) -> (Vec<String>, Option<String>) {
+    doctwill::sheet_names(sheets)
+}
+
 use doctwill::biff;
 
 #[pyclass(frozen)]

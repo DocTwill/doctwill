@@ -8,9 +8,10 @@
 //! line of a chart is longer, and the dashes of a rule are lower. Then the
 //! shapes must be those of its letters.
 use super::alphabet::{self, Alphabet, Row, GAP, STROKES};
+use super::light::Mark;
 use super::scan::numbers;
 use super::shape::{cells, on, outline, Area, Clip, Grid, Point};
-use super::{bits, stands_out, Ink, Mark, Run, Walk, ALL, ENOUGH, GLYPH, PATHS};
+use super::{bits, Run, Walk, ALL, ENOUGH, GLYPH, PATHS};
 use crate::content::graphics_state::Matrix;
 use smallvec::SmallVec;
 use std::collections::HashMap;
@@ -734,8 +735,8 @@ impl Walk<'_> {
         thin: bool,
         clip: &Clip,
     ) {
-        let inked = |(ink, alpha): &Mark| *ink != Ink::Nothing && *alpha > 0.0;
-        let marks: SmallVec<[Mark; 2]> = marks.iter().copied().filter(inked).collect();
+        let marks = marks.iter().copied().filter(Mark::paints);
+        let marks: SmallVec<[Mark; 2]> = marks.collect();
         if marks.is_empty() {
             return;
         }
@@ -779,8 +780,8 @@ impl Walk<'_> {
             return 0;
         }
         let stands_out = |spot| {
-            let under = ground.colour(spot);
-            under.is_none_or(|under| marks.iter().any(|mark| stands_out(*mark, under)))
+            let under = ground.shade(spot);
+            marks.iter().any(|mark| under.shows(mark))
         };
         shows & bits(spots, stands_out)
     }
