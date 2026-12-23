@@ -11478,7 +11478,7 @@ impl PdfDocument {
             }
             count += span.text.matches('\u{fffd}').count();
             if places.len() < 1_000 {
-                places.push(span.bbox.center());
+                places.extend(unmapped_places(span));
             }
             adjacent |= span.text.contains("\u{fffd}\u{fffd}");
             // Two show operators may meet at the same pen position.
@@ -11514,8 +11514,10 @@ impl PdfDocument {
             }
             // An unreadable run between words or numbers is a boundary.
             // Two operands must not silently become a single number. In
-            // a run of signs, leave the original spacing alone.
-            if span.text.chars().any(char::is_alphanumeric) {
+            // a run of signs, leave the original spacing alone. A box to
+            // tick is a word of its own.
+            let is_word = |c: char| c.is_alphanumeric() || crate::extractors::forms::is_box(c);
+            if span.text.contains(is_word) {
                 trim_unmapped(span);
                 span.text = span.text.replace('\u{fffd}', " ");
             } else {
@@ -20940,6 +20942,27 @@ mod own_subtype_tests {
             Some("Form")
         );
     }
+}
+
+/// The middles of the glyphs without a letter in a run, or its own middle if it has no others. A sign
+/// that nobody knows is a tick where it stands in a box, but not beside one.
+///
+/// Modified by DocTwill: this function is new.
+fn unmapped_places(span: &crate::layout::TextSpan) -> Vec<crate::geometry::Point> {
+    let middle = span.bbox.center();
+    let level = span.rotation_degrees == 0. && span.wmode == 0;
+    if !level
+        || !span
+            .text
+            .contains(|c: char| c != '\u{fffd}' && !c.is_whitespace())
+    {
+        return vec![middle];
+    }
+    let edges = crate::extractors::forms::letters(span);
+    let missing = span.text.chars().zip(edges.windows(2));
+    let missing = missing.filter(|(c, _)| *c == '\u{fffd}').take(1_000);
+    let places = missing.map(|(_, e)| crate::geometry::Point::new((e[0] + e[1]) / 2., middle.y));
+    places.collect()
 }
 
 /// Take the glyphs without a letter off both ends of a run, and their room as well: the word

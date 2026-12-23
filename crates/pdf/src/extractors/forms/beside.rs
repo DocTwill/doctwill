@@ -874,7 +874,7 @@ fn text(run: &TextSpan, part: &Covered) -> String {
 }
 
 /// The left edges of the letters of a run and the right edge of the last one.
-pub(super) fn letters(run: &TextSpan) -> Vec<f32> {
+pub(crate) fn letters(run: &TextSpan) -> Vec<f32> {
     let n = run.text.chars().count();
     let sum: f32 = run.char_widths.iter().sum();
     let even = run.char_widths.len() != n || sum.is_nan() || sum <= 0.0;

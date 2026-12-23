@@ -1418,6 +1418,25 @@ def test_a_blank_between_a_box_and_its_label_tears_no_line(tmp_path):
     assert [line.replace("*", "") for line in lines(path)[1:]] == whole
 
 
+@pytest.mark.parametrize("told", ["", "¢", "□"])
+def test_a_sign_that_nobody_knows_is_a_tick_only_in_the_box(tmp_path, told):
+    """One operator paints a box and what stands behind it, a sign for which the file tells no letter."""
+    star = [(460, 700), (560, 460), (800, 460), (610, 300), (690, 60), (460, 200), (230, 60), (310, 300), (120, 460), (360, 460)]
+    glyphs = {1: ring(720, 60), 2: (920, [star])}
+    more = {
+        7: b"<</Type/FontDescriptor/FontName/Orchid/Flags 4/FontFile2 8 0 R>>",
+        8: stream(truetype(glyphs)),
+        9: stream(b"1 begincodespacerange <0000><ffff> endcodespacerange 1 beginbfchar <0001><%04x> endbfchar" % ord(told or " ")),
+    }
+    font = composite(extra=b"/ToUnicode 9 0 R" if told else b"", descriptor=b"/FontDescriptor 7 0 R/CIDToGIDMap/Identity")
+    beside = b"/Plain 12 Tf (Yes ) Tj /Ink 12 Tf <00010002> Tj /Plain 12 Tf ( No ) Tj /Ink 12 Tf <0001> Tj"
+    read = doctwill.load(printed(tmp_path / "beside.pdf", font, beside, more)).content
+    assert " ".join(read.split()) == "Yes □ No □"
+    within = beside + b" /Ink 6 Tf 1 0 0 1 102 382 Tm <0002> Tj"
+    read = doctwill.load(printed(tmp_path / "within.pdf", font, within, more)).content
+    assert " ".join(read.split()) == "Yes □ No ☒"
+
+
 def test_a_word_printed_inside_a_box_is_its_label(tmp_path):
     words = [HEAD, (72, 700, 8, "Title:")]
     words += [
