@@ -918,6 +918,24 @@ pub(crate) fn is_monospace_font(font_name: &str) -> bool {
     MONO_MARKERS.iter().any(|m| lower.contains(m))
 }
 
+/// Whether the last font that was asked for has letters of one width. Runs beside each other mostly
+/// have the same font.
+#[derive(Default)]
+struct LastFont {
+    name: String,
+    is_monospace: bool,
+}
+
+impl LastFont {
+    fn is_monospace(&mut self, name: &str) -> bool {
+        if self.name != name {
+            name.clone_into(&mut self.name);
+            self.is_monospace = is_monospace_font(name);
+        }
+        self.is_monospace
+    }
+}
+
 /// True for codepoints in the main emoji / pictographic blocks.
 ///
 /// Used only as a word-spacing hint — ISO 32000-1:2008 §9.10 leaves word
@@ -1811,6 +1829,7 @@ fn should_insert_space(
     gap_pt: f32,
     font_size: f32,
     font_name: &str,
+    is_monospace: bool,
     font: Option<&FontInfo>,
     tj_offset_triggered: bool,
     config: &SpanMergingConfig,
@@ -2012,8 +2031,8 @@ fn should_insert_space(
     } else {
         1.0
     };
-    let invisible_mono_ocr = is_invisible
-        && (is_monospace_font(font_name) || font_name.to_ascii_uppercase().contains("GLYPHLESS"));
+    let invisible_mono_ocr =
+        is_invisible && (is_monospace || font_name.to_ascii_uppercase().contains("GLYPHLESS"));
     let geometric_threshold = if let Some(font_info) = font {
         // Font found: use space glyph width for calculation
         let mut space_width_units = font_info.get_space_glyph_width(); // in 1000ths of em
@@ -2027,7 +2046,7 @@ fn should_insert_space(
         // proportional-font threshold. Use a 1.2× ratio for monospace
         // so spurious spaces around punctuation in code listings
         // (`function add (a , b )` → `function add(a, b)`) don't fire.
-        let mut word_margin_ratio = if !is_invisible && is_monospace_font(font_name) {
+        let mut word_margin_ratio = if !is_invisible && is_monospace {
             1.2
         } else {
             WORD_MARGIN // 50% of space width (proportional default)
@@ -2055,7 +2074,7 @@ fn should_insert_space(
             font_size,
             space_width_pt,
             threshold,
-            is_monospace_font(font_name),
+            is_monospace,
         );
 
         threshold
@@ -7125,6 +7144,7 @@ impl<'doc> TextExtractor<'doc> {
         let mut shows = rtl_line::Shows::default();
         let mut current_span: Option<TextSpan> = None;
         let mut known = Letters::default();
+        let mut last_font = LastFont::default();
         // How far vowel signs that were drawn by themselves fill the place
         // behind the current run.
         let mut filled = f32::MIN;
@@ -7489,12 +7509,14 @@ impl<'doc> TextExtractor<'doc> {
                     current.text.push_str(&span.text);
                 } else {
                     let tj_offset_triggered_override = has_split_boundary;
+                    let font_name = font.map_or(&current.font_name, |f| &f.base_font);
                     let mut space_decision = should_insert_space(
                         &current.text,
                         &span.text,
                         space_gap,
                         current.font_size,
-                        font.map_or(&current.font_name, |f| &f.base_font),
+                        font_name,
+                        last_font.is_monospace(font_name),
                         font.map(|font| &**font),
                         tj_offset_triggered_override,
                         &self.merging_config,
@@ -12984,6 +13006,24 @@ mod combined_tests {
                 .count();
         }
         assert!(moved > 300, "{moved}");
+    }
+
+    #[test]
+    fn a_font_after_another_is_asked_for_by_its_own_name() {
+        let mut last = LastFont::default();
+        let names = [
+            "",
+            "Courier",
+            "ABCDEF+CMTT10",
+            "Times",
+            "Times",
+            "Menlo-Bold",
+            "",
+            "Courier",
+        ];
+        for name in names {
+            assert_eq!(last.is_monospace(name), is_monospace_font(name), "{name}");
+        }
     }
 
     /// The runs that are not drawn twice, found by comparing each with all that were kept before it.
