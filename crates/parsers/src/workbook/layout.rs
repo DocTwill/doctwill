@@ -38,6 +38,10 @@ const TITLE_LINES: usize = 4;
 const SHORT: usize = 80;
 /// Bytes of the name of a column for which there is room everywhere.
 const LONG: usize = 80;
+/// Bytes from which on a row says a text only once that the names of several columns begin with, and of
+/// the first words of it that stand before the other names.
+const OUTER: usize = 48;
+const FIRST: usize = 24;
 
 /// Places that name the header of a table, from the parts of the sheet.
 #[derive(Default)]
@@ -108,6 +112,9 @@ pub(crate) struct Table<'a> {
     pub names: Vec<String>,
     /// How many bytes each long name has in common with the start of another one.
     alike: Vec<usize>,
+    /// For each column the first one of its group and the bytes of the long text that all names of this
+    /// group begin with. Without such a text there are none.
+    outer: Vec<(usize, usize)>,
     /// How many columns at the left tell the rows apart.
     pub labels: usize,
     /// The first line with data.
@@ -164,6 +171,22 @@ impl<'a> Table<'a> {
         }
     }
 
+    /// The first column of the group that this one belongs to, where all of its names begin with the same
+    /// long text.
+    pub fn group(&self, i: usize) -> Option<usize> {
+        let group = self.outer.get(i).filter(|(_, bytes)| *bytes > 0);
+        group.map(|&(first, _)| first)
+    }
+
+    /// The name of a column in a row that has the whole name of another one of its group already: the first
+    /// words stand for the text that they have in common.
+    pub fn brief(&self, i: usize, most: usize) -> String {
+        let name = scripts::untagged(&self.names[i]);
+        let (outer, own) = name.split_at(self.outer[i].1);
+        let first = clip(&scripts::tagged(outer), FIRST);
+        format!("{first} {}", clip(&scripts::tagged(own), most - FIRST))
+    }
+
     /// The same in words about the table, where a local file is named without its folders.
     pub fn told(&self, i: usize, most: usize) -> String {
         match folders::text(&self.names[i]) {
@@ -174,6 +197,7 @@ impl<'a> Table<'a> {
 
     fn set_names(&mut self, names: Vec<String>) {
         self.alike = alike(&names);
+        self.outer = outer(&names);
         self.names = names;
     }
 }
@@ -199,6 +223,34 @@ fn alike(names: &[String]) -> Vec<usize> {
         }
     }
     alike
+}
+
+/// The columns side by side whose names begin with the same long text: for each one the first of them and
+/// the bytes of this text. A name keeps at least its last word.
+fn outer(names: &[String]) -> Vec<(usize, usize)> {
+    if names.iter().all(|name| name.len() <= OUTER) {
+        return Vec::new();
+    }
+    let names: Vec<_> = names.iter().map(|name| scripts::untagged(name)).collect();
+    let common = |a: &str, b: &str| {
+        let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b);
+        let words = &a.as_bytes()[..same.count()];
+        words.iter().rposition(|&byte| byte == b' ').unwrap_or(0)
+    };
+    let mut outer = vec![(0, 0); names.len()];
+    let (mut first, mut bytes) = (0, usize::MAX);
+    for i in 1..=names.len() {
+        let same = names.get(i).map_or(0, |name| common(&names[i - 1], name));
+        if same > OUTER {
+            bytes = bytes.min(same);
+            continue;
+        }
+        if i - first > 1 {
+            outer[first..i].fill((first, bytes));
+        }
+        (first, bytes) = (i, usize::MAX);
+    }
+    outer
 }
 
 /// The start of a long name, and its end or what comes after the bytes that another begins with.
@@ -544,6 +596,7 @@ impl<'a> Reader<'a, '_> {
             above: Vec::new(),
             names: Vec::new(),
             alike: Vec::new(),
+            outer: Vec::new(),
             labels: 0,
             body: 0,
         };

@@ -801,3 +801,20 @@ def test_the_titles_of_lists_beside_each_other_stay_with_their_names(tmp_path):
     (block,) = blocks(path)
     names = ("Kinds of yards Code", "Kinds of yards Kind", "Kinds of boats Code", "Kinds of boats Kind")
     assert block[1] == " | ".join(names)
+
+
+def test_a_long_text_over_many_names_stands_whole_once_in_each_row(tmp_path):
+    """In a wide sheet each value has its names. The first words stand for the text behind its first value."""
+    load = "Greatest load that a rope may carry in the harbour, in tons, at this length"
+    towns = ["Ulm", "Bonn", "Worms", "Speyer", "Mainz", "Trier"]
+    rows = [["Yard", load, *[None] * 19, "Price in spring", *[None] * 5], [None]]
+    rows[1] += [*(f"{n} m" for n in range(10, 30)), *towns]
+    rows += [[f"Yard {r}", *(r * 100 + c for c in range(26))] for r in range(1, 5)]
+    rows[3][1] = None
+    path = book(tmp_path / "a.xlsx", rows, ["A1:A2", "B1:U1", "V1:AA1"])
+    ((_, _, first, second, *_),) = blocks(path)
+    prices = [f"Price in spring {town}: {n}" for n, town in enumerate(towns, 120)]
+    loads = [f"Greatest load that a… {n} m: {n + 90}" for n in range(11, 30)]
+    assert first.split(" | ") == ["Yard: Yard 1", f"{load} 10 m: 100", *loads, *prices]
+    # Where the first column is empty the text stands at the next one.
+    assert second.split(" | ")[1:3] == [f"{load} 11 m: 201", "Greatest load that a… 12 m: 202"]

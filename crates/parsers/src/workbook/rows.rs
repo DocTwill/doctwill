@@ -1022,7 +1022,7 @@ impl<'a> Frame<'a> {
             let sign = if above { doctwill_core::ABOVE } else { SAME };
             (signs && told && here()).then_some(sign)
         };
-        let mut empty = 0;
+        let (mut empty, mut said) = (0, None);
         for (n, &i) in group.iter().enumerate() {
             let column = table.columns[i];
             let own = cell_at(line, column);
@@ -1053,7 +1053,14 @@ impl<'a> Frame<'a> {
             let start = text.len();
             let names = sign != Some(SAME) && !(label && i == 0) && !heading;
             if sparse && names && !table.names[i].is_empty() {
-                text.push_str(&self.book.untagged(table.name(i, 120)));
+                // A long text over several columns stands whole at the first one that has a value.
+                let outer = table.group(i);
+                let name = match outer.is_some() && outer == said {
+                    true => table.brief(i, 120),
+                    false => table.name(i, 120),
+                };
+                said = outer;
+                text.push_str(&self.book.untagged(name));
                 text.push_str(": ");
             }
             if let Some(sign) = sign {
