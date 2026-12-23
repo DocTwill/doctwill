@@ -295,6 +295,55 @@ def test_articles_side_by_side_are_no_table(tmp_path):
         assert key("".join(article)) in key(text), text
 
 
+def test_figures_of_a_lower_group_stay_out_of_the_row_above(tmp_path):
+    """A plot of studies: two groups, whose sums and shares are painted in several passes."""
+    ys = [342, 351, 361, 371, 381, 389, 400]
+
+    def paint(x, tops, texts):
+        return b"".join(t(x, top, text, 7) for top, text in zip(tops, texts, strict=True))
+
+    content = prose(5, 12, 480)
+    content += paint(70, ys[:5], ["Ants 2009", "Bees 1996", "Flies 1997", "Moths 2011", "Wasps 2002"])
+    for x, figures in ((168, "29 19 21 10 11"), (198, "39 31 23 20 17")):
+        content += paint(x, ys[:5], figures.split())
+    for x, figures in ((258, "42 26 16 13 18 118"), (282, "19.9% 13.4% 27.1% 13.0% 7.2% 80.6%")):
+        content += paint(x, ys[:6], figures.split())
+    content += paint(228, [*ys, 456], ["18", "9", "14", "8", "4", "57", "54", "12"])
+    content += paint(258, [447, 456], ["22", "24"]) + paint(282, [447, 456], ["19.4%", "19.6%"])
+    content += paint(228, [447, 504], ["16", "144"])
+    content += paint(166, [400], ["90"]) + paint(70, ys[5:], ["Sum of both", "Total events"])
+    content += paint(70, [410, 419], ["Heterogeneity: not applicable", "Test for the effect: 1.95"])
+    content += paint(70, [504, 515], ["Total of all", "Total of events"])
+    content += paint(70, [438, 447, 456, 466], ["High dose", "Gnats 2003", "Sum of these", "Total events"])
+    text = load(tmp_path, content)
+    found = rows(text)
+    assert ["Moths 2011", "10", "20", "8", "13", "13.0%"] in found, text
+    assert ["Gnats 2003", "16", "22", "19.4%"] in found and ["Sum of these", "12", "24", "19.6%"] in found, (
+        text
+    )
+    assert not any(
+        {"22", "24"} & set(line.split()) for line in text.splitlines() if "Total events" in line
+    ), text
+
+
+def test_a_plot_does_not_change_the_order_of_the_columns_below_it(tmp_path):
+    """The text of the page is painted first, then a plot above both columns and the axis of another one in the left
+    column. No order of the paint and no order by place fits, so the page keeps the one that it had."""
+    left, right = column(7, 23, 230), column(8, 40, 230)
+    content = b"".join(t(50, 450 + 12 * i, line) for i, line in enumerate(left))
+    content += b"".join(t(309, 257 + 12 * i, line) for i, line in enumerate(right))
+    names = ["Ants 2009", "Bees 1996", "Flies 1997", "Moths 2011", "Wasps 2002", "Sum of all"]
+    figures = ["29 19 21 10 11 90", "39 31 23 20 17 130", "18 9 14 8 4 53", "42 26 16 13 18 115"]
+    tops = [90 + 10 * i for i in range(6)]
+    content += b"".join(t(58, top, name, 7) for top, name in zip(tops, names, strict=True))
+    for x, texts in zip([150, 220, 290, 360], figures, strict=True):
+        content += b"".join(t(x, top, text, 7) for top, text in zip(tops, texts.split(), strict=True))
+    content += b"".join(t(66, 286 + 36 * i, f"{i / 10}", 7) for i in range(5)) + t(76, 286, "SE (log)", 7)
+    text = key(load(tmp_path, content))
+    places = [text.find(key(" ".join(lines[1:3]))) for lines in (left, right)]
+    assert 0 < places[0] < places[1], text
+
+
 def test_the_labels_of_a_drawing_do_not_tear_the_items_of_a_list(tmp_path):
     items = [
         ["Solid case for strength in all kinds of weather"],
