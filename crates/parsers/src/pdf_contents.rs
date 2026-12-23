@@ -1,7 +1,14 @@
 //! The entries of a table of contents among the printed lines of a page.
-use super::paint::Piece;
+use super::{
+    clean_key,
+    compose::{Part, displayed},
+    paint::Piece,
+};
 use doctwill_pdf::pipeline::converters as contents;
+pub(super) use doctwill_pdf::pipeline::converters::written;
 
+/// Letters of a paragraph that tell its place in another view of its page.
+const PLACED: usize = 12;
 /// The lines that an entry can have, the one with the number of its page included.
 const LINES: usize = 4;
 /// Lines above and below a line that show how far the entries stand from each other.
@@ -29,6 +36,22 @@ pub(super) fn parts(pieces: &[&Piece]) -> Option<(String, String)> {
     drop(values);
     let value = title.split_off(at);
     Some((title, value))
+}
+
+/// Whether the text around the entries of a reading follows on in a view of the page as well, letter
+/// by letter. So the entries change nothing but themselves.
+pub(super) fn spares(view: &str, parts: &[Part]) -> bool {
+    let (view, mut at) = (clean_key(view), 0);
+    let entry = |text: &&str| contents::written(text) || contents::entry(text);
+    let others = parts.iter().filter_map(Part::text).filter(|t| !entry(t));
+    let others = others.map(|text| clean_key(&displayed(text)));
+    // The number of a page or a word at its margin tells nothing.
+    let mut others = others.filter(|text| text.chars().take(PLACED).count() == PLACED);
+    others.all(|text| {
+        let found = view[at..].find(&text);
+        at += found.map_or(0, |n| n + text.len());
+        found.is_some()
+    })
 }
 
 /// How many lines of a view are one entry of a table of contents each.

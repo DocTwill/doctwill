@@ -40,7 +40,7 @@ pub(super) struct Part {
 
 impl Part {
     /// The text of a paragraph or a heading.
-    fn text(&self) -> Option<&str> {
+    pub fn text(&self) -> Option<&str> {
         match &self.body {
             Body::Text(text) | Body::Heading(text, _) => Some(text),
             _ => None,
@@ -758,6 +758,17 @@ fn lost((lost, all): (usize, usize)) -> bool {
     lost >= 3 && lost * 50 >= all
 }
 
+/// What the first view of a page makes of the entries of its contents.
+enum Entries {
+    /// Several run on, share a line with those of another column, or are separated from the numbers
+    /// of their pages.
+    Torn,
+    /// They are rows of a table.
+    Rows,
+    /// One or two are not whole.
+    Few,
+}
+
 impl Evidence {
     /// Whether a view of the page separates several of them.
     pub fn against(&mut self, view: &str) -> bool {
@@ -765,22 +776,37 @@ impl Evidence {
             || lost(self.rows.broken(&lines_of(view, true), true))
     }
 
-    /// The entries of contents that stand by themselves in this reading, if they are more than in the
-    /// first one, where they run on or share a line with those of another column, or as many and with
-    /// them the numbers and amounts that the first one separates from their titles.
-    fn listed(&mut self, first: &str, this: &str) -> Option<usize> {
+    /// How many entries of contents stand by themselves in this reading, if they do not all in the
+    /// first view as it will be written, and what becomes of them there.
+    fn listed(&mut self, first: impl FnOnce() -> String, this: &str) -> Option<(usize, Entries)> {
         if self.entries.is_empty() {
             return None;
         }
-        let (mut old, mut new) = (contents::alone(first), contents::alone(this));
+        let first = first();
+        let shown = displayed(&first);
+        let (mut old, mut new) = (contents::alone(&shown), contents::alone(this));
+        let mut rows = 0;
         if !self.gaps.is_empty() {
-            let lines = lines_of(first, false);
-            let lines: HashSet<String> = lines.lines().map(clean_key).collect();
-            old += self.gaps.iter().filter(|g| lines.contains(*g)).count();
+            let row = |line: &&str| line.starts_with(['|', '<']);
+            let whole = first.lines().filter(|l| row(l) || contents::written(l));
+            let (table, lines): (Vec<_>, Vec<_>) = whole.partition(row);
+            let count = |lines: Vec<&str>| {
+                let keys = lines.iter().map(|line| clean_key(&displayed(line)));
+                let keys: HashSet<String> = keys.collect();
+                self.gaps.iter().filter(|g| keys.contains(*g)).count()
+            };
+            (old, rows) = (old + count(lines), count(table));
             new += self.gaps.len();
         }
-        let more = new >= old + 3 || new >= old && lost(self.entries.broken(first, true));
-        more.then_some(new)
+        let lacks = new.checked_sub(old)?;
+        let torn = (lacks.saturating_sub(rows), new);
+        let several = lost(torn) || lost(self.entries.broken(&shown, true));
+        let kind = match lost((lacks, new)) {
+            _ if several => Entries::Torn,
+            true => Entries::Rows,
+            false => Entries::Few,
+        };
+        (several || lacks > 0).then_some((new, kind))
     }
 
     /// Whether a view of the page runs most items of the lists on behind other words, as it does
@@ -1127,7 +1153,6 @@ impl Composer<'_> {
         if own.start > 0 {
             self.text(&rows[..own.start]);
         }
-        self.fields(&rows[own.clone()]);
         for entry in entries {
             let mut lines: Vec<Line> = entry.title.into_iter().map(Line::new).collect();
             if let Some(number) = entry.number {
@@ -1917,10 +1942,21 @@ pub(super) fn recover(
     let torn = kept.mended + evidence.text.absent(&before);
     let worse = !tagged && (torn > 0 || evidence.unlisted(view) || evidence.glued(view));
     let against = !tagged && evidence.against(view);
-    // Whether this reading has more entries of contents that stand alone, and so many of them.
-    let mut entries = |few: usize| {
-        let alone = evidence.listed(&before, &displayed(&text_of(&parts)));
-        alone.is_some_and(|alone| alone >= few)
+    // Whether contents need this reading, `share` of all its parts at least.
+    let mut entries = |share: usize| {
+        let known = gaps::Page::new(view, pages, ctx.boxes).placed(spans);
+        let first = || gaps::settle(view, &known);
+        let alone = evidence.listed(first, &displayed(&text_of(&parts)));
+        let needs = |entries| match entries {
+            Entries::Torn => true,
+            // They are found in a table as well, and the headings are worth more than that.
+            Entries::Rows => {
+                headings(&parts) >= view.lines().filter(|l| l.starts_with('#')).count()
+            }
+            // A few are worth it where the text around them stays as it is.
+            Entries::Few => contents::spares(&before, &parts),
+        };
+        alone.is_some_and(|(alone, entries)| alone >= share && needs(entries))
     };
     if tagged {
         if !entries(parts.len().div_ceil(2)) {
@@ -2031,6 +2067,11 @@ fn rows_of(parts: &[Part]) -> Vec<String> {
         }
     }
     out
+}
+
+fn headings(parts: &[Part]) -> usize {
+    let heading = |p: &&Part| matches!(p.body, Body::Heading(_, 1..));
+    parts.iter().filter(heading).count()
 }
 
 fn text_of(parts: &[Part]) -> String {
@@ -2969,6 +3010,47 @@ pub(super) mod tests {
             Better::Page(parts) => Some(parts.len()),
             Better::View(..) => None,
         }
+    }
+
+    #[test]
+    fn one_entry_of_contents_moves_no_other_text() {
+        let entries = [
+            ("The Mill by the River", 3),
+            ("Flour and Water", 5),
+            ("The Flood", 9),
+            ("Repairs in the Winter", 11),
+            ("The Second Wheel", 12),
+            ("Who Paid the Miller", 17),
+        ];
+        let notes = [
+            "The miller keeps his books in the room above the wheel.",
+            "Whoever brings corn after dark has to wait for the morning.",
+        ];
+        // The notes stand below the contents, and `first` is painted before the other one.
+        let page = |first: usize| {
+            let mut spans = vec![run("Contents", 72., 720., 6., 0)];
+            for (i, (title, number)) in entries.iter().enumerate() {
+                let y = 690. - 18. * i as f32;
+                spans.push(run(title, 72., y, 5., 1 + 2 * i));
+                spans.push(run(&number.to_string(), 400., y, 5., 2 + 2 * i));
+            }
+            for (i, at) in [first, 1 - first].into_iter().enumerate() {
+                let y = 540. - 60. * at as f32;
+                spans.push(run(notes[at], 72., y, 5., 13 + i));
+            }
+            spans
+        };
+        // One of the entries has lost the gap before its number in the view.
+        let lines = entries.iter().enumerate().map(|(i, (title, number))| {
+            let gap = if i == 3 { " " } else { "\t" };
+            format!("{title}{gap}{number}")
+        });
+        let mut view = vec!["# Contents".to_owned()];
+        view.extend(lines);
+        view.extend(notes.map(str::to_owned));
+        assert_eq!(reading(&page(0), &view.join("\n\n")), Some(9));
+        view.swap(7, 8);
+        assert_eq!(reading(&page(0), &view.join("\n\n")), None);
     }
 
     #[test]

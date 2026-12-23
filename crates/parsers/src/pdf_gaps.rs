@@ -8,6 +8,7 @@ use doctwill_pdf::{
 };
 use paint::{Bit, Cell, Group, Piece, Row};
 use std::{
+    borrow::Cow,
     cell::{Cell as Known, OnceCell},
     cmp::Reverse,
     collections::{HashMap, HashSet},
@@ -590,6 +591,20 @@ pub(super) fn entries<'r, 'a>(
     let first = entries.first()?.rows.0.min(own.start);
     let last = entries.last()?.rows.1 + 1;
     Some((first..last.max(own.end), entries))
+}
+
+/// A view of a page as it will be written: contents that it has as a table, or with their numbers
+/// apart, are lines.
+pub(super) fn settle(view: &str, page: &Page) -> String {
+    let settled = super::apart::settle(view, page);
+    let view = settled.as_deref().unwrap_or(view);
+    let lines = |text: &str| match text.trim_start().starts_with('|') && text.contains("---") {
+        true => table(&super::merged::fields(text.trim()), page).map(|lines| lines.join("\n\n")),
+        false => None,
+    };
+    let texts = view.split("\n\n");
+    let texts = texts.map(|text| lines(text).map_or(Cow::Borrowed(text), Cow::Owned));
+    texts.collect::<Vec<_>>().join("\n\n")
 }
 
 /// The lines of a table that is written with bars, if it is contents.

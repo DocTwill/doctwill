@@ -86,14 +86,10 @@ def test_a_section_and_its_number_are_one_entry(tmp_path):
 
 
 def test_words_in_brackets_go_on_with_a_title(tmp_path):
-    fields = rows(
-        [TITLES[0], "The Mill and the Bakery", "(and What Became of Them)", *TITLES[2:5]],
-        [3, "", 7, 9, 12, 17],
-    )
-    want = lines(
-        [TITLES[0], "The Mill and the Bakery (and What Became of Them)", *TITLES[2:5]], [3, 7, 9, 12, 17]
-    )
-    assert blocks(draw(tmp_path, fields, "Contents"))[1:] == want
+    titles = [LONG[:63], "The Mill and the Bakery", "(and What Became of Them)", *TITLES[2:5]]
+    want = lines([titles[0], " ".join(titles[1:3]), *titles[3:]], [3, 7, 9, 12, 17])
+    doc = draw(tmp_path, rows(titles, [3, "", 7, 9, 12, 17]), "Contents")
+    assert blocks(doc)[1:] == want
 
 
 def test_a_title_of_two_lines_has_one_number(tmp_path):
