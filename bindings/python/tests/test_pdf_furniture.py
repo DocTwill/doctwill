@@ -2115,6 +2115,36 @@ def test_a_word_printed_over_a_title_stays(tmp_path):
     assert kept == {n: " ".join(title) if n > 1 else "" for n in range(1, 9)}
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        ["repair manual or not, crew {} keeps", "the engine of its boat warm in the", "harbour until noon"],
+        ["crew {} keeps the engine of its boat", "warm until noon and then reads the", "whole repair manual"],
+    ],
+)
+def test_a_sentence_with_the_words_of_a_title_keeps_them(tmp_path, said):
+    # The title of each page is printed under the first lines of the text.
+    path = tmp_path / "engine.pdf"
+    page = canvas(path, (420, 298))
+    for n in range(1, 9):
+        page.setFillGray(0.78)
+        page.setFont("Helvetica-Bold", 16)
+        for i, line in enumerate(("Harbour Engine", "Repair Manual")):
+            page.drawString(42, 256 - 20 * i, line)
+        page.setFillGray(0)
+        page.setFont("Courier", 10)
+        for i, line in enumerate(said):
+            page.drawString(44, 242 - 12 * i, line.format(n))
+        for i in range(8):
+            page.drawString(44, 180 - 12 * i, f"boat {n}.{i} lay beside")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert len(re.findall(r"\brepair manual\b", doc.content)) == 8
+    kept = {text for _, _, text in furniture(doc)}
+    assert kept <= {"Harbour Engine", "Harbour Engine Repair Manual"} and kept
+
+
 def test_what_small_pages_repeat_in_their_text_stays(tmp_path):
     # The labels of a card, and the column heads of a table.
     path = tmp_path / "cards.pdf"

@@ -2176,9 +2176,18 @@ impl Furniture {
             let count = line.key.chars().count();
             let header = line.header;
             let tied = |part: &str| part.contains("](") && !free(line);
+            // A sentence can begin or end with the words of a title, in capitals
+            // of its own.
+            let own = |part: &str| {
+                let letters =
+                    |text: &str| -> String { text.chars().filter(|c| c.is_alphabetic()).collect() };
+                let (part, title) = (letters(&plain(part)), letters(&line.text));
+                part != title && part.to_lowercase() == title.to_lowercase()
+            };
             if key.starts_with(&line.key)
                 && let Some(cut) = shown.after(count)
                 && !tied(&text[..cut])
+                && !own(&text[..cut])
             {
                 self.lines[i].used = true;
                 self.keep(header, &text[..cut]);
@@ -2187,6 +2196,7 @@ impl Furniture {
             if key.ends_with(&line.key)
                 && let Some(cut) = shown.before(count)
                 && !tied(&text[cut..])
+                && !own(&text[cut..])
             {
                 self.lines[i].used = true;
                 self.keep(header, &text[cut..]);
