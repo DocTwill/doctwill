@@ -999,6 +999,16 @@ BITTEN = [
     (120, 60),
 ]
 OTHERS = {1: (860, [SHADOW, HOLE]), 2: (900, [JOINED, BITTEN]), 3: (900, [JOINED, BITTEN])}
+# A shadow can also go off slantwise, so that two corners of its line are cut.
+SLANTED = {
+    1: (
+        900,
+        [
+            [(60, 0), (60, 630), (160, 730), (790, 730), (790, 100), (690, 0)],
+            [(110, 50), (640, 50), (640, 580), (110, 580)],
+        ],
+    )
+}
 
 
 def compact(glyphs):
@@ -1051,7 +1061,7 @@ def lettered(path, glyphs, told, name=b"Orchid", kind="TrueType"):
     return doctwill.load(printed(path, font, b" ".join(words), more)).content
 
 
-@pytest.mark.parametrize("glyphs", [FRAMES, OTHERS], ids=["plain", "joined"])
+@pytest.mark.parametrize("glyphs", [FRAMES, OTHERS, FRAMES | SLANTED], ids=["plain", "joined", "slanted"])
 @pytest.mark.parametrize(
     "told, kind", [("¢", "TrueType"), ("\uf0a3", "TrueType"), (None, "TrueType"), ("¢£¤", "CFF")]
 )
@@ -1059,6 +1069,14 @@ def test_a_box_that_a_font_draws_is_read_as_one(tmp_path, told, kind, glyphs):
     """The file tells the key that a box lies on, or its number, or nothing. The page shows a box, or a ticked one."""
     read = lettered(tmp_path / "form.pdf", glyphs, told, kind=kind)
     assert " ".join(read.split()).endswith("Yes □ No ☒ Later ☒"), read
+
+
+@pytest.mark.parametrize("told, shown", [("\uf07f", "Yes □ No ☒ Later ☒"), ("\uf0b7", "Yes • No ☒ Later ☒")])
+def test_a_number_that_no_sign_has_is_the_empty_box_of_its_font(tmp_path, told, shown):
+    """Who writes 7F in the font Symbol wants the box that a font shows for what it does not have. A point is a point."""
+    lines = [(50, 0), (50, 625), (550, 625), (550, 0)], [(66, 16), (535, 16), (535, 609), (66, 609)]
+    read = lettered(tmp_path / "symbol.pdf", {0: (600, lines), 1: FRAMES[2], 2: FRAMES[3]}, told, b"Symbol")
+    assert shown in " ".join(read.split()), read
 
 
 def test_a_letter_that_looks_like_a_box_stays_a_letter(tmp_path):
