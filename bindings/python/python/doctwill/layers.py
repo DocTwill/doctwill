@@ -10,7 +10,7 @@ from typing import Literal, TypedDict
 
 from ._index import passage, projections, shared, signs, table, unlinked
 from ._native import count_tokens
-from ._units import UNIT, counter, heads, units, widen
+from ._units import UNIT, counter, heads, told, units, widen
 
 LayerKind = Literal["content", "scope", "detail", "relation"]
 
@@ -216,7 +216,7 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         }
         return _unique([key for key in evidence if key in near or key in sources] + sources)
 
-    def add(kind: LayerKind, text, sources, span=None, names=""):
+    def add(kind: LayerKind, text, sources, span=None, given=None):
         key = " ".join(text.split())
         # A unit is dropped only for the text of the content layer or of another unit: a search may embed
         # the units alone, and they must cover the passage even where the scope layer repeats one of them,
@@ -230,8 +230,7 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         if span is not None:
             layer["span"] = span
             if excerpts:
-                of = {"tall": getattr(packet, "_tall", False), "sheet": packet.get("kind") == "row"}
-                start, end, names = widen(packet["text"], span[0], span[1], names, measure=measure, **of)
+                start, end, names = given or widen(packet["text"], *span, measure=measure)
                 stretch = packet["text"][start:end]
                 layer["excerpt"] = f"{names}\n{stretch}" if names else stretch
                 layer["lead"] = len(names) + 1 if names else 0
@@ -265,16 +264,21 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     # passage. A passage that fits in one unit is searched by its content layer.
     native = getattr(packet, "_units", None)
     pieces = heads(native, packet["text"]) if native is not None else units(packet, primary, UNIT, measure)
+    blocks = packet.get("evidence", ())
+    notes = {e.get("id") for e in blocks if e.get("type") == "notes"}
+    slides = bool(notes) or len({e["slide"] for e in blocks if e.get("slide") is not None}) > 1
+    of = {"tall": getattr(packet, "_tall", False), "sheet": packet.get("kind") == "row"}
+    pieces = told(packet["text"], pieces, measure, **of, slides=slides, notes=notes)
     if native is None and len(pieces) < 2:
         pieces = []
     # A unit of nothing but titles and names says the same, and has a place in the passage.
-    own = {" ".join(piece[0].split()) for piece in pieces}
+    own = {" ".join(piece[0].split()) for piece, _ in pieces}
     if named and " ".join(named.split()) not in own and _fits(named, budget):
         add("scope", named, _unique(parents + evidence) if anchor else parents or evidence)
     # Keep the original passage intact. The units of a long passage are finer search keys, each for the
     # stretch of the passage that it covers, while the caller still returns the same parent packet.
-    for text, start, end, cited, names in pieces:
-        add("detail", text, cited, [start, end], names)
+    for (text, start, end, cited, _), given in pieces:
+        add("detail", text, cited, [start, end], given)
     # Each relation is explicitly grounded in this already-filtered packet.
     # Do not infer targets from prose or reread an entire related sheet.
     line = ""

@@ -268,7 +268,7 @@ def test_a_sign_beside_a_mark_of_its_kind_keeps_its_backslash():
 
 
 def test_equal_indexes_are_told_apart_with_the_words_of_the_file():
-    # Two tables that differ in their amounts alone get one index text for each row.
+    # Two tables that differ in their amounts alone keep them in the index text.
     body = "{}{}".format(
         *(
             "<table><tr><th>R&amp;D</th><th>p &lt; 1</th></tr>"
@@ -277,7 +277,7 @@ def test_equal_indexes_are_told_apart_with_the_words_of_the_file():
         )
     )
     units = [u for c in passages("a.html", body.encode(), 4096) if c["kind"] == "data" for u in c["embed"]]
-    assert "R&D  p < 1\na & b  31.5" in [u["text"] for u in units]
+    assert "R&D  p < 1\na & b  31.5\nc  32.5" in [u["text"] for u in units]
     assert not any("&amp;" in u["text"] + u["excerpt"] for u in units)
 
 

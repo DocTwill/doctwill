@@ -258,13 +258,15 @@ def _deck(where):
     return packet, blocks
 
 
-def test_a_unit_never_holds_two_slides_even_in_a_passage_that_fits_one_unit():
+def test_a_passage_is_cut_between_slides_even_if_it_fits_one_unit():
     packet, blocks = _deck("slide")
     found = units(packet)
     stretches = [packet["text"][a:b] for _, a, b, *_ in found]
     assert stretches == ["\n".join(blocks[:2]), blocks[2], "\n".join(blocks[3:])]
     assert [cited for _, _, _, cited, _ in found] == [["s0", "s1"], ["s2"], ["s3", "s4"]]
-    assert [x["span"] for x in ChunkPacket(packet).units] == [[a, b] for _, a, b, *_ in found]
+    # Each slide of so short a deck would give a reader all of it, so that they are one unit.
+    (unit,) = ChunkPacket(packet).units
+    assert unit["span"] == unit["excerpt_span"] == [0, len(packet["text"])]
 
 
 def test_a_unit_on_a_later_slide_does_not_repeat_the_heading_of_the_first():
@@ -290,7 +292,8 @@ def test_a_unit_on_a_later_slide_does_not_repeat_the_heading_of_the_first():
     assert [packet["text"][a:b] for _, a, b, *_ in found] == [t for t, *_ in found]
 
 
-def test_ingest_gives_each_slide_of_a_joined_deck_units_of_its_own(tmp_path):
+def _odp(path, slides):
+    """The one passage of a deck that has these slides, each a title and a text."""
     import zipfile
 
     spaces = " ".join(
@@ -302,13 +305,7 @@ def test_ingest_gives_each_slide_of_a_joined_deck_units_of_its_own(tmp_path):
             "presentation": "presentation",
         }.items()
     )
-    slides = [
-        ("Quarterly review", "Sales rose in the north."),
-        ("Pilotprojekt Nord", "Start im März, zwei Standorte."),
-        ("Coûts", "Budget 2,4 M€, dont 0,3 M€ de réserve."),
-    ]
     pages = "".join(f"<draw:page><text:p>{t}</text:p><text:p>{b}</text:p></draw:page>" for t, b in slides)
-    path = tmp_path / "review.odp"
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("mimetype", "application/vnd.oasis.opendocument.presentation")
         archive.writestr(
@@ -318,16 +315,166 @@ def test_ingest_gives_each_slide_of_a_joined_deck_units_of_its_own(tmp_path):
         )
     (doc,) = doctwill.ingest(path)
     (packet,) = [p for _, p in doc.records()]
+    return packet
+
+
+def _slides(count):
+    """Slides of about 40 tokens each."""
+    return [
+        (
+            f"Estación {k}",
+            f"La bomba {k} dio {k * 13} litros y gastó {k * 7} kilovatios hora en marzo, sin parar.",
+        )
+        for k in range(1, count + 1)
+    ]
+
+
+def _given(packet):
+    """The units of a passage, once it is known that no two give a reader the same text, that each gives its own
+    stretch, and that together they hold every line."""
+    found, text = packet.units, packet["text"]
+    assert len({unit["excerpt"] for unit in found}) == len(found)
+    assert len({tuple(unit["excerpt_span"]) for unit in found}) == len(found)
+    held = set()
+    for unit in found:
+        (a, b), (x, y) = unit["span"], unit["excerpt_span"]
+        assert x <= a < b <= y and unit["excerpt"].endswith(text[x:y])
+        held.update(range(a, b))
+    assert all(text[i].isspace() for i in range(len(text)) if i not in held)
+    # The layers of an index that keeps several texts for a passage have the same units.
+    if len(found) > 1:
+        layers = [x for x in packet.layers if x["kind"] == "detail"]
+        assert [(x["text"], x["span"]) for x in layers] == [(u["text"], u["span"]) for u in found]
+    return found
+
+
+@pytest.mark.parametrize("count", [2, 3, 5, 6, 7, 8, 9, 10, 12, 30])
+def test_no_two_slides_give_the_same_text(tmp_path, count):
+    slides = _slides(count)
+    packet = _odp(tmp_path / "estaciones.odp", slides)
+    found = _given(packet)
     on = {e["id"]: e["slide"] for e in packet["evidence"]}
-    assert sorted(set(on.values())) == [1, 2, 3]
-    found = packet.units
-    assert [sorted({on[i] for i in unit["source_ids"]}) for unit in found] == [[1], [2], [3]]
-    for unit, (title, body) in zip(found, slides, strict=True):
-        a, b = unit["span"]
-        assert packet["text"][a:b] == f"{title}\n{body}"
-        # A hit on one slide gives the whole short deck: the search found the slide, and its reader also sees
-        # the slides beside it, in the same packet.
-        assert unit["excerpt_span"] == [0, len(packet["text"])] and unit["excerpt"] == packet["text"]
+    if count < 4:
+        # Each slide would give the whole of so short a deck, so that it is one unit.
+        (unit,) = found
+        assert unit["excerpt"] == packet["text"] and {on[i] for i in unit["source_ids"]} == set(on.values())
+        return
+    # Slides in the middle of a deck that is not much longer would still give all of it. Else each is found for itself.
+    cited = [sorted({on[i] for i in unit["source_ids"]}) for unit in found]
+    assert [k for slides in cited for k in slides] == [*range(1, count + 1)]
+    assert len(found) == count or count_tokens(packet["text"]) <= _units.EXCERPT
+    assert all(
+        len(slides) == 1 or unit["excerpt"] == packet["text"]
+        for slides, unit in zip(cited, found, strict=True)
+    )
+    # Each gives slides beside its own, those below in at most half of the room that it leaves, as those above.
+    for unit in found:
+        (a, b), (x, y) = unit["span"], unit["excerpt_span"]
+        text = packet["text"]
+        assert y > b or b == len(text)
+        room = _units.EXCERPT - count_tokens(text[a:b])
+        assert count_tokens(text[x:a]) <= room // 2 + 1
+        assert count_tokens(unit["excerpt"]) <= _units.EXCERPT
+    assert len({unit["excerpt_span"][0] for unit in found}) > 1 or len(found) == 1
+
+
+def test_speaker_notes_stay_a_unit_of_their_own_also_in_a_short_deck():
+    def deck(*texts):
+        """A stored passage of slides, each text as (slide, its words, whether they are notes)."""
+        evidence, at = [], 0
+        for slide, words, spoken in texts:
+            place = {"id": f"b{len(evidence)}", "slide": slide, "span": [at, at + len(words)]}
+            evidence.append({**place, "type": "notes" if spoken else "slide"})
+            at += len(words) + 1
+        text = "\n".join(words for _, words, _ in texts)
+        return ChunkPacket(
+            {"kind": "text", "text": text, "context": [], "evidence": evidence, "document": {}}
+        )
+
+    def parts(packet):
+        return [(packet["text"][slice(*u["span"])], u["excerpt"]) for u in _given(packet)]
+
+    # A slide and its notes: the first gives both, the second its own lines.
+    both = deck((1, "Boats of the harbour", False), (1, "Say hello.", True))
+    assert parts(both) == [("Boats of the harbour", both["text"]), ("Say hello.", "Say hello.")]
+    # The slides below cannot be one with the slide above the notes.
+    more = deck((1, "Boats", False), (1, "Say hello.", True), (2, "Piers", False), (3, "Cranes", False))
+    assert parts(more) == [
+        ("Boats", more["text"]),
+        *((words, words) for words in ("Say hello.", "Piers", "Cranes")),
+    ]
+    # Without notes the slides are one unit.
+    assert len(deck((1, "Boats", False), (2, "Piers", False), (3, "Cranes", False)).units) == 1
+
+
+def test_a_table_and_the_text_beside_it_never_give_the_same_text_twice(tmp_path):
+    def words(topic, count):
+        return " ".join(
+            f"{topic} {k}: the scales of yard {k % 7} were out of order for {k + 2} days."
+            for k in range(count)
+        )
+
+    counts = set()
+    for above, rows, below in itertools.product((0, 1, 6, 12, 25), (2, 12, 30), (0, 1, 6, 12, 25)):
+        table = "\n".join(
+            ["| Yard | Tonnes |", "| --- | --- |", *(f"| Aldby {k} | {k * 37} |" for k in range(rows))]
+        )
+        parts = ["# Stock of the yards", words("May", above), table, words("June", below)]
+        path = tmp_path / f"stock-{above}-{rows}-{below}.md"
+        path.write_text("\n\n".join(part for part in parts if part), encoding="utf-8")
+        (item,) = doctwill.ingest(path)
+        for packet in item.chunks:
+            found = _given(packet)
+            counts.add(len(found))
+            assert all(count_tokens(unit["text"]) <= UNIT for unit in found)
+            assert all(count_tokens(unit["excerpt"]) <= _units.EXCERPT for unit in found)
+    assert {1, 2, 3} <= counts
+
+
+def test_units_that_would_give_the_same_text_share_the_room_around_them():
+    table = "\n".join(["| Yard | Tonnes |", "| --- | --- |", *(f"| Yard {k} | {k * 37} |" for k in range(4))])
+    above = " ".join(f"The yards were counted on day {k} by two people." for k in range(9))
+    below = "\n".join(f"On day {k} the scales of yard {k % 5} were out of order." for k in range(12))
+    text = f"{above}\n{table}\n\n{below}"
+    assert UNIT // 2 < count_tokens(text) <= _units.EXCERPT
+    start = text.index(table)
+    of_table, of_text = (start, start + len(table)), (start + len(table) + 2, len(text))
+    for a, b in (of_table, of_text):
+        # The lines of the passage around a unit, all of them where they fit.
+        assert _units.widen(text, a, b) == (0, len(text), "")
+        # With `even`, those below take at most half of the room, as those above do.
+        top, bottom, names = _units.widen(text, a, b, "Stock", size=200, even=True)
+        room = 200 - count_tokens(text[a:b]) - count_tokens("Stock") - 1
+        assert count_tokens(text[top:a]) <= room // 2 + 1 and count_tokens(text[b:bottom]) <= room // 2 + 1
+        assert names == "Stock" and top <= a < b <= bottom
+    # A table above joins as a whole, with the names of its columns, or not at all.
+    a, b = of_text
+    top, _, _ = _units.widen(text, a, b, even=True)
+    assert text[top:].startswith("| Yard | Tonnes |\n| --- | --- |\n| Yard 0 |")
+    small = count_tokens(text[a:b]) + count_tokens(table)
+    assert _units.widen(text, a, b, size=small, even=True)[0] == a
+
+
+def test_an_excerpt_that_begins_with_the_title_of_a_group_leaves_out_the_group_above():
+    south = [f"| Yard {k} | {k * 37} | coal |" for k in range(4)]
+    north = [f"| Pier {k} | {k * 11} | sand |" for k in range(60)]
+    text = "\n".join(["| Place | Tonnes | Goods |", "| --- | --- | --- |", *south, "| North |  |  |", *north])
+    start = text.index("| North |")
+    end = text.index("| Pier 9 |")
+    for even in (False, True):
+        top, bottom, names = _units.widen(text, start, end, "| Place | Tonnes | Goods |", even=even)
+        assert (top, names) == (start, "| Place | Tonnes | Goods |") and bottom > end
+
+
+def test_the_text_of_two_units_as_one_says_what_leads_them_once():
+    rows = [
+        ("Stock\nYard  Tonnes\nAldby  31", 0, 9, ["a"], "Stock"),
+        ("Stock\nYard  Tonnes\nBrack  7", 10, 19, ["a", "b"], ""),
+    ]
+    assert _units._joined(*rows) == ("Stock\nYard  Tonnes\nAldby  31\nBrack  7", 0, 19, ["a", "b"], "Stock")
+    # A line of the second that stands further down in it stays.
+    more = ("Brack  7\nAldby  31", 20, 29, ["c"], "")
+    assert _units._joined(rows[0], more)[0] == "Stock\nYard  Tonnes\nAldby  31\nBrack  7\nAldby  31"
 
 
 def test_an_excerpt_widens_the_unit_with_whole_lines_around_it_up_to_one_unit():
@@ -1246,19 +1393,19 @@ def test_an_excerpt_cites_the_blocks_of_every_line_that_it_adds():
     words, wider = _cited_words(table)
     assert words > 400 and wider > 2
     # Slides: a unit holds one slide, its excerpt the lines of the slides around it, each cited.
-    texts = [f"Folie {n}: Umsatz Nord {n * 7} Mio. € und Kosten {n * 3} Mio. €." for n in range(1, 7)]
+    texts = [f"Folie {n}: Umsatz Nord {n * 7} Mio. € und Kosten {n * 3} Mio. €." for n in range(1, 31)]
     deck = {
         "kind": "text",
         "text": "\n".join(texts),
         "context": [],
-        "evidence": [{"id": f"s{i}", "slide": n} for i, n in enumerate(range(1, 7))],
+        "evidence": [{"id": f"s{i}", "slide": n} for i, n in enumerate(range(1, 31))],
         "document": {},
     }
     assert place(deck, {f"s{i}": t for i, t in enumerate(texts)})
     found = ChunkPacket(deck).units
-    assert len(found) == 6 and all(u["source_ids"] == [f"s{i}"] for i, u in enumerate(found))
+    assert len(found) == 30 and all(u["source_ids"] == [f"s{i}"] for i, u in enumerate(found))
     words, wider = _cited_words(deck)
-    assert words > 60 and wider == 6
+    assert words > 300 and wider == 30
     # A drawing lettered in capitals, searched in lower case: each drawn row a block.
     drawn = [f"| P-{i} | {i * 7} L/S | VALVE V-{i % 13} CHECKED |" for i in range(200)]
     drawing = _packet("PUMP ROOM", ["| PUMP | FLOW | NOTE |\n| --- | --- | --- |", *drawn], kind="table")
