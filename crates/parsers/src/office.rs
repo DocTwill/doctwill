@@ -25,7 +25,7 @@ pub(crate) mod held;
 #[path = "office_joined.rs"]
 pub(crate) mod joined;
 #[path = "office_letters.rs"]
-mod letters;
+pub(crate) mod letters;
 #[path = "office_links.rs"]
 mod links;
 #[path = "office_main.rs"]
@@ -735,7 +735,7 @@ fn read(
     if let Some(streams) = streams {
         let mut charts = crate::ppt_charts::Charts::new(&mut session.charts, &out.limits);
         let deck = document.one().as_ppt();
-        pages = crate::ppt_tables::apply(&streams, deck, &mut ir, &mut spoken, &mut charts);
+        pages = crate::ppt_tables::apply(out, &streams, deck, &mut ir, &mut spoken, &mut charts);
         if let Some((count, limit)) = charts.lost() {
             crate::room::missing(out, "embedded object", "the deck", count, limit);
         }
@@ -1427,6 +1427,12 @@ fn render_table(
             values.resize_with(end, String::new);
         }
         grid.push(values);
+    }
+    // On a slide a table without a word is a drawing or an empty form.
+    let more = !(nested.is_empty() && charts.is_empty() && alt_chunks.is_empty());
+    let says = more || grid.iter().flatten().any(|cell| !cell.is_empty());
+    if !says && matches!(source, Source::Slide { .. }) {
+        return Ok(());
     }
     let table_index = out.doc.tables.len();
     let mut looks = |row: usize| std::mem::take(&mut looks[row]);

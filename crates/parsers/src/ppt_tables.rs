@@ -50,12 +50,6 @@ const IS_TABLE: u16 = 0x039F;
 const GTEXT_UNICODE: u16 = 0x00C0;
 const GTEXT_FLAGS: u16 = 0x00FF;
 const MSOSPT_LINE: u16 = 20;
-/// Headers and footers of a deck or of a slide, their flags, and the strings beside them.
-const HEADERS_FOOTERS: u16 = 0x0FD9;
-const HEADERS_FOOTERS_ATOM: u16 = 0x0FDA;
-const STRING: u16 = 0x0FBA;
-/// Those for slides. Pages of notes have others.
-const OF_SLIDES: u16 = 3;
 const MAX_EDITS: usize = 1024;
 const MAX_GRID_CELLS: usize = 100_000;
 
@@ -79,6 +73,7 @@ struct TableSpec {
 /// notes, if `spoken` has them. A chart gets its mark for a name, see [`Charts`]. Gives the pictures of
 /// the shapes of each slide, if the slides are known.
 pub(crate) fn apply(
+    out: &mut doctwill_core::Builder,
     streams: &DeckStreams,
     deck: Option<&PptDocument>,
     ir: &mut DocumentIR,
@@ -96,7 +91,7 @@ pub(crate) fn apply(
     let mut pictures = Vec::new();
     if let (Some(live), Some(deck)) = (&live, deck) {
         pictures = crate::ppt_lists::apply(live, deck, ir, spoken, has_wordart, charts);
-        feet(live, ir);
+        crate::ppt_feet::apply(out, live, ir);
         // It has come to its place.
         has_wordart = false;
     }
@@ -129,57 +124,6 @@ pub(crate) fn apply(
         }
     }
     pictures
-}
-
-/// The date and the foot that a deck or a slide sets for the edge of the slide, with their roles, if
-/// it sets any ([MS-PPT] 2.4.15.2).
-fn margins(body: &[u8]) -> Option<Vec<(String, &'static str)>> {
-    let own = records(body)
-        .find(|record| record.2 == HEADERS_FOOTERS && record.1 == OF_SLIDES)?
-        .3;
-    let mut flags = 0;
-    let (mut date, mut foot) = (None, None);
-    for (_, place, kind, body) in records(own) {
-        match (kind, place) {
-            (HEADERS_FOOTERS_ATOM, _) => flags = read_u16(body, 2).unwrap_or(0),
-            (STRING, 0) => date = Some(body),
-            (STRING, 2) => foot = Some(body),
-            _ => {}
-        }
-    }
-    let foot = foot.filter(|_| flags & 0x20 != 0).map(|text| (text, "ftr"));
-    let date = date.filter(|_| flags & 5 == 5).map(|text| (text, "dt"));
-    let shown = [foot, date].into_iter().flatten();
-    Some(
-        shown
-            .map(|(text, role)| (crate::ppt_hidden::decode(TEXT_CHARS, text), role))
-            .collect(),
-    )
-}
-
-/// Name the lines that stand at the foot of a slide without a shape. The shared reader puts them behind
-/// the texts of the slide, as if they were its own.
-fn feet(live: &Live, ir: &mut DocumentIR) {
-    let common = margins(live.document);
-    for (slide, section) in live.slides().into_iter().zip(&mut ir.sections) {
-        let own = margins(slide.body);
-        let mut lines = section
-            .elements
-            .iter_mut()
-            .rev()
-            .filter_map(|element| match element {
-                Element::Paragraph(p) => Some(p),
-                _ => None,
-            });
-        for (text, role) in own.iter().chain(&common).next().into_iter().flatten().rev() {
-            let same = |line: &&mut Paragraph| matches!(line.content.as_slice(), [InlineContent::Text(own)] if own.text.trim() == text.trim());
-            if !text.trim().is_empty()
-                && let Some(line) = lines.find(same)
-            {
-                line.placeholder_role = Some((*role).to_owned());
-            }
-        }
-    }
 }
 
 pub(crate) fn read_u16(b: &[u8], at: usize) -> Option<u16> {

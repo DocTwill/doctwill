@@ -138,6 +138,8 @@ def test_a_row_like_all_others_names_no_columns(tmp_path, kind):
     assert header(write(path, PEOPLE, [GREY, PLAIN, GREY, PLAIN, GREY])) == []
     # All of them are bold.
     assert header(write(path, PEOPLE, [BOLD] * 5)) == []
+    # Dashes stand where a word is missing.
+    assert header(write(path, [[name, "---", group] for name, _, group in PEOPLE])) == []
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -158,6 +160,15 @@ def test_names_look_another_way(tmp_path, kind):
         [["Town", "Since"], ["Bergen", "3 May 1901"], ["Oslo", "4 June 1911"], ["Narvik", "5 July 1921"]],
         [["Part", "Place"], ["Bolt", "Shelf B12"], ["Nut", "Shelf B14"], ["Washer", "Box 7"]],
         [["Town", "Q1 2024"], ["Bergen", "41"], ["Oslo", "38"], ["Narvik", "12"]],
+        # Dashes in the place of an amount
+        [
+            ["Town", "Ships", "Ferries"],
+            ["Bergen", "41", "---"],
+            ["Oslo", "---", "7"],
+            ["Narvik", "---", "---"],
+            ["Bod", "---", "3"],
+            ["Hamar", "12", "---"],
+        ],
         # Long texts below short words
         [
             ["Term", "Meaning"],

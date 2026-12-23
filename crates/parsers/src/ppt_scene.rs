@@ -7,16 +7,19 @@
 //! slide belongs to no shape for certain, all stay as they are.
 use crate::{
     picture_signs::{LEAST, Picture},
-    ppt_lists::Text,
+    ppt_hidden::whole,
+    ppt_lists::{Styles, Text},
     ppt_pictures::{
         CHILD_ANCHOR, CLIENT_ANCHOR, DG_CONTAINER, DRAWING, FSP, GROUP, GROUP_SPACE, PATRIARCH,
-        PROPERTIES, SHAPE, covers, fill, mark, pib, properties, records, shape, sides_on_slide,
+        PROPERTIES, SHAPE, covers, description, fill, mark, pib, properties, records, shape,
+        sides_on_slide,
     },
     ppt_tables::{read_i32, read_u32, shape_is_table, shape_wordart, wordart_paragraph},
     slide_order::{self, Letters, Node, Order, Side, Thing},
+    slide_titles::{self, Hand},
 };
 use office_oxide::{
-    ir::Element,
+    ir::{Element, Heading, Paragraph},
     ppt::{SlideText, TextRun},
 };
 use std::ops::Range;
@@ -31,6 +34,11 @@ const MARGINS: [u8; 4] = [7, 8, 9, 10];
 /// follow one another from the right, as in books of East Asia.
 const TEXT_FLOW: u16 = 0x0088;
 const UPRIGHT: u32 = 1;
+/// By how much a shape is turned.
+const ROTATION: u16 = 0x0004;
+/// How many units of a slide a point has, and how many stay free at both sides of a text box.
+const POINT: f64 = 8.0;
+const FREE: f64 = 115.0;
 /// How deep groups may stand in one another. The shared reader goes less deep.
 const DEPTH: usize = 64;
 /// How often an object of a slide is compared with a shape that could hide it. Of a slide that asks for
@@ -106,6 +114,24 @@ impl<'a> Parts<'a> {
 }
 
 impl<'a> Shape<'a> {
+    /// What kind of placeholder it is.
+    fn role(&self) -> Option<u8> {
+        self.parts.added(PLACEHOLDER)?.get(4).copied()
+    }
+
+    /// Whether it is the date, the number, the foot or the head of its slide.
+    fn margin(&self) -> bool {
+        self.role().is_some_and(|role| MARGINS.contains(&role))
+    }
+
+    /// Whether a master shows a margin of its slides here: in the placeholder for it, or where one of the
+    /// `signs` for its words stands in a text.
+    pub(crate) fn shows(&self, holder: u8, signs: &[u16]) -> bool {
+        let mut text = records(self.parts.text.unwrap_or_default());
+        !self.hidden
+            && (self.role() == Some(holder) || text.any(|record| signs.contains(&record.2)))
+    }
+
     /// The records of its text box, and what PowerPoint adds to the shape.
     pub(crate) fn text(&self) -> Option<(&'a [u8], &'a [u8])> {
         Some((self.parts.text?, self.parts.data.unwrap_or_default()))
@@ -142,7 +168,7 @@ impl Space {
     }
 }
 
-fn child(holder: &[u8], kind: u16) -> Option<&[u8]> {
+pub(crate) fn child(holder: &[u8], kind: u16) -> Option<&[u8]> {
     records(holder)
         .find(|record| record.2 == kind)
         .map(|record| record.3)
@@ -189,7 +215,7 @@ fn gather<'a>(
                     (Some(place), Some(inner)) => Space::group(place, inner),
                     _ => space,
                 };
-                let hidden = hidden || shape(own).1;
+                let hidden = hidden || veiled(own);
                 found.push(Shape {
                     owner,
                     kind: match shape_is_table(own) {
@@ -210,7 +236,7 @@ fn gather<'a>(
                 found.push(Shape {
                     owner,
                     kind: Kind::Single,
-                    hidden: hidden || shape(body).1,
+                    hidden: hidden || veiled(body),
                     frame: parts.frame(&space),
                     body,
                     parts,
@@ -230,6 +256,8 @@ struct Holds {
     art: Option<String>,
     /// Its place among the shapes with a picture, and the picture that it names.
     picture: Option<(usize, usize)>,
+    /// What somebody wrote about that picture.
+    description: Option<String>,
     /// Its place among the embedded objects of the shared reader, and the number of the object if
     /// somebody sees it.
     object: Option<(usize, Option<u32>)>,
@@ -237,10 +265,21 @@ struct Holds {
     grid: Option<usize>,
 }
 
+/// The title of a slide.
+pub(crate) struct Title {
+    shape: usize,
+    /// Its place among the texts of the slide, or nothing if it is WordArt.
+    pub text: Option<usize>,
+    /// The unit of the text at which it ends, if other lines follow.
+    pub end: Option<usize>,
+}
+
 /// What a slide gives, in the order in which one reads it.
 pub(crate) struct Page {
     holds: Vec<Holds>,
     order: Vec<usize>,
+    /// The shape whose WordArt is the title.
+    head: Option<usize>,
     /// The pictures of its shapes, each by its place among them.
     pictures: Vec<Picture>,
 }
@@ -256,13 +295,27 @@ pub(crate) struct Stage<'a> {
     pub size: Option<[f64; 2]>,
     /// Whether the deck has WordArt.
     pub art: bool,
+    /// What its master says of its texts.
+    pub styles: &'a Styles,
 }
 
 impl Stage<'_> {
-    /// The slide in the order of reading. Nothing if the elements stand as they should.
-    pub(crate) fn page(&self) -> Option<Page> {
+    /// The slide in the order of reading, or nothing if the elements stand as they should, and its title.
+    pub(crate) fn page(&self) -> (Option<Page>, Option<Title>) {
         let holds = self.holds();
-        let order = self.order(&holds);
+        let titled = self.texts.iter().any(|text| text.title() && text.says());
+        let title = if titled { None } else { self.head(&holds) };
+        let (order, first) = self.order(&holds, title.as_ref().map(|title| title.shape));
+        let title = title.or_else(|| self.named(first?, &holds));
+        (self.arranged(holds, order, title.as_ref()), title)
+    }
+
+    fn arranged(
+        &self,
+        holds: Vec<Holds>,
+        order: Vec<usize>,
+        title: Option<&Title>,
+    ) -> Option<Page> {
         let texts = |at: &usize| holds[*at].texts.clone();
         let more = (holds.iter()).any(|holds| {
             let Holds {
@@ -287,11 +340,65 @@ impl Stage<'_> {
             })
         });
         let pictures = pictures.collect();
+        let head = title.filter(|title| title.text.is_none());
         Some(Page {
             holds,
             order,
+            head: head.map(|title| title.shape),
             pictures,
         })
+    }
+
+    /// The title that this shape has in a placeholder for it. As the shared reader has it, the first
+    /// paragraph is the title and the others are text, unless they are short and look alike.
+    fn named(&self, shape: usize, holds: &[Holds]) -> Option<Title> {
+        let mut own = holds[shape].texts.clone();
+        let text = own.find(|&at| self.texts[at].title() && self.texts[at].says())?;
+        let lines = self.texts[text].lines(self.styles, room(self.shapes[shape].frame?));
+        let many = slide_titles::within(&lines);
+        slide_titles::short(&lines[..many]).then(|| Title {
+            shape,
+            text: Some(text),
+            end: lines.get(many).map(|line| line.at),
+        })
+    }
+
+    /// The text that looks like the title, on a slide on which no placeholder has one.
+    fn head(&self, holds: &[Holds]) -> Option<Title> {
+        let size = self.size?;
+        let (mut texts, mut from) = (Vec::new(), Vec::new());
+        let grid = |at: usize| self.shapes[at].kind == Kind::Table || holds[at].grid.is_some();
+        let mut within = vec![false; self.shapes.len()];
+        for (at, (shape, own)) in self.shapes.iter().zip(holds).enumerate() {
+            within[at] = (shape.owner).is_some_and(|owner| within[owner] || grid(owner));
+            let shows = |frame: &[f64; 4]| !shape.hidden && !within[at] && !beside(*frame, size);
+            let Some(seen) = shape.frame.filter(shows) else {
+                continue;
+            };
+            let mut add = |lines, text| {
+                from.push((at, text));
+                texts.push(slide_titles::Text {
+                    lines,
+                    seen,
+                    level: level(shape.body),
+                    listed: false,
+                });
+            };
+            if grid(at) {
+                add(Vec::new(), None);
+            } else if !shape.margin() {
+                for text in own.texts.clone().filter(|&at| self.texts[at].says()) {
+                    add(self.texts[text].lines(self.styles, room(seen)), Some(text));
+                }
+                if let Some(art) = &own.art {
+                    add(drawn(art, seen), None);
+                }
+            }
+        }
+        let (found, many) = slide_titles::title(&texts, size[1])?;
+        let (shape, text) = from[found];
+        let end = texts[found].lines.get(many).map(|line| line.at);
+        Some(Title { shape, text, end })
     }
 
     fn size(&self) -> [f64; 2] {
@@ -323,6 +430,7 @@ impl Stage<'_> {
         if numbers.eq(&self.slide.image_refs) {
             for (place, (at, number)) in pictures.into_iter().enumerate() {
                 holds[at].picture = Some((place, number));
+                holds[at].description = self.described(at);
             }
         }
         if !self.slide.ole_object_refs.is_empty() {
@@ -381,6 +489,14 @@ impl Stage<'_> {
         !shape.hidden && share(frame, size) > 0.0 && !above.iter().any(under)
     }
 
+    /// What somebody wrote about the picture of a shape, if one sees that.
+    fn described(&self, at: usize) -> Option<String> {
+        let shape = &self.shapes[at];
+        let away = |size| shape.frame.is_some_and(|frame| beside(frame, size));
+        let shows = !shape.hidden && !self.size.is_some_and(away);
+        shows.then(|| description(shape.body)).flatten()
+    }
+
     /// Find the groups that the shared reader gives as tables: it does so in the order of the file, and
     /// with all their texts. `within` tells which shapes stand in one.
     fn grids(&self, holds: &mut [Holds], within: &mut [bool]) {
@@ -415,17 +531,21 @@ impl Stage<'_> {
         }
     }
 
-    /// The shapes in the order of reading, the first title before all others.
-    fn order(&self, holds: &[Holds]) -> Vec<usize> {
+    /// The shapes in the order of reading, the first title before all others, and the shape of that.
+    /// `found` is the shape of the one that no placeholder has.
+    fn order(&self, holds: &[Holds], found: Option<usize>) -> (Vec<usize>, Option<usize>) {
         let nodes = self.shapes.iter().zip(holds).map(|(shape, holds)| Node {
             owner: shape.owner,
             group: shape.kind == Kind::Group && holds.grid.is_none(),
         });
         let nodes: Vec<Node> = nodes.collect();
         let size = self.size();
-        let things: Vec<Option<Thing>> = (self.shapes.iter().zip(holds))
+        let mut things: Vec<Option<Thing>> = (self.shapes.iter().zip(holds))
             .map(|(shape, holds)| self.thing(shape, holds, size))
             .collect();
+        if let Some(thing) = found.and_then(|at| things[at].as_mut()) {
+            thing.title = true;
+        }
         let side = self.side();
         let read = slide_order::order(&nodes, size, side, |at| things[at], |_| None);
         let mut order = Vec::with_capacity(nodes.len());
@@ -433,13 +553,18 @@ impl Stage<'_> {
             Some(read) => follow(&read, None, &nodes, &mut order),
             None => order.extend(0..nodes.len()),
         }
-        let title = |at: &usize| {
-            self.shapes[*at].owner.is_none() && things[*at].is_some_and(|thing| thing.title)
+        let title = |at: &usize| match found {
+            Some(found) => *at == found,
+            None => {
+                self.shapes[*at].owner.is_none() && things[*at].is_some_and(|thing| thing.title)
+            }
         };
-        if let Some(first) = order.iter().position(title) {
+        let first = order.iter().position(title);
+        if let Some(first) = first {
             order[..=first].rotate_right(1);
         }
-        order
+        let first = first.map(|_| order[0]);
+        (order, first)
     }
 
     /// The side from which one reads the slide.
@@ -476,8 +601,7 @@ impl Stage<'_> {
         let says = texts.iter().any(Text::says);
         let object = holds.object.is_some();
         let words = says || table || object || holds.art.is_some();
-        let role = shape.parts.added(PLACEHOLDER).and_then(|own| own.get(4));
-        if role.is_some_and(|role| MARGINS.contains(role)) {
+        if shape.margin() {
             return None;
         }
         // Words hang out of a frame that has no height, and nobody knows how far.
@@ -514,6 +638,36 @@ fn follow(read: &Order, level: Option<usize>, nodes: &[Node], order: &mut Vec<us
             order.extend((at + 1..nodes.len()).take_while(within));
         }
     }
+}
+
+/// Whether a shape is hidden, or can be because its flags are damaged.
+fn veiled(body: &[u8]) -> bool {
+    shape(body).1 || !whole(body)
+}
+
+/// How wide the rows of a text in this frame can be, in points.
+fn room([left, _, right, _]: [f64; 4]) -> f64 {
+    (right - left - FREE) / POINT
+}
+
+/// Whether the lines of a shape run across the slide.
+fn level(body: &[u8]) -> bool {
+    let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    !properties(tables)
+        .any(|(id, complex, value)| !complex && value != 0 && matches!(id, ROTATION | TEXT_FLOW))
+}
+
+/// The lines of WordArt, whose letters fill its frame.
+fn drawn(words: &str, [_, top, _, bottom]: [f64; 4]) -> Vec<slide_titles::Line> {
+    let mut lines = Vec::new();
+    let high = 100.0 * (bottom - top) / POINT / words.split('\n').count() as f64;
+    for words in words.split('\n') {
+        let mut hand = Hand::new(0);
+        hand.line.formula = false;
+        hand.say(words, high as i32, false);
+        hand.end(1.0, |_| 1.0, &mut lines);
+    }
+    lines
 }
 
 /// The share of the slide that a frame takes.
@@ -570,13 +724,23 @@ impl Page {
             for span in spans[own.texts].iter().flatten() {
                 elements.extend(parts[span.clone()].iter_mut().filter_map(Option::take));
             }
-            elements.extend(own.art.map(wordart_paragraph));
+            let art = own.art.map(wordart_paragraph);
+            elements.extend(art.map(|mut art| match &mut art {
+                Element::Paragraph(Paragraph { content, .. }) if self.head == Some(at) => {
+                    Element::Heading(Heading {
+                        level: 1,
+                        content: std::mem::take(content),
+                        ..Heading::default()
+                    })
+                }
+                _ => art,
+            }));
             let table = own.grid.and_then(|place| tables.get(place));
             elements.extend(table.and_then(|&place| parts[place].take()));
             let object = own.object.and_then(|(place, _)| objects.get(place));
             let object = object.and_then(|&place| parts[place].take());
             match own.picture {
-                Some((place, _)) => elements.push(mark(place, object)),
+                Some((place, _)) => elements.push(mark(place, object, own.description)),
                 None => elements.extend(object),
             }
         }
