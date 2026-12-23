@@ -40,6 +40,7 @@ mod shown_glyphs;
 mod strokes;
 pub mod symbol_fonts;
 mod tex;
+pub(crate) mod torn_text;
 /// TrueType font CMap parsing for glyph-to-character mapping.
 pub mod truetype_cmap;
 
