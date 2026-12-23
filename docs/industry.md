@@ -111,7 +111,7 @@ In the graph, inspect `depends_on`, `invokes`, `calls`, `read`, `write`, `refere
 
 ### Contracts, filings, research and engineering manuals
 
-HTML and XHTML tables use the Rust grid renderer. The reader handles row groups, horizontal and vertical spans, nested tables and captions. A zero rowspan extends through its row group. A table that only places parts of a page reads as those parts: one with a presentation role, or one without headers and border where at most one row has several cells and a cell holds several blocks. Each passage of rows repeats the caption, the column labels of all levels and the labels that continue from rows above.
+HTML and XHTML tables use the Rust grid renderer. The reader handles row groups, horizontal and vertical spans, nested tables and captions. A zero rowspan extends through its row group. A cell that the page does not display takes no column, and a new row or cell ends the one before it where the page leaves out the end tag. A table that only places parts of a page reads as those parts: one with a presentation role, or one without headers and border where at most one row has several cells and a cell holds several blocks. Each passage of rows repeats the caption, the column labels of all levels and the labels that continue from rows above.
 
 The reader preserves headings, definition terms, list labels, deleted text marked as such, formulas, alternative text and fallback content for browsers without scripts. A page title can appear in `metadata["title"]`.
 
