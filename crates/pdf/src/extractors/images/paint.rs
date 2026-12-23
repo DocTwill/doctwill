@@ -580,6 +580,28 @@ impl Colours {
         }
     }
 
+    /// All pixels that are kept, in gray if the picture has no colours.
+    pub fn whole(&self, doc: &PdfDocument) -> Option<DynamicImage> {
+        let [wide, high] = self.size;
+        let pixels = match &self.kept {
+            Kept::Rgb(pixels) => pixels.clone(),
+            Kept::Rows(plane, _) => {
+                let object = Object::Stream {
+                    dict: plane.dict.clone(),
+                    data: plane.data.clone(),
+                };
+                let image = extract_image_from_xobject_at(Some(doc), &object, None, None, None);
+                return image.ok()?.to_dynamic_image().ok();
+            }
+            Kept::Jpeg(..) => {
+                let places = (0..high).flat_map(|y| (0..wide).map(move |x| (x, y)));
+                let pixels: Option<Vec<_>> = places.map(|(x, y)| self.at(doc, x, y)).collect();
+                pixels?.concat()
+            }
+        };
+        RgbImage::from_raw(wide, high, pixels).map(DynamicImage::from)
+    }
+
     /// What they take in memory, once all of them were asked for.
     pub fn bytes(&self) -> usize {
         match &self.kept {
@@ -695,6 +717,19 @@ fn thin(samples: &[u8], bits: usize, size: [u32; 2], few: [u32; 2]) -> Vec<u8> {
         .zip(kept.chunks_exact_mut(row(few[0])))
     {
         let line = &samples[y * wide..][..wide];
+        if bits == 1 {
+            for (columns, out) in columns.chunks(8).zip(out) {
+                let bits = columns.iter().map(|x| line[x / 8] >> (7 - x % 8) & 1);
+                *out = bits.fold(0, |all, bit| all << 1 | bit) << (8 - columns.len());
+            }
+            continue;
+        }
+        if bits == 8 {
+            for (x, out) in columns.iter().zip(out) {
+                *out = line[*x];
+            }
+            continue;
+        }
         if bits.is_multiple_of(8) {
             let pixels = out.chunks_exact_mut(bits / 8);
             for (x, out) in columns.iter().zip(pixels) {
@@ -1445,6 +1480,30 @@ mod tests {
                         "{name} {predictor} {padding}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_thinned_picture_keeps_the_samples_of_its_places() {
+        let samples: Vec<u8> = (0..4000_u32).map(|n| (n * n % 251) as u8).collect();
+        let sizes = [([37, 11], [13, 4]), ([16, 3], [8, 3]), ([9, 5], [9, 2])];
+        for (bits, (size, few)) in [1, 4, 8, 24].iter().flat_map(|b| sizes.map(|s| (*b, s))) {
+            let bit = |samples: &[u8], wide: u32, x: usize, y: usize| {
+                let row = (wide as usize * bits).div_ceil(8);
+                samples[y * row + x / 8] >> (7 - x % 8) & 1
+            };
+            let place = |i: usize, n: usize| (2 * n + 1) * size[i] as usize / (2 * few[i] as usize);
+            let kept = thin(&samples, bits, size, few);
+            for (x, y) in (0..few[0] as usize * bits).flat_map(|x| (0..few[1]).map(move |y| (x, y)))
+            {
+                let from = place(0, x / bits) * bits + x % bits;
+                let wanted = bit(&samples, size[0], from, place(1, y as usize));
+                assert_eq!(
+                    bit(&kept, few[0], x, y as usize),
+                    wanted,
+                    "{bits} {size:?} {x} {y}"
+                );
             }
         }
     }
