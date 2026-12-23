@@ -539,6 +539,43 @@ fn page_text(
     paragraphs(out, &mut positions, md, tables, place, desk, boxes)
 }
 
+/// How many `#` stand before the words of a heading.
+fn depth(paragraph: &str) -> Option<usize> {
+    let title = paragraph.trim_start_matches('#');
+    let depth = paragraph.len() - title.len();
+    ((1..=6).contains(&depth) && title.starts_with(' ')).then_some(depth)
+}
+
+/// The paragraphs of a page. A heading ends with its line, also where no empty line follows it. The
+/// entries of a table of contents stay together.
+fn parted(md: &str) -> impl Iterator<Item = &str> {
+    use doctwill_pdf::pipeline::converters::led;
+    md.split("\n\n").flat_map(|paragraph| {
+        let mut rest = paragraph.trim();
+        std::iter::from_fn(move || {
+            let line = rest.split('\n').next().filter(|line| !line.is_empty())?;
+            let ends = line.len() < rest.len() && depth(line).is_some_and(|n| !led(&line[n..]));
+            let (first, after) = rest.split_at(if ends { line.len() } else { rest.len() });
+            rest = after.trim_start();
+            Some(first.trim_end())
+        })
+    })
+}
+
+/// Rows that a page showed without a rule, with one below the first. They are no table for a reader of
+/// Markdown without it.
+fn with_rule(rows: &str) -> Option<String> {
+    let (first, rest) = rows.split_once('\n')?;
+    if rest.lines().next().is_some_and(merged::rule) {
+        return None;
+    }
+    let fields = merged::fields(rows);
+    let columns = fields.iter().map(Vec::len).max()?;
+    let missing = columns - fields.first()?.len();
+    let (missing, rule) = (" |".repeat(missing), "---|".repeat(columns));
+    Some(format!("{first}{missing}\n|{rule}\n{rest}"))
+}
+
 /// Write some paragraphs of a page.
 fn paragraphs(
     out: &mut Builder,
@@ -549,7 +586,7 @@ fn paragraphs(
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
 ) -> Result<()> {
-    for paragraph in md.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+    for paragraph in parted(md) {
         let mut location = positions.locate(paragraph, |key| desk.says(key));
         // Correct a match against the small copy before filtering text.
         if paragraph.starts_with('#') {
@@ -577,14 +614,12 @@ fn paragraphs(
             }
         };
         let title = paragraph.trim_start_matches('#');
-        let depth = paragraph.len() - title.len();
-        let signed = (1..=6).contains(&depth) && title.starts_with(' ');
         // An entry of a table of contents is no heading, whatever its type or its tag says.
         let led = || doctwill_pdf::pipeline::converters::led(title);
-        let (paragraph, level) = match signed {
-            true if led() => (title.trim(), None),
-            true => (paragraph, Some(depth as u8)),
-            false => (paragraph, None),
+        let (paragraph, level) = match depth(paragraph) {
+            Some(_) if led() => (title.trim(), None),
+            Some(depth) => (paragraph, Some(depth as u8)),
+            None => (paragraph, None),
         };
         if let Some(rect) = location
             && paragraph.chars().count() < 140
@@ -625,6 +660,8 @@ fn paragraphs(
                 out.block(title, Kind::Caption, Source::Page { page }, None)?;
             }
             let text = titled.as_ref().map_or(paragraph, |(_, table)| table);
+            let ruled = (kind == Kind::Table).then(|| with_rule(text)).flatten();
+            let text = ruled.as_deref().unwrap_or(text);
             match kind {
                 Kind::Text => written(out, text, page)?,
                 _ => out.block(text, kind, Source::Page { page }, level)?,
@@ -2712,6 +2749,47 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
 mod tests {
     use super::super::pdf_update::sample::pages;
     use super::*;
+
+    #[test]
+    fn a_heading_ends_with_its_line() {
+        for (md, paragraphs) in [
+            (
+                "# A title\nWords below.\nMore.",
+                &["# A title", "Words below.\nMore."][..],
+            ),
+            (
+                "# A title\n## Another\n\n# Third",
+                &["# A title", "## Another", "# Third"],
+            ),
+            ("Words.\n# 5 is a number", &["Words.\n# 5 is a number"]),
+            (
+                "# 1 Harbour ...... 5\n2 Ferry ...... 9",
+                &["# 1 Harbour ...... 5\n2 Ferry ...... 9"],
+            ),
+            ("\n\n - one\n- two \n\n", &["- one\n- two"]),
+            ("", &[]),
+        ] {
+            assert_eq!(parted(md).collect::<Vec<_>>(), paragraphs);
+        }
+    }
+
+    #[test]
+    fn rows_have_a_rule_below_the_first() {
+        for (rows, table) in [
+            (
+                "| a | b |\n| 1 |\n| 2 | 3 |",
+                Some("| a | b |\n|---|---|\n| 1 |\n| 2 | 3 |"),
+            ),
+            (
+                "| a |\n| 1 | x\\|y | 2 |",
+                Some("| a | | |\n|---|---|---|\n| 1 | x\\|y | 2 |"),
+            ),
+            ("| a | b |\n|---|---|\n| 1 | 2 |", None),
+            ("| a | b |", None),
+        ] {
+            assert_eq!(with_rule(rows).as_deref(), table);
+        }
+    }
 
     #[test]
     fn a_plain_text_has_the_key_that_it_has_beside_other_letters() {
