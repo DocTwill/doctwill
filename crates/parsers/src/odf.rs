@@ -2150,15 +2150,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
             "frame" if self.slide > 0 && !self.styles.pictures && slides::pictured(node) => {
                 return self.photo(out, node, depth);
             }
-            "g" if self.slide > 0 => {
-                for child in self.read.parts(node) {
-                    self.block(out, child, depth + 1)?;
-                }
-                return Ok(());
-            }
             _ => (),
         }
-        for child in node.children().filter(|n| n.is_element()) {
+        for child in self.read.parts(node) {
             self.block(out, child, depth + 1)?;
         }
         Ok(())
@@ -2235,6 +2229,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
             }
         }
         self.entitle(out, depth)?;
+        // The feet can come from the master, whose elements have numbers of their own.
+        let pictures = std::mem::take(&mut self.read).pictures;
         self.feet(out, node, depth + 1)?;
         if let Some(pictures) = &mut self.pictures {
             pictures.session.read_media(out, self.slide)?;
@@ -2242,11 +2238,36 @@ impl<'a> Reader<'a, '_, '_, '_> {
         // A slide that says only what the feet of others say has no text of its own.
         if told(self, out) == before {
             let ground = self.styles.says("drawing-page", node, "fill");
-            let shows = match self.read.pictures || ground == Some("bitmap") {
+            let shows = match pictures || ground == Some("bitmap") {
                 true => Shows::Pictures,
                 false => Shows::NoPicture,
             };
             self.silent.add(self.slide, shows);
+        }
+        Ok(())
+    }
+
+    /// A paragraph of the title, which takes so many of its lines. The rest is text.
+    fn headline(
+        &mut self,
+        out: &mut Builder,
+        text: &str,
+        many: usize,
+        label: Option<&str>,
+        aside: Vec<Element<'a>>,
+        depth: usize,
+    ) -> Result<()> {
+        let end = text.match_indices('\n').nth(many - 1);
+        let (own, below) = text.split_at(end.map_or(text.len(), |end| end.0));
+        let label = label.filter(|label| *label != "-");
+        self.read.say(label.unwrap_or_default(), own, aside);
+        if self.read.headed() {
+            self.entitle(out, depth)?;
+        }
+        let below = below.trim();
+        if !below.is_empty() {
+            let source = self.source(out);
+            out.prose(&breaks(below), Kind::Text, source, None)?;
         }
         Ok(())
     }
@@ -2333,19 +2354,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             .flatten();
         let text = line.text.trim();
         if let Some(many) = self.read.heads(node) {
-            let label = label.filter(|label| label != "-").unwrap_or_default();
-            let end = line.text.match_indices('\n').nth(many - 1);
-            let (own, below) = line.text.split_at(end.map_or(line.text.len(), |end| end.0));
-            self.read.say(&label, own, aside);
-            if self.read.headed() {
-                self.entitle(out, depth)?;
-            }
-            let below = below.trim();
-            if !below.is_empty() {
-                let source = self.source(out);
-                out.prose(&breaks(below), Kind::Text, source, None)?;
-            }
-            return Ok(());
+            return self.headline(out, &line.text, many, label.as_deref(), aside, depth);
         }
         let heading = tag(node) == "h" && self.margin.is_none();
         match place {

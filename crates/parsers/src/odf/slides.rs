@@ -58,7 +58,7 @@ impl<'a> Slide<'a> {
         slide
     }
 
-    /// The parts of the slide or of a group on it, as one reads them.
+    /// The parts of an element. Those of the slide and of its groups come as one reads them.
     pub fn parts(&self, holder: Element<'a>) -> Vec<Element<'a>> {
         match self.members.get(&holder.id()) {
             Some(members) => members.clone(),
