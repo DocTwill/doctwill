@@ -7,7 +7,7 @@ use super::{
     slide_feet::Feet,
     small_lists::{Inner, LONG},
     symbol_fonts::{Font, drawn, exists},
-    without_text::{Shows, WithoutText},
+    without_text::{Shows, WithoutText, only_pictures, silent},
 };
 use crate::tree::{Node, NodeId};
 use doctwill_core::{
@@ -983,6 +983,21 @@ impl<'a> Styles<'a> {
                 && attr(node, "layer").is_some_and(|layer| self.layers.contains(layer))
     }
 
+    /// Whether an element shows a picture.
+    fn shows_picture(&self, node: Element<'_>) -> bool {
+        let mut next = vec![node];
+        while let Some(node) = next.pop() {
+            if self.gone(node) {
+                continue;
+            }
+            if tag(node) == "image" && is_drawing(node) {
+                return true;
+            }
+            next.extend(node.children().filter(|n| n.is_element()));
+        }
+        false
+    }
+
     /// Counts the pictures in what does not show.
     fn unseen(&self, node: Element<'_>) {
         let pictures = pictures_in(node);
@@ -1945,6 +1960,26 @@ pub(super) fn parse(
     if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
         crate::media::drawn_report(out, pictures.session);
     }
+    // With OCR the pictures were read, and their readings say what they gave.
+    if format == Format::Odt && !reader.styles.pictures {
+        let doc = &out.doc;
+        let says = |b: &&doctwill_core::Block| {
+            b.kind != Kind::Image && !silent(doc.block_text(b).unwrap_or_default())
+        };
+        let (mut margins, mut body_says) = (false, false);
+        for block in doc.blocks.iter().filter(says) {
+            match block.source {
+                Source::Header { .. } | Source::Footer { .. } => margins = true,
+                _ => {
+                    body_says = true;
+                    break;
+                }
+            }
+        }
+        if !body_says && reader.styles.shows_picture(body) {
+            only_pictures(out, margins, true);
+        }
+    }
     crate::visibility::left_out(out, "text", reader.styles.concealed.get());
     crate::visibility::left_out(out, "pictures", reader.styles.unseen.get());
     Ok(())
@@ -2284,6 +2319,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
         let start = out.doc.blocks.len();
         if let Some(words) = &words {
             out.picture(words, &breaks(words), source.clone())?;
+            // What somebody wrote about a picture shows on no slide.
+            self.bare += out.doc.blocks.len() - start;
         }
         let own = out.doc.blocks.len();
         for child in frame.children().filter(|n| n.is_element()) {
