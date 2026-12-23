@@ -2,11 +2,14 @@
 //! page. Their rows look like those of a table, and are lines all the same.
 use super::{clean_key, contents, paint};
 use crate::pdf_sheet::Area;
-use doctwill_pdf::pipeline::converters::{brief, depth, number, written};
+use doctwill_pdf::{
+    layout::TextSpan,
+    pipeline::converters::{brief, depth, number, written},
+};
 use paint::{Bit, Cell, Piece, Row};
 use std::{
     cell::{Cell as Known, OnceCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ops::Range,
     sync::LazyLock,
 };
@@ -24,6 +27,9 @@ const ODD: usize = 8;
 const COLUMNS: usize = 3;
 /// The lines of a title. A list of tables can repeat whole captions.
 const LINES: usize = 12;
+/// Places of the same number on a page that are looked at, and words on its line.
+const ALIKE: usize = 8;
+const LEVEL: usize = 512;
 /// Groups of rows of one page that are compared with all that the page draws.
 const LOOKS: usize = 64;
 
@@ -35,6 +41,9 @@ pub(super) struct Page<'a> {
     pages: &'a dyn Fn() -> usize,
     /// The lines and boxes that the page draws.
     boxes: &'a [Area],
+    /// The words of the page, where their places are known.
+    spans: Option<&'a [TextSpan]>,
+    lines: OnceCell<Lines<'a>>,
     named: OnceCell<bool>,
     ruled: OnceCell<bool>,
     looks: Known<usize>,
@@ -47,11 +56,30 @@ impl<'a> Page<'a> {
             view,
             pages,
             boxes,
+            spans: None,
+            lines: OnceCell::new(),
             named: OnceCell::new(),
             ruled: OnceCell::new(),
             looks: Known::new(LOOKS),
             doubt: Known::new(false),
         }
+    }
+
+    /// The same page with the places of its words.
+    pub fn placed(mut self, spans: &'a [TextSpan]) -> Self {
+        self.spans = Some(spans);
+        self
+    }
+
+    /// Whether the number of a page stands behind words of a title, on their line. A number above its
+    /// title, or in front of it, comes behind the title of another entry in the text. `led` tells of
+    /// leaders before the number: a title above them can fill its line.
+    pub fn leads(&self, title: &str, number: &str, led: bool) -> bool {
+        let Some(spans) = self.spans else {
+            return true;
+        };
+        let lines = self.lines.get_or_init(|| Lines::of(spans));
+        lines.lead(&clean_key(title), number, led)
     }
 
     /// A page that is known to have contents.
@@ -69,6 +97,17 @@ impl<'a> Page<'a> {
     /// a page can be lacking.
     pub fn holds(&self, greatest: u32) -> bool {
         greatest as usize <= (self.pages)() * (ODD + 1) / ODD + 1
+    }
+
+    /// Whether the numbers of a list are those of pages, by their order and by the name of the page.
+    pub fn lists(&self, order: &contents::Order) -> bool {
+        let rising = || {
+            order.different >= RISING
+                && order.falls == 0
+                && !order.counts()
+                && self.holds(order.greatest)
+        };
+        order.values >= NAMED && order.falls * ODD <= order.values && (self.named() || rising())
     }
 
     /// Whether rows were no contents only for want of a name.
@@ -92,6 +131,46 @@ impl<'a> Page<'a> {
         let edges = self.boxes.iter().filter(|b| x0 < b.x1 && b.x1 < x1);
         let high = |b: &Area| (b.y1.min(y1) - b.y0.max(y0)).max(0.);
         edges.map(high).sum::<f32>() * 2. > y1 - y0
+    }
+}
+
+/// The words of a page in the order of their baselines, and those that begin with a number.
+struct Lines<'a> {
+    all: Vec<&'a TextSpan>,
+    numbers: HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> Lines<'a> {
+    fn of(spans: &'a [TextSpan]) -> Self {
+        let mut all: Vec<&TextSpan> = spans.iter().collect();
+        all.sort_by(|a, b| a.bbox.y.total_cmp(&b.bbox.y));
+        let mut numbers: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, span) in all.iter().enumerate() {
+            // Leaders can stand before the number, and the next title behind it.
+            let text = (span.text).trim_start_matches(|c: char| !c.is_alphanumeric());
+            let word = text.split_whitespace().next().unwrap_or_default();
+            let word = word.trim_end_matches(|c: char| !c.is_alphanumeric());
+            if number(word).is_some() {
+                numbers.entry(word).or_default().push(i);
+            }
+        }
+        Self { all, numbers }
+    }
+
+    /// Whether the words that end next to a number on its line belong to a title.
+    fn lead(&self, title: &str, number: &str, led: bool) -> bool {
+        let places = self.numbers.get(number.trim_matches('*')).into_iter();
+        let mut places = places.flatten().take(ALIKE).peekable();
+        let own = |&i: &usize| {
+            let (own, near) = (&self.all[i].bbox, 0.35 * self.all[i].font_size);
+            let from = self.all.partition_point(|s| s.bbox.y < own.y - near);
+            let level = self.all[from..].iter().take(LEVEL);
+            let level = level.take_while(|s| s.bbox.y <= own.y + near);
+            let words = level.filter(|s| s.bbox.x < own.x && letters(&s.text));
+            let last = words.max_by(|a, b| a.bbox.right().total_cmp(&b.bbox.right()));
+            last.map_or(led, |s| title.contains(&clean_key(&s.text)))
+        };
+        led && places.peek().is_none() || places.any(own)
     }
 }
 

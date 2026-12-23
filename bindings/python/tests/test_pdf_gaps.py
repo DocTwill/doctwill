@@ -334,3 +334,57 @@ def test_the_tags_of_a_page_with_a_few_entries_are_kept(tmp_path):
     page = [("P", line, LEFT + 150, 700 - 40 * i) for i, line in enumerate(text)]
     box = [("H1", "Contents", LEFT, 700), ("P", together(TITLES[:3], PAGES), LEFT, 680)]
     assert tagged(tmp_path, [*page, *box])[:6] == text
+
+
+def test_numbers_that_the_tags_set_apart_go_behind_their_titles(tmp_path):
+    parts = [
+        part
+        for i, (title, page) in enumerate(zip(TITLES, PAGES))
+        for part in (("P", title, LEFT, 680 - 24 * i), ("P", str(page), RIGHT, 680 - 24 * i))
+    ]
+    name, *entries = tagged(tmp_path, [("H1", "Contents"), *parts])
+    assert name.lstrip("# ") == "Contents"
+    assert entries == lines(TITLES, PAGES)
+
+
+def test_leaders_that_the_tags_set_apart_go_behind_their_titles(tmp_path):
+    parts = [
+        part
+        for i, (title, page) in enumerate(zip(TITLES[:4], PAGES))
+        for part in (
+            ("H1", f"{title} ........", LEFT, 680 - 24 * i),
+            ("H1", f"............... {page}", LEFT + 200, 680 - 24 * i),
+        )
+    ]
+    name, *entries = tagged(tmp_path, [("H1", "Contents"), *parts])
+    assert name == "# Contents"
+    assert entries == lines(TITLES[:4], PAGES)
+
+
+def test_the_numbers_of_the_lines_of_a_letter_stay_apart(tmp_path):
+    text = [
+        "The Miller asks the Court to say who owns the wheel,",
+        "and to order that the water of the brook",
+        "runs to the mill again until the end of the winter;",
+        "he has paid for the wheel and for the oven,",
+        "as the letters of the last two years show,",
+        "and nobody has answered them.",
+        "The Village says that the brook is its own;",
+        "it has built the bridge and the bank,",
+    ]
+    parts = [("P", part) for i, line in enumerate(text, 1) for part in (str(i), line)]
+    assert not any("\t" in line for line in tagged(tmp_path, parts))
+
+
+def test_a_number_above_its_title_is_none_of_the_title_before_it(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Times-Bold", 16)
+    canvas.drawString(LEFT, 740, "Contents")
+    for i, (title, page) in enumerate(zip(TITLES[:6], PAGES)):
+        canvas.setFont("Times-Bold", 20)
+        canvas.drawString(LEFT, 700 - 60 * i, str(page))
+        canvas.setFont(FONT, SIZE)
+        canvas.drawString(LEFT, 674 - 60 * i, title)
+    canvas.save()
+    found = blocks(doctwill.load(tmp_path / "a.pdf"))
+    assert found == ["# Contents", *(x for title, page in zip(TITLES[:6], PAGES) for x in (f"**{page}**", title))]

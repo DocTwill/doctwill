@@ -145,6 +145,30 @@ pub fn number(text: &str) -> Option<(&str, Option<u32>)> {
     Some((part, last))
 }
 
+/// The number of a page that a text begins with behind a row of leaders, and the words after it.
+pub fn leading(text: &str) -> Option<(&str, &str)> {
+    let signs = |c: char| sign(c).is_some() || c.is_whitespace() || c == '*';
+    let rest = text.trim_start_matches(signs);
+    let mut row = Row::default();
+    let leaders = text[..text.len() - rest.len()].chars();
+    if !leaders.filter(|&c| c != '*').any(|c| row.goes_on(c)) {
+        return None;
+    }
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let page = rest[..end].trim_end_matches('*');
+    number(page)?;
+    Some((page, rest[end..].trim_start()))
+}
+
+/// The last entry in a text, with what stands before it, and the words behind the number of its
+/// page: they begin the next entry.
+pub fn parted(text: &str) -> Option<(&str, &str)> {
+    let at = values(text).last()?;
+    let end = at + text[at..].find(char::is_whitespace)?;
+    let (before, rest) = (&text[..end], text[end..].trim_start());
+    (!rest.is_empty() && entry(before.trim_end_matches('*'))).then_some((before, rest))
+}
+
 /// Whether a text is an entry of a table of contents.
 pub fn entry(text: &str) -> bool {
     page(text).is_some()

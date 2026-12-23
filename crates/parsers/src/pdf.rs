@@ -28,6 +28,8 @@ mod continuation;
 #[path = "pdf_row_order.rs"]
 mod row_order;
 
+#[path = "pdf_apart.rs"]
+mod apart;
 #[path = "pdf_arrange.rs"]
 mod arrange;
 #[path = "pdf_columns.rs"]
@@ -461,6 +463,8 @@ fn page_text(
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
 ) -> Result<()> {
+    let settled = apart::settle(md, &known);
+    let md = settled.as_deref().unwrap_or(md);
     let mut positions = Positions::new(spans, key);
     desk.headings(md);
     for paragraph in md.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
@@ -1785,7 +1789,7 @@ fn write<'p>(
                     let text = (items.as_deref().unwrap_or(view), key);
                     let pages = || pages;
                     let drawn = sheet.as_ref().map_or(&[][..], Sheet::boxes);
-                    let known = gaps::Page::new(view, &pages, drawn);
+                    let known = gaps::Page::new(view, &pages, drawn).placed(&spans);
                     page_text(
                         out,
                         &spans,
