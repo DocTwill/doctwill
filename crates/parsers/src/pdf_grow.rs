@@ -7,7 +7,7 @@
 use super::{
     columns::enumerator,
     compose::{Body, Part, displayed},
-    merged::fields,
+    merged::{cells, fields, rule},
     paint::{Cell, Piece, Row, cell_text},
 };
 use doctwill_core::{Merge, Shown, is_currency};
@@ -20,6 +20,8 @@ const LEADERS: [&str; 4] = ["....", ". . .", "……", "____"];
 const LONG: usize = 8;
 /// Letters of a field from which on its row can be a line of a text.
 const PROSE: usize = 60;
+/// How much larger than those of the values the letters of a title are.
+const LARGE: f32 = 1.75;
 /// How often a table is looked for in a reading: lines that begin like it.
 const MAX_PLACES: usize = 32;
 
@@ -33,7 +35,7 @@ pub(super) fn leads(c: &Cell) -> bool {
 /// Whether a field holds a value: a number, a day or a dash, a figure with its unit or currency as
 /// in "7,50 EUR", or figures with a few letters as in "0.7 (n = 12)". A word before the figures, as in
 /// "Phone 081 810 15 64", makes a label of them.
-fn value(text: &str) -> bool {
+pub(super) fn value(text: &str) -> bool {
     let formula = text.contains(['∫', '∑', '∏', '√', '∂']);
     if formula || LEADERS.iter().any(|dots| text.contains(dots)) {
         return false;
@@ -52,12 +54,20 @@ fn value(text: &str) -> bool {
         || text.len() <= 40 && (measured || few && (letters(first) <= 1 || code(first)))
 }
 
-/// Whether a field can name a row or a column: words, a code, a year or a day.
-fn label(text: &str) -> bool {
+/// Whether a field can name a row or a column: words, a code, a year or a day, also with the sign of a
+/// note as in "2018 (3)".
+pub(super) fn label(text: &str) -> bool {
+    let period = |text: &str| matches!(Shown::of(text), Shown::Year | Shown::Date);
     match Shown::of(text) {
-        Shown::Text => text.contains(char::is_alphabetic),
-        kind => matches!(kind, Shown::Year | Shown::Date),
+        Shown::Text => text.contains(char::is_alphabetic) || unsigned(text).is_some_and(period),
+        _ => period(text),
     }
+}
+
+/// A text without the sign of a note behind it.
+fn unsigned(text: &str) -> Option<&str> {
+    let (text, sign) = text.strip_suffix(')')?.rsplit_once('(')?;
+    (sign.len() <= 2).then(|| text.trim_end())
 }
 
 /// Whether the leader of a row ties its label to values. At least two fields stand behind it, and
@@ -164,7 +174,7 @@ pub(super) fn cut(row: &mut Row) {
 
 /// Whether half of the fields behind the first one of a row are values, and at least one is. The
 /// sign before an item of a list is no field, so that a date in each item makes no values of them.
-fn figures<T: AsRef<str>>(row: impl Iterator<Item = T>) -> bool {
+pub(super) fn figures<T: AsRef<str>>(row: impl Iterator<Item = T>) -> bool {
     let sign = |f: &T| {
         let text = f.as_ref().trim();
         !text.is_empty() && !text.contains(char::is_alphanumeric)
@@ -189,14 +199,21 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
         .map(|r| r.cells.iter().map(cell_text).collect())
         .collect();
     let filled: Vec<bool> = texts.iter().map(|row| figures(row.iter())).collect();
+    let values = || rows.iter().zip(&filled).filter(|(_, filled)| **filled);
+    let em = |r: &Row| r.cells.iter().map(Cell::em).fold(f32::MAX, f32::min);
+    let mut sizes: Vec<f32> = values().map(|(r, _)| em(r)).collect();
+    sizes.sort_by(f32::total_cmp);
+    let size = sizes.get(sizes.len() / 2).copied().unwrap_or(f32::MAX);
+    // A title with all of its fields in much larger letters is no head, also with a number in it. The
+    // letters of a scan can be of any size, but a head has more fields.
+    let title = |r: &Row| r.cells.len() < 3 && em(r) > LARGE * size;
     let (Some(first), Some(last), true) = (
-        filled.iter().position(|f| *f),
+        (rows.iter().zip(&filled)).position(|(r, filled)| *filled && !title(r)),
         filled.iter().rposition(|f| *f),
         holds(&texts),
     ) else {
         return 0..rows.len();
     };
-    let values = || rows.iter().zip(&filled).filter(|(_, filled)| **filled);
     let mut edges: Vec<f32> = values()
         .filter_map(|(r, _)| r.cells[1..].iter().find(|c| value(&cell_text(c))))
         .map(|c| c.x0)
@@ -224,7 +241,7 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
     }
     let (mut from, mut head) = (0, false);
     for (n, row) in rows[..first].iter().enumerate() {
-        if prose(row) && (!head || over(row)) {
+        if !head && title(row) || prose(row) && (!head || over(row)) {
             (from, head) = (n + 1, false);
         } else {
             head |= row.cells.len() > 1 && over(row);
@@ -267,6 +284,12 @@ fn holds(rows: &[Vec<String>]) -> bool {
         && !counts(rows)
         && with.len() >= without.len()
         && (named * 2 >= with.len() || without.into_iter().chain(with).any(names))
+}
+
+/// Whether some rows hold values, as a table of them does.
+pub(super) fn values(rows: &[Row]) -> bool {
+    let texts = |r: &Row| r.cells.iter().map(cell_text).collect();
+    holds(&rows.iter().map(texts).collect::<Vec<_>>())
 }
 
 /// The tables of values among the parts of a page.
@@ -334,8 +357,16 @@ fn words(text: &str) -> Vec<String> {
 struct Line<'a> {
     text: &'a str,
     words: Vec<String>,
-    /// Whether it belongs to a table already.
-    taken: bool,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Text,
+    /// A row of a table that a better one can replace.
+    Row,
+    /// Its place is taken: by a table that stays, or by code.
+    Taken,
 }
 
 /// The lines of a page in one of its readings, and which of them begin with a word.
@@ -379,17 +410,81 @@ impl<'a> Reading<'a> {
         })
     }
 
-    /// These lines for one table alone. There are none if the reading has it as a table, or if
-    /// other words stand between them.
-    fn take(&mut self, table: &[Vec<String>]) -> Option<Range<usize>> {
-        let range = self.find(table)?;
-        let own = &mut self.lines[range.clone()];
-        if own.iter().any(|line| line.taken) {
-            return None;
+    /// The lines for each of some tables, from the top of the page. There are none if other words stand
+    /// between its own, or if the reading has these lines as a table that is no worse. Tables that
+    /// follow each other can take the place of one.
+    fn take(&self, tables: &[&[Vec<String>]]) -> Vec<(Range<usize>, usize)> {
+        let places = tables.iter().enumerate();
+        let places = places.filter_map(|(n, table)| Some((self.find(table)?, n)));
+        let mut places: Vec<(Range<usize>, usize)> = places.collect();
+        places.sort_by_key(|(range, n)| (range.start, *n));
+        places.dedup_by(|next, last| next.0.start < last.0.end);
+        let row = |n: usize| self.lines.get(n).is_some_and(|l| l.kind == Kind::Row);
+        let cut = |n: usize| n.checked_sub(1).is_some_and(row) && row(n);
+        let mut out = Vec::new();
+        for run in places.chunk_by(|(a, _), (b, _)| a.end == b.start && cut(a.end)) {
+            let (from, to) = (run[0].0.start, run[run.len() - 1].0.end);
+            let own = &self.lines[from..to];
+            let has = |kind: Kind| own.iter().any(|l| l.kind == kind);
+            let new: Vec<_> = run.iter().map(|(_, n)| tables[*n]).collect();
+            let stays = || cut(from) || cut(to) || !improve(own, &new);
+            if !(has(Kind::Taken) || has(Kind::Row) && stays()) {
+                out.extend_from_slice(run);
+            }
         }
-        own.iter_mut().for_each(|line| line.taken = true);
-        Some(range)
+        out
     }
+}
+
+/// Whether some tables are better than the one that some lines show with the same words. More values
+/// stand in a field of their own there. Or they have as many, and lines of text are rows of several
+/// fields there, or they are several tables with names of their own, and one has no use for all
+/// columns.
+fn improve(lines: &[Line], tables: &[&[Vec<String>]]) -> bool {
+    let filled = |f: &&String| !f.trim().is_empty();
+    let values = |rows: &[Vec<String>]| {
+        let fields = rows.iter().flatten().filter(filled);
+        fields.filter(|f| value(&plain(f))).count()
+    };
+    let named = |table: &&[Vec<String>]| {
+        let mut names = table
+            .iter()
+            .take(1)
+            .flatten()
+            .skip(1)
+            .filter(filled)
+            .peekable();
+        names.peek().is_some() && names.all(|f| label(f))
+    };
+    let wide = |rows: &[Vec<String>]| rows.first().map_or(0, Vec::len);
+    let rows = lines.iter().filter(|l| l.kind == Kind::Row);
+    let rows = rows.filter(|l| !rule(l.text)).map(|l| cells(l.text));
+    let rows: Vec<Vec<String>> = rows.collect();
+    let new: usize = tables.iter().map(|rows| values(rows)).sum();
+    let old = values(&rows);
+    if new != old {
+        return new > old;
+    }
+    // Lines above the rows are more than titles there, and those below are rows for the most part and
+    // not a sum or a heading of the text.
+    let first = lines.iter().position(|l| l.kind == Kind::Row).unwrap_or(0);
+    let last = lines.iter().rposition(|l| l.kind == Kind::Row).unwrap_or(0);
+    let texts = |lines: &[Line]| {
+        let texts = lines.iter().filter(|l| l.kind == Kind::Text);
+        texts.filter(|l| !l.words.is_empty()).count()
+    };
+    let (above, below) = (texts(&lines[..first]), texts(&lines[last..]));
+    let fields = |row: &Vec<String>| row.iter().filter(filled).count();
+    let title = |row: &&Vec<String>| fields(row) == 1 && !row[0].trim().is_empty();
+    let titles = (tables.first()).map_or(0, |t| t.iter().take_while(title).count());
+    let ends = tables.last().into_iter().flat_map(|t| t.iter().rev());
+    let ends = ends.take(below).filter(|row| fields(row) > 1).count();
+    let less = |table: &&[Vec<String>]| wide(table) < wide(&rows);
+    let several = || tables.iter().all(named) && tables.iter().any(less);
+    above > titles
+        || texts(&lines[first..last]) > 0
+        || ends * 2 > below
+        || tables.len() > 1 && several()
 }
 
 /// A table in the lines of a view.
@@ -428,14 +523,11 @@ pub(super) fn add(parts: Vec<Part>, view: &str) -> Vec<Part> {
     let lines = (parts.iter().map(line)).map(|(words, taken)| Line {
         text: "",
         words,
-        taken,
+        kind: if taken { Kind::Taken } else { Kind::Text },
     });
-    let mut reading = Reading::of(lines.collect());
-    let mut found: Vec<_> = (tables.into_iter())
-        .filter_map(|rows| Some((reading.take(&rows)?, rows)))
-        .collect();
-    found.sort_by_key(|(range, _)| range.start);
-    let mut found = found.into_iter().peekable();
+    let reading = Reading::of(lines.collect());
+    let rows: Vec<_> = tables.iter().map(Vec::as_slice).collect();
+    let mut found = reading.take(&rows).into_iter().peekable();
     let mut out: Vec<Part> = Vec::with_capacity(parts.len());
     for (n, part) in parts.into_iter().enumerate() {
         let Some((range, _)) = found.peek().filter(|(range, _)| range.contains(&n)) else {
@@ -452,8 +544,8 @@ pub(super) fn add(parts: Vec<Part>, view: &str) -> Vec<Part> {
         let table = out.last_mut().unwrap();
         table.rect = around(table.rect, part.rect);
         if last {
-            let (_, rows) = found.next().unwrap();
-            table.body = Body::Table(rows, Vec::new());
+            let (_, n) = found.next().unwrap();
+            table.body = Body::Table(tables[n].clone(), Vec::new());
         }
     }
     out
@@ -466,49 +558,53 @@ fn around(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, right - x, top - y)
 }
 
-/// A view with tables in the place of the lines that hold their words, and the shapes of these
-/// tables.
+/// A view with tables in the place of the lines that hold their words, or of a worse table with these
+/// words, and the shapes of these tables.
 pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableShape>)> {
     if tables.is_empty() {
         return None;
     }
-    let mut code = false;
+    let (mut code, mut rows) = (false, false);
+    let mut ahead = view.lines().skip(1);
     let lines = view.lines().map(|text| {
         let line = text.trim_start();
         let fence = line.starts_with("```");
         code ^= fence;
-        Line {
-            text,
-            words: words(text),
-            taken: code || fence || line.starts_with(['|', '<']),
-        }
+        // Rows without a rule below the first one are no table, but the lines of a page that was read
+        // row by row.
+        rows = line.starts_with('|') && (rows || ahead.clone().next().is_some_and(rule));
+        ahead.next();
+        let kind = if code || fence || line.starts_with('<') {
+            Kind::Taken
+        } else if rows {
+            Kind::Row
+        } else {
+            Kind::Text
+        };
+        let words = words(text);
+        Line { text, words, kind }
     });
-    let mut reading = Reading::of(lines.collect());
-    let mut found: Vec<(Range<usize>, String)> = Vec::new();
-    let mut shapes = Vec::new();
-    for table in tables {
-        let Body::Table(rows, merges) = &table.body else {
-            continue;
-        };
-        let Some(range) = reading.take(rows) else {
-            continue;
-        };
-        shapes.push(shape(rows, merges));
-        found.push((range, pipes(rows)));
-    }
+    let reading = Reading::of(lines.collect());
+    let tables = tables.iter().filter_map(|table| match &table.body {
+        Body::Table(rows, merges) => Some((&rows[..], &merges[..])),
+        _ => None,
+    });
+    let (tables, merges): (Vec<_>, Vec<_>) = tables.unzip();
+    let found = reading.take(&tables);
     if found.is_empty() {
         return None;
     }
-    found.sort_by_key(|(range, _)| range.start);
+    let shapes = found.iter().map(|(_, n)| shape(tables[*n], merges[*n]));
+    let shapes = shapes.collect();
     let mut out = String::with_capacity(view.len() + 256);
     let mut at = 0;
-    for (range, table) in found {
+    for (range, n) in found {
         for line in &reading.lines[at..range.start] {
             out.push_str(line.text);
             out.push('\n');
         }
         out.push('\n');
-        out.push_str(&table);
+        out.push_str(&pipes(tables[n]));
         out.push_str("\n\n");
         at = range.end;
     }
@@ -576,6 +672,35 @@ mod tests {
         assert!(place(torn, &[table(&FLEET)]).is_none());
         let has = "| | 2019 | 2018 |\n|---|---|---|\n| Boats ........ | 1,204 | 988 |\n| Crews ........ | 77 | — |";
         assert!(place(has, &[table(&FLEET)]).is_none());
+    }
+
+    #[test]
+    fn a_table_of_the_view_takes_lines_from_around_it_only_as_rows_of_several_fields() {
+        let view = "| Boats | | Weight |\n|---|---|---|\n| 1 | | 1,536 |\n| | Total | 3,087 |\n\n";
+        let rows: [&[&str]; 3] = [
+            &["Boats", "", "Weight"],
+            &["1", "", "1,536"],
+            &["", "Total", "3,087"],
+        ];
+        let taken = |above: &[&[&str]], below: &[&[&str]]| {
+            let text =
+                |rows: &[&[&str]]| rows.iter().map(|r| r.concat() + "\n\n").collect::<String>();
+            let text = [&text(above), view, &text(below)].concat();
+            place(&text, &[table(&[above, &rows[..], below].concat())]).is_some()
+        };
+        assert!(!taken(
+            &[],
+            &[&["Mean = 3,087/2", "", ""], &["Results", "", ""]]
+        ));
+        assert!(taken(&[], &[&["Boats of a day ", "", "none"]]));
+        let parts: [&[&str]; 3] = [
+            &["Sold with it:", "", ""],
+            &["40 m of rope", "", ""],
+            &["One ring ", "", "page 20"],
+        ];
+        assert!(!taken(&[], &parts));
+        assert!(!taken(&[&["The harbour of Husum", "", ""]], &[]));
+        assert!(taken(&[&["", "Of the ", "year"]], &[]));
     }
 
     #[test]

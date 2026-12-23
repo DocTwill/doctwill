@@ -12,6 +12,7 @@ use super::{
     continuation,
     covers::{self, Edges, Ruled, Text},
     paint::{Cell, Group, Row},
+    several,
 };
 use crate::pdf_sheet::Area;
 use doctwill_core::Shown;
@@ -201,6 +202,13 @@ impl Line {
         self.texts.iter().map(|t| t.em).fold(0., f32::max)
     }
 
+    /// Whether it has nothing but periods, two at least, behind the column of the labels.
+    fn dated(&self) -> bool {
+        let names = self.texts.iter().zip(&self.words);
+        let names: Vec<_> = names.filter(|(t, _)| t.first > 0).collect();
+        names.len() > 1 && names.iter().all(|(_, words)| several::period(words))
+    }
+
     /// Whether it has values of a table: amounts that are no years.
     fn valued(&self) -> bool {
         let year = |t: &str| t.len() == 4 && t.bytes().all(|b| b.is_ascii_digit());
@@ -235,7 +243,8 @@ impl Body<'_> {
             // The first column has the labels. A text that begins there names no other column.
             let names = line.texts.iter().any(|t| t.first > 0);
             let proved = names
-                && (self.lined(&line, rules)
+                && (line.dated()
+                    || self.lined(&line, rules)
                     || self.enclosed(&line, above, rules)
                     || self.crossed(&line, rules)
                     || self.shaded(&line, rules)
@@ -273,7 +282,7 @@ impl Body<'_> {
             && !line
                 .words
                 .first()
-                .is_some_and(|w| continuation::LABEL.is_match(w))
+                .is_some_and(|w| continuation::label(w).is_some())
     }
 
     /// Whether a short rule runs below a heading over several columns, or a rule of its own below

@@ -220,6 +220,16 @@ pub(super) fn displays(style: &str) -> bool {
     })
 }
 
+/// Gives each rule of a style written on an element: its name in small letters, and its value.
+pub(super) fn rules_of(style: &str, mut give: impl FnMut(&str, &str)) {
+    for rule in uncomment(style).split(';') {
+        if let Some((name, value)) = rule.split_once(':') {
+            let value = value.split('!').next().unwrap_or_default();
+            give(&name.trim().to_ascii_lowercase(), value.trim());
+        }
+    }
+}
+
 /// What a style written on an element says: whether it is not displayed, and its visibility if
 /// it gives one. The last rule of each counts, as in a browser. The preview line of a mail can be
 /// hidden without `display`: from Outlook by `mso-hide:all`, which no other program knows, and

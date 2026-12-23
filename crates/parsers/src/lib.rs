@@ -2,6 +2,7 @@
 mod bands;
 pub mod biff;
 mod cad;
+mod captions;
 mod charts;
 mod data;
 mod data_tables;
@@ -120,6 +121,7 @@ mod sheet_media;
 mod sheet_shapes;
 mod slide_feet;
 mod slide_order;
+mod slide_titles;
 mod spreadsheet;
 mod spreadsheet_links;
 mod symbol_fonts;
@@ -340,6 +342,7 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
             }
         }
     }
+    captions::mark(&mut out.doc);
     without_text::file(out);
     Ok(())
 }

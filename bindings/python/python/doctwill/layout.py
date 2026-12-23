@@ -3,18 +3,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from doctwill.core.base import UnsupportedFormatError
-
 from ._index import LITERAL
 from ._line_budget import LineBudget
 from ._merged import chunk_html, pack
+from ._native import UnsupportedFormatError
 from .layers import EmbeddingLayer, embedding_layers
 
 # A Markdown or HTML table without any text: the second line of the first is a rule, not a row.
@@ -98,7 +96,7 @@ class DocumentGraph:
     warnings: list[str] = field(default_factory=list)
     version: int = 1
     # No fields: the native document, which cuts its own tables, and the ID of each of its blocks here. For PDF and
-    # Word also the block of each ID; there each title above the rows of a table has a line of its own.
+    # Word also the block of each ID.
     _native = None
     _ids = None
     _numbers = None
@@ -273,6 +271,10 @@ class DocumentGraph:
             titles = self._titles(captions, attached)
             captions.update(titles)
             attached.update(b.id for b in titles.values())
+        # The native code puts the titles of a table above its rows. It knows them by the number of their block.
+        numbers = self._numbers
+        if numbers is None and captions and self._ids:
+            numbers = {key: number for number, key in self._ids.items()}
         from .structure import inherited_names, naming_tables
 
         cuts = self._native is not None and self._numbers is not None
@@ -312,8 +314,6 @@ class DocumentGraph:
 
         from itertools import groupby
 
-        from doctwill.contextual import _row_chunks
-
         def ordered():
             for grid_id, group in groupby(self.blocks, key=lambda b: b.parent if b.kind == "row" else None):
                 if grid_id is None:
@@ -325,6 +325,8 @@ class DocumentGraph:
                 if "merged_html" in lookup[grid_id].attributes:
                     # The grid already emitted the original visible cells.
                     continue
+                from doctwill.contextual import _row_chunks
+
                 for chunk in _row_chunks(lookup[grid_id], group, max_size, measure, pack_rows):
                     chunk.index = len(chunks)
                     chunks.append(chunk)
@@ -459,14 +461,11 @@ class DocumentGraph:
             heading = paths.get(b.parent)
             if heading is None:
                 heading = paths[b.parent] = path_of(b.parent)
-            if b.kind == "table" and self._table(b):
+            if self._table(b) and (b.kind == "table" or b.id in captions):
                 title = [t for t in (captions.get(b.id), under.get(b.id)) if t]
-                parts = self._cut_table(b, heading, lookup, max_size, measure, title, naming.get(b.id))
+                names = naming.get(b.id)
+                parts = self._cut_table(b, heading, lookup, max_size, measure, title, names, numbers)
                 shown = parts[0].block_ids[1:] if parts else []
-                if heading.split("\n", 1)[0] in self._headings:
-                    # A caption can stand behind the heading, on its line.
-                    first = (part.text.split("\n", 1)[0] for part in parts)
-                    self._headings.update(line for line in first if line.startswith("#"))
                 while chunks and chunks[-1].block_ids == shown:
                     chunks.pop()
                 parts[:0] = [
@@ -537,6 +536,8 @@ class DocumentGraph:
                             )
                         )
                     continue
+            # The table of a page header stands among the lines of its passage.
+            among = b.kind in {"header", "footer"} and self._table(b) is not None
             # Split Markdown tables by complete rows and repeat their header. A part of a table over pages that
             # has no header of its own repeats the names of the part that it continues: Markdown puts a row above
             # every rule line, and in such a part that row is its first row. So it is where nothing names the
@@ -559,6 +560,11 @@ class DocumentGraph:
                     # The header itself is oversized. Retain every character.
                     heading = captions[b.id].text if b.id in captions else ""
                     units = [text]
+            elif among:
+                units = [part.text for part in self._cut_table(b, "", lookup, max_size, measure)]
+                if units and lines and self._table(members[-1]):
+                    # An empty line ends the table above.
+                    units[0] = "\n" + units[0]
             else:
                 units = [text]
             # A note can have several lines, so an empty one parts it from the note before it.
@@ -568,7 +574,7 @@ class DocumentGraph:
                     unit = "\n" + unit
                 if lines and not budget.fits(lines, unit):
                     flush()
-                    unit = unit[1:] if noted else unit
+                    unit = unit.removeprefix("\n") if noted or among else unit
                 prefix = (
                     heading + "\n" if heading and measure(heading + "\n" + unit[:1]) <= max_size // 2 else ""
                 )
@@ -627,7 +633,7 @@ class DocumentGraph:
     def _titles(self, captions, attached):
         """The short line right above each large table that has no caption, in its section and on its page or slide. It
         says what the table shows, so each part of the table repeats it as a caption. A small table takes the text
-        beside it as a whole (`_beside`)."""
+        beside it as a whole (`_beside`). The text of a note belongs to the text above it."""
         from ._pdf_tables import near
         from ._units import _WIDEST, FEW, UNIT, count_tokens
 
@@ -652,6 +658,7 @@ class DocumentGraph:
                 and all(before.source.get(key) == b.source.get(key) for key in _PLACE)
                 and above(before.source, b.source)
                 and "\n" not in before.text
+                and not before.text.startswith("[^")
                 and re.search(r"\w", before.text)
                 and shorter(before.text, FEW)
                 and not shorter(b.text, UNIT - FEW)
@@ -664,16 +671,17 @@ class DocumentGraph:
         """Whether a table that the native document cuts has no text in any cell. It then has no passage either."""
         return self._table(block) is not None and _BLANK.fullmatch(block.text) is not None
 
-    def _cut_table(self, b, lead, lookup, max_size, measure, title=(), names=None):
+    def _cut_table(self, b, lead, lookup, max_size, measure, title=(), names=None, numbers=None):
         """Whole rows below the title, the column names and the labels that they need. The first chunk also
         cites what it shows from above the table, such as a caption or a title in a table of its own. `title`
-        holds the blocks of the caption, and `names` is the ID of the part that names the columns of a later part."""
+        holds the blocks of the caption, and `names` is the ID of the part that names the columns of a later part.
+        `numbers` has the number of each block in the native document."""
         count = None if getattr(measure, "_byte_bound", False) else measure
-        native, index, ids, beside = self._native, b.source.get("table_index"), self._ids, {}
+        native, index, ids = self._native, b.source.get("table_index"), self._ids
+        numbers = self._numbers or numbers or {}
+        beside = {"lines": True, "caption": [numbers[t.id] for t in title if t.id in numbers] or None}
         if self._numbers is not None:
-            names = names and self._table(lookup[names])["headers"]
-            blocks = [self._numbers[t.id] for t in title]
-            beside = {"lines": True, "caption": blocks or None, "names": names}
+            beside["names"] = names and self._table(lookup[names])["headers"]
         if index is None:
             from ._native import _page_table
 
@@ -781,6 +789,8 @@ def _by_tokens(text, prefix, budget, measure, stops, done, room):
 
 
 def _digest(path):
+    import hashlib
+
     h = hashlib.sha256()
     with path.open("rb") as stream:
         for data in iter(lambda: stream.read(1024 * 1024), b""):
@@ -1219,6 +1229,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
 
         graph.warnings.extend(native.warnings)
         if not isinstance(path, _DeckArchive):
+            import hashlib
             import io
 
             data = held()

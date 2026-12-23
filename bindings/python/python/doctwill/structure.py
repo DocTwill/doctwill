@@ -6,7 +6,6 @@ import itertools
 import re
 from collections import Counter
 from dataclasses import replace
-from statistics import median
 
 from ._index import FIGURES, heading_text
 
@@ -29,8 +28,9 @@ _LISTED = re.compile(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}")
 _ENTRY = re.compile(r"\s*\S+\s+\S.*?(?:\t| {3}|(?:[.…·_]\s?){3})\s*(?:\d{1,4}|[ivxlc]{1,7})\W*$")
 # These characters take the room of two letters, and a line can end between any two of them.
 _WIDE = r"\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60"
-_ROOM = re.compile(f"[{_WIDE}]")
-_FIRST = re.compile(rf"[^\s{_WIDE}]{{1,20}}|\S")
+# Few texts ask for these two, and a set of so many characters takes long to compile.
+_ROOM = f"[{_WIDE}]"
+_FIRST = rf"[^\s{_WIDE}]{{1,20}}|\S"
 _STOPS = (".", "!", "?", ":", ";", "。", "！", "？", "：", "；")
 # Room between or before words sets a mark at the right side of the page, or parts the columns of a table.
 _GAP = re.compile(r"\S(?:\t| {3})|^(?:\t{3}| {24})")
@@ -38,6 +38,8 @@ _GAP = re.compile(r"\S(?:\t| {3})|^(?:\t{3}| {24})")
 _SIGNS = re.compile(r"[_=\[\]{}<>$;\\`]")
 # Wrapped lines are rarely shorter. In a list, or below a title, all lines can be.
 _WRAPPED = 50
+# No caption of a figure or a table has more characters.
+_CAPTION = 4_000
 _TEXT = {"normal", "text", "paragraph", "heading", "title", "section"}
 _ANCHORS = {"heading", "sheet", "grid"}
 _BOUND = {
@@ -74,6 +76,13 @@ def _height(b):
     return 0
 
 
+def _median(values):
+    """The middle one of some numbers. The module `statistics` takes longer to load than a small file to read."""
+    values = sorted(values)
+    half = len(values) // 2
+    return values[half] if len(values) % 2 else (values[half - 1] + values[half]) / 2
+
+
 def _numbering(text):
     first = text[:1]
     if first not in _BEGINS and first.isascii():
@@ -88,7 +97,7 @@ def _numbering(text):
 
 
 def _columns(text):
-    return len(text.expandtabs()) + (0 if text.isascii() else len(_ROOM.findall(text)))
+    return len(text.expandtabs()) + (0 if text.isascii() else len(re.findall(_ROOM, text)))
 
 
 class Lines:
@@ -126,7 +135,7 @@ class Lines:
         room = max(_WRAPPED, *columns)
         self._joined.update(dict.fromkeys(range(first, last + 1)))
         for place, (above, text) in enumerate(itertools.pairwise(texts)):
-            word = _FIRST.search(text)
+            word = re.search(_FIRST, text)
             # A sentence ends there, or the line is drawn.
             if not word or above.endswith(_STOPS) or not any(map(str.isalnum, above)):
                 continue
@@ -145,7 +154,7 @@ def _candidates(graph):
     heights = [
         _height(b) for b in graph.blocks if b.kind in _TEXT and len(b.text) > 45 and b.source.get("bbox_pt")
     ]
-    body = median(heights) if heights else 0
+    body = _median(heights) if heights else 0
     seen = Counter()
     out = []
     lines = Lines((b.kind, b.source, b.text) for b in graph.blocks)
@@ -503,7 +512,8 @@ def _link_index(graph, lookup):
                 source={"sheet": edge["sheet"], "cell": edge["address"]},
             )
         elif signal == "caption":
-            ref["title"] = node.text
+            # Each passage of a table has it. A file can call a whole chapter a title.
+            ref["title"] = node.text[:_CAPTION]
         elif signal == "continues":
             names = [edge[k] for k in ("caption", "header") if edge.get(k)]
             ref["title"] = " · ".join(names) or f"Table on page {node.source['page']}"

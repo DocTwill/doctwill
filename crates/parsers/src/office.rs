@@ -87,11 +87,12 @@ use crate::{
 };
 use doctwill_core::marks::{own, parts, trim, words};
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid, scripts};
+use doctwill_renderers::{Header, Look, shows};
 use joined::Joined;
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
     cfb::CfbReader,
-    ir::{Element, Image, Section},
+    ir::{Element, Image, InlineContent, ParagraphAlignment, Section, TableCell, TextSpan},
     pptx::{BulletStyle, TextBody},
 };
 use std::{
@@ -1266,6 +1267,42 @@ fn cell_text(ir: &DocumentIR) -> String {
     ir.plain_text().replace("\n\n", "\n")
 }
 
+/// How a cell of a table and the first text in it look. `header` says whether its row repeats at the
+/// top of each page, or is the first one of a table in which that looks different.
+fn look(cell: &TableCell, header: bool) -> Option<Look> {
+    let fill = (cell.background_color).filter(|colour| *colour != [255; 3]);
+    first_text(&cell.content, &|span, level, place| {
+        let marks = (span.bold, span.italic, span.underline.is_some());
+        let letters = (span.all_caps, span.small_caps, span.font_size_half_pt);
+        let colour = span.color.filter(|colour| *colour != [0; 3]);
+        let place = place.filter(|place| !matches!(place, ParagraphAlignment::Left));
+        let place = place.map(std::mem::discriminant);
+        Look::new((marks, letters, colour, level, place, fill, header))
+    })
+}
+
+/// Gives the first text that one can see, the level of its heading and its place in the line.
+fn first_text<T>(
+    content: &[Element],
+    give: &impl Fn(&TextSpan, Option<u8>, Option<&ParagraphAlignment>) -> T,
+) -> Option<T> {
+    content.iter().find_map(|element| {
+        let (line, level, place) = match element {
+            Element::Paragraph(p) => (&p.content, None, p.alignment.as_ref()),
+            Element::Heading(h) => (&h.content, Some(h.level), None),
+            Element::List(list) => {
+                let mut items = list.items.iter();
+                return items.find_map(|item| first_text(&item.content, give));
+            }
+            _ => return None,
+        };
+        line.iter().find_map(|item| match item {
+            InlineContent::Text(span) if shows(&span.text) => Some(give(span, level, place)),
+            _ => None,
+        })
+    })
+}
+
 fn render_table(
     out: &mut Builder,
     session: &mut Session,
@@ -1287,6 +1324,7 @@ fn render_table(
     let mut occupied = Vec::new();
     let mut grid = Vec::new();
     let mut merges = Vec::new();
+    let mut looks: [Vec<_>; Header::LOOKS] = Default::default();
     for (r, row) in table.rows.iter_mut().enumerate() {
         let mut values = Vec::new();
         for cell in &mut row.cells {
@@ -1309,6 +1347,9 @@ fn render_table(
                 });
                 occupied.resize(occupied.len().max(end), 0);
                 occupied[column..end].fill(r + rowspan);
+            }
+            if let Some(looks) = looks.get_mut(r) {
+                looks.extend(look(cell, row.is_header).map(|look| (column, look)));
             }
             for el in &cell.content {
                 if let Element::Image(image) = el
@@ -1388,7 +1429,8 @@ fn render_table(
         grid.push(values);
     }
     let table_index = out.doc.tables.len();
-    doctwill_renderers::grid(out, &grid, merges, source.clone())?;
+    let mut looks = |row: usize| std::mem::take(&mut looks[row]);
+    doctwill_renderers::shown_grid(out, &grid, merges, source.clone(), 0, Some(&mut looks))?;
     if let Some(table) = out.doc.tables.get_mut(table_index) {
         table.parent_cell = parent;
         if !literals.is_empty()
