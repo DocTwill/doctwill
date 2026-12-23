@@ -1209,6 +1209,8 @@ pub(super) struct WorksheetIndex {
     pub shared_part: Option<String>,
     /// Visible sheets whose complete stream did not match the directory.
     pub damaged: Vec<String>,
+    /// Visible sheets whose cells are those of one before them.
+    pub again: Vec<String>,
     pub repaired: Option<Vec<u8>>,
     /// Whether workbook sheet visibility flags or worksheet dimensions were normalized.
     pub metadata_repaired: bool,
@@ -1287,6 +1289,9 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
     let (mut hidden, mut kept, mut guessed) = (0, 0, false);
     let mut names = HashSet::new();
     let mut twice = HashSet::new();
+    // A part is one sheet, however many entries name it. A small file could name a large one so often
+    // that nobody could wait for the end.
+    let (mut read, mut again) = (HashSet::new(), Vec::new());
     for sheet in doc.descendants().filter(|n| n.tag_name().name() == "sheet") {
         if let Some(name) = sheet.attribute("name")
             && !names.insert(name)
@@ -1322,6 +1327,10 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
             Some(full) => full.to_owned(),
             None => format!("xl/{}", path.trim_start_matches("./")),
         };
+        if !read.insert(part.to_ascii_lowercase()) {
+            again.push(name.to_owned());
+            continue;
+        }
         // ZIP checks the CRC on the read after the last byte. A Take of
         // exactly the declared length reports EOF without that final read,
         // letting a corrupt but syntactically valid number reach the reader.
@@ -1444,6 +1453,7 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
         sheets: result,
         shared_part,
         damaged,
+        again,
         repaired,
         metadata_repaired,
         hidden,
