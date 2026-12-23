@@ -63,12 +63,7 @@ impl<'a> Scan<'a> {
         let data = self.data;
         let (from, mut at) = (self.at, self.at);
         while self.broken < BROKEN {
-            while data
-                .get(at)
-                .is_some_and(|b| BYTE_CLASS[*b as usize] == SCAN_SKIP)
-            {
-                at += 1;
-            }
+            at = next_sign(data, at);
             let end = match BYTE_CLASS[*data.get(at)? as usize] {
                 SCAN_ALPHA => {
                     let start = at;
@@ -106,6 +101,29 @@ impl<'a> Scan<'a> {
         }
         None
     }
+}
+
+/// The first place from `at` on with a byte that numbers, blanks and brackets do not have. It can begin
+/// an operator, a name, a string or a comment. Eight bytes are looked at together, as a drawing consists
+/// of numbers.
+fn next_sign(data: &[u8], mut at: usize) -> usize {
+    const EACH: u64 = 0x0101_0101_0101_0101;
+    while let Some(bytes) = data.get(at..).and_then(<[u8]>::first_chunk) {
+        let bytes = u64::from_le_bytes(*bytes);
+        // The highest bit of each byte from this one on. A larger one can only reach those behind it.
+        let from = |least: u64| bytes.wrapping_add((0x80 - least) * EACH);
+        let marks = from(0x21) & !from(0x2b) | from(0x2f) & !from(0x30) | from(0x3a);
+        let signs = (marks | bytes | bytes << 1) & (0x80 * EACH);
+        if signs != 0 {
+            return at + signs.trailing_zeros() as usize / 8;
+        }
+        at += 8;
+    }
+    let plain = |b: &u8| BYTE_CLASS[*b as usize] == SCAN_SKIP;
+    while data.get(at).is_some_and(plain) {
+        at += 1;
+    }
+    at
 }
 
 /// The last numbers among some operands.
@@ -224,5 +242,49 @@ impl<'a> Iterator for Pieces<'a> {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_and_blanks_are_passed_to_the_next_sign() {
+        let is_sign = |b: &u8| {
+            let class = BYTE_CLASS[*b as usize];
+            matches!(
+                class,
+                SCAN_ALPHA | SCAN_PAREN | SCAN_ANGLE | SCAN_SLASH | SCAN_PERCENT
+            )
+        };
+        // Each byte at each place among numbers, before a larger and a smaller one.
+        for byte in 0..=u8::MAX {
+            for place in 0..19 {
+                let mut data = *b"0.5 -12 +345.6\n7 89";
+                data[place] = byte;
+                for next in [b'0', b'q', 0xff] {
+                    data[place + 1..].iter_mut().take(1).for_each(|b| *b = next);
+                    let found = next_sign(&data, 0);
+                    let first = data.iter().position(is_sign).unwrap_or(data.len());
+                    assert!(found <= first, "{data:?}");
+                    let rest = data
+                        .get(found)
+                        .is_none_or(|b| BYTE_CLASS[*b as usize] != SCAN_SKIP);
+                    assert!(rest, "{data:?} {found}");
+                }
+            }
+        }
+        assert_eq!(next_sign(b"1 2", 7), 7);
+        let mut scan =
+            Scan::new(b"1 0 0 1 72.25 720.5 cm [3, 2] 0 d\x01\t12.5 -7 l /Name gs 1 (a) Tj 5 6");
+        let mut found = Vec::new();
+        while let Some((op, operands)) = scan.next() {
+            found.push((std::str::from_utf8(op).unwrap(), operands.len()));
+        }
+        assert_eq!(
+            found,
+            [("cm", 20), ("d", 10), ("l", 10), ("gs", 7), ("Tj", 7)]
+        );
     }
 }
