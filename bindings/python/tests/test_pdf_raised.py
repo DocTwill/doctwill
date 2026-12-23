@@ -250,6 +250,28 @@ def test_other_small_runs_stay_plain(tmp_path, line):
     assert "<su" not in text, text
 
 
+@pytest.mark.parametrize("size", [BODY, 7])
+def test_a_fraction_is_parted_from_the_whole_number_before_it(tmp_path, size):
+    """33⅓ % is no 331/3 %."""
+
+    def number(whole, high, low):
+        return [body(whole), up(high), (b"/", size, 0), (low, 7, 0)]
+
+    text = read(
+        tmp_path,
+        runs(72, 700, *number(b"It may not exceed 33", b"1", b"3"), body(b"% of the sum")),
+        runs(72, 660, *number(b"A pipe of 2", b"7", b"16"), body(b" inches, or 7/16 of them")),
+    )
+    assert "exceed 33 1/3% of the sum" in text and "of 2 7/16 inches, or 7/16 of" in text, text
+
+
+def test_a_fraction_behind_a_whole_number_in_a_cell(tmp_path):
+    rows = [["Size", "Name"], ["19^1^/~2~", "small"], ["23", "large"]]
+    doc = ruled(tmp_path, rows, include_table_cells=True)
+    assert "| 19 1/2 | small |" in doc.content, doc.content
+    assert "19 1/2" in [cell["text"] for cell in doc.tables[0]["cells"]]
+
+
 def test_a_raised_sign_is_no_ornament(tmp_path):
     """The mark of a note at the end of its line, before its note, and behind a number that bears it."""
     text = read(
