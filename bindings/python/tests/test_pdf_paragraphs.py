@@ -651,6 +651,47 @@ def broken(words, room=230, size=10):
     return [*lines, line]
 
 
+def justified(canvas, y, lines, left=60, right=500):
+    """Draws lines of one width word by word. Returns the place of the next one."""
+    canvas.setFont(FONT, 10)
+    for line in lines:
+        words, x = line.split(), left
+        room = right - left - sum(canvas.stringWidth(word, FONT, 10) for word in words)
+        for word in words:
+            canvas.drawString(x, y, word)
+            x += canvas.stringWidth(word, FONT, 10) + room / (len(words) - 1)
+        y -= 12
+    return y
+
+
+@pytest.mark.parametrize(
+    "last",
+    ["neighbours asked", "neighbours of the hill", "nobody asked the Miller for it"],
+    ids=["two words", "four words", "six words"],
+)
+def test_the_words_of_a_justified_line_stay_together(tmp_path, last):
+    """A line that ends with a break by hand is justified, too, however few words it has."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    texts, y = [[*broken(text, 440)[:-1], last] for text in (WORDS, MORE)], 740
+    for lines in texts:
+        y = justified(canvas, y, lines)
+    *lines, end = broken(LAST, 440)
+    canvas.drawString(60, justified(canvas, y, lines), end)
+    canvas.save()
+    assert " ".join(blocks(tmp_path)) == " ".join([*(line for text in texts for line in text), LAST])
+
+
+def test_the_first_line_below_a_title_can_be_justified(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Times-Bold", 14)
+    canvas.drawString(60, 760, "The Brothers")
+    first = "Nobody asked the miller"
+    *lines, end = broken(WORDS, 440)
+    canvas.drawString(60, justified(canvas, 740, [first, *lines]), end)
+    canvas.save()
+    assert blocks(tmp_path)[1:] == [f"{first} {WORDS}"]
+
+
 def test_the_number_of_a_day_begins_no_item(tmp_path):
     """It has a stop in many languages, and a line can begin with it."""
     text = (

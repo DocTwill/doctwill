@@ -914,7 +914,49 @@ pub(super) fn places(
     }
     mirror(&mut lines);
     columns(&lines, parted, &mut places);
+    spread(&lines, &mut places);
     places
+}
+
+/// Puts the words of a justified line together that stand as far apart as columns do. They fill the
+/// width of the line above or below, the gaps between them are even, and most of them begin with a
+/// small letter. Two words show no even gaps: they stand between two lines of their width. Between
+/// two columns, the other lines have their gap at the same place.
+fn spread(lines: &[Line], places: &mut [Option<Place>]) {
+    let mut rows: Vec<&[Line]> = Vec::new();
+    let mut rest = lines;
+    while let Some(first) = rest.first() {
+        let level = |l: &&Line| (l.y - first.y).abs() <= 0.35 * first.em && l.alike(first.em);
+        let (row, next) = rest.split_at(rest.iter().take_while(level).count().max(1));
+        rows.push(row);
+        rest = next;
+    }
+    for (i, words) in rows.iter().enumerate().filter(|(_, words)| words.len() > 1) {
+        let ends = |row: &[Line]| (row[0].x0, row[row.len() - 1].x1);
+        let ((left, right), em) = (ends(words), words[0].em);
+        let gaps = words.windows(2).map(|w| w[1].x0 - w[0].x1);
+        let (least, most) = gaps.fold((f32::MAX, 0_f32), |(least, most), gap| {
+            (least.min(gap), most.max(gap))
+        });
+        let small = words[1..].iter().filter(|l| l.small || l.bare.0).count();
+        let beside = [i.checked_sub(1), Some(i + 1)].into_iter().flatten();
+        let filled = beside.filter_map(|i| rows.get(i)).filter(|row| {
+            let (x0, x1) = ends(row);
+            let across = |w: &&[Line]| row.iter().any(|l| l.x0 < w[0].x1 && l.x1 > w[1].x0);
+            2 * words.windows(2).filter(across).count() >= words.len() - 1
+                && (0.6 * em..3.5 * em).contains(&(row[0].y - words[0].y).abs())
+                && (x0 - left).abs() < em
+                && (x1 - right).abs() < 0.5 * em
+        });
+        let shown = filled.count() >= if words.len() == 2 { 2 } else { 1 };
+        if shown && most < 1.3 * least && 2 * small >= words.len() {
+            for word in &words[1..] {
+                if let Some(place) = &mut places[word.first] {
+                    (place.turn, place.on) = (Turn::On, true);
+                }
+            }
+        }
+    }
 }
 
 /// The lines of a text, for a view that forms its lines itself.
@@ -986,5 +1028,61 @@ fn columns(lines: &[Line], parted: Vec<usize>, places: &mut [Option<Place>]) {
         }
         Column::new(&lines[from..to]).places(places);
         from = to;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_words_of_a_justified_line_have_text_above_or_below_their_gap() {
+        let goes_on = |rows: [&[(&str, f32, f32)]; 3]| {
+            let mut lines = Vec::new();
+            for (row, words) in rows.into_iter().enumerate() {
+                for &(text, x0, x1) in words {
+                    let run = Run::new(
+                        text,
+                        (x0, x1),
+                        500. - 12. * row as f32,
+                        10.,
+                        false,
+                        |_, _| 0.,
+                    );
+                    lines.push(Line::of(lines.len(), &run));
+                }
+            }
+            let mut places = vec![None; lines.len()];
+            columns(&lines, Vec::new(), &mut places);
+            spread(&lines, &mut places);
+            places[rows[0].len() + 1].is_some_and(|place| place.on)
+        };
+        let words = [("neighbours", 60., 110.), ("asked", 510., 540.)];
+        let above = [(
+            "the miller had heard the ice break in the night and all of his",
+            60.,
+            540.,
+        )];
+        let below = [(
+            "for the corn of nine villages until the flood of that spring",
+            60.,
+            540.,
+        )];
+        assert!(goes_on([&above, &words, &below]));
+        // The key words of a paper beside its summary.
+        let row = |key, text| [(key, 60., 142.), (text, 176., 540.)];
+        let above = row(
+            "external fixators",
+            "from the first method, which was made for the wrist. The",
+        );
+        let words = row(
+            "finger phalanges",
+            "procedure consists of a closed reduction followed by the",
+        );
+        let below = row(
+            "fracture fixation",
+            "insertion of two wires. The ends of these wires are bent",
+        );
+        assert!(!goes_on([&above, &words, &below]));
     }
 }
