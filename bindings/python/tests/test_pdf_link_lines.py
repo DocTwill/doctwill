@@ -169,6 +169,30 @@ def test_a_link_over_a_blank_leaves_nothing(tmp_path, font):
     ]
 
 
+def test_a_link_belongs_to_the_words_in_its_area(tmp_path):
+    """The area of a link begins over the blank behind a label and reaches up into the line above. Neither is a part of the link."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    path = tmp_path / "label.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    label, words = "Internet: ", "the page of the office"
+    start = 72 + stringWidth(label, "Helvetica-Bold", 10)
+    canvas.setFont("Helvetica", 10)
+    canvas.drawString(72, 712, "Write to us or look at all the dates of the year on")
+    canvas.drawString(start, 700, words)
+    canvas.setFont("Helvetica-Bold", 10)
+    canvas.drawString(72, 700, label)
+    area = (start - 1, 697, start + stringWidth(words, "Helvetica", 10), 714)
+    canvas.linkURL("https://example.org/office", area, relative=0, thickness=0)
+    canvas.save()
+    text = " ".join(doctwill.load(path).content.split())
+    assert text == (
+        "Write to us or look at all the dates of the year on "
+        f"**Internet:** [{words}](https://example.org/office)"
+    )
+
+
 def test_an_address_with_brackets_is_a_link(tmp_path):
     """An open bracket without its partner ends the address for a reader of Markdown. The lines of the link stay one link."""
     module = pytest.importorskip("reportlab.pdfgen.canvas")
@@ -270,3 +294,40 @@ def test_links_beside_a_ruled_table_stay(tmp_path):
     doc = doctwill.load(path)
     assert len(doc.tables) == 1
     assert f"{start}[{words}](https://example.org/tides) of the pilots." in doc.content
+
+
+@pytest.mark.parametrize("ruled", [False, True])
+def test_no_blank_parts_a_link_from_the_sign_that_belongs_to_it(tmp_path, ruled):
+    """A program that writes each link as a field of its own leaves a blank beside it."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    path = tmp_path / "fields.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Times-Roman", 10)
+    lines = [
+        ["Write to ", "*the office ", " . It keeps the minutes ( ", "*all of them ", " ), too."],
+        ["The harbour has a page, ", "*example.org ", " , and a list of [ ", "*ships ", " ] there."],
+        ["The first chapter is ", "*about ships ", " . . . . . 5 and what follows is on page 6."],
+        ["The file is ", "*example.org/minutes ", " .pdf and the French ask ", "*pourquoi ", " ?"],
+    ]
+    for n, line in enumerate(lines):
+        x, y = 72, 700 - 40 * n
+        for run in line:
+            words = run.lstrip("*")
+            canvas.drawString(x, y, words)
+            if run != words:
+                right = x + stringWidth(words.rstrip(), "Times-Roman", 10)
+                canvas.linkURL("https://example.org/", (x, y - 2, right, y + 8), thickness=0)
+            x += stringWidth(words, "Times-Roman", 10)
+    if ruled:  # A page with a drawn table is read in another way.
+        canvas.grid([72, 172, 272], [500, 480, 460])
+        for x, y, cell in [(76, 486, "Ship"), (176, 486, "Tons"), (76, 466, "Ada"), (176, 466, "12")]:
+            canvas.drawString(x, y, cell)
+    canvas.save()
+    text = doctwill.load(path).content.replace("](https://example.org/)", "]")
+    assert "Write to [the office]. It keeps the minutes ([all of them]), too." in text
+    assert "a page, [example.org], and a list of [[ships]] there." in text
+    # Nor is a row of dots such a sign, or the ending of a name. French has a blank.
+    assert "[about ships] . . . . . 5" in text
+    assert "[example.org/minutes] .pdf and the French ask [pourquoi] ?" in text

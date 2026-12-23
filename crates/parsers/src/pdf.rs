@@ -350,6 +350,45 @@ impl<'a> Positions<'a> {
         first.map(|&i| self.spans[i].bbox)
     }
 
+    /// An item and the page can have the same number. A run of the last
+    /// paragraph that a running line has gives way to another one with its
+    /// letters that stands on a line with the words before or behind it.
+    fn give_way(&mut self, runs: impl Fn(&Rect) -> bool) {
+        for k in 0..self.matched.len() {
+            let i = self.matched[k];
+            if !runs(&self.spans[i].bbox) {
+                continue;
+            }
+            let near = [k.checked_sub(1), Some(k + 1)].into_iter().flatten();
+            let near = near.filter_map(|k| Some(self.spans[*self.matched.get(k)?].bbox));
+            let near: Vec<Rect> = near.filter(|r| !runs(r)).collect();
+            let beside = |&j: &usize| {
+                let (own, em) = (self.spans[j].bbox, self.spans[j].font_size);
+                !self.used[j]
+                    && !runs(&own)
+                    && near.iter().any(|r| {
+                        let gap = (r.x - own.right()).max(own.x - r.right());
+                        (r.y - own.y).abs() <= 0.6 * em && gap <= 4. * em
+                    })
+            };
+            let places = self.prefixes.get(&self.keys[i]).into_iter().flatten();
+            if let Some(j) = places.take(MAX_PLACES).copied().find(beside) {
+                (self.used[i], self.used[j]) = (false, true);
+                self.matched[k] = j;
+                if let Some(places) = self.prefixes.get_mut(&self.keys[i]) {
+                    places.push_front(i);
+                }
+            }
+        }
+    }
+
+    /// The letters, the place and the size of each run of the last paragraph.
+    fn printed(&self) -> Vec<(&str, Rect, f32)> {
+        let span = |i: usize| (self.spans[i].bbox, self.spans[i].font_size);
+        let run = |&i: &usize| (self.keys[i].as_str(), span(i).0, span(i).1);
+        self.matched.iter().map(run).collect()
+    }
+
     /// After taking a counter from one end, the other runs can locate
     /// the retained words exactly, without consuming them a second time.
     fn retained(&self, text: &str) -> Option<Rect> {
@@ -497,6 +536,16 @@ fn paragraphs(
         if paragraph.starts_with('#') {
             location = desk.title_box(paragraph, location).or(location);
         }
+        // A running line in the middle of the paragraph.
+        let mut stuck = None;
+        if location.is_some_and(|at| desk.crosses(&at)) {
+            positions.give_way(|run| desk.stands(run));
+            stuck = desk.cut_out(paragraph, &positions.printed(), positions.key);
+        }
+        if let Some((_, at)) = &stuck {
+            location = at.or(location);
+        }
+        let paragraph = stuck.as_ref().map_or(paragraph, |(rest, _)| rest);
         let rest = desk.take(paragraph, location);
         let paragraph = match rest.as_deref().map(str::trim) {
             None => paragraph,

@@ -39,11 +39,12 @@ def text(words, place, kind=OTHER, props=(), inside=False):
     return ppt_holder(0xF004, form(), *([fopt(props)] if props else ()), anchor(place, inside), box)
 
 
-def group(place, inner, *members):
+def group(place, inner, *members, props=()):
     """A group whose members count in the space `inner`: left, top, width and height."""
     left, top, width, height = inner
     space = ppt_record(0xF009, struct.pack("<4i", left, top, left + width, top + height), version=1)
-    return ppt_holder(0xF003, ppt_holder(0xF004, space, form(0, 0x201), anchor(place)), *members)
+    own = [fopt(props)] if props else []
+    return ppt_holder(0xF003, ppt_holder(0xF004, space, form(0, 0x201), *own, anchor(place)), *members)
 
 
 def picture(place, number=1, *more):
