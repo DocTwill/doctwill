@@ -415,10 +415,12 @@ impl<'a> Row<'a> {
         // A Roman number has no value here.
         let own = |n: Option<usize>| n.is_none_or(|n| n == page + 1);
         let own = self.numbered().is_some_and(|(last, n)| last && own(n));
-        if own && !only || margins.shared(self, page) {
-            Leaves::Named
-        } else {
+        if !(own && !only || margins.shared(self, page)) {
             Leaves::Never
+        } else if margins.titled(self, page) {
+            Leaves::Whole
+        } else {
+            Leaves::Named
         }
     }
 
@@ -504,9 +506,11 @@ impl<'a> Row<'a> {
     }
 
     /// The words of each part of the line, as `spell` writes them: runs that a
-    /// quad or more sets apart from the others. Without the page number.
-    fn parts(&self, page: usize) -> Vec<String> {
-        let number = self.folio(page).map_or(0..0, |f| f.at);
+    /// quad or more sets apart from the others. Without the page number, which
+    /// stands apart where the numbers of the line are words, a `whole` one.
+    fn parts(&self, page: usize, whole: bool) -> Vec<String> {
+        let number = self.folio(page).filter(|f| f.apart || !whole);
+        let number = number.map_or(0..0, |f| f.at);
         let mut parts: Vec<Range<usize>> = Vec::new();
         let mut right = f32::NEG_INFINITY;
         for (s, at) in self.spans.iter().zip(self.places()) {
@@ -586,6 +590,8 @@ enum Leaves {
     Said,
     /// It leaves also after a line that says them with other numbers.
     Named,
+    /// Its numbers are words too, and with other ones it is another line.
+    Whole,
     Never,
 }
 
@@ -1127,6 +1133,57 @@ impl Margins {
         row.names().iter().any(|keys| keys.iter().all(copied))
     }
 
+    /// Whether the numbers of a line that the file tags are some of its words,
+    /// as in "Attachment 2": another page has the same ones, or the page shows
+    /// its number in a line of its own, and they go with the pages on no more
+    /// than half of the steps from one page to the next.
+    fn titled(&self, row: &Row, page: usize) -> bool {
+        let digit = |word: &&String| word.starts_with(|c: char| c.is_ascii_digit());
+        let own = Mark {
+            y: row.y,
+            tall: row.tall,
+            x0: row.rect.x,
+            x1: row.rect.x + row.rect.width,
+            key: squeeze(&row.text),
+            words: words(&row.text),
+        };
+        // The word for a page says what its number is.
+        let said = || own.words.windows(2).any(|w| alone(&w.join(" ")));
+        if !own.words.iter().any(|w| digit(&w)) || said() {
+            return false;
+        }
+        let alike = |j: usize| {
+            if j == page {
+                return Some((j, &own));
+            }
+            let marks = self.page(j)?.iter();
+            let marks = marks.filter(|o| {
+                let [a, b] = [*o, &own].map(|m| m.words.iter().filter(|w| !digit(w)));
+                a.eq(b)
+            });
+            let steps = marks.filter_map(|o| {
+                let step = match j < page {
+                    true => step(o, &own, page - j),
+                    false => step(&own, o, j - page),
+                };
+                Some((step?, o))
+            });
+            steps.min_by_key(|(step, _)| *step).map(|(_, o)| (j, o))
+        };
+        let around = page.saturating_sub(AROUND)..=page.saturating_add(AROUND);
+        let lines: Vec<(usize, &Mark)> = around.filter_map(alike).collect();
+        let steps = lines.windows(2).map(|pair| {
+            let [(i, a), (j, b)] = [pair[0], pair[1]];
+            step(a, b, j - i).unwrap_or(Step::Other)
+        });
+        let steps: Vec<Step> = steps.collect();
+        let many = |step: Step| steps.iter().filter(|s| **s == step).count();
+        let on = many(Step::Counts).max(many(Step::Back));
+        let marks = self.page(page).unwrap_or_default();
+        let other = |m: &Mark| alone(&m.key) && !m.words.iter().any(|w| own.words.contains(w));
+        2 * on <= steps.len() && (many(Step::Stays) > 0 || marks.iter().any(other))
+    }
+
     /// The pages that a line larger than the text must stand on.
     fn many(&self) -> usize {
         MANY.0
@@ -1406,6 +1463,8 @@ struct First {
     parts: Vec<String>,
     /// Other numbers do not make it another line.
     named: bool,
+    /// Its numbers are words.
+    whole: bool,
     /// The page number beside them.
     number: Option<folios::Printed>,
 }
@@ -1707,8 +1766,9 @@ impl Furniture {
                      (leaves, counts): (Leaves, bool),
                      header: bool,
                      rest: &dyn Fn(&str) -> bool| {
-            let named = leaves == Leaves::Named;
-            let mut parts = (named || leaves == Leaves::Said).then(|| row.parts(page))?;
+            let (named, whole) = (leaves == Leaves::Named, leaves == Leaves::Whole);
+            let some = named || whole || leaves == Leaves::Said;
+            let mut parts = some.then(|| row.parts(page, whole))?;
             // Beside a name, a number or a letter makes no other line.
             let name = |part: &String| letters(part) >= MIN_LETTERS;
             if named && parts.iter().any(name) {
@@ -1719,6 +1779,7 @@ impl Furniture {
             Some(First {
                 parts,
                 named,
+                whole,
                 number,
             })
         };
@@ -2020,7 +2081,9 @@ impl Furniture {
         }
         let mut stays = stays.into_iter();
         self.lines.retain_mut(|line| {
-            // What the line says, and what names it whatever its numbers.
+            // What the line says, and what names it whatever its numbers. Another
+            // page can have the same line in other pieces.
+            told.insert(line.key.clone());
             told.insert(named(line.key.clone()));
             told.extend(line.parts.iter().map(|part| named(squeeze(part))));
             told.extend(line.parts.iter().cloned());
@@ -2060,7 +2123,7 @@ impl Furniture {
             under: None,
             sure: false,
             doubt: false,
-            parts: row.parts(page),
+            parts: row.parts(page, first.as_ref().is_some_and(|f| f.whole)),
             first,
         });
         self.lines.last_mut()
