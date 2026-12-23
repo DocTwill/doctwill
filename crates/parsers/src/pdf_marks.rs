@@ -1385,6 +1385,13 @@ mod tests {
     }
 
     #[test]
+    fn an_item_without_words_ends_with_its_line() {
+        for text in ["- *one*\n-   \n- two", "-   \n*one*", "- *one*\n-   \ntwo"] {
+            assert_eq!(ours(text), text);
+        }
+    }
+
+    #[test]
     fn our_marks_stand_where_a_reader_takes_them_for_marks() {
         for (text, wanted) in [
             // Right where they are.

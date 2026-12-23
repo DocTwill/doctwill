@@ -2068,8 +2068,8 @@ const OPENING: [char; 11] = ['(', '[', '"', '“', '‘', '（', '「', '『', '
 /// Whether the first word of the next line would not have fit behind this one before the right edge of
 /// the column, a word space apart. Chinese and Japanese lines break behind any letter.
 pub(super) fn wraps(a: &Piece, b: &Piece, right: f32) -> bool {
-    let next = b.text();
-    let next = next.trim_start();
+    let text = b.text();
+    let next = text.trim_start();
     let begin = next.trim_start_matches(OPENING);
     let word = if begin.starts_with(paint::cjk) {
         next.chars().count() - begin.chars().count() + 1
@@ -2078,7 +2078,7 @@ pub(super) fn wraps(a: &Piece, b: &Piece, right: f32) -> bool {
             .next()
             .map_or(0, |word| word.chars().count())
     };
-    let share = word as f32 / next.chars().count().max(1) as f32;
+    let share = word as f32 / text.chars().count().max(1) as f32;
     a.x1 + 0.25 * a.em + share * (b.x1 - b.x0) > right
 }
 
@@ -2091,21 +2091,20 @@ pub(super) fn wraps(a: &Piece, b: &Piece, right: f32) -> bool {
 // next line begins, so that the line has to be long.
 pub(super) fn runs_on(a: &Piece, b: &Piece, right: f32) -> bool {
     let (line, next) = (a.text(), b.text());
-    let first = next.chars().find(|c| c.is_letter_or_digit());
-    let plain = first.is_some_and(uncased)
-        && next
-            .trim_start()
-            .trim_start_matches(OPENING)
-            .starts_with(uncased);
-    let edge = if plain {
-        line.trim().chars().nth(LONG - 1).is_some()
-    } else {
-        line.split_whitespace().nth(1).is_some()
-    };
-    let last = line.trim_end();
-    let lower = plain || first.is_some_and(char::is_lowercase);
-    let on = last.ends_with('-') || lower && !ends_sentence(last);
-    edge && on && wraps(a, b, right)
+    let begin = next.trim_start().trim_start_matches(OPENING);
+    if begin.starts_with(uncased) {
+        let line = line.trim();
+        let long = line.chars().nth(LONG - 1).is_some();
+        return long && (line.ends_with('-') || !ends_sentence(line)) && wraps(a, b, right);
+    }
+    if line.split_whitespace().nth(1).is_none() {
+        return false;
+    }
+    let last = a.bits.last().map_or("", |b| b.text.trim_end());
+    let first = b.bits.first().map_or("", |b| b.text.trim_start());
+    let first = first.chars().find(|c| c.is_letter_or_digit());
+    let lower = first.is_some_and(char::is_lowercase);
+    (last.ends_with('-') || !ends_sentence(last) && lower) && wraps(a, b, right)
 }
 
 /// Whether the rows are the lines of a paragraph whose words stand far apart, as in the recognised text of
@@ -4821,6 +4820,62 @@ pub(super) mod tests {
                 "(iii) the day on which the captains give up the boats."
             ]
         );
+    }
+
+    #[test]
+    fn a_saying_beside_a_paragraph_stays_out_of_its_lines() {
+        // The lines stand so far apart that each one of the saying fits between two of them.
+        let text = [
+            "The boats of the harbour left on the first day of the month, and all of",
+            "them came back with so much fish that every house of the town",
+            "had to help with the salt until the",
+            "end of the next day, when the pilots",
+            "closed the old gates and went home",
+            "to sleep until the bells of the church",
+            "called them back to the pier. The board had a plan for all of the days",
+            "that came after this one, and it was read to the captains at noon.",
+        ];
+        let saying = [
+            "A town helps",
+            "its boats and",
+            "their crews",
+            "with the salt",
+        ];
+        let read = |right: bool, first: bool, size: f32| {
+            let (inner, beside) = if right { (72., 330.) } else { (240., 100.) };
+            let line = |(i, text)| {
+                let x = if (2..6).contains(&i) { inner } else { 72. };
+                (text, x, 700. - 20. * i as f32)
+            };
+            let lines: Vec<_> = text.into_iter().enumerate().map(line).collect();
+            let line = |(i, text)| (text, beside, 668. - 20. * i as f32);
+            let saying: Vec<_> = saying.into_iter().enumerate().map(line).collect();
+            let mut spans = painted(&lines, 6.);
+            let mut late = painted(&saying, 0.6 * size);
+            for span in &mut late {
+                (span.font_size, span.bbox.height) = (size, size);
+            }
+            if first {
+                spans.splice(0..0, late);
+            } else {
+                spans.extend(late);
+            }
+            for (sequence, span) in spans.iter_mut().enumerate() {
+                span.sequence = sequence;
+            }
+            bodies(&spans).1.join(" ")
+        };
+        for (right, first) in [(false, false), (true, false), (false, true), (true, true)] {
+            for size in [10., 14.] {
+                let all = read(right, first, size);
+                for whole in [text.join(" "), saying.join(" ")] {
+                    assert!(
+                        all.contains(&whole),
+                        "right {right}, first {first}, size {size}: {all}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
