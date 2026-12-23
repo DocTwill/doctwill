@@ -121,6 +121,8 @@ OCR is off unless asked. For a standalone image file without OCR, `convert` sugg
 
 All outputs include recognized text. Structured outputs also identify the source picture. The JSON lists picture readings under `readings` (where it stands, the provider and model, the status, the confidence, what was sent and why it was not read), and each block of its text has `reading`, the index of its entry. The XML writes the same entries as `<reading>` elements and gives each element of picture text a `reading` attribute. The HTML marks those elements with `data-reading` and lists the readings at the end of the page. A chunk names them in `source.readings`. Text read from pictures has the kinds of any other text: headings, paragraphs, tables and code.
 
+Without OCR, `extract_images=True` gives the pictures themselves, for `json` under `images` and for `chunks` as the attribute `images` of the list. Each chunk names its pictures in `packet["images"]`. [Pictures without OCR](ocr.md#pictures-without-ocr) says what an entry holds.
+
 ## Embedded recordings
 
 `video` enables [video and audio readings](video.md) separately from OCR. It defaults to off. Select a provider, a `Video` configuration or a callback. A hosted provider receives recording data. The per-document defaults are 600 seconds and 32 calls. Model-generated statements have timed sources. Invalid configuration can raise `doctwill.VideoSettingError`.

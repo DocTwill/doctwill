@@ -15,6 +15,7 @@ mod edges;
 mod effort;
 mod folders;
 mod frames;
+mod handed;
 mod item_numbers;
 mod legacy_cad;
 mod long_sheets;
@@ -321,7 +322,7 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
             read => read?,
         },
         f if office::reads(f) => {
-            let file = session.ocr().then(|| bytes.clone());
+            let file = session.media().then(|| bytes.clone());
             office::parse(out, bytes, session).map_err(|error| {
                 // All Office streams come from the bytes already in memory.
                 // A failed checksum or decompression is a document error.
@@ -394,7 +395,7 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
             }
             // The XML or text reader keeps its original output even if
             // the optional drawing exceeds a separate rendering limit.
-            if session.ocr()
+            if session.media()
                 && (format == Format::Xml
                     || (format == Format::Txt
                         && Format::detect(std::path::Path::new(&out.doc.metadata.filename)).ok()

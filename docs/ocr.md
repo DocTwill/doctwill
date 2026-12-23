@@ -120,6 +120,43 @@ Drawings use the fonts installed on the machine. The reader targets 42 pixels pe
 
 An uncompressed SVG keeps its XML or plain text. With OCR enabled, the recognized text is added to that output, so the same words can appear twice. OCR and PNG export render paths, basic shapes, text, groups, transforms, gradients and bounded copies of elements in the same drawing. The renderer accepts simple inline presentation styles. It rejects stylesheets, scripts, embedded images, nested SVG, filters, masks, patterns, clips, markers, dashed strokes and recursive references. It never opens a file or network address named in a drawing. If the renderer rejects an SVG, OCR records a failed reading with the reason and sends no picture. An Office image that pairs an SVG with a PNG fallback yields just one reading.
 
+## Pictures without OCR
+
+Without a recognizer, `extract_images=True` hands you the pictures of a document as OCR would get them: upright, in RGB, with white behind transparent parts, each as a PNG file. It works for every format that can hold a picture, and gives the pages of a scanned PDF as pictures too. Nothing leaves your machine.
+
+~~~python
+import base64
+from pathlib import Path
+
+import doctwill
+
+for doc in doctwill.ingest("report.docx", extract_images=True):
+    for image in doc.images:
+        Path(f"{image['id']}.png").write_bytes(base64.b64decode(image["data"]))
+        print(image["id"], image["passages"], image["places"][0])
+    for packet in doc.chunks:
+        print(packet["id"], packet.get("images", []))
+~~~
+
+`load()` gives the same list as `Document.images`, `convert(..., to="json")` under `images`, and `convert(..., to="chunks")` as the attribute `images` of its list. Without the option no output changes.
+
+| Field | What it holds |
+| --- | --- |
+| `id` | `img-` and twelve hex digits from the digest of its pixels. The same picture has the same id in every run and every format. An OCR reading of it has a `sha256` that begins with these digits. |
+| `data`, `media_type`, `sha256` | The PNG file in base64, `image/png`, and the digest of the file. |
+| `width`, `height` | Its size in pixels. |
+| `object` | `page` for a rendered PDF page, `file` for a file that is a picture, `picture` for any other. |
+| `source` | Where it stands first: its page, slide, sheet and cell, or element. |
+| `places` | Every place that shows it, in the order of the text. Each has a `source` and, where they are known, `block` (the entry of `blocks` with its sign), `bbox_pt` (left, top, right and bottom in points, for PDF and in `ingest()` for PPTX), `alt` (the description that the file gives), `caption` (the title above or below it) and `frame` (the page of a TIFF file). |
+| `skip` | Only for a picture that OCR would not get, with the reason: it is small, nothing in it can be text, or the text has what it shows. |
+| `passages` | In `ingest()` and for chunks: the ids of the passages that show it. |
+
+A picture that comes again is in the list once, with all its places. The text has a sign where it stands, `![a red pump](img-3f9c2a81b04d.png)`, with the description that the file gives. Save each picture under its id beside the Markdown, or beside the HTML of `Document.render("html")`, and a viewer shows it there. Passages have the signs too. Search texts keep the description and leave out the id. On a worksheet the rows beside a picture say what it shows, so their passage names it as well. No passage holds a picture itself.
+
+A picture with `skip` has no sign and belongs to no passage. In `load()`, `force_ocr=True` gives small pictures a sign.
+
+What [OCR does not read](#every-picture-like-object) is not given either: hidden and deleted pictures, those that fill a shape, and files that the document only links to. A warning names those that a reader of the document sees: `Left out 1 picture: slide 3 (it fills a shape).` The limits `max_pixels` and `max_media_bytes` apply as in [Loader options](loaders.md#loader-options). Pictures of DOCX and PPTX files share the part of `max_archive_bytes` that the text leaves.
+
 ## Any image as PNG
 
 `doctwill.to_png(source, *, dpi=None)` returns a list of PNG byte strings without running OCR. Pass a local path, `bytes` or an open binary file. The reader detects the format by content and writes the pixels without source metadata. A binary file is read from its current position and stays open. Each PDF or TIFF page gives one PNG in page order. An icon uses the image with the largest pixel area, breaking ties by color depth and then by file order. An animation gives its first frame. An animated PNG can fall back to its default still picture when the first frame is unreadable.

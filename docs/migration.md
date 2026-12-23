@@ -7,10 +7,11 @@ Rebuild your index: passages and search units change in PDFs, slide decks, workb
 - **Slides.** The title of a PPT slide is a heading of level 2, `## Results`, as in PPTX and ODP files. PPTX and PPT slides of three or more parts have headings of level 3 below it.
 - **Search texts** write `m²` as `m2` and `CO₂` as `CO2`. Give questions the same form with `index_text()`. A small table and the short text beside it are one search unit now, and long tables of contents have units of their own with `contents: True`, which a search can leave out.
 - **Limits.** With `extract_images=True`, `load()` leaves out a picture beyond `max_pixels` or `max_media_bytes` and says so in `warnings`, where it ended with `LimitError` before. JSON files with their records in an object end at a whole record. A file that is a picture itself still raises the error.
+- **Pictures.** `load(extract_images=True)` gives each picture [as OCR would get it](ocr.md#pictures-without-ocr): upright, in RGB, with white behind transparent parts, and no longer as the file stores it. One that comes again is in `images` once, with all its `places`, and a scanned page of a PDF comes as the page. The text has `![description](img-3f9c2a81b04d.png)` where it had `[Image 640 × 480]`. All keys of an entry are still there.
 - **Gnumeric, SYLK and DIF files** are read without LibreOffice, also when they are named `.xls`. A Gnumeric file holds no results of formulas: `read_workbook()` lists them in `uncached_formulas`.
 - **XML and HTML from `convert()`.** A line break is `<br/>` within `<p>`, where there were two `<p>`. What stands below an item of a list is inside `<item>`, and a table in a cell is inside `<cell>`. Take the new [`convert.xsd`](convert.xsd).
 - **Pictures that OCR leaves out.** When you read with OCR, a DOCX or PPTX file with such a picture, as one that fills a shape or stands in a footnote, has the status `partial` in `ingest()`, where it was `ok`.
-- **Rust.** `Format` has three more variants, `Slk`, `Dif` and `Gnumeric`, so an exhaustive `match` needs them.
+- **Rust.** `Format` has three more variants, `Slk`, `Dif` and `Gnumeric`, so an exhaustive `match` needs them. `Picture` has four more fields.
 - **Passwords.** Indexes of workbooks with macros and of Power BI files that an earlier version made may hold a password that stands in a message, a formula or a parameter. Rebuild them.
 
 Details: [0.4.0 in the changelog](../CHANGELOG.md#040-23-december-2026).

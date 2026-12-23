@@ -552,7 +552,7 @@ fn read(
                             )
                     })
                 });
-            if !session.ocr()
+            if !session.media()
                 && !metafiles
                 && !(format == Format::Odp && session.services.video.is_some())
             {
@@ -772,7 +772,7 @@ fn read(
         even = labels.even();
         session.cut = Some(labels.cut(document.one().as_doc()).map(Into::into));
         let bytes = doc_bytes.as_deref().unwrap_or_default();
-        let floating = match session.ocr() {
+        let floating = match session.media() {
             true => labels.floating(bytes),
             false => Vec::new(),
         };
@@ -1078,7 +1078,7 @@ fn read(
                     kept?;
                 }
             } else if slides
-                && !session.media()
+                && !session.ocr()
                 && let Element::Image(image) = &item
             {
                 let words = image.alt_text.clone();
@@ -1172,11 +1172,26 @@ fn picture(
     sign: Sign,
 ) -> Result<usize> {
     let (mut drawing, mut words, mut linked) = (None, String::new(), false);
+    let mut signed = false;
     if let Element::Image(image) = &mut item {
         let data = image.data.take();
+        if let Some(data) = data.as_ref().filter(|_| session.hands()) {
+            signed = crate::media::given(out, session, &source, image.alt_text.as_deref(), data)?;
+        }
         drawing = data.filter(|data| draws(session, data));
         words = image.alt_text.clone().unwrap_or_default();
         linked = image.source_url.is_some();
+    }
+    if signed {
+        if linked {
+            // The address of a picture that lies elsewhere is a sign of its own.
+            let address = writer.markdown(&mut item);
+            out.prose(trim(&address), Kind::Text, source.clone(), None)?;
+        }
+        if let Some(data) = drawing {
+            crate::media::drawn(out, session, source, &data)?;
+        }
+        return Ok(0);
     }
     let shown = writer.markdown(&mut item);
     let shown = trim(&shown);
@@ -1219,14 +1234,20 @@ fn render(
         Element::Table(table) => {
             return render_table(out, session, writer, table, source, None, 0);
         }
-        Element::Image(im) if session.media() => {
+        Element::Image(im) if session.ocr() => {
             if let Some(data) = &im.data {
+                session.handed.words = im.alt_text.clone();
                 crate::media::embedded(out, session, source.clone(), data)?;
                 return crate::media::drawn(out, session, source, data);
             }
             (Kind::Image, None)
         }
         Element::Image(im) => {
+            if let Some(data) = im.data.as_ref().filter(|_| session.hands())
+                && crate::media::given(out, session, &source, im.alt_text.as_deref(), data)?
+            {
+                return crate::media::drawn(out, session, source, data);
+            }
             // The writer takes the element, so a metafile keeps its bytes for its own text.
             drawing = im
                 .data
@@ -1407,18 +1428,33 @@ fn render_table(
             if let Some(looks) = looks.get_mut(r) {
                 looks.extend(look(cell, row.is_header).map(|look| (column, look)));
             }
-            for el in &cell.content {
+            pictures::describe(&mut cell.content, false);
+            for el in &mut cell.content {
+                let mut sign = None;
                 if let Element::Image(image) = el
                     && let Some(data) = &image.data
                 {
                     if session.media() {
+                        // The sign of a picture stands in its cell. What OCR reads stands before the table.
+                        let aside = session.hands() && !session.ocr();
+                        session.handed.aside = aside.then(Vec::new);
+                        session.handed.words = image.alt_text.clone();
                         crate::media::embedded(out, session, source.clone(), data)?;
+                        session.handed.words = None;
+                        let signs = session.handed.aside.take().unwrap_or_default();
+                        sign = (!signs.is_empty()).then(|| signs.join(" "));
                     }
                     crate::media::drawn(out, session, source.clone(), data)?;
                 }
+                if let Some(sign) = sign {
+                    let line = vec![InlineContent::Text(TextSpan::plain(sign))];
+                    *el = Element::Paragraph(office_oxide::ir::Paragraph {
+                        content: line,
+                        ..Default::default()
+                    });
+                }
             }
             drop_breaks(&mut cell.content);
-            pictures::describe(&mut cell.content, false);
             writer.cite(&mut cell.content);
             text::mark_scripts(&mut cell.content);
             let section = Section {

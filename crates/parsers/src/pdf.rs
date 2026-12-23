@@ -25,6 +25,7 @@ use doctwill_pdf::{
 };
 use regex::Regex;
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::cell::{LazyCell, OnceCell};
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -1744,7 +1745,7 @@ fn write<'p>(
             first_byte = out.doc.content.len();
             continue;
         }
-        if session.ocr()
+        if session.media()
             && let Some(reason) = layers.omission(i)
         {
             session.incomplete = true;
@@ -1832,7 +1833,7 @@ fn write<'p>(
                 }
             }
         }
-        if session.ocr() {
+        if session.media() {
             let bounds = Rect::from_points(vx, vy, vx2, vy2);
             pictures.retain(|p| bounds.intersects(&p.bbox));
         }
@@ -1841,10 +1842,15 @@ fn write<'p>(
             .map(|p| p.bbox.width * p.bbox.height)
             .sum::<f32>()
             / ((x2 - x) * (y2 - y)).max(1.);
-        let poor = (session.ocr() || estimate)
-            && ((unmapped && pdf.has_unreadable_run(i)) || garbled(&md));
+        // Where nobody reads the pages, the text of a page with a ruled table is not written yet.
+        let told = match direct_grid && session.hands() {
+            true => Cow::from(spans.iter().map(|s| s.text.as_str()).collect::<String>()),
+            false => Cow::from(&md),
+        };
+        let poor = (session.media() || estimate)
+            && ((unmapped && pdf.has_unreadable_run(i)) || garbled(&told));
         let dominant = coverage >= 0.55
-            && md
+            && told
                 .chars()
                 .map(|c| if matches!(c, '一'..='鿿') { 3 } else { 1 })
                 .sum::<usize>()
@@ -1885,8 +1891,8 @@ fn write<'p>(
         let mut raster = None;
         // A page whose answer is there already is not drawn again.
         let drawn = whole.then(|| session.drawn(i)).flatten();
-        if whole && drawn.is_none() {
-            if out.limits.max_pixels == 0 {
+        if session.media() && page_ocr && drawn.is_none() {
+            if out.limits.max_pixels == 0 && whole {
                 return Err(Error::Limit("max_pixels", 0));
             }
             let dpi = page_dpi(&spans, &pictures, (x2 - x, y2 - y), out.limits.max_pixels);
@@ -1894,6 +1900,8 @@ fn write<'p>(
                 .unwrap_or_else(|_| Err(invalid("internal error while drawing the page")));
             match drawing {
                 Ok(image) => raster = Some(image),
+                // The document stands without the picture of a page that nobody reads.
+                Err(error) if !whole => media::refused(out, session, &source, error)?,
                 Err(error @ Error::Limit(..)) => return Err(error),
                 // Reading pictures must not cost the text. This page keeps
                 // its text layer, and the other pages are read as usual.
@@ -1922,69 +1930,82 @@ fn write<'p>(
                     "Incomplete PDF page {page}. Could not decode {failed} image(s)."
                 ));
             }
-            let n = session.services.context_pages;
-            let mut context = Vec::new();
-            let mut bytes = 0usize;
-            for j in i.saturating_sub(n)..(i + 1 + n).min(pages) {
-                if i == j || matches!(image, Look::Drawn(_)) {
-                    continue;
-                }
-                let pixels = out.limits.max_pixels.min(2_000_000);
-                let neighbor = match quietly(|| render(pdf, j, pixels)) {
-                    Ok(Ok(neighbor)) => neighbor,
-                    Ok(Err(error @ Error::Limit(..))) => return Err(error),
-                    // It only gives context here and is told at its own turn.
-                    _ => continue,
+            let area = Rect {
+                x: vx.min(vx2),
+                y: vy.min(vy2),
+                width: (vx2 - vx).abs(),
+                height: (vy2 - vy).abs(),
+            };
+            if session.hands()
+                && let Look::Pixels(image) = image
+            {
+                let place = Place {
+                    object: "page",
+                    ..Place::picture(source.clone())
                 };
-                bytes = bytes.saturating_add(neighbor.len());
-                if bytes > out.limits.max_media_bytes {
-                    return Err(Error::Limit("max_media_bytes", out.limits.max_media_bytes));
+                let sign = out.doc.blocks.len();
+                let skip = picture::no_text(image);
+                session.hand(out, image, &place, skip)?;
+                if out.doc.blocks.len() > sign {
+                    bbox(&mut boxes, sign, area, height);
                 }
-                context.push(neighbor);
-            }
-            let place = Place {
-                source: source.clone(),
-                object: "page",
-                frame: None,
-                line: None,
-                neighbors: context,
-                png: None,
-                skip: None,
-            };
-            let first = out.doc.blocks.len();
-            let blank = match image {
-                Look::Pixels(image) => failed > 0 && picture::no_text(image).is_some(),
-                Look::Drawn(_) => false,
-            };
-            if blank {
-                session.skipped_image(out, &source, "page image decode failed");
-                unread.push(page);
-            } else if let Some(text) = session.read(out, image, place)? {
-                if failed == 0 && omitted == 0 {
-                    session.drew(i, out);
-                }
-                // Every block of the page's text stands on the whole page.
-                for index in first..out.doc.blocks.len() {
-                    bbox(
-                        &mut boxes,
-                        index,
-                        Rect {
-                            x: vx.min(vx2),
-                            y: vy.min(vy2),
-                            width: (vx2 - vx).abs(),
-                            height: (vy2 - vy).abs(),
-                        },
-                        height,
-                    );
-                }
-                if dominant && !empty && !poor && !clean_key(&text).contains(&clean_key(&md)) {
-                    out.block(md.trim(), Kind::Text, source.clone(), None)?;
-                }
-                read = true;
-            } else {
-                unread.push(page);
             }
             rendered = true;
+            // Where nobody reads the page, its own text goes on as it is.
+            if whole {
+                let n = session.services.context_pages;
+                let mut context = Vec::new();
+                let mut bytes = 0usize;
+                for j in i.saturating_sub(n)..(i + 1 + n).min(pages) {
+                    if i == j || matches!(image, Look::Drawn(_)) {
+                        continue;
+                    }
+                    let pixels = out.limits.max_pixels.min(2_000_000);
+                    let neighbor = match quietly(|| render(pdf, j, pixels)) {
+                        Ok(Ok(neighbor)) => neighbor,
+                        Ok(Err(error @ Error::Limit(..))) => return Err(error),
+                        // It only gives context here and is told at its own turn.
+                        _ => continue,
+                    };
+                    bytes = bytes.saturating_add(neighbor.len());
+                    if bytes > out.limits.max_media_bytes {
+                        return Err(Error::Limit("max_media_bytes", out.limits.max_media_bytes));
+                    }
+                    context.push(neighbor);
+                }
+                let place = Place {
+                    source: source.clone(),
+                    object: "page",
+                    frame: None,
+                    line: None,
+                    neighbors: context,
+                    png: None,
+                    skip: None,
+                };
+                let first = out.doc.blocks.len();
+                let blank = match image {
+                    Look::Pixels(image) => failed > 0 && picture::no_text(image).is_some(),
+                    Look::Drawn(_) => false,
+                };
+                if blank {
+                    session.skipped_image(out, &source, "page image decode failed");
+                    unread.push(page);
+                } else if let Some(text) = session.read(out, image, place)? {
+                    if failed == 0 && omitted == 0 {
+                        session.drew(i, out);
+                    }
+                    // Every block of the page's text stands on the whole page.
+                    for index in first..out.doc.blocks.len() {
+                        bbox(&mut boxes, index, area, height);
+                    }
+                    if dominant && !empty && !poor && !clean_key(&text).contains(&clean_key(&md)) {
+                        out.block(md.trim(), Kind::Text, source.clone(), None)?;
+                    }
+                    read = true;
+                } else {
+                    unread.push(page);
+                }
+            }
         }
         if unmapped {
             session.incomplete |= !read;
@@ -2377,9 +2398,9 @@ fn write<'p>(
                     session,
                     source,
                     pictures,
-                    coverage,
+                    (coverage, height, &mut boxes),
                     (pdf, i, upright.get(&i)),
-                    (&mut mask_work, &mut boxes, height),
+                    &mut mask_work,
                 )?;
             }
         }
@@ -2554,51 +2575,62 @@ fn extract_pictures(
     out: &mut Builder,
     session: &mut Session,
     source: Source,
-    mut pictures: Vec<doctwill_pdf::extractors::images::PdfImageHandle<'_>>,
-    coverage: f32,
-    (pdf, page, turn): (&PdfDocument, usize, Option<&super::pdf_upright::Turn>),
-    (mask_work, boxes, height): (&mut pictures::Work, &mut Map<String, Value>, f32),
+    pictures: Vec<doctwill_pdf::extractors::images::PdfImageHandle<'_>>,
+    (coverage, height, boxes): (f32, f32, &mut Map<String, Value>),
+    sheet: (&PdfDocument, usize, Option<&super::pdf_upright::Turn>),
+    mask_work: &mut pictures::Work,
 ) -> Result<()> {
     // A scan filling a page with its own text was already considered with
     // the page. The same rule applies however the scanner divided it.
-    if session.ocr()
-        && !session.options.extract_images
-        && session.services.scope != Scope::Pictures
-        && coverage >= 0.8
-    {
-        return Ok(());
-    }
+    let said = session.services.scope != Scope::Pictures && coverage >= 0.8;
     if pictures.is_empty() {
         return Ok(());
     }
-    let paint = if session.ocr() {
-        quietly(|| pictures::Page::read(pdf, page)).unwrap_or_default()
-    } else {
-        pictures::Page::default()
+    // Small ones among them never come to be read.
+    session.passed();
+    if said && !session.hands() {
+        return Ok(());
+    }
+    // A caller who gets the pictures gets this one too, but its text is read already.
+    let scope = session.scope;
+    if said {
+        session.scope = Scope::Pages;
+    }
+    let place = (height, boxes);
+    let result = place_pictures(out, session, &source, pictures, sheet, mask_work, place);
+    session.scope = scope;
+    result
+}
+
+fn place_pictures(
+    out: &mut Builder,
+    session: &mut Session,
+    source: &Source,
+    mut pictures: Vec<doctwill_pdf::extractors::images::PdfImageHandle<'_>>,
+    (pdf, page, turn): (&PdfDocument, usize, Option<&super::pdf_upright::Turn>),
+    mask_work: &mut pictures::Work,
+    (height, boxes): (f32, &mut Map<String, Value>),
+) -> Result<()> {
+    let small = session.hands();
+    // What a caller gets counts by its file. The room for the work on it is another one.
+    let room_for_work = match small {
+        true => out.limits.max_media_bytes.max(64 << 20),
+        false => out.limits.max_media_bytes,
     };
+    // Every reading has an entry of its own. Pictures for the caller have none.
+    let room = |out: &Builder| small || out.doc.readings.len() < out.limits.max_entries;
+    let paint = quietly(|| pictures::Page::read(pdf, page)).unwrap_or_default();
     // A temporary turn used only for text layout is not the viewer's
     // rotation. A real /Rotate folded into the content already counts.
     let undo = turn
         .filter(|t| !t.shown)
         .map(|t| t.back())
         .unwrap_or_default();
-    let rotation = if session.ocr() {
-        pdf.get_page_rotation(page).unwrap_or(0)
-    } else {
-        0
-    };
-    let mut bands = Vec::new();
-    let mut groups = session
-        .ocr()
-        .then(|| pictures::groups(&mut pictures, out.limits.max_pixels.min(32_000_000)));
-    let reuse = if session.ocr() && !session.options.extract_images {
-        pictures::Reuse::plan(&paint, &pictures, mask_work)
-    } else {
-        pictures::Reuse::default()
-    };
-    let mut single = (0..pictures.len()).map(|i| (i..i + 1, None));
+    let rotation = pdf.get_page_rotation(page).unwrap_or(0);
+    let mut groups = pictures::groups(&mut pictures, out.limits.max_pixels.min(32_000_000));
+    let reuse = pictures::Reuse::plan(&paint, &pictures, mask_work);
     let mut short_drawings = HashSet::new();
-    // What is read from a picture stands where the picture does.
+    // What is read from a picture, and its sign, stand where the picture does.
     let mut read_from: Option<(usize, Rect)> = None;
     let mut stand = |out: &Builder, next: Option<Rect>| {
         let end = out.doc.blocks.len();
@@ -2607,14 +2639,9 @@ fn extract_pictures(
         }
         read_from = next.map(|rect| (end, rect));
     };
-    while let Some((range, split)) = match groups.as_mut() {
-        Some(q) => q.pop_front(),
-        None => single.next(),
-    } {
+    while let Some((range, split)) = groups.pop_front() {
         let group = &pictures[range.clone()];
-        if session.ocr() {
-            stand(out, group.iter().map(|h| h.bbox).reduce(|a, b| a.union(&b)));
-        }
+        stand(out, group.iter().map(|h| h.bbox).reduce(|a, b| a.union(&b)));
         let pic = &group[0];
         let window = paint.window(pic);
         if window == pictures::Window::Hidden
@@ -2626,19 +2653,14 @@ fn extract_pictures(
         }
         if group.len() > 1 {
             doctwill_core::cancel::check()?;
-            if !session.options.extract_images && out.doc.readings.len() >= out.limits.max_entries {
-                session.skipped_image(out, &source, "PDF picture count exceeds max_entries");
+            if !room(out) {
+                session.skipped_image(out, source, "PDF picture count exceeds max_entries");
                 continue;
             }
             let direction = pictures::direction(pic, rotation, undo);
-            let key = if session.options.extract_images {
-                None
-            } else {
-                pictures::group_key(group, direction, &paint)
-            };
-            if key
-                .as_ref()
-                .is_some_and(|k| session.repeated(out, k, &source))
+            let key = pictures::group_key(group, direction, &paint);
+            if let Some(key) = &key
+                && session.came(out, key, source)?
             {
                 continue;
             }
@@ -2649,13 +2671,7 @@ fn extract_pictures(
                 if retry {
                     return Ok(None);
                 }
-                pictures::assemble(
-                    group,
-                    &paint,
-                    out.limits,
-                    mask_work,
-                    session.options.extract_images,
-                )
+                pictures::assemble(group, &paint, out.limits, mask_work, small)
             });
             if !retry && split.is_none() && matches!(result, Ok(Ok(None))) {
                 // Even joined, these bands are below the OCR size floor.
@@ -2663,47 +2679,38 @@ fn extract_pictures(
             } else if let Ok(Ok(Some(im))) = result {
                 let start = out.doc.readings.len();
                 media::pixels(out, session, source.clone(), direction.apply(im))?;
-                if let Some(key) = key
-                    && let Some(r) = out.doc.readings.get(start)
-                    && !r.sha256.is_empty()
-                {
-                    session.originals.insert(key, r.same_as.unwrap_or(start));
-                }
-            } else if let Some(q) = groups.as_mut() {
+                session.remember(out, key, start);
+            } else {
                 mask_work.split_groups.extend(key);
                 // A bad tile or an incompatible mask must not take the
                 // other strips with it. Try each once through the ordinary
                 // placement path, which also handles hidden ink and repeats.
                 let drawing = split.unwrap_or(range.start);
                 for i in range.rev() {
-                    q.push_front((i..i + 1, Some(drawing)));
+                    groups.push_front((i..i + 1, Some(drawing)));
                 }
             }
             continue;
         }
         if let Some(drawing) = split
             && pic.height < 20
-            && !session.options.extract_images
+            && !small
         {
             if short_drawings.insert(drawing) {
                 session.skipped_image(
                     out,
-                    &source,
+                    source,
                     "PDF strips below OCR size after splitting a drawing",
                 );
             }
             continue;
         }
-        let masked = session.ocr() && pic.has_mask();
+        let masked = pic.has_mask();
         let id = pic.object_ref().filter(|_| masked);
         if id.is_some_and(|r| mask_work.refused.contains(&r)) {
             continue;
         }
-        if !session.ocr() && pic.height < 12 && pic.width >= 48 {
-            bands.push(pic);
-            continue;
-        }
-        if !session.options.extract_images && !masked && (pic.width < 48 || pic.height < 20) {
+        if !small && !masked && (pic.width < 48 || pic.height < 20) {
             continue;
         }
         if session.full() {
@@ -2711,50 +2718,46 @@ fn extract_pictures(
         }
         if let Err(error) = media::check_pixels(out, pic.width, pic.height) {
             mask_work.refused.extend(id);
-            media::refused(out, session, &source, error)?;
+            media::refused(out, session, source, error)?;
             continue;
         }
+        let limits = out.limits;
+        let direction = pictures::direction(pic, rotation, undo);
         if masked {
-            let direction = pictures::direction(pic, rotation, undo);
-            let limits = out.limits;
             let (w, h, mask_id) = match quietly(|| pic.painted_size()) {
                 Ok(Ok(size)) => size,
                 _ => {
                     mask_work.refused.extend(id);
-                    session.skipped_image(out, &source, "invalid PDF mask size");
+                    session.skipped_image(out, source, "invalid PDF mask size");
                     continue;
                 }
             };
             if let Err(error) = media::check_pixels(out, w, h) {
                 mask_work.refused.extend(id);
-                session.skipped_image(out, &source, error);
+                session.skipped_image(out, source, error);
                 continue;
             }
-            if !session.options.extract_images
-                && (w < 48 || h < 20 || u64::from(w) * u64::from(h) < 4096)
-            {
+            if !small && (w < 48 || h < 20 || u64::from(w) * u64::from(h) < 4096) {
                 continue;
             }
             let Some(mut colors) = paint.colors(pic) else {
                 continue;
             };
-            if out.doc.readings.len() >= limits.max_entries && !session.options.extract_images {
-                session.skipped_image(out, &source, "PDF picture count exceeds max_entries");
+            if !room(out) {
+                session.skipped_image(out, source, "PDF picture count exceeds max_entries");
                 continue;
             }
             let key = pic
                 .object_ref()
-                .filter(|_| !session.options.extract_images)
                 .map(|id| window.key(mask_work.key(id, &mut colors, direction)));
-            if key
-                .as_ref()
-                .is_some_and(|k| session.repeated(out, k, &source))
+            if let Some(key) = &key
+                && session.came(out, key, source)?
             {
                 continue;
             }
             let start = out.doc.readings.len();
             if window != pictures::Window::Whole && !mask_work.allow_crop(pic, w, h) {
-                session.skipped_image(out, &source, "PDF crop exceeds decoder work budget");
+                session.skipped_image(out, source, "PDF crop exceeds decoder work budget");
                 continue;
             }
             if !mask_work.enlarge(
@@ -2766,7 +2769,7 @@ fn extract_pictures(
                 if mask_id.is_none_or(|r| mask_work.refused.insert(r)) {
                     session.skipped_image(
                         out,
-                        &source,
+                        source,
                         "PDF shared mask enlargement exceeds decoder work budget",
                     );
                 }
@@ -2774,147 +2777,52 @@ fn extract_pictures(
             }
             match quietly(|| {
                 colors
-                    .paint(pic, limits.max_pixels, limits.max_media_bytes)
+                    .paint(pic, limits.max_pixels, room_for_work)
                     .map(|im| window.picture(im, direction))
             }) {
-                Ok(Ok(image)) => media::pixels(out, session, source.clone(), image)?,
+                Ok(Ok(image)) => {
+                    media::pixels(out, session, source.clone(), image)?;
+                }
                 Ok(Err(e)) => {
                     mask_work.refused.extend(id);
-                    session.skipped_image(out, &source, e)
+                    session.skipped_image(out, source, e)
                 }
                 Err(_) => {
                     mask_work.refused.extend(id);
-                    session.skipped_image(out, &source, "page image mask decode failed")
+                    session.skipped_image(out, source, "page image mask decode failed")
                 }
             }
-            if let Some(key) = key
-                && let Some(r) = out.doc.readings.get(start)
-                && !r.sha256.is_empty()
-            {
-                session.originals.insert(key, r.same_as.unwrap_or(start));
-            }
+            session.remember(out, key, start);
             continue;
         }
-        if session.ocr() {
-            let limits = out.limits;
-            let direction = pictures::direction(pic, rotation, undo);
-            let window = reuse.window(pic, window);
-            let key = if session.options.extract_images {
-                None
-            } else {
-                if out.doc.readings.len() >= limits.max_entries {
-                    session.skipped_image(out, &source, "page image decode failed");
-                    continue;
-                }
-                pictures::Work::plain_key(pic, direction).map(|key| window.key(key))
-            };
-            if key
-                .as_ref()
-                .is_some_and(|k| session.repeated(out, k, &source))
-            {
-                continue;
-            }
-            let start = out.doc.readings.len();
-            if window != pictures::Window::Whole
-                && !mask_work.allow_crop(pic, pic.width, pic.height)
-            {
-                session.skipped_image(out, &source, "PDF crop exceeds decoder work budget");
-                continue;
-            }
-            match quietly(|| {
-                pic.decoded_pixels(limits.max_pixels, limits.max_media_bytes)
-                    .map(|im| window.picture(im, direction))
-            }) {
-                Ok(Ok(image)) => media::pixels(out, session, source.clone(), image)?,
-                _ => session.skipped_image(out, &source, "page image decode failed"),
-            }
-            if let Some(key) = key
-                && let Some(r) = out.doc.readings.get(start)
-                && !r.sha256.is_empty()
-            {
-                session.originals.insert(key, r.same_as.unwrap_or(start));
-            }
+        let window = reuse.window(pic, window);
+        if !room(out) {
+            session.skipped_image(out, source, "page image decode failed");
             continue;
         }
-        use doctwill_pdf::extractors::images::ImageData;
-        match quietly(|| pic.decode()) {
-            Ok(Ok(p)) => {
-                // Four-channel PDFs can specify their own inversion and ICC
-                // transform. Keep those in the PDF reader.
-                if let ImageData::Jpeg(bytes) = p.data()
-                    && p.color_space().components() != 4
-                {
-                    // A PDF paints the samples with its own transformation
-                    // matrix. EXIF orientation belongs to standalone JPEGs.
-                    match crate::pictures::pdf_jpeg(bytes, &out.limits) {
-                        Ok(image) => media::pixels(out, session, source.clone(), image)?,
-                        Err(_) => session.skipped_image(out, &source, "page image decode failed"),
-                    }
-                } else if let Ok(Ok(im)) = quietly(|| p.to_dynamic_image()) {
-                    media::pixels(out, session, source.clone(), im)?;
-                } else {
-                    session.skipped_image(out, &source, "page image decode failed");
-                }
-            }
-            _ => session.skipped_image(out, &source, "page image decode failed"),
+        let key = pictures::Work::plain_key(pic, direction).map(|key| window.key(key));
+        if let Some(key) = &key
+            && session.came(out, key, source)?
+        {
+            continue;
         }
+        let start = out.doc.readings.len();
+        if window != pictures::Window::Whole && !mask_work.allow_crop(pic, pic.width, pic.height) {
+            session.skipped_image(out, source, "PDF crop exceeds decoder work budget");
+            continue;
+        }
+        match quietly(|| {
+            pic.decoded_pixels(limits.max_pixels, room_for_work)
+                .map(|im| window.picture(im, direction))
+        }) {
+            Ok(Ok(image)) => {
+                media::pixels(out, session, source.clone(), image)?;
+            }
+            _ => session.skipped_image(out, source, "page image decode failed"),
+        }
+        session.remember(out, key, start);
     }
     stand(out, None);
-    bands.sort_by(|a, b| {
-        a.width
-            .cmp(&b.width)
-            .then(a.bbox.x.round().total_cmp(&b.bbox.x.round()))
-            .then(b.bbox.y.total_cmp(&a.bbox.y))
-    });
-    let mut rest = bands.as_slice();
-    while let Some(first) = rest.first() {
-        let mut count = 1;
-        let mut height = first.height;
-        for pair in rest.windows(2) {
-            let (a, b) = (&pair[0], &pair[1]);
-            let gap = a.bbox.y - b.bbox.y - b.bbox.height;
-            if b.width != first.width
-                || (b.bbox.x - first.bbox.x).abs() > 0.5
-                || (b.bbox.width - first.bbox.width).abs() > 0.5
-                || b.bbox.height <= 0.0
-                || b.bbox.y >= a.bbox.y
-                || gap.abs() > 0.5
-            {
-                break;
-            }
-            height = height
-                .checked_add(b.height)
-                .ok_or_else(|| invalid("strip size overflow"))?;
-            count += 1;
-        }
-        let group = &rest[..count];
-        rest = &rest[count..];
-        if !session.options.extract_images && height < 20 {
-            continue;
-        }
-        if session.full() {
-            continue;
-        }
-        if let Err(error) = media::check_pixels(out, first.width, height) {
-            media::refused(out, session, &source, error)?;
-            continue;
-        }
-        let mut canvas = image::RgbaImage::new(first.width, height);
-        let mut y = 0;
-        for part in group {
-            if let Ok(Ok(tile)) = quietly(|| part.decode().and_then(|v| v.to_dynamic_image())) {
-                image::imageops::replace(&mut canvas, &tile, 0, y);
-                y += i64::from(part.height);
-            } else {
-                session.skipped_image(out, &source, "image strip could not be read");
-                break;
-            }
-        }
-        if y != i64::from(height) {
-            continue;
-        }
-        media::pixels(out, session, source.clone(), canvas.into())?;
-    }
     Ok(())
 }
 

@@ -582,14 +582,54 @@ impl Source {
     }
 }
 
+/// A picture as OCR would get it, for a caller who asks for the pictures: upright, in RGB, with white
+/// behind transparent parts. One that comes again is there once, with all its places.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Picture {
+    /// `img-` and the first twelve digits of the digest of its pixels, which its reading has too. The
+    /// same picture has the same one in every file and every run.
+    #[serde(default)]
+    pub id: String,
+    /// The first place that shows it.
     pub source: Source,
     pub media_type: String,
+    /// The PNG file in base64.
     pub data: String,
+    /// The digest of the PNG file.
     pub sha256: String,
     pub width: u32,
     pub height: u32,
+    /// `page` for a rendered PDF page, `file` for a file that is a picture, `picture` for a picture
+    /// inside a document.
+    #[serde(default)]
+    pub object: String,
+    /// The places that show it, in the order of the file.
+    #[serde(default)]
+    pub places: Vec<PicturePlace>,
+    /// Why OCR would not get it, in a few words. Such a picture has no sign in the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<String>,
+}
+
+/// One place that shows a picture.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PicturePlace {
+    pub source: Source,
+    /// The block of the text that is its sign, `![a pump](img-3f9c2a81b04d.png)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<usize>,
+    /// One-based page of a picture file with several pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<usize>,
+    /// Left, top, right and bottom on its page, in points from the upper left corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox_pt: Option<Value>,
+    /// What somebody wrote about it for a reader who does not see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+    /// The title above or below it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

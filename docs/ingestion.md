@@ -36,6 +36,8 @@ For macro workbooks, `include_macro_source=True` adds the VBA source of each mac
 
 `limits` changes the [reading limits](loaders.md#loader-options) by their names, for example `limits={"max_blocks": 3_000_000}`.
 
+`extract_images=True` gives [the pictures of each document](ocr.md#pictures-without-ocr) in `doc.images`, for a reader of your own. A passage names those that stand in it in `packet["images"]`.
+
 `workers` accepts 1 through 64. Use one for an OCR callback that requires serial access. `max_batch_bytes` defaults to 256 MiB for active inputs and queued results including workbook packets. Python builds layouts and evidence in delivery order. See [batch memory and closing](loaders.md#reading-many-files) for what can exceed this budget and how to stop early.
 
 ## Text to embed and text to cite

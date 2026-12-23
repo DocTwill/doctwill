@@ -25,14 +25,14 @@ def png(colour, width=40):
 
 
 def shown(doc):
-    """The slide, or the word `document`, and the colour of every picture."""
+    """The slide, or the word `document`, and the colour of a picture, for each place that shows one."""
     image = pytest.importorskip("PIL.Image")
     out = []
     for each in doc.images:
         pixel = image.open(io.BytesIO(base64.b64decode(each["data"]))).convert("RGB").getpixel((5, 5))
         colour = next(name for name, value in COLOURS.items() if value == pixel)
-        out.append((each["source"].get("slide") or each["source"]["type"], colour))
-    return out
+        out += [(place["source"].get("slide") or place["source"]["type"], colour) for place in each["places"]]
+    return sorted(out, key=lambda place: (place[0] == "document", place))
 
 
 def load(data, **options):
@@ -72,7 +72,9 @@ def test_each_slide_gets_the_pictures_that_the_list_of_the_deck_names():
         slide_shapes=slides[0], more_slides=slides[1:], pictures=records, listed=listed(records, [2, 0, 1])
     )
     doc = load(data)
-    assert shown(doc) == [(1, "blue"), (2, "red"), (3, "green"), (4, "green"), (4, "blue")]
+    assert shown(doc) == [(1, "blue"), (2, "red"), (3, "green"), (4, "blue"), (4, "green")]
+    # Each of them is there once.
+    assert len(doc.images) == 3
     assert not doc.warnings and "hidden_content" not in doc.metadata
 
 

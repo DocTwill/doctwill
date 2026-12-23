@@ -232,6 +232,8 @@ struct ShapeProps {
     gtext: Option<String>,
     gtext_off: bool,
     has_textbox: bool,
+    /// What somebody wrote about it.
+    words: Option<String>,
 }
 
 impl ShapeProps {
@@ -280,6 +282,7 @@ struct PictureBuf {
     metafile: bool,
     cut: bool,
     hidden: bool,
+    words: Option<String>,
 }
 
 enum Block {
@@ -289,6 +292,8 @@ enum Block {
     Picture {
         bytes: Vec<u8>,
         cut: bool,
+        /// What somebody wrote about it. Only its sign has these words.
+        words: Option<String>,
     },
     Text {
         text: String,
@@ -489,7 +494,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         picture: None,
         property: (String::new(), String::new()),
         shape_props: vec![],
-        reading: session.ocr(),
+        reading: session.media(),
         metafiles: !session.ocr()
             && (memchr::memmem::find(bytes, b"emfblip").is_some()
                 || memchr::memmem::find(bytes, b"wmetafile").is_some()),
@@ -556,7 +561,10 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         let mut cut = HashSet::new();
         for part in &parts {
             for block in part {
-                if let Block::Picture { bytes, cut: true } = block {
+                if let Block::Picture {
+                    bytes, cut: true, ..
+                } = block
+                {
                     cut.insert(doctwill_core::sha256(bytes));
                 }
             }
@@ -572,7 +580,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
     }
     // With OCR its pictures were read, and their readings say what they gave.
     if reader.pictures
-        && !reader.reading
+        && !session.ocr()
         && !had_hidden
         && crate::without_text::silent(&out.doc.content)
     {
@@ -635,6 +643,11 @@ fn heading_of(level: u8, text: &str) -> String {
     marks::own(&("#".repeat(level.into()) + " ")) + &text.replace('\n', " ")
 }
 
+/// What somebody wrote about a picture, unless a program did.
+fn described(text: &str) -> Option<String> {
+    crate::office::pictures::written(text).then(|| text.to_owned())
+}
+
 /// A label that counts, as it stands before its text. The bullet of the second level in Word is the
 /// letter o of a font like Courier New.
 fn counted(label: &str) -> Option<String> {
@@ -652,15 +665,16 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
                 above = None;
                 continue;
             }
-            Block::Picture { bytes, .. } => {
+            Block::Picture { bytes, words, .. } => {
                 let source = Source::Element {
                     element: out.doc.blocks.len() + 1,
                 };
-                if session.ocr() {
-                    crate::media::embedded(out, session, source, &bytes)?;
-                } else {
-                    crate::media::drawn(out, session, source, &bytes)?;
+                if session.media() {
+                    session.handed.words = words;
+                    crate::media::embedded(out, session, source.clone(), &bytes)?;
+                    session.handed.words = None;
                 }
+                crate::media::drawn(out, session, source, &bytes)?;
                 above = None;
                 continue;
             }
@@ -764,10 +778,14 @@ impl Reader<'_> {
                         flow.frames.truncate(start);
                         dropped_frames = true;
                     }
-                } else if shape.cropped || shape.zero_box() {
+                } else {
+                    let gone = shape.cropped || shape.zero_box();
                     for block in &mut flow.frames[start..] {
-                        if let Block::Picture { cut, .. } = block {
-                            *cut = true;
+                        if let Block::Picture { cut, words, .. } = block {
+                            *cut |= gone;
+                            if words.is_none() {
+                                words.clone_from(&shape.words);
+                            }
                         }
                     }
                 }
@@ -827,6 +845,8 @@ impl Reader<'_> {
                         }
                     } else if is_crop && val.parse::<i64>() != Ok(0) {
                         pic.cut = true;
+                    } else if name == "wzDescription" {
+                        pic.words = described(val);
                     }
                 } else if name == "fHidden" {
                     hides = val.parse::<i64>().is_ok_and(|value| value != 0);
@@ -836,6 +856,10 @@ impl Reader<'_> {
                 } else if is_crop && val.parse::<i64>() != Ok(0) {
                     if let Some(shape) = self.shape_props.last_mut() {
                         shape.cropped = true;
+                    }
+                } else if name == "wzDescription" {
+                    if let Some(shape) = self.shape_props.last_mut() {
+                        shape.words = described(val);
                     }
                 } else if name == "fGtext" {
                     if val.parse::<i64>().is_ok_and(|value| value == 0)
@@ -872,6 +896,7 @@ impl Reader<'_> {
                     self.flow().frames.push(Block::Picture {
                         bytes: pic.bytes,
                         cut: pic.cut,
+                        words: pic.words,
                     });
                 }
             }

@@ -3,7 +3,7 @@
 //! structure the blocks record, and JSON is the whole document model.
 use crate::inline::{Span, plain};
 use crate::outline::{self, Cell, Entry, Grid, Item, Part, Place, Role};
-use doctwill_core::{Document, Error, Format, Reading, Result};
+use doctwill_core::{Document, Error, Format, Reading, Result, plain::is_sign};
 use serde_json::Value;
 use std::str::FromStr;
 
@@ -405,6 +405,10 @@ fn xml_item(w: &mut Writer, item: &Item<'_>) {
             w.text(text);
             w.raw("</pre>\n");
         }
+        Item::Figure { spans, .. } if signed(spans) => {
+            xml_spans(w, spans, false);
+            w.raw("\n");
+        }
         Item::Figure { spans, size } => {
             w.raw("<figure");
             if let Some((width, height)) = size {
@@ -554,6 +558,11 @@ fn xml_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
     }
 }
 
+/// Whether a figure is nothing but the sign of a picture that the caller gets.
+fn signed(spans: &[Span<'_>]) -> bool {
+    matches!(spans, [Span::Image { src, .. }] if is_sign(src))
+}
+
 // ---------------------------------------------------------------- HTML
 
 const STYLE: &str = "body{font-family:system-ui,sans-serif;line-height:1.5;max-width:60em;margin:2em auto;padding:0 1em}\
@@ -565,8 +574,13 @@ aside{background:#fff8e0;border:1px solid #e0b000;padding:.2em 1em}p.caption{fon
 fn html(doc: &Document, limit: usize) -> Result<String> {
     let mut w = Writer::new(doc, limit);
     w.raw("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
-    // The page loads nothing and runs nothing, whatever the document says.
-    w.raw("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n");
+    // The page loads nothing and runs nothing, whatever the document says. Only the pictures that its
+    // caller asked for can stand beside it.
+    w.raw("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; ");
+    if !doc.images.is_empty() {
+        w.raw("img-src 'self' file:; ");
+    }
+    w.raw("style-src 'unsafe-inline'\">\n");
     w.raw("<meta name=\"generator\" content=\"DocTwill\">\n<title>");
     w.text(&doc.metadata.filename);
     w.raw("</title>\n<style>");
@@ -682,7 +696,9 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
         }
         Item::Figure { spans, .. } => {
             w.raw("<figure>");
-            if !spans.is_empty() {
+            if signed(spans) {
+                html_spans(w, spans, false);
+            } else if !spans.is_empty() {
                 w.raw("<figcaption>");
                 html_spans(w, spans, false);
                 w.raw("</figcaption>");
@@ -788,6 +804,12 @@ fn html_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 w.raw("</a>");
             }
             Span::Link { text, .. } => html_spans(w, text, cell),
+            Span::Image { alt, src, .. } if is_sign(src) => {
+                w.raw("<img");
+                w.attribute("src", src);
+                w.attribute("alt", alt);
+                w.raw(">");
+            }
             Span::Image { alt, title, .. } => {
                 w.raw("<span class=\"image\"");
                 titled(w, title);

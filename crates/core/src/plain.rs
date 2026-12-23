@@ -5,7 +5,10 @@
 //! writer knows which signs it added. One that escapes text says so with [`Builder::escaped`]. Text
 //! that is copied as it stands, such as a page of a PDF or the lines of a mail, can hold the same signs
 //! as its own words, and they stay.
-use crate::{Builder, Document, Format, Kind, Result, Source, marks::parts};
+use crate::{
+    Builder, Document, Format, Kind, Result, Source,
+    marks::{self, parts},
+};
 use serde_json::Value;
 use std::{
     borrow::Cow,
@@ -45,6 +48,18 @@ impl Builder {
         Ok(())
     }
 
+    /// Writes the sign of a picture that the caller gets: `![a pump](img-3f9c2a81b04d.png)`. A passage
+    /// has it as it stands, so that a model can name the picture and an application can show it.
+    pub fn figure(&mut self, id: &str, description: &str, source: Source) -> Result<()> {
+        self.prose(&sign(id, description), Kind::Image, source, None)?;
+        let index = self.doc.blocks.len() - 1;
+        if let Some(sign) = self.doc.block_text(&self.doc.blocks[index]) {
+            let sign = sign.to_owned();
+            self.doc.unescaped.entry(index).or_insert(sign);
+        }
+        Ok(())
+    }
+
     /// Whether the text is nothing but signs of pictures that nobody described. Then none is left: a
     /// file without words has no text.
     pub fn unsign(&mut self) -> bool {
@@ -73,6 +88,20 @@ impl Builder {
         self.doc.blocks.truncate(count);
         self.doc.unescaped.split_off(&count);
     }
+}
+
+/// The sign of a picture that the caller gets, with its [marks](crate::marks): for a text that somebody
+/// else writes, such as that of a cell.
+pub fn sign(id: &str, description: &str) -> String {
+    let words = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    marks::own("![") + &words + &marks::own(&format!("]({id}.png)"))
+}
+
+/// Whether an address is that in a [`sign`]: the file name under which a page finds the picture.
+pub fn is_sign(address: &str) -> bool {
+    let name = address.strip_prefix("img-");
+    let digits = name.and_then(|name| name.strip_suffix(".png"));
+    digits.is_some_and(|digits| digits.len() == 12 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// The description in the sign of a picture, which is empty when nobody wrote one. `None` for any other

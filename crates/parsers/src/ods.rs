@@ -321,6 +321,7 @@ pub(super) fn parse<'a>(
                     sheet: name.into(),
                     row,
                 };
+                pictures.session.handed.words = super::odf::words(image);
                 match attr(image, "href").filter(|h| !h.is_empty()) {
                     Some(href)
                         if href.contains(':') || href.starts_with('/') || href.contains("..") =>
@@ -777,6 +778,15 @@ fn sheet<'a, 's: 'f, 'f>(
     for (row, shape) in shapes {
         let mut lines = Vec::new();
         collect(styles, &[shape], &mut lines, 0)?;
+        let mut found = Vec::new();
+        styles.shown_pictures(shape, &mut found);
+        if styles.hands {
+            // What describes a picture stands in its sign.
+            let told: Vec<&str> = (found.iter().copied())
+                .flat_map(super::odf::described)
+                .collect();
+            lines.retain(|line| !told.contains(&line.trim()));
+        }
         let written = room::whole(out, |out| {
             for line in &lines {
                 let line = line.trim();
@@ -794,9 +804,7 @@ fn sheet<'a, 's: 'f, 'f>(
         if let Some(limit) = written {
             full = Some((full.map_or(1, |(count, _)| count + 1), limit));
         }
-        let mut found = Vec::new();
-        styles.shown_pictures(shape, &mut found);
-        if styles.pictures {
+        if styles.pictures || styles.hands {
             images.extend(found.into_iter().map(|n| (row, n)));
         }
     }
