@@ -383,9 +383,9 @@ impl Face {
 /// it have such codes for the bullets of lists.
 fn has_signs(content: &str) -> bool {
     let content = content.as_bytes();
-    let body = memchr::memmem::find(content, b"<office:body").unwrap_or(0);
-    let body = &content[body..];
-    memchr::memchr_iter(0xEF, body).any(|at| matches!(body.get(at + 1), Some(0x80..=0x83)))
+    let sign = |&at: &usize| matches!(content.get(at + 1), Some(0x80..=0x83));
+    let last = memchr::memrchr_iter(0xEF, content).find(sign);
+    last.is_some_and(|at| memchr::memmem::find(&content[at..], b"<office:body").is_none())
 }
 
 /// What a style itself says. Its parent says the rest.
@@ -777,6 +777,8 @@ impl<'a> Styles<'a> {
             .flat_map(|n| n.children())
             .filter_map(|node| Some((attr(node, "name")?, Face::of(node)?)))
             .collect();
+        // Most files have such a font for the bullets of their lists, and no style of text with it.
+        let mut faces = false;
         // Common styles have names of their own. The automatic ones beside them belong to masters.
         for (root, group) in [
             (common, "styles"),
@@ -855,13 +857,26 @@ impl<'a> Styles<'a> {
                             None
                         }
                         "text-properties" => {
-                            own.bold = attr(set, "font-weight").map(heavy);
-                            own.script = attr(set, "text-position").map(script);
-                            if !symbols.is_empty() {
-                                let name = attr(set, "font-name");
-                                own.face = name.map(|name| symbols.get(name).copied());
+                            let (mut weight, mut place, mut font) = (None, None, None);
+                            let mut display = None;
+                            // They have twenty attributes and more: one look at each.
+                            for sign in set.attributes() {
+                                let known = match sign.name() {
+                                    "font-weight" => &mut weight,
+                                    "text-position" => &mut place,
+                                    "font-name" => &mut font,
+                                    "display" => &mut display,
+                                    _ => continue,
+                                };
+                                known.get_or_insert(sign.value());
                             }
-                            attr(set, "display").map(|v| v == "none")
+                            own.bold = weight.map(heavy);
+                            own.script = place.map(script);
+                            if !symbols.is_empty() {
+                                own.face = font.map(|name| symbols.get(name).copied());
+                                faces |= matches!(own.face, Some(Some(_)));
+                            }
+                            display.map(|v| v == "none")
                         }
                         "graphic-properties" => {
                             if let Some(clip) = attr(set, "clip") {
@@ -948,7 +963,9 @@ impl<'a> Styles<'a> {
             if family == "text" {
                 styles.scripts.extend(script.map(|script| (name, script)));
             }
-            if matches!(family, "text" | "paragraph") {
+            if faces && matches!(family, "text" | "paragraph") {
+                // Around a paragraph is no other font that it could take back.
+                let face = face.filter(|face| face.is_some() || family == "text");
                 (styles.faces).extend(face.map(|face| ((family, name), face)));
             }
         }
@@ -1098,13 +1115,18 @@ impl<'a> Styles<'a> {
     }
 
     /// The font that the style of a paragraph or span names: a symbol font, or None for any other.
+    #[inline]
     fn face(&self, family: &str, node: Element<'_>) -> Option<Option<Face>> {
-        if self.faces.is_empty() {
-            return None;
+        match self.faces.is_empty() {
+            true => None,
+            false => self.named_face(family, node),
         }
-        self.faces
-            .get(&(family, attr(node, "style-name")?))
-            .copied()
+    }
+
+    #[cold]
+    fn named_face(&self, family: &str, node: Element<'_>) -> Option<Option<Face>> {
+        let name = attr(node, "style-name")?;
+        self.faces.get(&(family, name)).copied()
     }
 
     /// Whether the cells of a style have a line at the left and at the right.
