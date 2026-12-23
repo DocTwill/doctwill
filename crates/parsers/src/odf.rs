@@ -395,6 +395,8 @@ pub(super) struct Styles<'a> {
     pub concealed: std::cell::Cell<usize>,
     /// Pictures that do not show; a frame or group counts once.
     pub unseen: std::cell::Cell<usize>,
+    /// The number that the slide in hand shows, if one is in hand.
+    number: std::cell::Cell<Option<usize>>,
 }
 
 /// A length such as `0.45cm` in points.
@@ -1136,6 +1138,12 @@ impl<'a> Styles<'a> {
                         aside.push(child);
                     }
                 }
+                // What the file holds for the number of a slide is that of the last program that drew it,
+                // often a stand-in such as `<number>`.
+                "page-number" if self.number.get().is_some() => {
+                    let number = self.number.get().map(|number| number.to_string());
+                    line.write(&number.unwrap_or_default());
+                }
                 "ruby-text" => {
                     line.push('(', 1);
                     self.inline(child, line, aside, depth + 1, false)?;
@@ -1730,6 +1738,7 @@ pub(super) fn parse(
         layouts: HashMap::new(),
         feet: Feet::default(),
         slide: 0,
+        first: 1,
         scenes: HashMap::new(),
         read: Default::default(),
         signs: Default::default(),
@@ -1765,12 +1774,21 @@ pub(super) fn parse(
                     reader.pages.insert(name, page);
                 }
             }
+            let first = body.descendants().find(|n| tag(*n) == "page");
+            let first = first.and_then(|page| attr(page, "master-page-name"));
+            let first = first.and_then(|name| reader.masters.get(name));
+            let first = first.and_then(|master| attr(*master, "page-layout-name"));
             for layout in shared
                 .descendants()
                 .filter(|n| tag(*n) == "page-layout-properties")
             {
                 let length = |key| attr(layout, key).and_then(points).map(f64::from);
-                if let Some(name) = layout.parent().and_then(|layout| attr(layout, "name"))
+                let name = layout.parent().and_then(|layout| attr(layout, "name"));
+                if name.is_some() && name == first {
+                    let number = attr(layout, "first-page-number").and_then(|n| n.parse().ok());
+                    reader.first = number.unwrap_or(1);
+                }
+                if let Some(name) = name
                     && let (Some(width), Some(height)) =
                         (length("page-width"), length("page-height"))
                     && width.min(height) > 0.0
@@ -1950,6 +1968,8 @@ struct Reader<'a, 's, 'v, 'p> {
     layouts: HashMap<&'a str, [f64; 2]>,
     feet: Feet,
     slide: usize,
+    /// The number that the first slide shows
+    first: usize,
     /// The slides that are still to come, how the one in hand is read, and the pictures of all of them
     scenes: HashMap<NodeId, slides::Scene<'a>>,
     read: slides::Slide<'a>,
@@ -2227,6 +2247,10 @@ impl<'a> Reader<'a, '_, '_, '_> {
     /// One slide: its title, the rest of its frames, and what stands at its edge.
     fn page(&mut self, out: &mut Builder, node: Element<'a>, depth: usize) -> Result<()> {
         self.slide += 1;
+        let number = Some(self.first.saturating_add(self.slide - 1));
+        for styles in std::iter::once(&self.styles).chain(&self.master_styles) {
+            styles.number.set(number);
+        }
         if out.doc.metadata.format == Format::Odp && has_notes(node) {
             crate::visibility::left_out(out, "notes", 1);
         }

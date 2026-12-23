@@ -286,3 +286,16 @@ def test_what_a_slide_hides_stays_out_of_its_title_and_its_signs():
     assert "LEAK" not in str(doc.to_dict())
     assert said(doc) == ["SEEN title", "SEEN text", "SEEN inner"] * 2
     assert said(doc, "heading") == ["SEEN title"] * 2
+
+
+@pytest.mark.parametrize("first, number", [(None, 1), ("0", 0), ("7", 7), ("continue", 1)])
+def test_the_field_for_the_number_of_a_slide_shows_it(first, number):
+    # The file holds a stand-in, nothing at all, or the number of another slide.
+    fields = [
+        p(f"<text:page-number>{held}</text:page-number>") for held in ("&lt;number&gt;", "", "‹#›", "1")
+    ]
+    foot = ' presentation:class="page-number"'
+    slides = [[box(field, BELOW[1], more=foot), box(f"Words {at}", LEFT)] for at, field in enumerate(fields)]
+    common = COMMON.replace("fo:page-width", f'style:first-page-number="{first}" fo:page-width')
+    doc = load("odp", deck(*slides), STYLES, common if first else COMMON)
+    assert said(doc) == [text for at in range(4) for text in (f"Words {at}", str(number + at))]
