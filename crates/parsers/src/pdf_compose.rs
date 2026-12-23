@@ -865,6 +865,15 @@ fn pauses(text: &str) -> bool {
         .ends_with([',', '،', '，', '、'])
 }
 
+/// Whether two texts of a line stand on each other, as where the running title of a page is painted over
+/// its text. Neither of them is a title of that text.
+fn overlaid(line: &Line) -> bool {
+    line.pieces.windows(2).any(|w| {
+        let shared = w[0].x1.min(w[1].x1) - w[0].x0.max(w[1].x0);
+        shared > 0.5 * (w[0].x1 - w[0].x0).min(w[1].x1 - w[1].x0)
+    })
+}
+
 fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
     let ratio = line.em / body;
     let mut bits = line.pieces.iter().flat_map(|p| &p.bits);
@@ -1390,7 +1399,7 @@ impl Composer<'_> {
         };
         let level = known
             .or_else(|| level(&lines[0], &plain, self.body).filter(|_| !amid()))
-            .filter(|_| !signed && !lines.iter().any(|l| l.entry));
+            .filter(|_| !signed && !lines.iter().any(|l| l.entry) && !overlaid(&lines[0]));
         let look = Look {
             size: lines[0].em,
             bold: lines[0].bold,
@@ -4480,6 +4489,51 @@ The door stays open until the last boat is in.";
             "{read:?}"
         );
         assert!(read.len() > 2);
+    }
+
+    #[test]
+    fn a_running_title_over_the_text_makes_no_heading_of_it() {
+        let title = ["The Harbour Guide For", "Old Boats And", "Their Pilots"];
+        let text = [
+            "guides you could",
+            "enjoy now are those of",
+            "the town and of the",
+            "docks on the northern",
+            "shore of the lake.",
+        ];
+        let mut spans = Vec::new();
+        for (i, line) in title.iter().enumerate() {
+            let mut span = run(line, 72., 700. - 20. * i as f32, 8., i);
+            (span.font_size, span.bbox.height) = (16., 16.);
+            spans.push(span);
+        }
+        for (i, line) in text.iter().enumerate() {
+            spans.push(run(line, 75., 681.7 - 15. * i as f32, 6., spans.len()));
+        }
+        let view = "### The Harbour Guide For\n\n### Old Boats Andguides you could\n\nenjoy now are those \
+                    of**Their Pilots**\n\nthe town and of the docks on the northern shore of the lake.";
+        let (marks, links) = (HeadingMarks::default(), Links::default());
+        let values = super::super::pdf_numbers::Values::in_text("");
+        let listed = Listed::of(view);
+        let better = recover(
+            &spans,
+            (view, &listed, false),
+            &marks,
+            &links,
+            &values,
+            (792., None),
+            &|| 0,
+        );
+        let Some(Better::Page(parts)) = better else {
+            panic!("the view stays");
+        };
+        let of_text =
+            |part: &&Part| matches!(&part.body, Body::Heading(t, _) if t.contains("guides you"));
+        assert!(
+            !parts.iter().any(|part| of_text(&part)),
+            "{}",
+            text_of(&parts)
+        );
     }
 
     #[test]
