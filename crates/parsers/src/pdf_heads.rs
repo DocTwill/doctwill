@@ -597,8 +597,11 @@ mod tests {
         Area { x0, x1, y0: y, y1 }
     }
 
+    /// Texts with their places.
+    type Texts = Vec<(&'static str, f32, f32)>;
+
     /// The rows of the table below each other from `top` down.
-    fn table(top: f32) -> Vec<(&'static str, f32, f32)> {
+    fn table(top: f32) -> Texts {
         let row = |(i, row): (usize, &[&'static str; 4])| {
             let y = top - 14. * i as f32;
             let values = row[1..].iter().zip(ENDS);
@@ -857,7 +860,7 @@ mod tests {
     }
 
     /// The table without its first row, and the years of that row.
-    fn halves(top: f32) -> (Vec<(&'static str, f32, f32)>, Vec<(&'static str, f32, f32)>) {
+    fn halves(top: f32) -> (Texts, Texts) {
         let mut years = table(top);
         let rows = years.split_off(3);
         (rows, years)
