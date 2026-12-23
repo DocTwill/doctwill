@@ -68,6 +68,19 @@ def test_a_few_words_in_typewriter_letters(tmp_path, words, command):
     assert words.split()[0] in few
 
 
+def test_a_listing_without_signs_beside_a_program(tmp_path):
+    """A manual has its commands in the letters of its programs, and its text in others."""
+    listing = ("mill start", "mill status", "name: lower mill", "wheels: two")
+    parts = [
+        (WORDS, "Helvetica"),
+        (PROGRAM, "Courier"),
+        (MORE, "Helvetica"),
+        (listing, "Courier"),
+        (LAST, "Helvetica"),
+    ]
+    assert content(tmp_path, parts) == [WORDS, fence(PROGRAM), MORE, fence(listing), LAST]
+
+
 def test_a_row_of_numbers_takes_no_value_from_the_line_below_it(tmp_path):
     """The numbers that win in a lottery stand between the names of the prizes."""
     numbers = "02690 41309 54044 57270 60352 65193 70201 70962 84665 89075"

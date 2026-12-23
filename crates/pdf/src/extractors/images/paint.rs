@@ -548,6 +548,8 @@ pub(crate) struct Colours {
 }
 
 enum Kept {
+    /// A picture without colours, such as a mask.
+    Gray(Vec<u8>),
     Rgb(Vec<u8>),
     /// Samples, and the colours of the rows that were asked for.
     Rows(Box<Plane>, RefCell<HashMap<u32, Option<Vec<u8>>>>),
@@ -559,11 +561,10 @@ impl Colours {
     /// The colour of a pixel that is kept.
     pub fn at(&self, doc: &PdfDocument, x: u32, y: u32) -> Option<[u8; 3]> {
         let pixel = |pixels: &[u8], at: usize| pixels.as_chunks::<3>().0.get(at).copied();
+        let place = y as usize * self.size[0] as usize + x as usize;
         match &self.kept {
-            Kept::Rgb(pixels) => {
-                let at = y as usize * self.size[0] as usize + x as usize;
-                pixel(pixels, at)
-            }
+            Kept::Gray(pixels) => pixels.get(place).map(|gray| [*gray; 3]),
+            Kept::Rgb(pixels) => pixel(pixels, place),
             Kept::Rows(plane, rows) => {
                 let mut rows = rows.borrow_mut();
                 let row = rows.entry(y).or_insert_with(|| plane.row(doc, y).ok());
@@ -580,10 +581,36 @@ impl Colours {
         }
     }
 
+    /// All pixels that are kept, in gray if the picture has no colours.
+    pub fn whole(&self, doc: &PdfDocument) -> Option<DynamicImage> {
+        let [wide, high] = self.size;
+        let pixels = match &self.kept {
+            Kept::Gray(pixels) => {
+                return GrayImage::from_raw(wide, high, pixels.clone()).map(DynamicImage::from);
+            }
+            Kept::Rgb(pixels) => pixels.clone(),
+            Kept::Rows(plane, _) => {
+                let object = Object::Stream {
+                    dict: plane.dict.clone(),
+                    data: plane.data.clone(),
+                };
+                let image = extract_image_from_xobject_at(Some(doc), &object, None, None, None);
+                return image.ok()?.to_dynamic_image().ok();
+            }
+            Kept::Jpeg(..) => {
+                let places = (0..high).flat_map(|y| (0..wide).map(move |x| (x, y)));
+                let pixels: Option<Vec<_>> = places.map(|(x, y)| self.at(doc, x, y)).collect();
+                pixels?.concat()
+            }
+        };
+        RgbImage::from_raw(wide, high, pixels).map(DynamicImage::from)
+    }
+
     /// What they take in memory, once all of them were asked for.
     pub fn bytes(&self) -> usize {
         match &self.kept {
             Kept::Jpeg(points, _) => points.bytes(),
+            Kept::Gray(pixels) => pixels.len(),
             _ => 3 * self.size[0] as usize * self.size[1] as usize,
         }
     }
@@ -665,13 +692,18 @@ pub(crate) fn colours(
     };
     let image = extract_image_from_xobject_at(Some(doc), &object, None, None, Some(most.into()))?;
     drop(object);
-    let image = image.to_dynamic_image()?.into_rgb8();
+    let image = image.to_dynamic_image()?;
     let all = [image.width(), image.height()];
     let size = few(all);
-    let kept = Kept::Rgb(match size == all {
-        true => image.into_raw(),
-        false => thin(image.as_raw(), 24, all, size),
-    });
+    let pick = |pixels: Vec<u8>, bits| match size == all {
+        true => pixels,
+        false => thin(&pixels, bits, all, size),
+    };
+    // Gray stays gray: a mask has no colours, and many pixels.
+    let kept = match image {
+        DynamicImage::ImageLuma8(gray) => Kept::Gray(pick(gray.into_raw(), 8)),
+        image => Kept::Rgb(pick(image.into_rgb8().into_raw(), 24)),
+    };
     Ok(Colours { size, kept })
 }
 
@@ -689,12 +721,30 @@ fn thin(samples: &[u8], bits: usize, size: [u32; 2], few: [u32; 2]) -> Vec<u8> {
     };
     let row = |count: u32| (count as usize * bits).div_ceil(8);
     let (columns, wide) = (places(0), row(size[0]));
+    // The byte of each sample of one bit, and how far that lies from its end.
+    let single: Vec<_> = match bits {
+        1 => columns.iter().map(|x| (x / 8, 7 - x % 8)).collect(),
+        _ => Vec::new(),
+    };
     let mut kept = vec![0; row(few[0]) * few[1] as usize];
     for (y, out) in places(1)
         .into_iter()
         .zip(kept.chunks_exact_mut(row(few[0])))
     {
         let line = &samples[y * wide..][..wide];
+        if bits == 1 {
+            for (places, out) in single.chunks(8).zip(out) {
+                let bits = places.iter().map(|(at, turn)| line[*at] >> turn & 1);
+                *out = bits.fold(0, |all, bit| all << 1 | bit) << (8 - places.len());
+            }
+            continue;
+        }
+        if bits == 8 {
+            for (x, out) in columns.iter().zip(out) {
+                *out = line[*x];
+            }
+            continue;
+        }
         if bits.is_multiple_of(8) {
             let pixels = out.chunks_exact_mut(bits / 8);
             for (x, out) in columns.iter().zip(pixels) {
@@ -1445,6 +1495,30 @@ mod tests {
                         "{name} {predictor} {padding}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_thinned_picture_keeps_the_samples_of_its_places() {
+        let samples: Vec<u8> = (0..4000_u32).map(|n| (n * n % 251) as u8).collect();
+        let sizes = [([37, 11], [13, 4]), ([16, 3], [8, 3]), ([9, 5], [9, 2])];
+        for (bits, (size, few)) in [1, 4, 8, 24].iter().flat_map(|b| sizes.map(|s| (*b, s))) {
+            let bit = |samples: &[u8], wide: u32, x: usize, y: usize| {
+                let row = (wide as usize * bits).div_ceil(8);
+                samples[y * row + x / 8] >> (7 - x % 8) & 1
+            };
+            let place = |i: usize, n: usize| (2 * n + 1) * size[i] as usize / (2 * few[i] as usize);
+            let kept = thin(&samples, bits, size, few);
+            for (x, y) in (0..few[0] as usize * bits).flat_map(|x| (0..few[1]).map(move |y| (x, y)))
+            {
+                let from = place(0, x / bits) * bits + x % bits;
+                let wanted = bit(&samples, size[0], from, place(1, y as usize));
+                assert_eq!(
+                    bit(&kept, few[0], x, y as usize),
+                    wanted,
+                    "{bits} {size:?} {x} {y}"
+                );
             }
         }
     }

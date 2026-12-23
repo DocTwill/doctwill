@@ -11,10 +11,10 @@ use super::outline_edges::{self, Outline};
 use super::program_names::glyph_names;
 use super::truetype_cmap::mac_roman_to_unicode;
 use crate::replacement::{is_letter, is_small};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 use ttf_parser::{cmap, Face, PlatformId, RawFace, TableRecord};
 use unicode_normalization::UnicodeNormalization;
 
@@ -61,6 +61,16 @@ pub struct KnownInk {
 }
 
 impl KnownInk {
+    /// For a font whose program is `damaged`, as the sum of its packed data tells. Its glyphs
+    /// are not those of the author then, and no letter was hidden by them.
+    pub(crate) fn new(damaged: bool) -> Self {
+        let known = Self::default();
+        if damaged {
+            let _ = known.program.set(None);
+        }
+        known
+    }
+
     /// Where the answer for a code is, and at which bit.
     fn place(&self, code: u16, width: usize) -> (&AtomicU64, u16) {
         let at = usize::from(code >> 5);
@@ -311,7 +321,7 @@ impl FontInfo {
         };
         match inked {
             Some(false) => Shows::Nothing,
-            _ if count > 1 && !self.has_room(code, width, count) => Shows::Less,
+            _ if count > 1 && !self.has_room(code, width, count) && !is_sign(&text) => Shows::Less,
             _ => Shows::Text,
         }
     }
@@ -504,6 +514,43 @@ impl FontInfo {
         let glyph = |(code, name): (&u8, &String)| Some((*code, (*found.get(&name[..])?)?));
         self.diff_glyph_names.iter().filter_map(glyph).collect()
     }
+}
+
+/// The most digits on each side of a fraction that is one sign.
+const DIGITS: usize = 3;
+
+/// Whether a text is what one sign stands for: a fraction, or what Unicode has as one
+/// character, such as "TM", "No.", "a.m.", "km²", "VIII" and "ffi".
+fn is_sign(text: &str) -> bool {
+    static SIGNS: LazyLock<HashSet<String>> = LazyLock::new(|| {
+        let blocks = [
+            '\u{2100}'..='\u{218f}',
+            '\u{2460}'..='\u{24ff}',
+            '\u{3200}'..='\u{33ff}',
+            '\u{fb00}'..='\u{fdff}',
+            '\u{1f100}'..='\u{1f2ff}',
+        ];
+        let signs = blocks
+            .into_iter()
+            .flatten()
+            .map(|sign| spelled(&sign.to_string()));
+        signs.filter(|sign| letters(sign) > 1).collect()
+    });
+    let text = spelled(text);
+    let is_number = |digits: &str| {
+        let some = (1..=DIGITS).contains(&digits.len());
+        some && digits.bytes().all(|digit| digit.is_ascii_digit())
+    };
+    text.split_once('/')
+        .is_some_and(|(up, down)| is_number(up) && is_number(down))
+        || SIGNS.contains(&text)
+}
+
+/// The letters, the digits and the strokes of a sign, without case and forms.
+fn spelled(sign: &str) -> String {
+    let parts = sign.nfkc().map(|c| if c == '\u{2044}' { '/' } else { c });
+    let parts = parts.filter(|c| is_letter(*c) || *c == '/');
+    parts.flat_map(char::to_lowercase).collect()
 }
 
 /// How many letters and digits a text has.

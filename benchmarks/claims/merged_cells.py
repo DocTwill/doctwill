@@ -132,7 +132,40 @@ class Grid:
     __slots__ = ("cells", "height", "spans", "width")
 
     def __init__(self, cells, spans, width, height):
+        if any("\u2190" in x[4] or "\u2191" in x[4] for x in cells):
+            cells = arrows(cells)
         self.cells, self.spans, self.width, self.height = cells, spans, width, height
+
+
+ARROW = re.compile(r"[\s*_]*([\u2190\u2191])[\s*_]*")
+
+
+def arrows(cells):
+    """The cells, row by row, with the texts that arrows stand for. An arrow alone in a cell says that the text of the
+    nearest filled cell on its left (\u2190) or above it (\u2191) stands here too: DocTwill's ingest() writes so where a
+    merged cell covers a place and its text is not repeated. An arrow with nothing on that side stays what it is."""
+    out, last = [], {}  # column -> the first and last row and the text of the last filled cell in it
+    for cell in sorted(cells, key=lambda x: (x[0], x[1])):
+        r, c, r1, c1, raw = cell[:5]
+        if m := ARROW.fullmatch(plain(raw)):
+            columns = (c,) if m.group(1) == "\u2191" else range(c - 1, -1, -1)
+            near = (last[k] for k in columns if k in last)
+            # On the left the cell has to stand in this row, or to reach down to it.
+            raw = next((x[2] for x in near if m.group(1) == "\u2191" or x[0] <= r <= x[1]), raw)
+            cell = (r, c, r1, c1, raw, *cell[5:])
+        out.append(cell)
+        if not empty(raw):
+            last.update(dict.fromkeys(range(c, c1 + 1), (r, r1, raw)))
+    return out
+
+
+def without_arrows(body, form="markdown"):
+    """The output with these two arrows as other signs, which stand for nothing: the rule of 0.3.2 reads them so."""
+    for arrow, sign in (("\u2190", "\u21d0"), ("\u2191", "\u21d1")):
+        body = body.replace(arrow, sign)
+        if form != "markdown":  # JSON
+            body = body.replace(json.dumps(arrow)[1:-1], sign)
+    return body
 
 
 MARK = re.compile(r"<(/?)(table|tr|td|th)\b([^>]*)>", re.IGNORECASE)
@@ -344,6 +377,8 @@ NAMED = re.compile(r": ")
 def sheet_rows(rows):
     """The table of these rows, and each row apart whose cells are written `Name: value` with names that no row gives.
     Such a row leaves empty cells out, so the names say in which column a value stands."""
+    said = iter(rows_grid(rows).cells)
+    rows = [[next(said)[4] for _ in row] for row in rows]  # a name can stand over a column as an arrow
     out, cells, columns, width = [], [], {}, 0
     for r, row in enumerate(rows):
         named, last = [], -1

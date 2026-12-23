@@ -53,6 +53,7 @@ fn process(
     {
         return Ok(());
     }
+    session.met.extend(key.clone());
     let index = out.doc.readings.len();
     let pages = match pictures::decode(bytes, &out.limits) {
         Err(error) if !standalone => return refused(out, session, &source, error),

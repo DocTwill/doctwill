@@ -102,6 +102,9 @@ impl<'a> Lines<'a> {
     }
 
     fn decide(&self, region: &Region, x: f32) -> Cut {
+        if region.tears_blanks() {
+            return Cut::Through;
+        }
         let parts = region.parts();
         match region.moved(&parts) {
             Some(moved) => self.cut_of(&moved, moved.parts(), x),
@@ -457,6 +460,21 @@ impl<'a> Region<'a> {
     /// The lines of one side in a part.
     fn of(&self, part: &Range<usize>, side: Side) -> impl Iterator<Item = usize> + '_ {
         part.clone().filter(move |&k| self.sides[k] == side)
+    }
+
+    /// Whether most lines at the right that stand beside others are there to be written on. Each has its label before it, so
+    /// no column begins with them.
+    fn tears_blanks(&self) -> bool {
+        let right = self.of(&(0..self.lines.len()), Side::Right);
+        let right = right.filter(|&k| self.beside(k, Side::Left).next().is_some());
+        let (mut all, mut blanks) = (0, 0);
+        for k in right {
+            let first = self.lines[k].runs.first();
+            let text = first.map_or("", |&i| self.all[i].text.trim_start());
+            all += 1;
+            blanks += usize::from(text.starts_with("___"));
+        }
+        blanks >= PAIRS && 2 * blanks > all
     }
 
     /// In how many rows lines of both sides stand beside each other. The words of a line that is set wide are lines of
@@ -939,6 +957,27 @@ mod tests {
         all.split(' ').map(str::to_owned).collect()
     }
 
+    /// A file can write a question with a size below zero, among others with boxes far at the right.
+    #[test]
+    fn a_question_with_a_size_below_zero_is_read() {
+        let mut spans = Vec::new();
+        for n in 0..5 {
+            let y = 700.0 - 24.0 * n as f32;
+            let mut asked = run(&format!("q{n}"), 72.0, 260.0, y);
+            if n == 2 {
+                asked.font_size = -10.0;
+            }
+            spans.push(asked);
+            for (name, x) in [("yes", 330.0), ("no", 394.0)] {
+                let mut answer = run(name, x, x + 32.0, y);
+                answer.text = format!("{name} \u{2610}");
+                spans.push(answer);
+            }
+        }
+        let told = told(spans);
+        assert!((0..5).all(|n| told.contains(&format!("q{n}"))), "{told:?}");
+    }
+
     /// The lines beside one are those that a look at all lines near to it finds.
     #[test]
     fn no_line_beside_another_is_left_out() {
@@ -994,6 +1033,28 @@ mod tests {
         let mut expected: Vec<String> = (0..20).map(|k| format!("{k}|")).collect();
         expected.extend(names("left| right|"));
         assert_eq!(told(spans), expected);
+    }
+
+    #[test]
+    fn lines_to_write_on_stay_beside_their_labels() {
+        // A form for two players, and below it a text that goes across.
+        let form = |first: &str| {
+            let mut spans = Vec::new();
+            for k in 0..8 {
+                let y = 700.0 - 24.0 * k as f32;
+                spans.push(run("label|", 40.0, 40.0 + 10.0 * k as f32, y));
+                for (x0, x1) in [(150.0, 320.0), (360.0, 540.0)] {
+                    spans.push(run(first, x0, x1, y));
+                }
+            }
+            spans.push(run("text|", 200.0, 480.0, 500.0));
+            let every: Vec<usize> = (0..spans.len()).collect();
+            let lines = Lines::of(&spans, &every);
+            [130.0, 340.0].map(|x| matches!(lines.judge(x), Cut::Through))
+        };
+        assert_eq!(form("______|"), [true, true]);
+        // Words begin a column.
+        assert_eq!(form("words|"), [false, false]);
     }
 
     #[test]

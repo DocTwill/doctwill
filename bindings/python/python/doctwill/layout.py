@@ -1038,6 +1038,8 @@ def _native_graph(graph, path, ocr, native=None, notes=(), meta=None):
     for sheet, cell, note in noted:
         graph.add("note", note, {"type": "sheet", "sheet": sheet, "cell": cell}, titles.get(sheet))
     _link_titles(graph, doc, graph._ids)
+    if read:
+        _figure_titles(graph, doc, graph._ids)
     if meta["format"] in ("xml", "html", "md", "txt"):
         from ._references import resolve
 
@@ -1231,6 +1233,31 @@ def _pages(graph, path, ocr, native=None, meta=None):
         )
     else:
         _link_titles(graph, native, ids)
+    if "ocr" in meta:
+        _figure_titles(graph, native, ids)
+
+
+# A line in bold type and nothing else, as the reader writes the title inside a figure.
+_BOLD = re.compile(r"\*\*(?:(?!\*\*)[^\n])+\*\*")
+
+
+def _figure_titles(graph, native, ids):
+    """Give each table that was read from a figure the title above it in that figure, unless the document has a
+    title for it. The title is no heading, so nothing else would name the rows of a table that is cut."""
+    named = {edge["source"] for edge in graph.relations if edge["type"] == "caption"}
+    lookup = {block.id: block for block in graph.blocks}
+    title = figure = None
+    for number, block in enumerate(native.blocks):
+        if (reading := block.get("reading")) != figure:
+            title, figure = None, reading
+        node = lookup.get(ids.get(number))
+        if node is None or reading is None:
+            continue
+        if node.kind == "table":
+            if title and node.id not in named:
+                graph.link(node.id, "caption", title)
+        elif _BOLD.fullmatch(node.text):
+            title = node.id
 
 
 def _link_titles(graph, native, ids):
@@ -1600,6 +1627,30 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
         from ._workflows import formula_evidence
 
         formula_evidence(graph)
+    # The typed cells are those of the file, with the signs that no viewer shows.
+    for block in graph.blocks:
+        text, block.source = _without_signs(block.text), _without_signs(block.source)
+        # The values of a row are parts of its text.
+        clean = "values" if text is block.text else None
+        block.attributes = {
+            key: value if key == clean else _without_signs(value) for key, value in block.attributes.items()
+        }
+        block.text = text
+    graph.relations = _without_signs(graph.relations)
+    graph.warnings = _without_signs(graph.warnings)
+
+
+def _without_signs(value):
+    """The same without the signs that no viewer shows, however deep they lie."""
+    if isinstance(value, str):
+        return value if value.isascii() else _cleared(value)
+    if isinstance(value, dict):
+        return {_without_signs(key): _without_signs(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_without_signs(item) for item in value]
+    if type(value) is tuple:
+        return tuple(_without_signs(item) for item in value)
+    return value
 
 
 def _cached_chart_series(root):

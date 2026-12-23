@@ -1666,6 +1666,9 @@ where
     execute_with_recovery(data, handler).map(|_| ())
 }
 
+/// Of a longer stream only the parts with text are read.
+pub(crate) const LONG_STREAM: usize = 256 * 1024;
+
 /// Return what was left out, also in a nested form or in one of the
 /// independently parsed text regions.
 pub(crate) fn execute_with_recovery<F>(data: &[u8], mut handler: F) -> Result<Lost>
@@ -1674,7 +1677,7 @@ where
 {
     // For large streams (>256KB), use SIMD pre-scan to identify text regions.
     // This avoids byte-by-byte scanning of megabytes of path/color operators.
-    if data.len() > 256 * 1024 {
+    if data.len() > LONG_STREAM {
         if let Some((result, marks)) = prescan_text_regions(data) {
             let mut lost = Lost::default();
             let mut marks = Marks {

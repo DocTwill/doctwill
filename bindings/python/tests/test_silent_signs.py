@@ -21,10 +21,23 @@ def doors(path):
     doc = doctwill.load(path)
     (found,) = doctwill.ingest(path)
     tables = doctwill.Loader(include_table_cells=True).load(path)
-    parts = [doc.content, doc.to_dict(), doc.to_agent(), doc.warnings, doc.chunks(400), tables.tables]
+    parts = [
+        doc.content,
+        doc.to_dict(),
+        doc.to_agent(),
+        doc.warnings,
+        doc.chunks(400),
+        tables.tables,
+        doc.cad,
+    ]
     parts += [found.chunks, found.warnings, found.metadata, list(found.records())]
     for output in ("markdown", "html", "json", "text"):
         parts.append(doctwill.convert(path, to=output))
+    for mode in ("tables", "physical")[: 1 + (path.suffix == ".xlsx")]:
+        workflows = path.suffix == ".xlsx"
+        graph = doctwill.read_layout(path, sheet_mode=mode, include_workflows=workflows)
+        agent = doctwill.read_agent(path, sheet_mode=mode, include_workflows=workflows)
+        parts += [graph.to_dict(), graph.chunks(4000), agent.to_dict(), agent.chunks(4000)]
     return doc, found, json.dumps(parts, ensure_ascii=False, default=str)
 
 
@@ -164,7 +177,22 @@ def open_text(tmp_path, words):
     return path
 
 
-KINDS = [text, markdown, table, page, data, tree, mail, rich, word, deck, book, open_text]
+def drawing(tmp_path, words):
+    """The words in a text, in the name of its layer, and in a text on a layer that is frozen."""
+    fields = [(0, "SECTION"), (2, "HEADER"), (9, "$ACADVER"), (1, "AC1027"), (0, "ENDSEC")]
+    fields += [(0, "SECTION"), (2, "TABLES"), (0, "TABLE"), (2, "LAYER")]
+    for name, frozen in ((words, 0), ("OFF", 1)):
+        fields += [(0, "LAYER"), (2, name), (70, frozen), (62, 7)]
+    fields += [(0, "ENDTAB"), (0, "ENDSEC"), (0, "SECTION"), (2, "ENTITIES")]
+    for layer in (words, "OFF"):
+        fields += [(0, "TEXT"), (8, layer), (10, 0), (20, 0), (30, 0), (40, 2.5), (1, words)]
+    fields += [(0, "ENDSEC"), (0, "EOF")]
+    path = tmp_path / "a.dxf"
+    path.write_text("".join(f"{code}\n{value}\n" for code, value in fields), "utf-8")
+    return path
+
+
+KINDS = [text, markdown, table, page, data, tree, mail, rich, word, deck, book, open_text, drawing]
 
 
 @pytest.mark.parametrize(

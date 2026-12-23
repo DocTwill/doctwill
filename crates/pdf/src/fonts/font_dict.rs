@@ -602,6 +602,9 @@ pub struct FontInfo {
     /// CFF byte_code → glyph_id mapping for embedded CFF subset fonts.
     /// Allows direct glyph rendering without Unicode cmap.
     pub cff_gid_map: Option<HashMap<u8, u16>>,
+    /// Those of its bytes that the encoding of the file does not name, and only the program
+    /// has a glyph for.
+    pub(super) program_codes: std::collections::BTreeSet<u8>,
     /// CID → GID mapping read from a **CID-keyed** CFF's charset.
     ///
     /// ISO 32000-1:2008 §9.7.4.2 (`docs/spec/pdf.md`:18641-18644): when the
@@ -930,7 +933,8 @@ fn tex_text_slots(
     // TeX spaces by displacement. Reject running ordinals and require
     // the text alphabet and both punctuation slots that distinguish a
     // prose font from the extension, symbol and math italic encodings.
-    if slots[32] || !b"aeinorst,.".iter().all(|&c| slots[usize::from(c)]) {
+    let has = |c: &u8| slots[usize::from(*c)];
+    if slots[32] || !b"aeinorst".iter().all(has) {
         return None;
     }
     let advances = slots
@@ -948,6 +952,11 @@ fn tex_text_slots(
     let mut text = HashMap::new();
     if slots[128..].contains(&true) || (slots[11] && slots[12] && slots[13]) {
         super::tex::extend(doc, dict, &slots, &mut text);
+    }
+    // Modified by DocTwill: so does a letter with an accent, told by its width. The name in
+    // the foot of a slide has no full stop.
+    if !b",.".iter().all(has) && !text.keys().any(|slot| *slot > 127) {
+        return None;
     }
     // Two-letter names can also be ordinary glyph names. They only
     // establish text slots in combination with the OT1 advances.
@@ -1993,6 +2002,7 @@ impl FontInfo {
             None
         };
 
+        let mut program_codes = std::collections::BTreeSet::new();
         let cff_gid_map = if subtype != "Type0" {
             embedded_font_data.as_ref().and_then(|data| {
                 let mut places = super::cff_encoding::parse_cff_gid_mapping_with_pdf_encoding(
@@ -2006,8 +2016,9 @@ impl FontInfo {
                 if let Some(places) = places.as_mut().filter(|_| inherit_program) {
                     let own = super::cff_encoding::parse_cff_gid_mapping(data);
                     for (byte, place) in own.into_iter().flatten() {
-                        if !diff_glyph_names.contains_key(&byte) {
-                            places.entry(byte).or_insert(place);
+                        if !diff_glyph_names.contains_key(&byte) && !places.contains_key(&byte) {
+                            places.insert(byte, place);
+                            program_codes.insert(byte);
                         }
                     }
                 }
@@ -2223,6 +2234,10 @@ impl FontInfo {
             flags,
             ascent,
             descent,
+            known_ink: Arc::new(super::ink::KnownInk::new(
+                (embedded_font_data.as_ref())
+                    .is_some_and(|program| doc.is_damaged_program(program)),
+            )),
             embedded_font_data,
             truetype_cmap: truetype_cmap_lock,
             program_weight,
@@ -2240,6 +2255,7 @@ impl FontInfo {
             cid_default_width,
             has_explicit_dw,
             cff_gid_map,
+            program_codes,
             cff_cid_to_gid,
             multi_char_map: diff_multi_char_map,
             byte_to_char_table: std::sync::OnceLock::new(),
@@ -2251,7 +2267,6 @@ impl FontInfo {
             glyphs_memo: std::sync::OnceLock::new(),
             std14_memo: std::sync::OnceLock::new(),
             blank_memo: std::sync::OnceLock::new(),
-            known_ink: Default::default(),
             letter_scale_memo: std::sync::OnceLock::new(),
             letter_codes_memo: std::sync::OnceLock::new(),
             diff_glyph_names,
@@ -5263,6 +5278,9 @@ impl FontInfo {
                 }
                 if let Some(letters) = self.letters_by_name(code, &text) {
                     return Some(letters);
+                }
+                if matches!(&*text, " " | "\u{a0}") && self.is_accent(code, width) {
+                    return Some(String::new());
                 }
                 if !text.is_empty()
                     && text.chars().all(|c| {

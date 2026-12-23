@@ -6,6 +6,8 @@ import re
 
 import doctwill
 import pytest
+from test_pdf_columns import prose
+from test_pdf_order import key
 
 TABLE = [
     ["Region", "Programme", "Budget", "Status"],
@@ -52,6 +54,56 @@ def rows(text):
                 [re.sub(r"</?[a-z][^>]*>", "", f) for f in re.findall(r"<t[dh][^>]*>.*?</t[dh]>", line)]
             )
     return found
+
+
+def test_titles_painted_before_all_tables_stand_above_their_own(tmp_path):
+    # The last name above the third table has four lines, and its next row begins beside the last of them.
+    path = tmp_path / "titles.pdf"
+    page = canvas(path)
+    for y, size, title in [
+        (677, 12, "Grants for the harbour"),
+        (514, 12, "Grants for the meadow"),
+        (337, 20, "Part five"),
+    ]:
+        page.setFont("Helvetica-Bold", size)
+        page.drawString(57, y, title)
+    page.setFont("Helvetica", 9)
+
+    def row(y, label, rights, values):
+        page.drawString(60, y, label)
+        for right, value in zip(rights, values, strict=True):
+            page.drawRightString(right, y, value)
+
+    harbour = [
+        ["Copper", "3", "3 900", "11 350"],
+        ["Timber", "1", "4 000", "8 000"],
+        ["Total", "4", "7 900", "19 350"],
+    ]
+    meadow = [
+        ["Copper", "3", "111 000", "1"],
+        ["Garnet", "2", "2 200", "11 964"],
+        ["Total", "5", "113 200", "11 965"],
+    ]
+    for top, works in [(655, harbour), (487, meadow)]:
+        for n, text in enumerate(["Number", "of the lanterns", "that are lit"]):
+            page.drawCentredString(252, top + 6 - 11 * n, text)
+        row(top, "", [341, 429], ["2020", "2019"])
+        for middle in (331, 419):
+            page.drawCentredString(middle, top - 18, "Amount")
+        for n, (label, *values) in enumerate(works):
+            row(top - 45 - 14 * n, label, [258, 346, 434], values)
+    page.drawString(114, 248, "FIELD OF WORK")
+    page.drawString(304, 255, "Charges in all")
+    for n, text in enumerate(["Change of", "the amounts", "in percent", "2019/2020"]):
+        page.drawCentredString(484, 263 - 11 * n, text)
+    row(234, "", [306, 406], ["2019", "2020"])
+    for n, label in enumerate(["Lamps of the town", "Ropes of the port", "Sails of the boats"]):
+        row(214 - 14 * n, label, [332, 431, 496], [f"74{n} 405", f"84{n} 954", f"+1{n}%"])
+    page.save()
+    text = doctwill.load(path).content
+    words = ["harbour", "19 350", "meadow", "11 965", "Part five", "FIELD OF WORK", "Lamps"]
+    places = [text.index(word) for word in words]
+    assert places == sorted(places)
 
 
 def test_borderless_table_painted_row_by_row(tmp_path):
@@ -559,3 +611,24 @@ def test_coordinates_out_of_range_keep_the_first_reading(tmp_path):
     doc = doctwill.load(path)
     assert rows(doc.content) == TABLE
     assert not doc.metadata.get("reflowed_pages")
+
+
+@pytest.mark.parametrize(("size", "upper", "lower"), [(9, 16, 10), (10, 16, 10), (11, 20, 8)])
+def test_a_page_whose_lower_part_is_painted_first_begins_at_its_top(tmp_path, size, upper, lower):
+    wide = [line.capitalize() for line in prose(1, 30, upper, size)[0]]
+    left, right = prose(2, 30, lower)
+    path = tmp_path / "form.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica-Bold", 16)
+    page.drawString(72, 756, "Disclosure of interests")
+    foot = 610 - 13 * upper
+    page.setFont("Helvetica-Bold", 12)
+    page.drawString(72, foot, "Definitions")
+    lines(page, 72, foot - 20, left, 9, 11)
+    lines(page, 318, foot - 20, right, 9, 11)
+    table(page, lines(page, 72, 730, wide, size) - 8)
+    page.save()
+    text = key(doctwill.load(path).content)
+    parts = ["Disclosure of interests", *wide, "North coast", "Definitions", *left, *right]
+    places = [text.find(key(part)) for part in parts]
+    assert places[0] >= 0 and places == sorted(places), text

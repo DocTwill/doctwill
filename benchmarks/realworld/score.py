@@ -13,6 +13,11 @@ from run import ROOT, files, read_output
 
 # Parse Markdown syntax, without deleting literal text inside HTML tables.
 TAGS = re.compile(
+    r"</?(?:table|thead|tbody|th|tr|td|br|div|span|p|img|a|sup|sub|b|strong|i|em|h[1-6])\b[^>]{0,800}>"
+    r"|<!--.{0,20000}?-->",
+    re.IGNORECASE | re.DOTALL,
+)
+TAGS_032 = re.compile(  # as 0.3.2 and the versions before it were counted (rule 16 of claims/CONDITIONS-040.md)
     r"</?(?:table|thead|tbody|th|tr|td|br|div|span|p|img|a|sup|b|strong|i|em|h[1-6])\b[^>]{0,800}>|<!--.{0,500}?-->",
     re.IGNORECASE,
 )
@@ -22,9 +27,9 @@ TOKENS = re.compile(
 )
 
 
-def tokens(text, markup):
+def tokens(text, markup, tags=TAGS):
     if markup:
-        text = html.unescape(TAGS.sub(" ", text))
+        text = html.unescape(tags.sub(" ", text))
     text = unicodedata.normalize("NFKC", text).casefold()
     text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
     return TOKENS.findall(text)

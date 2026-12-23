@@ -6,8 +6,9 @@
     python -I benchmarks/claims/merged_made.py list FOLDER
         prints `sha256 TAB format TAB path` for merged_read.py
 
-    python -I benchmarks/claims/merged_made.py count FOLDER READER FORM LEDGER TEXTS OUT
+    python -I benchmarks/claims/merged_made.py count FOLDER READER FORM LEDGER TEXTS OUT [--without-arrows]
         OUT gets one JSON row a file: how many of its merged cells are right, and whether the whole table is
+        --without-arrows: an arrow is a sign like any other, as in the rule of 0.3.2 (see CONDITIONS-040.md)
 
 A merged cell is right when the output keeps all its pairs and shows none of its false ones; a table is right when all its
 merged cells are, and every text stands in its row and column. LEDGER and TEXTS are those of merged_read.py.
@@ -22,7 +23,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from merged_cells import empty, file_pairs, grids, judged
+from merged_cells import empty, file_pairs, grids, judged, without_arrows
 from merged_truth import key, tables
 
 HERE = Path(__file__).resolve().parent
@@ -112,7 +113,7 @@ def right(good, bad, kept, false):
     return out
 
 
-def count(folder, reader, form, ledger, texts, out):
+def count(folder, reader, form, ledger, texts, out, *, arrows=True):
     rows = {r["sha256"]: r for r in map(json.loads, ledger.read_text(encoding="utf-8").splitlines())}
     with out.open("w", encoding="utf-8") as f:
         for fmt in FORMATS:
@@ -128,6 +129,7 @@ def count(folder, reader, form, ledger, texts, out):
                 if row["status"] in ("ok", "partial"):
                     name = row["text_sha"]
                     body = gzip.decompress((texts / name[:2] / f"{name}.gz").read_bytes()).decode("utf-8")
+                    body = body if arrows else without_arrows(body, form)
                     groups = grids(body, form)
                     marks = right(good, bad, *judged(body, good, bad, form))
                 else:
@@ -142,7 +144,8 @@ def count(folder, reader, form, ledger, texts, out):
 
 
 def main():
-    what, folder, *rest = sys.argv[1:]
+    option = "--without-arrows"
+    what, folder, *rest = (x for x in sys.argv[1:] if x != option)
     folder = Path(folder)
     if what == "make":
         layout(0)
@@ -154,7 +157,8 @@ def main():
                 print(hashlib.sha256(path.read_bytes()).hexdigest(), fmt, path, sep="\t")
     else:
         reader, form, ledger, texts, out = rest
-        count(folder, reader, form, Path(ledger), Path(texts), Path(out))
+        paths = map(Path, (ledger, texts, out))
+        count(folder, reader, form, *paths, arrows=option not in sys.argv)
 
 
 if __name__ == "__main__":
