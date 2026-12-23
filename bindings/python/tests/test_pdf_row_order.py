@@ -796,6 +796,47 @@ def test_a_stamp_painted_within_a_line_leaves_the_line_whole(tmp_path):
     assert lines[:2] == ["REF 69084-X8", "11. The towns of the province send *all*"]
 
 
+def test_values_painted_apart_from_their_names_go_into_the_rows_beside_a_table(tmp_path):
+    """The values of two rows are painted before the names of the first rows."""
+    path = tmp_path / "certificate.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    rows = [
+        ["Fineness", "KS 358.1", "", "92.8 %"],
+        ["Loss on ignition", "KS 358.3", "", "1.6 %"],
+        ["Insoluble residue", "KS 358.14", "", "0.5 %"],
+        ["Sulphur", "InHouse", "", "2.4 %"],
+        ["Magnesia", "KS 235.2", "15 %", "6.9 %"],
+        ["Alumina", "KS 235.2", "18 %", "12.2 %"],
+        ["Total iron", "KS 235.2", "", "0.6 %"],
+        ["Manganese", "KS 235.2", "", "0.3 %"],
+    ]
+    xs = (40, 220, 380, 540)
+
+    def cell(i, j, down=0):
+        if j == 3:
+            page.drawRightString(xs[j] + 30, 560 - 17.5 * i - down, rows[i][j])
+        else:
+            page.drawString(xs[j], 560 - 17.5 * i - down, rows[i][j])
+
+    page.setFont("Helvetica-Bold", 14)
+    page.drawString(200, 700, "Certificate of analysis")
+    page.setFont("Helvetica", 10)
+    for i in (2, 3):
+        cell(i, 3, 1)
+    for i in (2, 1, 0, 3):
+        cell(i, 0)
+        cell(i, 1)
+        if i < 2:
+            cell(i, 3)
+    for i in range(40):
+        page.drawString(40, 380 - 7 * i, f"Note {i + 1}")
+    for i in range(4, len(rows)):
+        for j in range(4):
+            cell(i, j)
+    page.save()
+    assert tables(doctwill.load(path).content) == [rows]
+
+
 def test_a_column_painted_after_the_others_goes_into_the_rows(tmp_path):
     """The name of the goods stands in the middle of each row and is painted at the end of the page."""
     path = tmp_path / "goods.pdf"
