@@ -359,6 +359,24 @@ def lines_of(x, y, words, size=9, font="F"):
     )
 
 
+@pytest.mark.parametrize("name", [b"Note", b"FENote"])
+def test_a_foot_note_does_not_stand_inside_the_sentence_that_refers_to_it(tmp_path: Path, name):
+    """A writer can put a note right behind its mark in the tree, inside the paragraph, while the page has it at its
+    foot. The paragraph is read to its end first."""
+    lines = [
+        "The convention of 2009 between the two states (1), in",
+        "particular its article 8 on the coins, was amended.",
+        "The members of the council have adopted this decision (2) in",
+        "accordance with the opinion of the bank on the coins.",
+        "(1) Journal C 28 of 4 February 2010, page 13.",
+        "(2) Journal L 9 of 6 March 2011, page 21.",
+    ]
+    note = b"<</Type/StructElem/S/%s/Pg 20 0 R/K %d>>"
+    named = [(0, b"/K[%d %s %d]" % (first, note % (name, first // 2 + 4), first + 1)) for first in (0, 2)]
+    blocks = doctwill.load(document(tmp_path / "a.pdf", [lines], named)).content.strip().split("\n\n")
+    assert blocks == [" ".join(lines[:2]), lines[4], " ".join(lines[2:4]), lines[5]]
+
+
 def test_a_letterhead_without_a_place_in_the_tree_is_read_first(tmp_path):
     # The tree names no headers and footers (ISO 32000-1, 14.8.2.2), but the page begins with one.
     header, footer = (f"/Artifact <</Type/Pagination/Subtype/{kind}>>BDC\n" for kind in ("Header", "Footer"))
