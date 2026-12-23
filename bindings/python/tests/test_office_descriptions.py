@@ -20,8 +20,14 @@ CAPTIONS = (
     "Picture of the valve in section",
     "A picture containing the pressure reading at startup.",
     "C: coarse adjustment",
+    "See https://example.org/pump for the pump",
 )
 OMITTED = (
+    "https://example.org/Private/valve?size=200",
+    "Macintosh HD:Users:Private:valve.png",
+    r"Description: C:\Users\Private\valve 2.png",
+    r"..\..\Private drawings\valve.gif",
+    "img/Private/valve.pdf",
     r"Z:\Private drawings\Inlet.BMP",
     "D:/Private drawings/Inlet.BMP",
     r"\\files\Private drawings\Inlet.PNG",
