@@ -293,6 +293,23 @@ def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path, size, rise,
     assert content.startswith(f"# The Summer Book by Ann Lee{star}\n"), content
 
 
+@pytest.mark.parametrize("mark", ["", "*", "\u2020"])
+def test_the_end_of_a_sentence_in_large_type_is_no_heading(tmp_path, mark):
+    """The mark of a note can stand behind its full stop."""
+    path = tmp_path / "piece.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 20)
+    page.drawString(72, 700, f"members of the community.{mark}")
+    page.setFont("Helvetica", 11)
+    for n in range(6):
+        page.drawString(
+            72, 640 - 14 * n, f"The members of the board, all {n + 7} of them, met in the harbour."
+        )
+    page.save()
+    content = doctwill.load(path).content
+    assert content.startswith(f"members of the community.{mark}\n"), content
+
+
 def test_letters_that_the_page_also_shows_on_the_line_stay_plain(tmp_path):
     raised = [body(b"we saw 10"), up(b"3"), body(b" cells")]
     text = read(tmp_path, runs(72, 700, *raised), runs(72, 660, body(b"we saw 103 cells")))
