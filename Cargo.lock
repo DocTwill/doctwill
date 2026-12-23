@@ -869,6 +869,7 @@ dependencies = [
  "image",
  "jbig2-decoder",
  "jpeg-decoder",
+ "libdeflater",
  "log",
  "md-5 0.11.0",
  "memchr",
