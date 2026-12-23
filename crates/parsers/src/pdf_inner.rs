@@ -39,6 +39,8 @@ pub(crate) struct Drawn<'a, 'b> {
     merges: &'b [Merge],
     /// For each place of the grid the first place of its cell.
     homes: Vec<usize>,
+    /// For each place of the grid whether the dashes in its cell are signs of items.
+    dashes: Vec<bool>,
     /// The first column with a text, which has the labels.
     first: usize,
 }
@@ -53,17 +55,33 @@ fn beside(lines: &[Piece]) -> bool {
     lines.windows(2).any(|w| level(&w[0], &w[1]))
 }
 
-/// Whether a line goes on with another one beside it: as the words of an item behind its bullet, or
-/// behind one blank of a Chinese or Japanese font, which is as wide as a letter. Dashes, crosses and
-/// ticks are no bullets, they can be values.
-fn goes_on(a: &Piece, b: &Piece) -> bool {
+/// Whether a line is a dash.
+fn dash(line: &Piece) -> bool {
+    matches!(&line.bits[..], [bit] if matches!(bit.text.trim(), "-" | "–" | "—"))
+}
+
+/// Whether the dashes in a drawn cell are signs of items: nothing else ends before their words begin.
+/// A dash below or above a number is a value.
+fn listed(lines: &[Piece]) -> bool {
+    let words = lines
+        .windows(2)
+        .filter(|w| dash(&w[0]) && level(&w[0], &w[1]));
+    let start = words.map(|w| w[1].x0).fold(f32::MAX, f32::min);
+    lines.iter().filter(|l| l.x1 < start).all(dash)
+}
+
+/// Whether a line goes on with another one beside it: as the words of an item behind its sign, or
+/// behind one blank of a Chinese or Japanese font, which is as wide as a letter. A dash is a sign
+/// only where the cell has `dashes` before its items, and close to the words. Crosses and ticks are
+/// none, they can be values.
+fn goes_on(a: &Piece, b: &Piece, dashes: bool) -> bool {
     let sign = |c: char| "•▪●○■□◦‣·➢►▶❖".contains(c) || ('\u{e000}'..='\u{f8ff}').contains(&c);
     let (left, right) = (a.text(), b.text());
     let (left, right) = (left.trim(), right.trim());
-    let bullet = !left.is_empty() && left.chars().all(sign);
-    let near = b.x0 - a.x1 < 1.3 * a.em.max(b.em);
+    let gap = (b.x0 - a.x1) / a.em.max(b.em);
+    let bullet = !left.is_empty() && left.chars().all(sign) || dashes && gap < 3. && dash(a);
     bullet && right.contains(char::is_alphabetic)
-        || near && left.ends_with(cjk) && right.starts_with(cjk)
+        || gap < 1.3 && left.ends_with(cjk) && right.starts_with(cjk)
 }
 
 fn first_word<'p>(line: &'p Piece) -> &'p str {
@@ -92,6 +110,7 @@ impl<'a, 'b> Drawn<'a, 'b> {
             ys,
             merges,
             homes,
+            dashes: fields.iter().map(|f| listed(f)).collect(),
             first: (0..width).find(texts).unwrap_or(0),
         }
     }
@@ -251,11 +270,16 @@ impl<'a, 'b> Drawn<'a, 'b> {
     fn fields(&self, row: Row<'a>) -> Row<'a> {
         let mut parts: Vec<Vec<Cell>> = Vec::with_capacity(row.cells.len());
         for c in row.cells {
+            let home = self.home(&c);
             match parts.last_mut() {
                 Some(part)
                     if let [.., last] = &part[..]
-                        && self.home(last) == self.home(&c)
-                        && goes_on(&last.lines[last.lines.len() - 1], &c.lines[0]) =>
+                        && self.home(last) == home
+                        && goes_on(
+                            &last.lines[last.lines.len() - 1],
+                            &c.lines[0],
+                            self.dashes[home],
+                        ) =>
                 {
                     part.push(c);
                 }

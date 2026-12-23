@@ -398,6 +398,32 @@ def test_a_colon_between_label_and_text_is_no_bullet(tmp_path):
     assert rows(doctwill.load(draw(tmp_path / "safety.pdf", lines, [], [])).content) == fields
 
 
+def test_a_dash_before_words_is_the_sign_of_an_item(tmp_path):
+    items = ["Families", "At school", "Work at home", "Friends"]
+    lines = [[(93, "Lesson"), (200, "Subject"), (290, "Hours")]]
+    for n, item in enumerate(items):
+        lines.append([(-60, f"Lesson {n + 1}"), (-136, "\u2013"), (-154, item), (290, str(n + 2))])
+    level = [(n, *SIDES) for n in (0, 1, 5)]
+    path = draw(tmp_path / "dashes.pdf", lines, level, [(x, 0, 5) for x in [*SIDES, 130, 270]])
+    found = rows(doctwill.load(path).content)
+    assert found[0] == ["Lesson", "Subject", "Hours"]
+    assert [row[1] for row in found[1:]] == ["\u2013 " + item for item in items]
+
+
+def test_a_dash_in_a_column_with_a_number_is_a_value(tmp_path):
+    body = [
+        ["Artex", "\u2013", "new"],
+        ["Cortex", "\u2013", "closed in May"],
+        ["Enertex", "17", "larger"],
+        ["Fresa", "\u2013", "not yet open"],
+    ]
+    lines = [[(93, "Town"), (150, "Sum"), (-185, "Remark")]]
+    lines += [[(-60, name), (150, value), (-170, words)] for name, value, words in body]
+    level = [(n, *SIDES) for n in (0, 1, 5)]
+    path = draw(tmp_path / "values.pdf", lines, level, [(x, 0, 5) for x in [*SIDES, 130]])
+    assert rows(doctwill.load(path).content) == [["Town", "Sum", "Remark"], *body]
+
+
 def test_numbers_in_circles_before_texts_are_a_list(tmp_path):
     pdfmetrics.registerFont(UnicodeCIDFont("HeiseiMin-W3"))
     items = ["駅の前で九時に会う", "古い町をゆっくり歩く", "川で昼を食べる", "船に乗って島へ行く"]
