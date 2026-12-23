@@ -22,6 +22,7 @@ use super::far_glyphs;
 use super::figure_proof::Letters;
 use super::font_dict::{expand_ligature_char, Encoding, FontInfo};
 use super::glyph_likeness::{heights, is_like, is_same, likeness, Likeness};
+use super::listed_orders::{characters, letters, lists_for};
 use super::shown_glyphs::{shown_glyphs, Numbering, Shown, NUMBERINGS};
 use std::collections::HashMap;
 
@@ -43,6 +44,12 @@ const VERY_ALIKE: f32 = 0.9;
 /// besides letters, but then more than forty letters fit.
 const SHARE: f32 = 0.4;
 const MANY: usize = 40;
+
+/// The number of the blank in the fonts whose order is listed.
+const LISTED_BLANK: u16 = 3;
+
+/// The different figures that tell one version of a font from another.
+const FIGURES: usize = 4;
 
 /// All shifts for a number, the usual ones first. Between the start of the font
 /// and the blank other makers put none to six glyphs.
@@ -199,6 +206,20 @@ impl GlyphOrder {
         }
         let told = glyphs.iter().filter(|glyph| glyph.known.is_some()).count();
         let is_told = 2 * told > glyphs.len();
+        if let Some(text) = read_by_lists(&glyphs, lists_for(&font.base_font)) {
+            // The blank has the number 3 in all these fonts, and no ink.
+            let is_key =
+                |glyph: &Shown| glyph.numbers[Numbering::Place as usize] == Some(glyph.key.into());
+            let has_blank = glyphs
+                .iter()
+                .all(|glyph| is_key(glyph) && glyph.key != LISTED_BLANK);
+            return Some(Self {
+                text,
+                blank: has_blank.then_some(LISTED_BLANK),
+                is_unicode: false,
+                is_told,
+            });
+        }
         let run = cyrillic_run::find(&glyphs);
         for glyph in &mut glyphs {
             let read = || run.as_ref()?.text.get(&glyph.key).copied();
@@ -287,6 +308,66 @@ fn proven(glyphs: &[Shown], is_composite: bool, is_family: bool) -> Vec<(Numberi
     proven
 }
 
+/// Read a font whose family has an order of its own, by the lists of its versions. The
+/// letters prove a list as they prove a shift.
+fn read_by_lists(glyphs: &[Shown], lists: &[&str]) -> Option<HashMap<u16, char>> {
+    let lists: Vec<HashMap<u32, char>> = lists.iter().map(|list| characters(list)).collect();
+    let guesses = lists
+        .iter()
+        .flat_map(|list| NUMBERINGS.map(|numbering| (list, numbering)));
+    let read = guesses.filter_map(|(list, numbering)| {
+        let guess = |number: u32| list.get(&number).copied();
+        let ascii = |number: u32| guess(number).filter(char::is_ascii);
+        let mut reading = Reading::new(glyphs, numbering, &ascii)?;
+        // What the other glyphs are is known by the name of the font.
+        reading.share = 1.;
+        if !reading.is_proven(0, 10, ALIKE) {
+            return None;
+        }
+        // The place of a glyph says more than its form then.
+        let (fits, misfits) = (reading.text.len(), reading.misfits.len());
+        let is_sure = fits >= 2 * LEAST && 20 * misfits <= fits;
+        let (heights, likeness) = (reading.heights, reading.likeness);
+        let mut text: HashMap<u16, char> = reading.settled(glyphs, is_sure).into_iter().collect();
+        let font = far_glyphs::Font {
+            family: None,
+            heights,
+            likeness,
+            widths: far_glyphs::widths(glyphs, &text),
+        };
+        let numbered = |glyph: &Shown| glyph.numbers[numbering as usize];
+        let far = glyphs.iter().filter_map(|glyph| {
+            let c = guess(numbered(glyph)?)?;
+            (!c.is_ascii()).then_some((glyph, c))
+        });
+        let (wrong, right): (Vec<_>, Vec<_>) =
+            far.partition(|(glyph, c)| !is_sure && font.is_right(glyph, *c) == Some(false));
+        if 3 * wrong.len() <= right.len() {
+            text.extend(right.iter().map(|(glyph, c)| (glyph.key, *c)));
+        }
+        // Where the versions of a font differ, a figure or two fit both of them.
+        let is_disputed = |glyph: &&Shown| {
+            let number = numbered(glyph);
+            let said = |list: &HashMap<u32, char>| list.get(&number?).copied();
+            let own = said(list);
+            lists.iter().filter_map(said).any(|c| Some(c) != own)
+        };
+        let disputed: Vec<u16> = glyphs
+            .iter()
+            .filter(is_disputed)
+            .map(|glyph| glyph.key)
+            .collect();
+        let is_figure = |key: &&u16| text.get(key).is_some_and(char::is_ascii_digit);
+        if disputed.iter().filter(is_figure).count() < FIGURES {
+            // A number that lacks one of its figures is a wrong number.
+            let has_figures = disputed.iter().any(|key| is_figure(&key));
+            text.retain(|key, c| !disputed.contains(key) && !(has_figures && c.is_ascii_digit()));
+        }
+        Some(text)
+    });
+    read.max_by_key(HashMap::len)
+}
+
 /// Read a font for another script. It can have a few Latin letters only, too few
 /// to prove a shift. Then the order as a whole must be proven.
 fn read_as_a_whole(glyphs: &[Shown], family: Option<Order>) -> Option<Vec<(u16, char)>> {
@@ -344,7 +425,8 @@ impl FontInfo {
             let c = char::from_u32(key.into()).filter(is_told);
             c.filter(|_| order.is_unicode)
         })?;
-        Some(expand_ligature_char(c).map_or_else(|| c.to_string(), str::to_owned))
+        let letters = expand_ligature_char(c).or_else(|| letters(c));
+        Some(letters.map_or_else(|| c.to_string(), str::to_owned))
     }
 
     /// Whether the letters are known by the order of the glyphs alone.
