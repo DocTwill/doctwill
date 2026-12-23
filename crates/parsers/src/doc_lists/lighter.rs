@@ -78,8 +78,7 @@ pub(super) fn lighten(doc: &mut [u8], table: &[u8], dense: bool) -> Option<Vec<C
     let text = Text::read(doc, table)?;
     // The shared reader draws only these characters in the font of their run.
     let signs = text.pieces.iter().any(|piece| {
-        let bytes = piece.at..piece.at + piece.len * piece.width;
-        let bytes = doc.get(bytes).unwrap_or_default();
+        let bytes = doc.get(piece.bytes()).unwrap_or_default();
         let sign = |at: usize| at % 2 == 1 && bytes[at - 1] >= 0x20;
         piece.width == 2 && memchr_iter(0xf0, bytes).any(sign)
     });
@@ -101,7 +100,7 @@ pub(super) fn lighten(doc: &mut [u8], table: &[u8], dense: bool) -> Option<Vec<C
     }
     // Where a piece of the text begins or ends, a paragraph goes on elsewhere, and behind the body
     // stand the notes and the headers.
-    let ends = |piece: &Piece| [piece.at, piece.at + piece.len * piece.width];
+    let ends = |piece: &Piece| [piece.at, piece.bytes().end];
     let mut edges: Vec<_> = text.pieces.iter().flat_map(ends).collect();
     let stories = records::ends(doc, table)?.into_iter();
     edges.extend(stories.filter_map(|(_, end)| Some(text.find(end)?.1.start)));
@@ -164,9 +163,8 @@ fn uses(count: usize, text: &Text) -> Vec<i32> {
     edges[0] += 1;
     edges[HEADER.min(count + 1)] -= 1;
     for piece in text.pieces.iter().filter(|piece| piece.len > 0) {
-        let end = piece.at + piece.len * piece.width;
         edges[(piece.at / PAGE).min(count + 1)] += 1;
-        edges[end.div_ceil(PAGE).min(count + 1)] -= 1;
+        edges[piece.bytes().end.div_ceil(PAGE).min(count + 1)] -= 1;
     }
     let mut open = 0;
     let uses = edges[..count].iter().map(|edge| {

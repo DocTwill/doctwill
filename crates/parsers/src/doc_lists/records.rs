@@ -732,7 +732,7 @@ pub(super) struct Withheld {
 
 /// How many of the next characters of this size stand before the first control character, `most` of
 /// them at most.
-fn letters(text: &[u8], size: usize, most: usize) -> usize {
+pub(super) fn letters(text: &[u8], size: usize, most: usize) -> usize {
     /// So many bytes are looked at together.
     const STEP: usize = 32;
     let text = &text[..text.len().min(most * size)];
@@ -1144,6 +1144,18 @@ pub(super) struct Piece {
     prm: u16,
 }
 
+impl Piece {
+    /// Where its characters stand in the stream.
+    pub fn bytes(&self) -> Range<usize> {
+        self.at..self.at + self.len * self.width
+    }
+
+    /// Whether it says nothing about the look of its characters itself.
+    pub fn plain(&self) -> bool {
+        self.prm == 0
+    }
+}
+
 fn pieces(plc: &[u8], count: usize, text_len: usize) -> Option<Vec<Piece>> {
     let mut pieces = Vec::new();
     for i in 0..count {
@@ -1222,6 +1234,11 @@ impl Text {
         doc.get(place.clone())?;
         let shared = !self.uses.is_empty() && self.uses.get(place.clone())?.contains(&2);
         (!shared).then_some(place)
+    }
+
+    /// Whether some bytes of the stream stand for several characters.
+    pub fn shares(&self) -> bool {
+        !self.uses.is_empty()
     }
 
     /// The characters at some positions of the text.
@@ -1366,6 +1383,8 @@ struct OpenField {
 /// vanished-text blanking, and tracked deletions stay exact.
 pub(super) struct Fields<F> {
     stack: Vec<OpenField>,
+    /// How many of them have not come to their result.
+    codes: usize,
     /// How often the text uses each byte of the stream, up to 2 times, or nothing if none is used twice.
     count: F,
     uses: Option<Vec<u8>>,
@@ -1376,6 +1395,7 @@ impl<F: FnMut() -> Option<Vec<u8>>> Fields<F> {
     pub fn new(count: F) -> Self {
         Self {
             stack: Vec::new(),
+            codes: 0,
             count,
             uses: None,
             modified: false,
@@ -1385,6 +1405,7 @@ impl<F: FnMut() -> Option<Vec<u8>>> Fields<F> {
     /// No field goes on into the next text.
     pub fn end_story(&mut self) {
         self.stack.clear();
+        self.codes = 0;
     }
 
     /// Whether the next character stands in no field.
@@ -1411,30 +1432,33 @@ impl<F: FnMut() -> Option<Vec<u8>>> Fields<F> {
                     units: Vec::new(),
                     nested: None,
                 });
+                self.codes += 1;
             }
             0x14 => {
-                if let Some(top) = stack.last_mut() {
+                if let Some(top) = stack.last_mut().filter(|top| !top.in_result) {
                     top.in_result = true;
+                    self.codes -= 1;
                 }
             }
             0x15 => {
                 if let Some(field) = stack.pop()
                     && !field.in_result
-                    && stack.iter().all(|f| f.in_result)
-                    && field.slots.len() >= 2
                 {
-                    self.show(doc, &field)?;
+                    self.codes -= 1;
+                    if self.codes == 0 && field.slots.len() >= 2 {
+                        self.show(doc, &field)?;
+                    }
                 }
             }
             _ => {
-                let enclosing_visible =
-                    stack.len() <= 1 || stack[..stack.len() - 1].iter().all(|f| f.in_result);
-                if enclosing_visible
+                // The fields around the innermost one show what stands in it.
+                if self.codes == 1
                     && let Some(top) = stack.last_mut()
                     && !top.in_result
                 {
                     if top.slots.len() >= 65_536 {
                         top.in_result = true;
+                        self.codes = 0;
                     } else {
                         top.all_wide &= width == 2;
                         top.slots.push((at, width as u8));
