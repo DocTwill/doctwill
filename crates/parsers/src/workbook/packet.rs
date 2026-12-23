@@ -10,14 +10,14 @@ use crate::{
     threads::{self, Crew},
 };
 use doctwill_core::{
-    scripts, shorter_names,
+    Sought, scripts, shorter_names,
     silent::{clear_around, clear_in, clear_json, without_forms},
-    sought_names,
 };
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
-    collections::{HashSet, hash_map::DefaultHasher},
+    cell::RefCell,
+    collections::{HashSet, VecDeque, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     mem::{replace, take},
     ops::Range,
@@ -32,6 +32,8 @@ const PROMISED: usize = 384;
 const UNIT: usize = 376;
 /// The most that the names above a stretch take: half a unit, as for every format.
 const NAMES: usize = PROMISED / 2;
+/// How many lines of names are kept with their shorter ones, for the next search units.
+const LINES: usize = 8;
 /// What the fields of a packet take besides its text and its cells.
 const FIXED: usize = 700;
 /// What one cell takes besides its value and the name of its column.
@@ -426,6 +428,8 @@ pub(super) struct Maker<'m> {
     pub tagged: bool,
     measure: Rc<Count<'m>>,
     tally: Tally<'m>,
+    /// The lines of names that the last search units asked for, the newest one first.
+    sought: RefCell<VecDeque<Sought>>,
     ids: usize,
 }
 
@@ -440,6 +444,7 @@ impl<'m> Maker<'m> {
             stretch: 2 * UNIT,
             tagged: false,
             tally: Tally::new(measure.clone()),
+            sought: RefCell::default(),
             measure,
             ids: 0,
         }
@@ -820,14 +825,21 @@ impl<'m> Maker<'m> {
 
     /// Adds names of columns to what is searched, in the room that the words of a unit leave.
     pub fn name(&self, open: &mut Open, names: &str) {
-        let own: Vec<_> = names.split(" | ").collect();
+        // No unit has more room than this for them.
+        let size = |line: &str| self.tally.up_to(line, self.unit);
+        let mut known = self.sought.borrow_mut();
+        let at = known.iter().position(|line| line.is(names));
+        let line = at.and_then(|at| known.remove(at));
+        if known.len() == LINES {
+            known.pop_back();
+        }
+        known.push_front(line.unwrap_or_else(|| Sought::new(names, size(names))));
         let room = self.unit.saturating_sub(open.used[0] + 1);
-        let fits = |names: &[String]| self.tally.fits(&names.join(" | "), room);
-        let names = sought_names(&own, fits).unwrap_or_default().join(" | ");
+        let names = known[0].within(room, size);
         if !open.text.is_empty() && !names.is_empty() {
             open.text.push('\n');
         }
-        open.text.push_str(&names);
+        open.text.push_str(names);
     }
 
     /// The names above a stretch as far as there is room, the nearest ones first. Those of the
