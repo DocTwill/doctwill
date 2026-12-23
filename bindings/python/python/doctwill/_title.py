@@ -137,22 +137,24 @@ def shows(text, name):
     """Whether a text holds the title, also where a reader parted a wrapped title into a heading and the line
     below it, or into two headings of a path: its words in their order, whatever breaks or path marks stand
     between them."""
-    typed, flat, longest = _sought(name)
+    typed, line, words = _sought(name)
     # A passage has tags around raised figures, and its index text has them as people type them.
-    if typed:
-        text = _typed_title(text, True)
-    # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text. Without the
-    # marks of paths most texts are ASCII, whose letters are lowered at once.
-    return longest in text.replace("›", " ").casefold() and flat in _flat(text)
+    # Without the marks of paths most texts are ASCII, whose letters are lowered at once.
+    text = (_typed_title(text, True) if typed else text).replace("›", " ").casefold()
+    # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text. Most of the
+    # others have the title on one line.
+    if not all(word in text for word in words):
+        return False
+    return line in text and not line.startswith("#") or line in _flat(text)
 
 
-@lru_cache(maxsize=64)
+@lru_cache(8)
 def _sought(name):
-    """What to look for in a passage that may show this title: whether to look at raised figures as people type them,
-    its words, and the longest of them. Each passage of a document asks for the same."""
+    """Whether a title has tags around raised figures, then its words as people type them: on one line, and each of
+    them, the longest one first."""
     typed = _typed_title(name, True)
-    flat = _flat(typed)
-    return typed != name, flat, max(flat.split(" "), key=len)
+    line = _flat(typed)
+    return typed != name, line, sorted(line.split(" "), key=len, reverse=True)
 
 
 def _flat(text):

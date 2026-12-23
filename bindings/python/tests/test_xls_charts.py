@@ -383,6 +383,41 @@ def test_charts_of_a_sheet_come_from_the_top_to_the_bottom():
     assert re.findall(r"## Column chart: (\w+)", doc.content) == ["First", "Second"]
 
 
+def test_many_charts_stand_on_their_sheets_and_in_their_order():
+    """They are read several at a time, and some of them before it is known that they are not told."""
+    many = {"North": 40, "Secret": 9, "East": 90, "Empty": 0, "South": 3}
+    long = [(at, lying(len(many), 0, 31_999, column)) for at, column in ((1, 1), (2, 0))]
+    sheets = []
+    for number, (name, count) in enumerate(many.items()):
+        table = [["Town", name], *[[f"{name} {n}", 100 * number + n] for n in range(4)]]
+        lines = rows(table)
+        for n in range(count):
+            # The rows below the first one make each chart another one. The last one of the file stands first.
+            last = 2 + n % 3
+            line = series(name, (1, lying(number, 1, last, 1)), (2, lying(number, 1, last, 0)), count=last)
+            if name == "East" and n == 50:
+                # More points than Excel draws
+                chart = drawn(*[series(name, *long, count=32_000)] * 24, title="wide")
+            else:
+                chart = drawn(line, title=f"{name} no {n}")
+            top = 20 * (count - n)
+            lines += placed(chart, top, top + 10)
+        sheets.append((name, name == "Secret", lines))
+    sheets.append(("Long", 0, rows([[n, n * 1.5] for n in range(32_000)])))
+    data = book(*sheets, tail=places(*range(len(sheets))))
+    doc = doctwill.load_bytes("towns.xls", data)
+    told = [(name, n) for name, count in many.items() for n in reversed(range(count)) if name != "Secret"]
+    told.remove(("East", 50))
+    assert re.findall(r"## Column chart: (\w+) no (\d+)", doc.content) == [(a, str(b)) for a, b in told]
+    assert doc.warnings == ["Left out a chart of sheet East with more points than Excel draws."]
+    for (name, n), chart in zip(told, doc.content.split("## Column chart: ")[1:], strict=True):
+        number = list(many).index(name)
+        lines = [f"| {name} {row} | {100 * number + row} |" for row in range(2 + n % 3)]
+        table = chart.split("\n\n")[2]
+        assert table.split("\n") == [f"| Category | {name} |", "| --- | --- |", *lines]
+        assert f"{name}!G{20 * (many[name] - n) + 1}:" in chart
+
+
 def test_a_chart_without_values_says_so():
     lines = [*rows([["Part", "Price", "Count"], ["Bolt"], ["Nut"]]), *placed(prices())]
     data = book(("Lager", 0, lines), tail=places(0))
