@@ -90,18 +90,24 @@ pub(super) fn align_times(package: &mut Package<'_>, bytes: &[u8]) -> Result<Opt
 ///
 /// [`Error::Limit`]: doctwill_core::Error::Limit
 pub(super) fn text(package: &mut Package<'_>, name: &str) -> Result<Option<String>> {
-    let missing = package.index_for_name(name).is_none();
-    let Ok(part) = package.zip.by_name(name) else {
-        package.broken |= !missing;
-        return Ok(None);
+    let raw = match crate::tree::at_once(&mut package.zip, name) {
+        Some(raw) => raw,
+        None => {
+            let missing = package.index_for_name(name).is_none();
+            let Ok(part) = package.zip.by_name(name) else {
+                package.broken |= !missing;
+                return Ok(None);
+            };
+            let expected = crate::tree::check(&part)?;
+            let mut raw = Vec::with_capacity((expected as usize).min(64 << 10));
+            part.take(expected.saturating_add(1))
+                .read_to_end(&mut raw)?;
+            if raw.len() as u64 != expected {
+                return Err(invalid(format!("mismatched length of {name}")));
+            }
+            raw
+        }
     };
-    let expected = crate::tree::check(&part)?;
-    let mut raw = Vec::with_capacity((expected as usize).min(64 << 10));
-    part.take(expected.saturating_add(1))
-        .read_to_end(&mut raw)?;
-    if raw.len() as u64 != expected {
-        return Err(invalid(format!("mismatched length of {name}")));
-    }
     if super::encoding::needs_conversion(&raw) {
         package.transcode = true;
         return Ok(None);
