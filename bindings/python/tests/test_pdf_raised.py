@@ -227,6 +227,29 @@ def test_a_raised_number_sign_begins_a_note(tmp_path):
     assert "the source. <sup>#</sup> Compared to the untreated group." in text, text
 
 
+@pytest.mark.parametrize("tab", [0, 14])
+def test_a_note_is_no_part_of_the_text_above_it(tmp_path, tab):
+    # The page ends inside a sentence. A short note looked like the value of a label.
+    words = [
+        b"The council sat until the evening and heard the miller, who had written",
+        b"to the keeper of the bridge twice, and once more in the winter, when",
+    ]
+    notes = [
+        (b"49", b" Ibid, p. 155, note 6."),
+        (b"50", b" Cf. Ibid, pp. 159-160 and 164, and the letters of the keeper."),
+        (b"51", b" Ibid, p. 167."),
+    ]
+    lines = [runs(60, 240 - 14 * at, body(line)) for at, line in enumerate(words)]
+    lines += [
+        runs(60, 180 - 12 * at, (number, 6, 3.4), (note, 9, 0, tab))
+        for at, (number, note) in enumerate(notes)
+    ]
+    found = [" ".join(part.split()) for part in load(tmp_path, *lines).content.split("\n\n")]
+    assert found[0].endswith("in the winter, when"), found
+    begins = [part.split()[0] for part in found[1:]]
+    assert begins == [f"<sup>{at}</sup>" for at in (49, 50, 51)], found
+
+
 def test_the_star_of_a_note_is_no_sign_of_an_item(tmp_path):
     page = runs(60, 700, body(b"The rule says so and the notes below give the source."))
     notes = [b"\\(Miller, Ann. The river.\\)", b"\\(Keeper, Paul. The bridge.\\)"]
