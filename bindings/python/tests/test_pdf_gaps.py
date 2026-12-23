@@ -189,6 +189,12 @@ def test_a_long_title_can_reach_the_longest_number(tmp_path):
     assert blocks(draw(tmp_path, fields, "Contents"))[1:] == want
 
 
+def test_a_list_of_figures_can_follow_the_contents(tmp_path):
+    fields = rows([*TITLES[:4], "Figures", *TITLES[4:8]], [3, 9, 17, 30, "", 4, 8, 15, 28])
+    want = [*lines(TITLES[:4], [3, 9, 17, 30]), "Figures", *lines(TITLES[4:8], [4, 8, 15, 28])]
+    assert blocks(draw(tmp_path, fields, "Contents"))[1:] == want
+
+
 def test_a_word_for_the_page_can_stand_above_the_numbers(tmp_path):
     doc = draw(tmp_path, rows(["Subject", *TITLES[:4]], ["Page", *PAGES]), "Contents")
     assert blocks(doc)[1:] == ["Subject\tPage", *lines(TITLES[:4], PAGES)]
