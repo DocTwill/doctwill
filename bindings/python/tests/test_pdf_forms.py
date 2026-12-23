@@ -839,7 +839,8 @@ def test_lines_from_right_to_left_stay_as_they_are(tmp_path, before, below):
         f"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Type/Encoding/Differences[97{names}]>>>>"
     )
     found = " ".join(lines(form(tmp_path / "turned.pdf", [], [], more=own)))
-    found = found.translate(dict.fromkeys(range(0x2066, 0x206A)))
+    # Markdown needs a sign before the stop of a number that begins a line inside a text.
+    found = found.translate(dict.fromkeys([ord("\\"), *range(0x2066, 0x206A)]))
     assert " ".join(f"{number} {name}" for row in rows for number, name in row) in found
     assert found.count("☐") == (2 if below else 0) and ("☐ Yes ☐ No" in found) == bool(below)
 
