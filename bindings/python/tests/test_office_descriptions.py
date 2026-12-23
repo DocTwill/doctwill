@@ -23,6 +23,7 @@ CAPTIONS = (
     "The gauge on 2026-03-04 at 10.55.08",
     "CID: dissociation of ions @ 30 eV",
     "Image result for pump",
+    r"\documentclass[12pt]{article} The flow is $\frac{a}{b}$ at the inlet",
 )
 OMITTED = (
     r"Z:\Private drawings\Inlet.BMP",
@@ -47,6 +48,8 @@ OMITTED = (
     "Google Shape;319;p56",
     "cid:image001.jpg@01D2083B.876BD750",
     r"mk:@MSITStore:C:\Private%20files\Help.chm::/pump.png",
+    r"\Private drawings\Inlet",
+    r"\Private[1]\Inlet",
 )
 
 

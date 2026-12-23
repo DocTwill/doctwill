@@ -193,10 +193,19 @@ fn placed(text: &str) -> bool {
         || PLACED.iter().any(|start| text.starts_with(start))
 }
 
+/// Whether a text begins with a command of LaTeX: a backslash, a word and what stands in braces.
+fn command(text: &str) -> bool {
+    text.strip_prefix('\\').is_some_and(|text| {
+        let rest = text.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        let options = rest.strip_prefix('[').and_then(|rest| rest.split_once(']'));
+        rest.len() < text.len() && options.map_or(rest, |(_, rest)| rest).starts_with('{')
+    })
+}
+
 /// A full local path can have spaces. A file URI's scheme ignores case.
 fn local_path(description: &str) -> bool {
     let text = description.trim();
-    text.starts_with(['/', '\\'])
+    text.starts_with(['/', '\\']) && !command(text)
         || matches!(text.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
         || text
             .get(..5)
@@ -242,6 +251,8 @@ mod tests {
             "  ",
             r"Z:\folder with spaces\img.png",
             r"\\host\share\logo",
+            r"\folder with spaces\img",
+            r"\folder[1]\img",
             "z:/folder/name",
             "/Users/one/photo.jpg",
             "File:///Documents/plan",
@@ -280,6 +291,8 @@ mod tests {
             "C: coolant",
             "image",
             "image2 shows the seals",
+            r"\documentclass[12pt]{article} $a$",
+            r"\frac{a}{b}",
             "A picture containing liquid, taken at noon.",
             "View of pump.png",
             "Compare to drawing.v2.JPEG",
