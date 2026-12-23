@@ -3,7 +3,7 @@
 //! A column is bounded by corridors which the ordinary rows leave empty. The
 //! result is only used when nearly every row agrees with the same corridors,
 //! so an unsound grid degrades to plain lines instead of misplaced values.
-use super::compose::Body;
+use super::compose::{Body, LONG, runs_on, wraps};
 use super::covers::{self, Edges};
 use super::grow;
 use super::heads::{self, Rules};
@@ -569,6 +569,9 @@ pub(super) fn grid(
         if walls.is_empty() && equation(body) {
             return Some(Grid::Lines);
         }
+        if paragraphs(body) {
+            return None;
+        }
         return Some(Grid::Table(Body::Table(fields, merges)));
     }
     wide(body).then_some(Grid::Lines)
@@ -965,6 +968,53 @@ fn equation(rows: &[Row]) -> bool {
     let related = |r: &Row| r.cells.iter().any(|c| cell_text(c).contains(relation));
     let mut lines = rows.iter().filter(|r| r.cells.len() >= 2);
     lines.all(related) && rows.iter().any(formula)
+}
+
+/// The last line of the last one of several fields, where it is text.
+fn ending<'a, 'b>(row: &'b Row<'a>) -> Option<&'b Piece<'a>> {
+    let [_, .., last] = &row.cells[..] else {
+        return None;
+    };
+    let letters = |l: &&Piece| {
+        let texts = l.bits.iter().flat_map(|b| b.text.chars());
+        texts.filter(|c| c.is_alphabetic()).nth(LONG - 1).is_some()
+    };
+    last.lines.last().filter(letters)
+}
+
+/// The characters in a line of a paragraph that shows the right edge of its column by itself.
+const LINE: usize = 24;
+
+/// Whether the texts of many rows go on below the first field, as those of paragraphs with a number or a
+/// name in front do. In a table a text goes on in its own column. A line that begins with a capital says
+/// less than one in small letters: it can be the title of the rows below.
+fn paragraphs(rows: &[Row]) -> bool {
+    let right = rows
+        .iter()
+        .filter_map(ending)
+        .map(|l| l.x1)
+        .fold(f32::MIN, f32::max);
+    let (mut small, mut all) = (0, 0);
+    for w in rows.windows(2) {
+        let ([first, second, ..], [next]) = (&w[0].cells[..], &w[1].cells[..]) else {
+            continue;
+        };
+        if next.x0 >= first.x0 + first.em() || next.x1 <= second.x0 + second.em() {
+            continue;
+        }
+        let Some(last) = ending(&w[0]) else {
+            continue;
+        };
+        let (below, line) = (&next.lines[0], last.text());
+        let line = line.trim();
+        let open = line.ends_with(|c: char| c.is_alphabetic() || c == ',');
+        let on = runs_on(last, below, right);
+        let full = open && line.chars().nth(LINE - 1).is_some() && wraps(last, below, right);
+        small += usize::from(on);
+        all += usize::from(on || full);
+    }
+    let many = rows.iter().filter(|r| r.cells.len() > 1).count();
+    small >= 2 && small * 3 >= many || all >= 3 && all * 2 >= many
 }
 
 /// The items of a list among rows that are no table for it. Each has its sign or number in a field of

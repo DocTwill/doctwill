@@ -5,6 +5,7 @@ use super::{
     listed::{Listed, Shown},
     paint, several, weave,
 };
+use crate::pdf_evidence::right_to_left;
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
 use doctwill_core::letters::Letter;
@@ -1431,28 +1432,58 @@ impl Composer<'_> {
     }
 }
 
+/// The characters in a line of a script without capitals that shows the right edge of its column.
+pub(super) const LONG: usize = 12;
+
+/// A letter of a script that has no capitals and is written from left to right.
+fn uncased(c: char) -> bool {
+    c.is_letter() && !c.is_lowercase() && !c.is_uppercase() && !right_to_left(c)
+}
+
+/// The signs that stand before the first word of a line.
+const OPENING: [char; 11] = ['(', '[', '"', '“', '‘', '（', '「', '『', '《', '〈', '【'];
+
+/// Whether the first word of the next line would not have fit behind this one before the right edge of
+/// the column, a word space apart. Chinese and Japanese lines break behind any letter.
+pub(super) fn wraps(a: &Piece, b: &Piece, right: f32) -> bool {
+    let next = b.text();
+    let next = next.trim_start();
+    let begin = next.trim_start_matches(OPENING);
+    let word = if begin.starts_with(paint::cjk) {
+        next.chars().count() - begin.chars().count() + 1
+    } else {
+        next.split_whitespace()
+            .next()
+            .map_or(0, |word| word.chars().count())
+    };
+    let share = word as f32 / next.chars().count().max(1) as f32;
+    a.x1 + 0.25 * a.em + share * (b.x1 - b.x0) > right
+}
+
 // A line of a paragraph runs on into the line below: the first word of the
-// next line would not have fit behind it before the right edge of the
-// column, a word space apart, and it ends in a hyphen, or inside a sentence
-// with the next line going on in small letters. The fields of a table end
-// where their text ends. A line of one word shows nothing of that edge: in
-// a column of single words the widest of them sets it, and no word fits
-// behind another.
-fn runs_on(a: &Piece, b: &Piece, right: f32) -> bool {
-    if a.text().split_whitespace().nth(1).is_none() {
-        return false;
-    }
-    let last = a.bits.last().map_or("", |b| b.text.trim_end());
-    let first = b.bits.first().map_or("", |b| b.text.trim_start());
-    let lower = first
-        .chars()
-        .find(|c| c.is_letter_or_digit())
-        .is_some_and(char::is_lowercase);
-    let text = b.text();
-    let word = text.split_whitespace().next().unwrap_or("");
-    let share = word.chars().count() as f32 / text.chars().count().max(1) as f32;
-    let wraps = a.x1 + 0.25 * a.em + share * (b.x1 - b.x0) > right;
-    wraps && (last.ends_with('-') || !ends_sentence(last) && lower)
+// next line would not have fit behind it, and it ends in a hyphen, or inside
+// a sentence with the next line going on in small letters. The fields of a
+// table end where their text ends. A line of one word shows nothing of the
+// right edge: in a column of single words the widest of them sets it, and no
+// word fits behind another. A script without capitals does not tell how the
+// next line begins, so that the line has to be long.
+pub(super) fn runs_on(a: &Piece, b: &Piece, right: f32) -> bool {
+    let (line, next) = (a.text(), b.text());
+    let first = next.chars().find(|c| c.is_letter_or_digit());
+    let plain = first.is_some_and(uncased)
+        && next
+            .trim_start()
+            .trim_start_matches(OPENING)
+            .starts_with(uncased);
+    let edge = if plain {
+        line.trim().chars().nth(LONG - 1).is_some()
+    } else {
+        line.split_whitespace().nth(1).is_some()
+    };
+    let last = line.trim_end();
+    let lower = plain || first.is_some_and(char::is_lowercase);
+    let on = last.ends_with('-') || lower && !ends_sentence(last);
+    edge && on && wraps(a, b, right)
 }
 
 /// Columns of prose that the producer painted line by line across the page
