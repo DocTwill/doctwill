@@ -9,7 +9,11 @@
 # DocTwill alone; timing1.sh times only the readers that were not adopted. Nothing in REUSE_FROM changes: its parts are
 # copied. OUT/reused.json lists what came from where.
 #
-#   REUSE_FROM=OLD_OUT bash benchmarks/final/reuse.sh dev|final
+# COUNT_AGAIN=1 leaves out what rests on the list of marks that are no words (rule 16 of claims/CONDITIONS-033.md): the
+# ledgers of the other readers' words (new/full, new-unseen/full) and the search of their windows. They are then
+# counted again from the same texts. The search is also counted again where OLD_OUT has none.
+#
+#   REUSE_FROM=OLD_OUT [COUNT_AGAIN=1] bash benchmarks/final/reuse.sh dev|final
 source "$(dirname "$0")/common.sh"
 : "${REUSE_FROM:?give REUSE_FROM, the OUT folder of the earlier final run}"
 OLD=$(cd "$REUSE_FROM" && pwd -P)
@@ -32,10 +36,15 @@ take() { # take PATH...: copied from OLD to OUT as it is (links kept), unless it
   done
 }
 step "take over the other readers' parts of $OLD"
-take new/outputs new/outputs.done new/full new/full.done
+take new/outputs new/outputs.done
 take new/facts/text new/facts/text.done new/facts/tika-macros.log
-take search-rivals
-take new-unseen/outputs new-unseen/outputs.done new-unseen/full new-unseen/full.done
+take new-unseen/outputs new-unseen/outputs.done
+if [ -n "${COUNT_AGAIN:-}" ]; then
+  echo "the other readers' words and the search of their windows are counted again" >&2
+else
+  take new/full new/full.done new-unseen/full new-unseen/full.done
+  [ ! -e "$OLD/search-rivals" ] || take search-rivals
+fi
 # olmOCR-bench: the pages and tests (prepare's folder and its mark) and every other reader's texts and status file;
 # DocTwill's are read again by olmocr-convert, and the scorer scores every reader again.
 if [ ! -e "$OUT/new/olmocr.done" ]; then
