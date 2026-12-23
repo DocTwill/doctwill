@@ -2,10 +2,15 @@
 //!
 //! A picture over a text is asked for this alone, and to decode a photo of nine million pixels takes
 //! longer than to read the rest of its deck. A JPEG has no transparent points, so it is enough that the
-//! decoder is sure to read it. A picture that it may refuse and one of an unusual kind are decoded.
-use super::{Cursor, Limits, allocation, check, decode};
+//! decoder is sure to read it. A PNG is unpacked, but its points are not worked out. A picture that the
+//! decoder may refuse and one of an unusual kind are decoded.
+use super::{Cursor, Limits, allocation, be32, check, decode, png::without_profiles};
 use doctwill_core::Format;
-use image::{DynamicImage, ImageDecoder, codecs::jpeg::JpegDecoder};
+use image::{
+    ColorType, DynamicImage, ImageDecoder,
+    codecs::{jpeg::JpegDecoder, png::PngDecoder},
+};
+use std::borrow::Cow;
 
 /// Whether nothing shows through the first page of a picture, and the number of its pixels. Nothing for
 /// one that cannot be read.
@@ -13,6 +18,7 @@ pub(crate) fn opaque(bytes: &[u8], limits: &Limits) -> Option<(bool, u64)> {
     let pages = decode(bytes, limits).ok()?;
     let known = match pages.kind {
         Format::Jpeg => jpeg(bytes, limits).map(|pixels| (true, pixels)),
+        Format::Png => png(bytes, limits),
         _ => None,
     };
     known.or_else(|| decoded(pages))
@@ -113,10 +119,78 @@ fn one_scan(bytes: &[u8]) -> Option<()> {
     None
 }
 
+/// The answer for a PNG with eight bits for each colour that the decoder is sure to read.
+fn png(bytes: &[u8], limits: &Limits) -> Option<(bool, u64)> {
+    let (width, height) = (be32(bytes, 16).ok()?, be32(bytes, 20).ok()?);
+    check(limits, width, height).ok()?;
+    let bytes = without_profiles(bytes, false).ok()?;
+    // The decoder reads what comes before the points itself.
+    let mut decoder = PngDecoder::with_limits(Cursor::new(&bytes), allocation(limits)).ok()?;
+    decoder.set_limits(allocation(limits)).ok()?;
+    let clear = match (bytes.get(24..29)?, decoder.color_type()) {
+        ([8, 2, 0, 0, 0], ColorType::Rgb8) => false,
+        ([8, 6, 0, 0, 0], ColorType::Rgba8) => true,
+        _ => return None,
+    };
+    if decoder.is_apng().ok()? {
+        return None;
+    }
+    let packed = image_data(&bytes)?;
+    let line = 1 + width as usize * if clear { 4 } else { 3 };
+    let mut lines = vec![0; line.checked_mul(height as usize)?];
+    let size = libdeflater::Decompressor::new().zlib_decompress(&packed, &mut lines);
+    (size.ok()? == lines.len()).then_some(())?;
+    let mut open = false;
+    for (n, line) in lines.chunks_exact(line).enumerate() {
+        let (filter, points) = line.split_first()?;
+        // What the first point of a line and the others say if they and their neighbours are opaque:
+        // the difference to what the filter makes of the one before, the one above, or both.
+        let [first, others] = match (filter, n) {
+            (0, _) | (2, 0) => [255, 255],
+            (1, _) | (4, 0) => [255, 0],
+            (3, 0) => [255, 128],
+            (3, _) => [128, 0],
+            (2 | 4, _) => [0, 0],
+            _ => return None,
+        };
+        if clear && !open {
+            let (head, rest) = points.split_first_chunk::<4>()?;
+            open = head[3] != first || rest.as_chunks::<4>().0.iter().any(|p| p[3] != others);
+        }
+    }
+    Some((!open, u64::from(width) * u64::from(height)))
+}
+
+/// The packed points of a PNG, if nothing is wrong with any piece of them and nothing follows them.
+fn image_data(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
+    let (mut at, mut data) = (8, None::<Cow<'_, [u8]>>);
+    loop {
+        let end = at + 8 + be32(bytes, at).ok()? as usize;
+        let named = bytes.get(at + 4..end)?;
+        let (name, piece) = named.split_first_chunk::<4>()?;
+        let sum = be32(bytes, end).ok()?;
+        match (name, &mut data) {
+            (b"IDAT", _) if crc32fast::hash(named) != sum => return None,
+            (b"IDAT", None) => data = Some(piece.into()),
+            (b"IDAT", Some(data)) => data.to_mut().extend_from_slice(piece),
+            (b"IEND", _) => return data,
+            (_, None) => {}
+            (_, Some(_)) => return None,
+        }
+        at = end + 4;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::codecs::jpeg::JpegEncoder;
+    use image::{
+        ImageEncoder, Rgba, RgbaImage,
+        codecs::{
+            jpeg::JpegEncoder,
+            png::{CompressionType, FilterType, PngEncoder},
+        },
+    };
 
     /// A picture whose colours are written once for so many blocks of light. The codes do not follow.
     fn photo(width: u32, height: u32, blocks: u8) -> Vec<u8> {
@@ -134,8 +208,108 @@ mod tests {
     }
 
     fn both(bytes: &[u8], limits: &Limits) -> [Option<(bool, u64)>; 2] {
-        let quick = jpeg(bytes, limits).map(|pixels| (true, pixels));
+        let quick = match bytes.starts_with(b"\x89PNG") {
+            true => png(bytes, limits),
+            false => jpeg(bytes, limits).map(|pixels| (true, pixels)),
+        };
         [quick, decode(bytes, limits).ok().and_then(decoded)]
+    }
+
+    /// A drawing with this much of it to see at one point, if at any.
+    fn drawing(image: &RgbaImage, open: Option<(u32, u32, u8)>, filter: FilterType) -> Vec<u8> {
+        let mut image = image.clone();
+        if let Some((x, y, seen)) = open {
+            image.get_pixel_mut(x, y)[3] = seen;
+        }
+        let mut bytes = Vec::new();
+        PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, filter)
+            .write_image(
+                &image,
+                image.width(),
+                image.height(),
+                ColorType::Rgba8.into(),
+            )
+            .unwrap();
+        bytes
+    }
+
+    const FILTERS: [FilterType; 6] = [
+        FilterType::NoFilter,
+        FilterType::Sub,
+        FilterType::Up,
+        FilterType::Avg,
+        FilterType::Paeth,
+        FilterType::Adaptive,
+    ];
+
+    fn ramp(width: u32, height: u32) -> RgbaImage {
+        let point = |x, y| Rgba([(x * 9) as u8, (y * 31) as u8, (x ^ y) as u8, 255]);
+        RgbaImage::from_fn(width, height, point)
+    }
+
+    #[test]
+    fn one_open_point_of_a_drawing_is_seen_whatever_its_filter() {
+        let limits = Limits::default();
+        for (width, height) in [(1, 1), (1, 6), (6, 1), (9, 7)] {
+            let (image, pixels) = (ramp(width, height), u64::from(width * height));
+            for filter in FILTERS {
+                let whole = drawing(&image, None, filter);
+                assert_eq!(both(&whole, &limits), [Some((true, pixels)); 2]);
+                for at in 0..width * height {
+                    for seen in [0, 127, 128, 254] {
+                        let file = drawing(&image, Some((at % width, at / width, seen)), filter);
+                        assert_eq!(both(&file, &limits), [Some((false, pixels)); 2]);
+                    }
+                }
+            }
+        }
+        // Without a share for what shows through, nothing does.
+        let mut plain = Vec::new();
+        let image = DynamicImage::from(ramp(9, 7)).into_rgb8();
+        let encoder = PngEncoder::new(&mut plain);
+        (encoder.write_image(&image, 9, 7, ColorType::Rgb8.into())).unwrap();
+        assert_eq!(both(&plain, &limits), [Some((true, 63)); 2]);
+    }
+
+    #[test]
+    fn a_damaged_drawing_gets_the_answer_of_the_decoder() {
+        let limits = Limits::default();
+        let (mut quick, mut refused) = (0, 0);
+        let mut check = |file: &[u8], what: String| {
+            let [known, read] = both(file, &limits);
+            quick += usize::from(known.is_some());
+            refused += usize::from(read.is_none());
+            assert!(known.is_none() || known == read, "{what}");
+        };
+        // The sums of the pieces are put right, so that the damage behind them is seen.
+        let mended = |file: &mut [u8]| {
+            let mut at = 8;
+            while let Ok(size) = be32(file, at) {
+                let end = at + 8 + size as usize;
+                let Some(sum) = file.get(at + 4..end).map(crc32fast::hash) else {
+                    return;
+                };
+                let Some(place) = file.get_mut(end..end + 4) else {
+                    return;
+                };
+                place.copy_from_slice(&sum.to_be_bytes());
+                at = end + 4;
+            }
+        };
+        for (n, filter) in FILTERS.into_iter().enumerate() {
+            let file = drawing(&ramp(12, 9), (n % 2 == 1).then_some((3, 4, 9)), filter);
+            for at in 0..file.len() {
+                for new in [0, 1, 4, 5, 0x78, 0xff, file[at] ^ 0x10] {
+                    let mut wrong = file.clone();
+                    wrong[at] = new;
+                    check(&wrong, format!("{n}: {at} is {new}"));
+                    mended(&mut wrong);
+                    check(&wrong, format!("{n}: {at} is {new}, with its sum"));
+                }
+                check(&file[..at], format!("{n} ends at {at}"));
+            }
+        }
+        assert!(quick > 100 && refused > 1000, "{quick} {refused}");
     }
 
     #[test]
