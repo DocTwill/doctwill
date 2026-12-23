@@ -124,12 +124,24 @@ impl<'a> Table<'a> {
         }
     }
 
-    /// What the columns hold, from line `first` on.
-    fn kinds(&self, first: usize) -> Vec<(u32, u8)> {
+    /// The line of names of a table that holds nothing else: words, years or dates side by side, with no
+    /// more above them than a title or a unit, as in `United Kingdom | 2015 = 100`.
+    fn only_names(&self) -> Option<&Line<'a>> {
+        let (names, above) = self.lines.split_last()?;
+        let name =
+            |cell: &Cell| is_label(cell) && !self.sheet.shown(cell).trim_end().ends_with(':');
+        let few = |line: &Line<'_>| 2 * line.cells.len() <= names.cells.len();
+        let alone = above.len() <= TITLE_LINES && above.iter().all(few);
+        (alone && names.cells.len() > 1 && names.cells.iter().all(name)).then_some(names)
+    }
+
+    /// What the columns hold in these lines.
+    fn kinds(&self, lines: &[Line<'_>]) -> Vec<(u32, u8)> {
         let mut kinds: Vec<_> = self.columns.iter().map(|&column| (column, 0)).collect();
-        for cell in (self.lines[first..].iter().take(SAMPLE)).flat_map(|line| line.cells) {
+        for cell in lines.iter().flat_map(|line| line.cells) {
             kinds[self.position(cell.column)].1 |= match cell.kind {
                 Kind::Text => bands::TEXT,
+                Kind::Number if is_year(cell) => bands::YEAR,
                 Kind::Number => bands::NUMBER,
                 Kind::Date => bands::DATE,
                 _ => bands::OTHER,
@@ -397,7 +409,8 @@ fn pass_names(tables: &mut [Table<'_>]) {
         let table = &tables[at];
         let first = table.header.start;
         if !table.header.is_empty() {
-            let own = table.kinds(table.header.end).into_iter().zip(&table.names);
+            let own = table.kinds(&table.lines[table.header.end..]);
+            let own = own.into_iter().zip(&table.names);
             let own = own.map(|((column, kinds), name)| (column, kinds, &**name));
             if names.add(at, own) {
                 continue;
@@ -410,8 +423,31 @@ fn pass_names(tables: &mut [Table<'_>]) {
             let cell = head.and_then(|line| cell_at(line, column));
             cell.is_some_and(|cell| cell.kind == Kind::Text)
         };
-        if let Some((from, found)) = names.over(&table.kinds(first), text) {
-            let above = tables[from].headers().to_vec();
+        let body = &table.lines[first..];
+        let mut kinds = table.kinds(&body[..body.len().min(SAMPLE)]);
+        if kinds.iter().all(|(_, kinds)| kinds & bands::VALUES == 0) {
+            kinds = table.kinds(body);
+        }
+        let rows = [0, table.lines.len() - 1].map(|line| table.lines[line].row);
+        let mut found = names.over(rows, &kinds, text);
+        if let Some(line) = table.only_names() {
+            let shown = |cell: &Cell| {
+                let words = table.sheet.shown(cell).split_whitespace();
+                (cell.column, words.collect::<Vec<_>>().join(" "))
+            };
+            let own: Vec<_> = line.cells.iter().map(shown).collect();
+            let own = own.iter().map(|(column, name)| (*column, &**name));
+            // Years and dates can be values as well.
+            let text = line.cells.iter().any(|cell| cell.kind == Kind::Text);
+            found = found.filter(|_| !text);
+            names.alone(at, line.row, text, own);
+        }
+        if let Some((from, found)) = found {
+            let from = &tables[from];
+            let above = match from.only_names() {
+                Some(line) => vec![*line],
+                None => from.headers().to_vec(),
+            };
             let table = &mut tables[at];
             (table.header, table.body) = (first..first, first);
             table.above = above;
