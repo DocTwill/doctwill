@@ -716,6 +716,23 @@ pub(crate) fn divided(line: &str, next: &str) -> bool {
 /// Modified by DocTwill: a page can have as many cells as runs, so a run is not asked against each cell.
 pub(crate) struct Owners<'a>(Vec<Owner<'a>>);
 
+/// Modified by DocTwill: how wide a run is without the blanks that it draws. The rows of a printout are one run each,
+/// and most of it are the blanks between its columns, which no cell covers.
+fn width_of_letters(span: &TextSpan) -> f32 {
+    let known = span.char_widths.len() == span.text.chars().count();
+    let mut widths = span.char_widths.iter().copied();
+    let (mut letters, mut all) = (0.0, 0.0);
+    for c in span.text.chars() {
+        let width = widths.next().filter(|_| known).unwrap_or(1.0);
+        all += width;
+        letters += if c.is_whitespace() { 0.0 } else { width };
+    }
+    match all > 0.0 {
+        true => span.bbox.width * letters / all,
+        false => span.bbox.width,
+    }
+}
+
 struct Owner<'a> {
     table: &'a Table,
     mcids: HashSet<u32>,
@@ -787,8 +804,13 @@ impl<'a> Owners<'a> {
             if table.spans {
                 let sw = span.bbox.width;
                 let band = span.font_size.max(1.0) * 0.5;
-                if sw > 0.0 && table.inks.covered(sx, sx + sw, sy, band) >= sw * 0.5 {
-                    return Some(i);
+                if sw > 0.0 {
+                    let covered = table.inks.covered(sx, sx + sw, sy, band);
+                    if covered >= sw * 0.5
+                        || covered > 0.0 && covered >= width_of_letters(span) * 0.5
+                    {
+                        return Some(i);
+                    }
                 }
                 continue;
             }
