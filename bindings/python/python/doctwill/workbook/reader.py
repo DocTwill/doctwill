@@ -950,6 +950,8 @@ class _XlsxBook:
         return _native.unseen(self.stream.read())
 
     def read(self) -> list[Sheet]:
+        from doctwill import _native
+
         package, limits = self.package, self.limits
         main = next(
             (
@@ -980,6 +982,10 @@ class _XlsxBook:
                     undrawn.append(True)
 
         package.walk(main, start)
+        names, notice = _native.sheet_names([(name, state) for name, state, _ in entries])
+        entries = [(name, state, rid) for name, (_, state, rid) in zip(names, entries, strict=True)]
+        if notice:
+            self.state.notices.append(notice)
         self._undrawn = bool(undrawn)
         rels = package.relationships(main)
         for rel in rels.values():

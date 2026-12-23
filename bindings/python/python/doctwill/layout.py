@@ -7,6 +7,7 @@ import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from itertools import groupby
 from pathlib import Path
 
@@ -1627,23 +1628,45 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
         from ._workflows import formula_evidence
 
         formula_evidence(graph)
-    # The typed cells are those of the file, with the signs that no viewer shows.
-    for block in graph.blocks:
-        text, block.source = _without_signs(block.text), _without_signs(block.source)
-        # The values of a row are parts of its text.
-        clean = "values" if text is block.text else None
-        block.attributes = {
-            key: value if key == clean else _without_signs(value) for key, value in block.attributes.items()
-        }
-        block.text = text
+    # The typed cells are those of the file, with the signs that no viewer shows. One look
+    # at the texts of many blocks says for most of them that there is nothing to clear.
+    for start in range(0, len(graph.blocks), 1000):
+        blocks = graph.blocks[start : start + 1000]
+        texts = "\n".join(block.text for block in blocks)
+        clean = texts.isascii() or _cleared(texts) == texts
+        for block in blocks:
+            text = block.text if clean else _without_signs(block.text)
+            # The values of a row are parts of its text.
+            values = "values" if text == block.text else None
+            block.text, block.source = text, _without_signs(block.source)
+            for key, value in block.attributes.items():
+                if key != values and not _is_plain(value):
+                    block.attributes[key] = _without_signs(value)
     graph.relations = _without_signs(graph.relations)
     graph.warnings = _without_signs(graph.warnings)
 
 
+def _is_plain(value):
+    """Whether there is no letter in it that is not in ASCII."""
+    if type(value) is str:
+        return value.isascii()
+    if not value or isinstance(value, (int, float)):
+        return True
+    if type(value) is dict:
+        return all(map(_is_plain, value)) and all(map(_is_plain, value.values()))
+    return isinstance(value, (list, tuple)) and all(map(_is_plain, value))
+
+
+# The name of a sheet stands in the source of each of its rows.
+_cleared_name = lru_cache(maxsize=1024)(_cleared)
+
+
 def _without_signs(value):
     """The same without the signs that no viewer shows, however deep they lie."""
+    if _is_plain(value):
+        return value
     if isinstance(value, str):
-        return value if value.isascii() else _cleared(value)
+        return _cleared_name(value) if len(value) < 100 else _cleared(value)
     if isinstance(value, dict):
         return {_without_signs(key): _without_signs(item) for key, item in value.items()}
     if isinstance(value, list):

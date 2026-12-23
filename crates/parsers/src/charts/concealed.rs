@@ -142,9 +142,19 @@ impl<'a, R: Read + Seek> Workbook<'a, R> {
             let part = targets.get(&id).cloned().unwrap_or_default();
             (name.to_lowercase(), (name, part))
         };
+        // Nothing tells which of two sheets with one name a chart means.
+        let mut all: HashMap<_, (String, String)> = HashMap::new();
+        let mut add = |(name, sheet)| {
+            let known = all.entry(name).and_modify(|(_, part)| part.clear());
+            known.or_insert(sheet);
+        };
         if list == binary::WORKBOOK {
             let part = crate::tree::bytes(&mut self.zip, list)?;
-            return Ok(binary::sheets(&part)?.into_iter().map(sheet).collect());
+            binary::sheets(&part)?
+                .into_iter()
+                .map(sheet)
+                .for_each(&mut add);
+            return Ok(all);
         }
         let xml = part_text(&mut self.zip, list)?;
         let doc = crate::tree::parse(&xml)?;
@@ -153,7 +163,8 @@ impl<'a, R: Read + Seek> Workbook<'a, R> {
             let id = crate::office::names::relationship(node, "id").unwrap_or_default();
             Some((node.attribute("name")?.to_owned(), id.to_owned()))
         });
-        Ok(sheets.map(sheet).collect())
+        sheets.map(sheet).for_each(&mut add);
+        Ok(all)
     }
 
     fn scan(&mut self, part: &str) -> Result<Hidden> {
@@ -636,11 +647,13 @@ mod tests {
 
     /// The third row of its sheet is hidden.
     fn workbook() -> Vec<u8> {
+        listed(
+            br#"<workbook><sheets><sheet name="Data" r:id="r" xmlns:r="r"/></sheets></workbook>"#,
+        )
+    }
+    fn listed(sheets: &[u8]) -> Vec<u8> {
         zip(&[
-            (
-                "xl/workbook.xml",
-                br#"<workbook><sheets><sheet name="Data" r:id="r" xmlns:r="r"/></sheets></workbook>"#,
-            ),
+            ("xl/workbook.xml", sheets),
             (
                 "xl/_rels/workbook.xml.rels",
                 br#"<Relationships><Relationship Id="r" Type="x/worksheet" Target="sheet.xml"/></Relationships>"#,
@@ -725,9 +738,13 @@ mod tests {
         let list = binary::tests::book(&[("Data", Some("rId1"))]);
         let alone = zip(&[("xl/workbook.bin", &list)]);
         let sealed = object(&[("EncryptedPackage", b"secret")]);
+        let twice = listed(
+            br#"<workbook><sheets><sheet name="Data" r:id="r" xmlns:r="r"/><sheet name="data"/></sheets></workbook>"#,
+        );
         for part in [
             &b"no workbook"[..],
             &cut,
+            &twice,
             &binary,
             &alone,
             &sealed,
