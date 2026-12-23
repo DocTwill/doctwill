@@ -1859,7 +1859,7 @@ fn write<'p>(
                 found.beside(&drawings);
                 desk.start(found, close.unwrap_or_default());
             }
-            wrapped.read(&spans);
+            wrapped.read(page, &spans);
             if regions.is_empty() {
                 let before = &out.doc.content[previous_byte..first_byte];
                 let mut tagged = false;

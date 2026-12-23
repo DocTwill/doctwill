@@ -338,3 +338,27 @@ def test_a_glyph_without_a_letter_at_the_end_of_a_run_parts_two_words(tmp_path, 
     doc = doctwill.load(page(tmp_path / "unknown.pdf", content, (595, 842)))
     assert doc.content.strip() == words
     assert any("no Unicode mapping" in w for w in doc.warnings)
+
+
+@pytest.mark.parametrize(
+    ("label", "line", "right"),
+    [
+        ("Teachers Guide", "have searched for a book like this one, but end up in harm.", 0),
+        ("Hittleman", "decades. When I started, there were few of them.", 0),
+        ("Hittleman", "decades. When I started, there were few of them.", 3),
+    ],
+)
+def test_two_texts_over_each_other_are_no_word(tmp_path, label, line, right):
+    """Some programs break the line too late behind bold type: both texts begin at the margin, or nearly so."""
+    content = text(72, 700, "Thank you for downloading", size=12)
+    content += text(230, 700, "Principles of Economics", b"F2", 16)
+    content += text(72, 681, label, b"F2", 16) + text(72 + right, 681, line, size=12)
+    out = doctwill.load(page(tmp_path / "over.pdf", content, (595, 842))).content
+    assert f"{label}** {line}" in out or f"{label} {line}" in out, out
+
+
+def test_bold_type_inside_a_word_parts_no_word(tmp_path):
+    # The bold letters of this font are as wide as 0.556 of its size, and the others as 0.5.
+    content = text(72, 700, "SENSIS", b"F5", 12) + text(72 + 6 * 6.672, 700, "PLUS Gourmet", b"F4", 12)
+    out = doctwill.load(page(tmp_path / "bold.pdf", content, (595, 842))).content
+    assert "**SENSIS**PLUS Gourmet" in out, out

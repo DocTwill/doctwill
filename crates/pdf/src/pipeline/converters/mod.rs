@@ -517,6 +517,30 @@ pub(crate) fn baseline_distance(prev: &TextSpan, current: &TextSpan) -> f32 {
     (-sin * dx + cos * dy).abs()
 }
 
+/// Whether a run begins where the last word of the run before it begins, or earlier. Then it is no
+/// part of that word, and the two are painted over each other, as by programs that break the line
+/// too late behind a phrase in bold type. Only for scripts whose letters stand side by side.
+///
+/// Modified by DocTwill: this function is new.
+fn begins_over_last_word(prev: &TextSpan, current: &TextSpan) -> bool {
+    let of_word =
+        |c: &char| c.is_alphanumeric() && matches!(c, '\0'..='\u{58f}' | '\u{1e00}'..='\u{1fff}');
+    let is_word = |text: &str| text.chars().filter(of_word).count() > 1;
+    let words = prev.text.trim_end();
+    let word = words.rsplit(char::is_whitespace).next().unwrap_or(words);
+    if !is_word(word) || !is_word(&current.text) {
+        return false;
+    }
+    let before = words.chars().count() - word.chars().count();
+    let all = prev.text.chars().count();
+    let start = match prev.char_widths.len() == all {
+        true => prev.char_widths[..before].iter().sum::<f32>(),
+        false => prev.bbox.width * before as f32 / all as f32,
+    };
+    let em = prev.font_size.max(current.font_size).max(1.0);
+    current.bbox.x - prev.bbox.x <= start + 0.2 * em
+}
+
 pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     if let (Some(from), Some(to)) = (prev.rtl_place, current.rtl_place) {
         // The run that is read next can stand on either side of this one. Each
@@ -600,7 +624,9 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
             && !prev.text.chars().any(is_rtl_char)
             && !current.text.chars().any(is_rtl_char)
     } else {
-        (along + current.bbox.width <= 0.0 || gap < -backward_em)
+        (along + current.bbox.width <= 0.0
+            || gap < -backward_em
+            || begins_over_last_word(prev, current))
             && !prev.text.chars().any(is_rtl_char)
             && !current.text.chars().any(is_rtl_char)
             && (prev.text.chars().any(is_strong_ltr_char)
