@@ -19,8 +19,8 @@ use std::{
 };
 
 /// sprmCFBold, sprmCFItalic and sprmCIstd ([MS-DOC] §2.6.1).
-const BOLD: u16 = 0x0835;
-const SLANTED: u16 = 0x0836;
+pub(super) const BOLD: u16 = 0x0835;
+pub(super) const SLANTED: u16 = 0x0836;
 const STYLE: u16 = 0x4a30;
 /// Neither the shared reader nor a module beside this one asks for these: who wrote it and when, the
 /// languages, and how letters look that are written from right to left or are East Asian.

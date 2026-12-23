@@ -79,7 +79,7 @@ pub(crate) use text::{evident, is_marker, target};
 mod titles;
 #[path = "office_unstyled.rs"]
 mod unstyled;
-pub(crate) use text::{comment_marker, note, scripted};
+pub(crate) use text::{comment_marker, note};
 #[path = "office_word.rs"]
 mod word;
 #[path = "office_xml.rs"]

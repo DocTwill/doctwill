@@ -1,41 +1,62 @@
-//! Raised and lowered text in the notes, comments, headers, footers and text boxes of Word 97
-//! files. The shared reader gives these stories as lines without any look. So the lines that hold
-//! such text are kept from the stream, and found again in the finished document by what they say:
+//! Raised, lowered, bold and italic text in the notes, comments, headers, footers and text boxes of
+//! Word 97 files. The shared reader gives these stories as lines without any look. So the lines that
+//! hold such text are kept from the stream, and found again in the finished document by what they say:
 //! there a header stands in each of its sections, and a box where it is anchored.
 use super::{
-    contents, margins,
+    contents,
+    heads::switch,
+    margins,
     records::{Part, Piece, Text, each, ends, long, pages, part, record, word},
     scripts::{SCRIPT, SHIFT},
+    styled::{BOLD, SLANTED},
 };
-use crate::office::scripted;
-use doctwill_core::scripts::{self, Script};
+use doctwill_core::scripts::Script;
 use memchr::memmem::Finder;
 use office_oxide::{
     DocumentIR,
-    ir::{Element, InlineContent, List},
+    ir::{Element, InlineContent, List, TextSpan, VerticalAlign},
 };
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, mem::take, ops::Range};
 
 /// So many lines with the same key are told apart. The key of a line in Greek is only its length.
 const ALIKE: usize = 16;
 
-type Marks = Vec<(Range<usize>, Script)>;
+/// How letters look.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Look {
+    script: Option<Script>,
+    /// Bold, italic
+    strong: [bool; 2],
+}
 
-/// The characters of a line without its blanks, and where the raised and lowered ones are among them.
+/// The characters of a line without its blanks, and where those with a look are among them.
 #[derive(Default)]
 struct Line {
     signs: Vec<char>,
-    marks: Marks,
+    scripts: Vec<(Range<usize>, Script)>,
+    /// The bold ones, the italic ones
+    strong: [Vec<Range<usize>>; 2],
 }
 
-/// The lines of all stories but the body, by [`key`]. Empty when none holds raised or lowered text.
+impl Line {
+    fn has_look(&self) -> bool {
+        !self.scripts.is_empty() || self.strong.iter().any(|places| !places.is_empty())
+    }
+}
+
+/// The marks around bold and around italic text, until the notes have their places. As those of
+/// [`Script`], they are no text by the rules of Unicode.
+const STRONG: [[char; 2]; 2] = [['\u{fdd8}', '\u{fdd9}'], ['\u{fdda}', '\u{fddb}']];
+
+/// The lines of all stories but the body, by [`key`]. Empty when none holds text with a look.
 #[derive(Default)]
 pub(super) struct Raised(HashMap<String, Vec<Line>>);
 
 impl Raised {
     /// `doc` is the stream that the shared reader gets: hidden text has left it, and other
-    /// characters stand in for the signs of symbol fonts and for the references to notes.
-    pub fn read(doc: &[u8], table: &[u8]) -> Option<Self> {
+    /// characters stand in for the signs of symbol fonts and for the references to notes, for which
+    /// it is `stand`.
+    pub fn read(doc: &[u8], table: &[u8], stand: Option<char>) -> Option<Self> {
         let body = long(doc, 0x4c)? as usize;
         let parts = ends(doc, table)?;
         // Most files have no other story than the body, or no such text in the others.
@@ -75,16 +96,16 @@ impl Raised {
                 while runs.get(run).is_some_and(|(run, _)| run.end <= at) {
                     run += 1;
                 }
-                let script = runs.get(run).filter(|(run, _)| run.start <= at);
+                let look = runs.get(run).filter(|(run, _)| run.start <= at);
                 let kind = parts.peek().map(|(kind, _)| *kind);
                 // As the shared reader takes them. It cuts foot and endnotes at their references.
                 match unit? {
                     2 if matches!(kind, Some(Part::Footnote | Part::Endnote)) => {
-                        lines.add(&mut line);
+                        lines.add(&mut line, stand);
                     }
-                    11 | 12 => lines.add(&mut line),
+                    11 | 12 => lines.add(&mut line, stand),
                     13 => {
-                        lines.add(&mut line);
+                        lines.add(&mut line, stand);
                         fields.clear();
                         instructions = 0;
                     }
@@ -106,39 +127,43 @@ impl Raised {
                             30 => 0x2011,
                             unit => unit,
                         };
-                        line.push((unit, script.map(|(_, script)| *script)));
+                        line.push((unit, look.map(|(_, look)| *look).unwrap_or_default()));
                     }
                     _ => {}
                 }
             }
         }
-        lines.add(&mut line);
-        let any = lines
-            .0
-            .values()
-            .flatten()
-            .any(|line| !line.marks.is_empty());
+        lines.add(&mut line, stand);
+        let any = lines.0.values().flatten().any(Line::has_look);
         any.then_some(lines)
     }
 
-    /// Keep a line, given by its UTF-16 units and by what raises or lowers each.
-    fn add(&mut self, units: &mut Vec<(u16, Option<Script>)>) {
+    /// Keep a line, given by its UTF-16 units and by how each looks. Two notes meet at a character that
+    /// stands in for a reference, so no look goes on behind it.
+    fn add(&mut self, units: &mut Vec<(u16, Look)>, stand: Option<char>) {
         let (mut line, mut last, mut at) = (Line::default(), None, 0);
         for sign in char::decode_utf16(units.iter().map(|(unit, _)| *unit)) {
             let sign = sign.unwrap_or(char::REPLACEMENT_CHARACTER);
-            let script = units[at].1;
+            let Look { script, strong } = units[at].1;
             at += sign.len_utf16();
             let sign = drawn(sign);
             if sign.is_whitespace() {
-                // One that is not raised itself parts two marks.
+                // One that is not raised itself parts two marks. Nobody sees whether it is bold.
                 last = last.filter(|_| last == script);
                 continue;
             }
             let end = line.signs.len() + 1;
-            match (script, line.marks.last_mut()) {
+            match (script, line.scripts.last_mut()) {
                 (Some(_), Some((place, _))) if last == script => place.end = end,
-                (Some(script), _) => line.marks.push((end - 1..end, script)),
+                (Some(script), _) => line.scripts.push((end - 1..end, script)),
                 (None, _) => {}
+            }
+            let strong = strong.map(|own| own && stand != Some(sign));
+            for (places, _) in line.strong.iter_mut().zip(strong).filter(|(_, own)| *own) {
+                match places.last_mut() {
+                    Some(place) if place.end == end - 1 => place.end = end,
+                    _ => places.push(end - 1..end),
+                }
             }
             line.signs.push(sign);
             last = script;
@@ -155,13 +180,18 @@ impl Raised {
             return;
         };
         // Nothing tells later which of the two lines this is.
-        if known.marks != line.marks {
-            known.marks.clear();
+        if known.scripts != line.scripts {
+            known.scripts.clear();
+        }
+        for (known, places) in known.strong.iter_mut().zip(&line.strong) {
+            if known != places {
+                known.clear();
+            }
         }
     }
 
-    /// Put marks around the raised and lowered text of the finished document, while the characters
-    /// that stand in for others are still there.
+    /// Put marks around the text with a look in the finished document, while the characters that stand
+    /// in for others are still there.
     pub fn mark(&self, ir: &mut DocumentIR) {
         self.each(ir, &mut |content| {
             let [InlineContent::Text(span)] = &mut content[..] else {
@@ -178,8 +208,8 @@ impl Raised {
                 .0
                 .get(&key(&signs))
                 .and_then(|alike| alike.iter().find(same));
-            if let Some(line) = line.filter(|line| !line.marks.is_empty()) {
-                span.text = marked(&span.text, &line.marks);
+            if let Some(line) = line.filter(|line| line.has_look()) {
+                span.text = marked(&span.text, line);
             }
         });
     }
@@ -187,13 +217,13 @@ impl Raised {
     /// Turn the marks into looks, once the notes have their places.
     pub fn show(&self, ir: &mut DocumentIR) {
         self.each(ir, &mut |content| {
-            let holds = |item: &InlineContent| matches!(item, InlineContent::Text(span) if scripts::marked(&span.text));
+            let holds = |item: &InlineContent| matches!(item, InlineContent::Text(span) if span.text.contains(is_mark));
             if !content.iter().any(holds) {
                 return;
             }
-            for item in std::mem::take(content) {
+            for item in take(content) {
                 match item {
-                    InlineContent::Text(span) => content.extend(scripted(span)),
+                    InlineContent::Text(span) => shown(span, content),
                     item => content.push(item),
                 }
             }
@@ -240,10 +270,11 @@ fn aside_items(list: &mut List, f: &mut impl FnMut(&mut Vec<InlineContent>)) {
     }
 }
 
-/// The stretches of the stream in `place` whose own properties raise or lower them. Those of styles
-/// are among them since `scripts::settle`.
-fn runs(doc: &[u8], index: &[u8], place: Range<usize>) -> Option<Marks> {
-    let finders = [SCRIPT, SHIFT].map(|code| Finder::new(&code.to_le_bytes()).into_owned());
+/// The stretches of the stream in `place` whose own properties give them a look. What their styles say
+/// is among them since `scripts::settle` and `styled::settle`.
+fn runs(doc: &[u8], index: &[u8], place: Range<usize>) -> Option<Vec<(Range<usize>, Look)>> {
+    let codes = [SCRIPT, SHIFT, BOLD, SLANTED];
+    let finders = codes.map(|code| Finder::new(&code.to_le_bytes()).into_owned());
     let mut runs = Vec::new();
     for (i, page) in pages(doc, index).enumerate().take(doc.len() / 512) {
         let (from, to) = (
@@ -262,18 +293,25 @@ fn runs(doc: &[u8], index: &[u8], place: Range<usize>) -> Option<Marks> {
             let Some(record) = record(page, run, false).filter(|_| !stretch.is_empty()) else {
                 continue;
             };
-            let (mut kind, mut height) = (0, 0);
+            let (mut kind, mut height, mut strong) = (0, 0, [false; 2]);
             each(record, |code, value| match code {
                 SCRIPT => kind = record[value.start],
                 SHIFT => height = word(record, value.start).unwrap_or_default() as i16,
+                BOLD | SLANTED => {
+                    let own = &mut strong[usize::from(code - BOLD)];
+                    *own = switch(record[value.start], *own);
+                }
                 _ => {}
             });
             let script = match (kind, height.signum()) {
-                (1, _) | (0, 1) => Script::Raised,
-                (2, _) | (0, -1) => Script::Lowered,
-                _ => continue,
+                (1, _) | (0, 1) => Some(Script::Raised),
+                (2, _) | (0, -1) => Some(Script::Lowered),
+                _ => None,
             };
-            runs.push((stretch, script));
+            let look = Look { script, strong };
+            if look != Look::default() {
+                runs.push((stretch, look));
+            }
         }
     }
     runs.sort_unstable_by_key(|(run, _)| run.start);
@@ -309,25 +347,84 @@ fn key(signs: &[char]) -> String {
         .collect()
 }
 
-/// The text with marks around these of its characters, the blanks not counted.
-fn marked(text: &str, marks: &[(Range<usize>, Script)]) -> String {
-    let mut out = String::with_capacity(text.len() + 6 * marks.len());
-    let (mut marks, mut n) = (marks.iter().peekable(), 0);
+/// The text with marks around the characters of a line that have a look, the blanks not counted.
+fn marked(text: &str, line: &Line) -> String {
+    let scripts = line.scripts.iter().map(|(place, script)| {
+        let marks = script.marks().map(|mark| mark.chars().next());
+        (place, marks.map(|mark| mark.unwrap_or_default()))
+    });
+    let strong = line.strong.iter().zip(STRONG);
+    let strong = strong.flat_map(|(places, marks)| places.iter().map(move |place| (place, marks)));
+    // Where each mark stands. Those that close come before those that open there.
+    let mut marks: Vec<_> = scripts
+        .chain(strong)
+        .flat_map(|(place, [open, close])| [(place.end, false, close), (place.start, true, open)])
+        .collect();
+    marks.sort_by_key(|&(at, opens, _)| (at, opens));
+    let (mut marks, mut n) = (marks.into_iter().peekable(), 0);
+    let mut out = String::with_capacity(text.len() + 4 * marks.len());
     for c in text.chars() {
-        if c.is_whitespace() {
-            out.push(c);
-            continue;
-        }
-        if let Some((place, script)) = marks.peek()
-            && place.start == n
-        {
-            out.push_str(script.marks()[0]);
+        if !c.is_whitespace() {
+            while let Some((.., mark)) = marks.next_if(|&(at, opens, _)| at == n && opens) {
+                out.push(mark);
+            }
+            n += 1;
         }
         out.push(c);
-        n += 1;
-        if let Some((_, script)) = marks.next_if(|(place, _)| place.end == n) {
-            out.push_str(script.marks()[1]);
+        while let Some((.., mark)) = marks.next_if(|&(at, opens, _)| at == n && !opens) {
+            out.push(mark);
         }
     }
     out
+}
+
+/// What a mark says about the letters behind it.
+fn meant(mark: char, look: &mut Look) -> bool {
+    for script in [Script::Raised, Script::Lowered] {
+        let [open, close] = script.marks();
+        if open.starts_with(mark) || close.starts_with(mark) {
+            look.script = open.starts_with(mark).then_some(script);
+            return true;
+        }
+    }
+    for (own, [open, close]) in look.strong.iter_mut().zip(STRONG) {
+        if [open, close].contains(&mark) {
+            *own = mark == open;
+            return true;
+        }
+    }
+    false
+}
+
+fn is_mark(sign: char) -> bool {
+    ('\u{fdd2}'..='\u{fddb}').contains(&sign) && meant(sign, &mut Look::default())
+}
+
+/// Puts each piece of a span with marks into `out`, as a span of its own with its look.
+fn shown(mut span: TextSpan, out: &mut Vec<InlineContent>) {
+    let text = take(&mut span.text);
+    let mut look = Look::default();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let at = rest.find(is_mark).unwrap_or(rest.len());
+        let (piece, behind) = rest.split_at(at);
+        if !piece.is_empty() {
+            out.push(InlineContent::Text(TextSpan {
+                text: piece.into(),
+                bold: span.bold || look.strong[0],
+                italic: span.italic || look.strong[1],
+                vertical_align: match look.script {
+                    Some(Script::Raised) => Some(VerticalAlign::Superscript),
+                    Some(Script::Lowered) => Some(VerticalAlign::Subscript),
+                    None => span.vertical_align.clone(),
+                },
+                ..span.clone()
+            }));
+        }
+        let mut signs = behind.chars();
+        if let Some(mark) = signs.next() {
+            meant(mark, &mut look);
+        }
+        rest = signs.as_str();
+    }
 }

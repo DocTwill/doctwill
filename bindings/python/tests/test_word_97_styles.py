@@ -8,7 +8,7 @@ from itertools import product
 import doctwill
 import pytest
 from test_table_titles import IN_TABLE, ROW
-from test_word_binary import BODY, DELETED, HIDDEN, word_97
+from test_word_binary import BODY, DELETED, HIDDEN, SUPERSCRIPT, box, boxed, note, noted, word_97
 from test_word_turns import written
 
 OFF, ON, AS_STYLE, NOT_AS_STYLE = 0, 1, 0x80, 0x81
@@ -256,3 +256,40 @@ def test_styles_that_the_file_does_not_hold_change_nothing():
     found = doctwill.load_bytes("a.doc", file).content.split("\n\n")
     assert [line.replace("*", "") for line in found] == [f"One, two, three {REST}"] * 5
     assert [found[0], *found[3:]] == [f"One, two, **three {REST}**"] * 3
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_bold_and_italic_letters_in_notes_and_comments(wide):
+    see = [(" ", b""), ("See", italic(ON)), (" First Report at 7, and ", b""), ("not", bold(ON))]
+    area = [(" 5 km", bold(ON)), ("2", bold(ON) + SUPERSCRIPT), (" of ", bold(ON)), ("land", bold(ON) + italic(ON))]
+    body = [
+        ("The mill stands since 1870", b""),
+        note("footnote", [*see, (" the last.", b"")]),
+        (" and grinds rye", b""),
+        # Blanks say nothing.
+        note("comment", [("All", italic(ON)), (" of ", b""), ("it ", italic(ON)), ("is good.", italic(ON))], by=1),
+        (" with two stones", b""),
+        note("endnote", area),
+        (".\r", b""),
+    ]
+    text = doctwill.load_bytes("a.doc", noted(body, authors=["Ada", "Bob"], wide=wide)).content
+    assert "[^1]: *See* First Report at 7, and **not** the last." in text
+    assert "**Comment (Bob):** *All* of *it is good.*" in text
+    assert "[^i]: **5 km<sup>2</sup> of *land***" in text
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_bold_and_italic_letters_in_boxes_and_margins(wide):
+    inside = [
+        [("Updated", bold(ON)), (" events of the year", b"")],
+        # Of two lines with the same words, nobody can tell later which is which.
+        [("Notes", italic(ON)), (" of the board", b"")],
+        [("Notes of the board", b"")],
+        [("Hidden: ", b""), ("LEAK ", bold(ON) + HIDDEN), ("seen", bold(ON))],
+    ]
+    boxes = [box(runs) for runs in inside]
+    head = [("The ", b""), ("quay", bold(ON)), (" of 1870\r", b"")]
+    file = boxed([("Text", b""), *boxes, (".\r", b"")], head, wide=wide)
+    lines = doctwill.load_bytes("a.doc", file).content.split("\n\n")
+    shown = ["**Updated** events of the year", "Notes of the board", "Notes of the board", "Hidden: **seen**"]
+    assert sorted(lines) == sorted([*shown, "The **quay** of 1870", "Text."])
