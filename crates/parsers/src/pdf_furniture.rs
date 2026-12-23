@@ -1830,6 +1830,8 @@ struct Line {
     parts: Vec<String>,
     /// The line can be the first of its kind, which stays in the text.
     first: Option<First>,
+    /// A part of a line that stays. It leaves as a paragraph of its own only.
+    part: bool,
 }
 
 /// The first copy of a line of furniture.
@@ -1842,6 +1844,8 @@ struct First {
     whole: bool,
     /// The page number beside them.
     number: Option<folios::Printed>,
+    /// Its parts as the page shows them.
+    cells: Vec<(String, Rect)>,
 }
 
 /// Whether a box stands within the lines of furniture.
@@ -2165,6 +2169,7 @@ impl Furniture {
                 named,
                 whole,
                 number,
+                cells: row.cells(false).take(MAX_CELLS).collect(),
             })
         };
         let said = OnceCell::new();
@@ -2598,6 +2603,37 @@ impl Furniture {
         for line in &mut self.lines {
             line.repeated |= line.first.as_ref().is_some_and(|f| known(line, f));
         }
+        // The title of a book stands beside that of each chapter. Of a line that stays, what a page before
+        // says leaves, but a label stays with its value.
+        let stay = self.lines.iter().zip(&stays).filter(|(_, stays)| **stays);
+        let cells = stay.filter_map(|(line, _)| Some((line, line.first.as_ref()?)));
+        let cells =
+            cells.flat_map(|(line, first)| first.cells.iter().map(move |c| (line, first, c)));
+        let old = cells.filter(|(_, first, (text, _))| {
+            let mut words = String::new();
+            spell(&mut words, text);
+            let label = text.ends_with([':', '：']);
+            first.cells.len() > 1
+                && letters(text) >= MIN_LETTERS
+                && !label
+                && said(first.named, &words)
+        });
+        let old: Vec<Line> = old
+            .map(|(line, _, (text, rect))| Line {
+                rect: *rect,
+                text: text.clone(),
+                key: squeeze(text),
+                header: line.header,
+                repeated: true,
+                used: false,
+                under: None,
+                sure: false,
+                doubt: false,
+                parts: Vec::new(),
+                first: None,
+                part: true,
+            })
+            .collect();
         let mut stays = stays.into_iter();
         self.lines.retain_mut(|line| {
             // What the line says, and what names it whatever its numbers. Another
@@ -2617,6 +2653,7 @@ impl Furniture {
             }
             false
         });
+        self.lines.extend(old);
     }
 
     /// Add a line, which a page before can have `repeated`.
@@ -2644,6 +2681,7 @@ impl Furniture {
             doubt: false,
             parts: row.parts(page, first.as_ref().is_some_and(|f| f.whole)),
             first,
+            part: false,
         });
         self.lines.last_mut()
     }
@@ -2838,7 +2876,7 @@ impl Furniture {
         // list: "- 5 -" looks like an item of it.
         for i in 0..self.lines.len() {
             let line = &self.lines[i];
-            if line.used || !rect.is_some_and(|r| holds(&r, &line.rect)) {
+            if line.used || line.part || !rect.is_some_and(|r| holds(&r, &line.rect)) {
                 continue;
             }
             let says = |text: &str| free(line) && Shown::of(text).key() == line.key;
@@ -2859,7 +2897,8 @@ impl Furniture {
             let line = &self.lines[i];
             let letters = line.key.chars().filter(|c| c.is_letter()).count();
             let near = rect.is_none_or(|r| r.intersects(&line.rect) || holds(&r, &line.rect));
-            if line.used || letters < MIN_LETTERS || line.key.len() >= key.len() || !near {
+            let short = letters < MIN_LETTERS || line.key.len() >= key.len();
+            if line.used || line.part || short || !near {
                 continue;
             }
             let count = line.key.chars().count();
@@ -3635,6 +3674,7 @@ mod tests {
                 doubt: false,
                 parts: Vec::new(),
                 first: None,
+                part: false,
             });
         }
         page

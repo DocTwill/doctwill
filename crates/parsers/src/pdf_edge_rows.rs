@@ -84,7 +84,7 @@ impl Furniture {
         can: impl Fn(usize) -> bool,
         names: impl Fn(usize) -> bool,
     ) -> (usize, Vec<usize>) {
-        let own = |line: &Line| line.header == header && !line.used;
+        let own = |line: &Line| line.header == header && !line.used && !line.part;
         let mut lines: Vec<usize> = (0..self.lines.len())
             .filter(|&i| own(&self.lines[i]))
             .collect();
