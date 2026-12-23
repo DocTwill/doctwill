@@ -1993,6 +1993,31 @@ def test_the_page_numbers_of_a_thick_volume_leave(tmp_path):
     assert furniture(doc) == [(n, "footer", str(3930 + n)) for n in range(1, 7)]
 
 
+def test_tags_that_call_all_text_of_a_page_its_header_tell_nothing(tmp_path):
+    # What the tags name a header would leave from any place of a page, as
+    # soon as another page has the same words.
+    path = tmp_path / "commands.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        page._code.append("/Artifact <</Type /Pagination /Subtype /Header>> BDC")
+        top = 740 - 9 * n
+        page.setFont("Helvetica-Bold", 16)
+        page.drawString(72, top, "Syntax")
+        page.setFont("Helvetica-Bold", 9)
+        page.drawString(72, top - 24, f"Table {3 * n}. Options and arguments")
+        text(page, n, top=top - 48, count=36)
+        page.setFont("Helvetica", 8)
+        page.drawString(72, 40, "Harbour Command Handbook")
+        page._code.append("EMC")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert len(re.findall(r"(?m)^#* *Syntax$", doc.content)) == 6
+    assert re.findall(r"Table (\d+)\. Options", doc.content) == [str(3 * n) for n in range(1, 7)]
+    assert furniture(doc) == [(n, "footer", "Harbour Command Handbook") for n in range(2, 7)]
+
+
+@pytest.mark.parametrize("place", ["end", "middle", "item"])
 def test_a_page_number_read_into_a_sentence_leaves(tmp_path, place):
     path = tmp_path / "gazette.pdf"
     page = canvas(path)

@@ -170,6 +170,22 @@ fn marked(run: &TextSpan) -> bool {
     )
 }
 
+/// No header stands in the middle of its page. Where the file tags most lines
+/// there as one, its tags tell nothing.
+fn misled(runs: &[TextSpan], middle: f32, height: f32) -> bool {
+    let inside = |s: &&TextSpan| {
+        let level = s.rotation_degrees == 0. && !s.text.trim().is_empty();
+        level && (s.bbox.y - middle).abs() < (0.5 - DEEP) * height
+    };
+    let lines = |tagged: bool| {
+        let runs = runs.iter().filter(|s| marked(s) == tagged);
+        let lines = runs.filter(inside).map(|s| s.bbox.y.round() as i32);
+        lines.collect::<HashSet<_>>().len()
+    };
+    let tagged = lines(true);
+    tagged > FEW && tagged > lines(false)
+}
+
 /// One line of a page, from left to right.
 pub(super) struct Row<'a> {
     pub spans: Vec<&'a TextSpan>,
@@ -1595,6 +1611,17 @@ impl Furniture {
         let height = visible.height;
         let upright = height.is_finite() && height > 0. && visible.y.is_finite();
         let middle = visible.y + height / 2.;
+        let plain: Vec<TextSpan>;
+        let spans = if misled(spans, middle, height) {
+            let unmarked = |s: &TextSpan| TextSpan {
+                artifact_type: None,
+                ..s.clone()
+            };
+            plain = spans.iter().map(unmarked).collect();
+            &plain
+        } else {
+            spans
+        };
         let rows = match upright {
             true => rows(candidates(spans, page, margins, middle)),
             false => Vec::new(),
@@ -2861,17 +2888,28 @@ mod tests {
         assert_eq!(found.len(), 2 * MAX_MARKS);
         assert_eq!(found[0].key, "line0ofacrowdedmargin");
         assert_eq!(found[2 * MAX_MARKS - 1].key, "line99ofacrowdedmargin");
-        // A page whose every line the file tags keeps a few of them apart.
-        let spans: Vec<TextSpan> = text()
-            .into_iter()
-            .map(|mut s| {
-                s.artifact_type = Some(ArtifactType::Pagination(PaginationSubtype::Header));
-                s
-            })
-            .collect();
-        let own: Vec<_> = spans.iter().map(|s| (s.bbox, s.text.clone())).collect();
-        let page = Furniture::of(&spans, 0, PAGE, Some(&[own.clone(), own]), None);
-        assert_eq!(known(page).len(), MAX_TAGGED);
+        // Of the lines that the file tags in the margins a few leave.
+        let tagged = |mut s: TextSpan| {
+            s.artifact_type = Some(ArtifactType::Pagination(PaginationSubtype::Header));
+            s
+        };
+        let leave = |spans: &[TextSpan]| {
+            let own: Vec<_> = spans.iter().map(|s| (s.bbox, s.text.clone())).collect();
+            known(Furniture::of(
+                spans,
+                0,
+                PAGE,
+                Some(&[own.clone(), own]),
+                None,
+            ))
+            .len()
+        };
+        let head = (0..2 * MAX_TAGGED).map(|i| run(72., 788. - 2.4 * i as f32, 2., "Notes"));
+        let mut spans: Vec<TextSpan> = head.map(tagged).collect();
+        assert_eq!(leave(&spans), MAX_TAGGED);
+        // Tags on every line of a page tell nothing.
+        spans.extend(text().into_iter().map(tagged));
+        assert_eq!(leave(&spans), 0);
     }
 
     fn desk(lines: &[(&str, bool)]) -> Furniture {
