@@ -9,7 +9,7 @@ use crate::pdf_sheet::Blank;
 use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
     geometry::{Point, Rect},
-    layout::{TextChar, TextSpan, had_room, line_runs_on, numbered, runs_on},
+    layout::{TextChar, TextSpan, begins, had_room, line_runs_on, runs_on},
     pipeline::converters::{Run, list_sign},
 };
 use std::{
@@ -1126,11 +1126,19 @@ pub(crate) fn cjk(c: char) -> bool {
 }
 
 /// Whether the text of one run goes on in the next one without a blank, as their whole
-/// line tells for Chinese and Japanese. None for other text and for parts of a run.
+/// line tells for Chinese and Japanese. None for other text.
 fn goes_on(a: &Bit, b: &Bit) -> Option<bool> {
-    let parted = a.after || b.before || std::ptr::eq(a.span, b.span);
+    if a.after || b.before {
+        return None;
+    }
+    if std::ptr::eq(a.span, b.span) {
+        // The text of a run has a blank where one is meant, however wide its letters are set.
+        let next = a.at + a.text.chars().count() == b.at;
+        let letter = |c: char| cjk(c) && c.is_alphanumeric();
+        return (next && a.text.ends_with(letter) && b.text.starts_with(letter)).then_some(true);
+    }
     let (end, start) = (a.x1 - a.span.bbox.right(), b.x0 - b.span.bbox.x);
-    if parted || end.abs().max(start.abs()) >= 0.1 * a.em {
+    if end.abs().max(start.abs()) >= 0.1 * a.em {
         return None;
     }
     runs_on(a.span, b.span)
@@ -1182,7 +1190,7 @@ pub(crate) fn wrap(last: &str, next: &str) -> &'static str {
         || matches!(c, '-' | '\u{2010}')
             && end.next().is_some_and(char::is_alphabetic)
             && !crate::pdf_torn::shared(next)
-        || cjk(c) && next.chars().next().is_some_and(cjk) && !numbered(last, next)
+        || cjk(c) && next.chars().next().is_some_and(cjk) && !begins(last, next)
         || unit()
     {
         ""
