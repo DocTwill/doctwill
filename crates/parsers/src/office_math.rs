@@ -2,7 +2,7 @@
 //! ECMA-376 §22.1.2) so equations keep their operators, delimiters, scripts,
 //! radicals, n-ary symbols and matrix boundaries instead of gluing `<m:t>` runs.
 use super::package;
-use roxmltree::Node;
+use crate::tree::Node;
 
 const OMML: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 const STRICT_OMML: &str = "http://purl.oclc.org/ooxml/officeDocument/math";

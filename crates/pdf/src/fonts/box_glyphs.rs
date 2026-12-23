@@ -1,0 +1,204 @@
+// Added by DocTwill to pdf_oxide 0.3.78.
+//! Boxes to tick that a font draws where the file tells another sign, or none.
+//!
+//! The boxes of a form are letters of a symbol font more often than drawings. The file then names the key that such
+//! a sign lies on, "Yes ¢ No £", or its number in the font, or nothing. What the font draws is no secret: a line
+//! around a square, another around the hole in it, and nothing or a tick in there. No letter that the file could
+//! mean looks like that.
+use super::font_dict::FontInfo;
+use super::outline_edges::{Outlines, Path, LOOK};
+use crate::extractors::forms::{is_box, TICKED};
+
+/// What is written for a box that nothing stands in.
+const FREE: char = '□';
+
+/// The width of a box, in ems. A smaller one is a point at the beginning of an item.
+const WIDTHS: std::ops::Range<f32> = 0.35..1.5;
+/// The part of each side of its square that a line follows, at least. The shadow of a box and the end of a tick
+/// that stands out of it take the rest.
+const SIDE: f32 = 0.8;
+/// The part of its square that lies inside a line where neither a shadow nor a tick takes more of it.
+const FULL: f32 = 0.93;
+/// What is this near to a straight line lies on it, in ems.
+const GRAIN: f32 = 0.01;
+
+/// A point of a closed line in em, and whether the line begins there.
+type Corner = (f32, f32, bool);
+
+/// The square that a closed line goes around.
+struct Around {
+    left: f32,
+    low: f32,
+    right: f32,
+    high: f32,
+    /// The part of the square that lies inside the line. It is below 0 if the line turns to the right.
+    part: f32,
+    /// Whether the line goes any other way than across and upwards.
+    is_bent: bool,
+}
+
+impl Around {
+    /// `None` if the line has no straight stretch along each side of a square.
+    fn of(line: &[Corner]) -> Option<Self> {
+        // The longest stretches to the right, upwards, to the left and downwards, and where they are.
+        let mut longest = [(0., 0.); 4];
+        let (mut twice, mut is_bent) = (0., false);
+        let mut stretch: Option<(usize, &Corner)> = None;
+        // The first point can lie in the middle of a side: the second time around finds all of it.
+        let to = line.iter().cycle().skip(1);
+        let steps = line.iter().cycle().zip(to).take(2 * line.len());
+        for (a, b) in steps {
+            let (x, y) = (b.0 - a.0, b.1 - a.1);
+            if x == 0. && y == 0. {
+                continue;
+            }
+            twice += (a.0 * b.1 - b.0 * a.1) / 2.;
+            is_bent |= x.abs().min(y.abs()) > GRAIN;
+            let is_level = x.abs() > y.abs();
+            let way = match is_level {
+                true => usize::from(x < 0.) * 2,
+                false => usize::from(y < 0.) * 2 + 1,
+            };
+            // How far a point is along the way, and how far beside it.
+            let place = |p: &Corner| if is_level { (p.0, p.1) } else { (p.1, p.0) };
+            let (end, beside) = place(b);
+            let is_near = |p: &Corner| (place(p).1 - beside).abs() <= GRAIN;
+            let on = stretch.filter(|(own, from)| *own == way && is_near(from));
+            let from = on.map_or(a, |(_, from)| from);
+            stretch = Some((way, from));
+            let long = (end - place(from).0).abs();
+            if is_near(from) && long > longest[way].0 {
+                longest[way] = (long, place(from).1);
+            }
+        }
+        let [below, right, above, left] = longest;
+        let (width, height) = (right.1 - left.1, above.1 - below.1);
+        // Both are below 0 if the line turns to the right.
+        let turn = if width > 0. && height > 0. { 1. } else { -1. };
+        let (width, height) = (turn * width, turn * height);
+        let is_square = width.min(height) > SIDE * width.max(height) && width.min(height) > GRAIN;
+        let is_side = |(long, _): (f32, f32), side: f32| long > SIDE * side;
+        let is_around = is_side(below, width)
+            && is_side(above, width)
+            && is_side(left, height)
+            && is_side(right, height);
+        (is_square && is_around).then(|| Self {
+            left: left.1.min(right.1),
+            low: below.1.min(above.1),
+            right: left.1.max(right.1),
+            high: below.1.max(above.1),
+            part: twice / 2. / (width * height),
+            is_bent,
+        })
+    }
+
+    fn width(&self) -> f32 {
+        self.right - self.left
+    }
+
+    fn holds(&self, (x, y, _): &Corner) -> bool {
+        (self.left..self.right).contains(x) && (self.low..self.high).contains(y)
+    }
+}
+
+/// Whether a closed line is a sign for a ticked box: a cross, whose ends above and below are as wide as all of it,
+/// or a tick, which ends above on the right and below on the left of that. A smaller square is neither, and the
+/// inside of a Chinese character with a frame, 因 or 囚, ends above in the middle.
+fn is_tick(line: &[Corner]) -> bool {
+    const END: f32 = 0.1;
+    const NEAR: f32 = 0.25;
+    let edges = |points: &mut dyn Iterator<Item = f32>| {
+        points.fold((f32::MAX, f32::MIN), |(least, most), at| {
+            (least.min(at), most.max(at))
+        })
+    };
+    let (left, right) = edges(&mut line.iter().map(|p| p.0));
+    let (low, high) = edges(&mut line.iter().map(|p| p.1));
+    let (width, height) = (right - left, high - low);
+    let above = edges(
+        &mut line
+            .iter()
+            .filter(|p| p.1 > high - END * height)
+            .map(|p| p.0),
+    );
+    let below = edges(
+        &mut line
+            .iter()
+            .filter(|p| p.1 < low + END * height)
+            .map(|p| p.0),
+    );
+    let is_near = |a: f32, b: f32| (a - b).abs() < NEAR * width;
+    let is_wide = |end: (f32, f32)| is_near(end.0, left) && is_near(end.1, right);
+    let is_cross = is_wide(above) && is_wide(below);
+    let is_hook = is_near(above.0, right) && !is_near(below.1, right);
+    let is_square = Around::of(line).is_some();
+    !is_square && (is_cross || is_hook)
+}
+
+/// The box that a glyph is, if it is one.
+fn box_of(path: &Path) -> Option<char> {
+    let twice = |line: &[Corner]| {
+        let next = line.iter().cycle().skip(1);
+        let parts = line.iter().zip(next).map(|(a, b)| a.0 * b.1 - b.0 * a.1);
+        parts.sum::<f32>().abs()
+    };
+    let lines = path.chunk_by(|_, next| !next.2).take(4);
+    let mut lines: Vec<(f32, &[Corner])> = lines.map(|line| (twice(line), line)).collect();
+    lines.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (outer, hole, sign) = match lines[..] {
+        [(_, outer), (_, hole)] => (outer, hole, None),
+        [(_, outer), (_, hole), (_, sign)] => (outer, hole, Some(sign)),
+        _ => return None,
+    };
+    let (outer, hole) = (Around::of(outer)?, Around::of(hole)?);
+    let corners = [(hole.left, hole.low, true), (hole.right, hole.high, true)];
+    let is_frame = WIDTHS.contains(&outer.width())
+        && corners.iter().all(|corner| outer.holds(corner))
+        && outer.part * hole.part < 0.
+        && outer.part.abs() > FULL
+        && hole.width() > 0.6 * outer.width();
+    let is_free = hole.part.abs() > FULL && !hole.is_bent && !outer.is_bent;
+    match sign {
+        _ if !is_frame => None,
+        // The end of a tick runs into the frame, and the hole goes around the rest of it.
+        None => (is_free || hole.part.abs() < FULL).then_some(if is_free { FREE } else { TICKED }),
+        Some(sign) => {
+            let is_ticked = is_free && sign.iter().all(|p| hole.holds(p)) && is_tick(sign);
+            is_ticked.then_some(TICKED)
+        }
+    }
+}
+
+impl FontInfo {
+    /// The text of a glyph, or the box that it draws instead. The font is asked only where the file tells nothing, or
+    /// a sign that hardly any text has.
+    pub(super) fn box_drawn(
+        &self,
+        code: u32,
+        width: usize,
+        text: Option<String>,
+    ) -> Option<String> {
+        let can_be_box = text.as_deref().is_none_or(|text| {
+            let mut chars = text.chars();
+            chars.next().is_some_and(|c| match c {
+                '\u{e000}'..='\u{f8ff}' | '\u{fffd}' | '¡'..='¿' => true,
+                _ => self.is_pictures && !c.is_whitespace() && !is_box(c),
+            }) && chars.next().is_none()
+        });
+        let drawn = || {
+            let program = self.embedded_font_data.as_deref()?;
+            let key = self.key_of(code, width)?;
+            // At the first place a font keeps the picture for what it does not have.
+            let place = self.place_of(key).filter(|place| *place != 0)?;
+            let mut outlines = Outlines::new(program, &self.glyph_steps)?;
+            // To open the program takes some time for each of its glyphs.
+            self.glyph_steps
+                .take(LOOK + usize::from(outlines.count()) / 8)?;
+            Some(box_of(&outlines.path(place)?)?.to_string())
+        };
+        let found = (can_be_box && self.subtype != "Type3")
+            .then(drawn)
+            .flatten();
+        found.or(text)
+    }
+}

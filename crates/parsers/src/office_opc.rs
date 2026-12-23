@@ -7,6 +7,7 @@ use super::{
     package::{self, Package},
 };
 use doctwill_core::{Builder, Error, Format, Result, invalid};
+use memchr::memmem::Finder;
 use std::collections::{HashMap, HashSet};
 
 /// ZIP writers generally use lowercase or the conventional mixed case.
@@ -140,9 +141,10 @@ impl Names {
         } else {
             return false;
         };
-        let mut used = HashSet::new();
+        let (mut used, keys) = (HashSet::new(), Finder::new(key));
         let mut rest = xml;
-        while let Some((_, after)) = rest.split_once(key) {
+        while let Some(at) = keys.find(rest.as_bytes()) {
+            let after = &rest[at + key.len()..];
             rest = after;
             let Some(value) = after.trim_start().strip_prefix('=') else {
                 continue;
@@ -231,7 +233,7 @@ impl Names {
         &self,
         name: &str,
         xml: &str,
-        tree: &roxmltree::Document<'_>,
+        tree: &crate::tree::Document<'_>,
         used: &mut HashSet<String>,
     ) -> Option<String> {
         let (folder, tag, key) = if name == "[Content_Types].xml" {

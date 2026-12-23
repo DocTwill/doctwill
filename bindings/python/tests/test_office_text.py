@@ -1359,7 +1359,7 @@ def test_merged_cells_keep_their_lines_apart(tmp_path):
     for saved in (doc.content, doc.content.replace("<br> ", "<br>")):
         chunks = doctwill.split_table_text(saved, max_size=400, measure=len, split_text=lambda s: [s])
         assert chunks[-1].startswith("R1C1:R1C2=Unit price\n")
-    assert any(p["text"].startswith("| Unit price |\n") for p in doc.passages(400))
+    assert any(p["text"].startswith("| Unit<br>price |\n") for p in doc.passages(400))
 
 
 def test_tables_nested_too_deeply_keep_their_numbers():
@@ -1926,6 +1926,46 @@ def test_docx_decimal_and_scientific_formatting_measurements_load_cleanly():
     assert "Locale comma and hex." in doc.content
     assert "| Col1 | Col2 |" in doc.content
     assert "SECRET_VANISHED" not in doc.content
+
+
+@pytest.mark.parametrize("colour", ["日本", "a日bc", "&#26085;&#26412;"])
+def test_a_colour_of_other_signs_does_not_refuse_the_file(colour):
+    """The shared reader cuts a colour into pairs of bytes. Six bytes that are no plain letters ended
+    the whole file with an internal error."""
+    text = f'<w:color w:val="{colour}"/>'
+    body = paragraph(run("Shown", text) + run(" LEAK", text + "<w:vanish/>"))
+    assert read(word(body)).content.strip() == "Shown"
+    space = f'xmlns:w="{WORD}" xmlns:r="{OFFICE}"'
+    theme = (
+        f'<a:theme xmlns:a="{DRAWING}" name="Office"><a:themeElements><a:clrScheme name="Office">'
+        f'<a:dk1><a:sysClr val="windowText" lastClr="{colour}"/></a:dk1>'
+        f"<a:lt1><a:srgbClr val='{colour}'/></a:lt1></a:clrScheme>"
+        '<a:fontScheme name="Office"><a:majorFont><a:latin typeface="Arial"/></a:majorFont>'
+        '<a:minorFont><a:latin typeface="Arial"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>'
+    )
+    parts = {
+        "word/document.xml": f"<w:document {space}><w:body>{paragraph('Shown')}</w:body></w:document>",
+        "word/theme/theme1.xml": theme,
+    }
+    links = {"word/document.xml": [("t", "theme", "theme/theme1.xml")]}
+    doc = read(package("word/document.xml", "wordprocessingml.document", parts, links))
+    assert (doc.content.strip(), doc.warnings) == ("Shown", [])
+    fill = f'<a:rPr><a:solidFill><a:srgbClr val="{colour}"/></a:solidFill></a:rPr>'
+    lines = f"<a:p><a:r>{fill}<a:t>Shown</a:t></a:r></a:p>"
+    assert slide_lines(shape("", paragraphs=lines), shape("LEAK", hidden=True)) == ["Shown"]
+
+
+@pytest.mark.parametrize("colour", [b"\xff\xfe", "日本".encode()])
+def test_a_colour_of_broken_bytes_does_not_refuse_the_file(colour):
+    """The shared reader puts a sign of three bytes in the place of a byte that is no UTF-8. Two of
+    them have the length of a colour."""
+    text = '<w:color w:val="COLOUR"/>'
+    body = paragraph(run("Shown", text) + run(" LEAK", text + "<w:vanish/>")) + paragraph("CafE")
+    space = f'xmlns:w="{WORD}" xmlns:r="{OFFICE}"'
+    page = f'<?xml version="1.0" encoding="UTF-8"?><w:document {space}><w:body>{body}</w:body></w:document>'
+    page = page.encode().replace(b"COLOUR", colour).replace(b"CafE", b"Caf\xe9")
+    doc = read(package("word/document.xml", "wordprocessingml.document", {"word/document.xml": page}, {}))
+    assert doc.content.split() == ["Shown", "Caf\ufffd"]
 
 
 def test_tables_and_counts_of_a_chunk_refer_to_the_whole_document(tmp_path):

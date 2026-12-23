@@ -9,9 +9,9 @@ use super::{
     visibility::{Folds, Hidden, hider, left_out},
     workbook::Book,
 };
+use crate::tree::{Node, NodeId};
 use doctwill_core::{Builder, Kind, Result, Source, invalid, marks, scripts};
 use quick_xml::{Reader, events::Event};
-use roxmltree::{Node, NodeId};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Seek},

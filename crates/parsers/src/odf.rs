@@ -6,18 +6,18 @@ use super::{
     picture_signs::{self, Sign},
     slide_feet::Feet,
     small_lists::{Inner, LONG},
+    symbol_fonts::{Font, drawn, exists},
     without_text::{Shows, WithoutText},
 };
+use crate::tree::{Node, NodeId};
 use doctwill_core::{
     Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, invalid, marks,
     scripts::Script,
 };
 use doctwill_renderers::{Grid, Look, shows};
-use roxmltree::{Node, NodeId};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 
 mod level;
 mod lists;
@@ -212,6 +212,8 @@ struct Line {
     /// Whether the text at this place is raised or lowered, and the mark that stands open in `text`.
     script: Option<Script>,
     opened: Option<Script>,
+    /// The symbol font of the text at this place, if it stands in one.
+    face: Option<Face>,
 }
 
 impl Line {
@@ -230,13 +232,20 @@ impl Line {
     }
 
     /// Text of the XML. Its blanks and line breaks stand for one space.
-    fn write(&mut self, mut data: &str) {
+    fn write(&mut self, data: &str) {
+        match self.face {
+            Some(face) => self.words(data, |text, word| text.push_str(&face.drawn(word))),
+            None => self.words(data, String::push_str),
+        }
+    }
+
+    fn words(&mut self, mut data: &str, put: impl Fn(&mut String, &str)) {
         let blank = |b| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
         while !data.is_empty() {
             let end = data.bytes().position(blank).unwrap_or(data.len());
             if end > 0 {
                 self.turn(self.script);
-                self.text.push_str(&data[..end]);
+                put(&mut self.text, &data[..end]);
                 self.open = true;
                 self.concealing = false;
             }
@@ -345,6 +354,39 @@ fn complete<'a>(signs: &mut Signs<'a>, with: Signs<'a>) {
     }
 }
 
+/// A symbol font such as Wingdings, whose letters are signs.
+#[derive(Clone, Copy)]
+struct Face {
+    font: Font,
+    /// Whether it draws its signs for usual letters too, and not only for the codes of signs.
+    letters: bool,
+}
+
+impl Face {
+    /// The symbol font of a `style:font-face`, if it is one. A list begins with the font that is meant.
+    fn of(node: Element<'_>) -> Option<Self> {
+        let name = attr(node, "font-family")?.split([',', ';']).next()?;
+        let name = name.trim_matches(['\'', '"', ' ']);
+        Some(Self {
+            font: Font::named(name)?,
+            letters: exists(name) || attr(node, "font-charset") == Some("x-symbol"),
+        })
+    }
+
+    fn drawn(self, text: &str) -> String {
+        drawn(text, self.letters.then_some(self.font), Some(self.font))
+    }
+}
+
+/// Whether the body of a file has the code of a sign in a symbol font, U+F020 to U+F0FF. The styles before
+/// it have such codes for the bullets of lists.
+fn has_signs(content: &str) -> bool {
+    let content = content.as_bytes();
+    let sign = |&at: &usize| matches!(content.get(at + 1), Some(0x80..=0x83));
+    let last = memchr::memrchr_iter(0xEF, content).find(sign);
+    last.is_some_and(|at| memchr::memmem::find(&content[at..], b"<office:body").is_none())
+}
+
 /// What a style itself says. Its parent says the rest.
 struct Style<'a> {
     node: Element<'a>,
@@ -352,6 +394,7 @@ struct Style<'a> {
     hidden: Option<bool>,
     bold: Option<bool>,
     script: Option<Option<Script>>,
+    face: Option<Option<Face>>,
     secret: Option<bool>,
     left: Option<bool>,
     right: Option<bool>,
@@ -376,6 +419,9 @@ pub(super) struct Styles<'a> {
     said: RefCell<Said<'a>>,
     /// Text styles that say where their text stands: raised, lowered, or on the line.
     scripts: Map<&'a str, Option<Script>>,
+    /// The font of the text and paragraph styles that name one, in a file with a symbol font: this font,
+    /// or None for any other.
+    faces: Map<(&'a str, &'a str), Option<Face>>,
     /// Cell styles that show nothing at all on a protected sheet.
     secret: Set<&'a str>,
     /// Whether the cells of a style have a line at the left and at the right, if one of them is there.
@@ -723,6 +769,15 @@ impl<'a> Styles<'a> {
     pub fn new(content: Element<'a>, common: Option<Element<'a>>) -> Self {
         let mut all: Map<_, Style<'a>> = Map::default();
         let mut styles = Self::default();
+        let decls = common.into_iter().chain([content]);
+        let decls = decls.flat_map(|root| root.children());
+        let decls = decls.filter(|n| tag(*n) == "font-face-decls");
+        let symbols: Map<_, _> = decls
+            .flat_map(|n| n.children())
+            .filter_map(|node| Some((attr(node, "name")?, Face::of(node)?)))
+            .collect();
+        // Most files have such a font for the bullets of their lists, and no style of text with it.
+        let mut faces = false;
         // Common styles have names of their own. The automatic ones beside them belong to masters.
         for (root, group) in [
             (common, "styles"),
@@ -762,6 +817,7 @@ impl<'a> Styles<'a> {
                     hidden: None,
                     bold: None,
                     script: None,
+                    face: None,
                     secret: None,
                     left: None,
                     right: None,
@@ -800,9 +856,26 @@ impl<'a> Styles<'a> {
                             None
                         }
                         "text-properties" => {
-                            own.bold = attr(set, "font-weight").map(heavy);
-                            own.script = attr(set, "text-position").map(script);
-                            attr(set, "display").map(|v| v == "none")
+                            let (mut weight, mut place, mut font) = (None, None, None);
+                            let mut display = None;
+                            // They have twenty attributes and more: one look at each.
+                            for sign in set.attributes() {
+                                let known = match sign.name() {
+                                    "font-weight" => &mut weight,
+                                    "text-position" => &mut place,
+                                    "font-name" => &mut font,
+                                    "display" => &mut display,
+                                    _ => continue,
+                                };
+                                known.get_or_insert(sign.value());
+                            }
+                            own.bold = weight.map(heavy);
+                            own.script = place.map(script);
+                            if !symbols.is_empty() {
+                                own.face = font.map(|name| symbols.get(name).copied());
+                                faces |= matches!(own.face, Some(Some(_)));
+                            }
+                            display.map(|v| v == "none")
                         }
                         "graphic-properties" => {
                             if let Some(clip) = attr(set, "clip") {
@@ -836,7 +909,7 @@ impl<'a> Styles<'a> {
         }
         for &(family, name) in all.keys() {
             let (mut hidden, mut bold, mut next) = (None, None, Some(name));
-            let mut script = None;
+            let (mut script, mut face) = (None, None);
             let (mut secret, mut cropped, mut data, mut list) = (None, None, None, None);
             let (mut size, mut left, mut right) = (None, None, None);
             // A chain of parents can be a circle in a damaged file.
@@ -847,6 +920,7 @@ impl<'a> Styles<'a> {
                 hidden = hidden.or(style.hidden);
                 bold = bold.or(style.bold);
                 script = script.or(style.script);
+                face = face.or(style.face);
                 secret = secret.or(style.secret);
                 size = size.or(style.size);
                 left = left.or(style.left);
@@ -887,6 +961,11 @@ impl<'a> Styles<'a> {
             // A paragraph or a cell that is moved as a whole stands beside nothing.
             if family == "text" {
                 styles.scripts.extend(script.map(|script| (name, script)));
+            }
+            if faces && matches!(family, "text" | "paragraph") {
+                // Around a paragraph is no other font that it could take back.
+                let face = face.filter(|face| face.is_some() || family == "text");
+                (styles.faces).extend(face.map(|face| ((family, name), face)));
             }
         }
         styles.all = all;
@@ -1034,6 +1113,21 @@ impl<'a> Styles<'a> {
         Some(Look::new(signs))
     }
 
+    /// The font that the style of a paragraph or span names: a symbol font, or None for any other.
+    #[inline]
+    fn face(&self, family: &str, node: Element<'_>) -> Option<Option<Face>> {
+        match self.faces.is_empty() {
+            true => None,
+            false => self.named_face(family, node),
+        }
+    }
+
+    #[cold]
+    fn named_face(&self, family: &str, node: Element<'_>) -> Option<Option<Face>> {
+        let name = attr(node, "style-name")?;
+        self.faces.get(&(family, name)).copied()
+    }
+
     /// Whether the cells of a style have a line at the left and at the right.
     pub fn sides(&self, name: &str) -> (bool, bool) {
         self.sides.get(name).copied().unwrap_or_default()
@@ -1118,10 +1212,11 @@ impl<'a> Styles<'a> {
                 }
                 "span" => {
                     let own = attr(child, "style-name").and_then(|name| self.scripts.get(name));
-                    let around = line.script;
-                    line.script = own.copied().unwrap_or(around);
+                    let around = (line.script, line.face);
+                    line.script = own.copied().unwrap_or(line.script);
+                    line.face = self.face("text", child).unwrap_or(line.face);
                     self.inline(child, line, aside, depth + 1, links)?;
-                    line.script = around;
+                    (line.script, line.face) = around;
                 }
                 "object" => {
                     if let Some(formula) = object_formula(child, self.formulas) {
@@ -1163,6 +1258,7 @@ impl<'a> Styles<'a> {
                             concealing: line.concealing,
                             marks: Some(String::new()),
                             script: line.script,
+                            face: line.face,
                             ..Line::default()
                         };
                         self.inline(child, &mut inner, aside, depth + 1, false)?;
@@ -1205,7 +1301,10 @@ impl<'a> Styles<'a> {
         depth: usize,
         links: bool,
     ) -> Result<Line> {
-        let mut line = Line::default();
+        let mut line = Line {
+            face: self.face("paragraph", node).flatten(),
+            ..Line::default()
+        };
         if self.hides("paragraph", node) {
             self.conceal();
             self.unseen(node);
@@ -1312,7 +1411,7 @@ impl<'a> Styles<'a> {
                     None => line.text,
                 });
                 for node in inside {
-                    self.lines(node, lines, aside, depth + 1)?;
+                    self.placed_lines(node, None, lines, aside, depth + 1, links)?;
                 }
             }
             "list" | "list-item" | "list-header" if !self.gone(node) => {
@@ -1344,17 +1443,27 @@ impl<'a> Styles<'a> {
 
 /// Whether the shared styles have a say in what shows. They can be large, and most of them do not.
 fn can_hide(styles: &str) -> bool {
-    styles.split('<').any(|set| {
-        let name = set.split([' ', '\t', '\r', '\n']).next();
-        let value = match name.and_then(|name| name.rsplit(':').next()) {
-            Some("text-properties" | "layer") => "none",
-            Some("table-properties") => "false",
-            _ => return false,
+    const KEY: &str = "display=";
+    // The place that was reached, and the tag there with its name.
+    let (mut reached, mut tag, mut name) = (0, 0, None);
+    memchr::memmem::find_iter(styles.as_bytes(), KEY).any(|at| {
+        if let Some(start) = styles[reached..at].rfind('<') {
+            (tag, name) = (reached + start + 1, None);
+        }
+        reached = at;
+        let given = styles[at + KEY.len()..].trim_start_matches(['"', '\'']);
+        let sets: &[&str] = if given.starts_with("none") {
+            &["text-properties", "layer"]
+        } else if given.starts_with("false") {
+            &["table-properties"]
+        } else {
+            return false;
         };
-        set.match_indices("display=").any(|(at, key)| {
-            let given = set[at + key.len()..].trim_start_matches(['"', '\'']);
-            given.starts_with(value)
-        })
+        let read = || {
+            let name = styles[tag..at].split([' ', '\t', '\r', '\n']).next();
+            name.and_then(|name| name.rsplit(':').next())
+        };
+        sets.contains(name.get_or_insert_with(|| read().unwrap_or_default()))
     })
 }
 
@@ -1370,86 +1479,6 @@ fn has_margins(styles: &str) -> bool {
             ends.iter().any(|end| rest.starts_with(end))
         })
     })
-}
-
-/// Declare the prefixes that most names have before the others. A file declares about 35 at its
-/// root, and the XML library goes through them for each name. Their order says nothing (XML 1.0,
-/// 3.1). A root that is not written in the usual way stays as it is: the message about a damaged
-/// one says where the fault is.
-pub(crate) fn usual_prefixes_first(xml: &mut String) {
-    if let Some((range, sorted)) = sorted_root(xml) {
-        let rest = xml.split_off(range.end);
-        xml.truncate(range.start);
-        xml.push_str(&sorted);
-        xml.push_str(&rest);
-    }
-}
-
-/// What the root of a file declares, in the order of [`usual_prefixes_first`], and its place.
-fn sorted_root(xml: &str) -> Option<(Range<usize>, String)> {
-    const USUAL: [&[u8]; 9] = [
-        b"style",
-        b"text",
-        b"table",
-        b"draw",
-        b"fo",
-        b"office",
-        b"svg",
-        b"presentation",
-        b"calcext",
-    ];
-    // Names that the standard keeps for itself (Namespaces in XML 1.0, 3)
-    const KEPT: [&[u8]; 2] = [
-        b"http://www.w3.org/XML/1998/namespace",
-        b"http://www.w3.org/2000/xmlns/",
-    ];
-    let data = xml.as_bytes();
-    let find = |byte, from: usize| Some(from + memchr::memchr(byte, data.get(from..)?)?);
-    let mut start = find(b'<', 0)?;
-    while data[start..].starts_with(b"<?") {
-        let end = find(b'>', start).filter(|end| data[end - 1] == b'?')?;
-        start = find(b'<', end)?;
-    }
-    let end = find(b'>', start)?;
-    start = find(b' ', start).filter(|start| *start < end)?;
-    let named = |part: &[u8]| {
-        let letter = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
-        part.first().is_some_and(u8::is_ascii_alphabetic) && part.iter().all(letter)
-    };
-    let plain = |b: &u8| matches!(b, b' '..=b'~') && !matches!(b, b'&' | b'<');
-    let mut written: Vec<(&[u8], &[u8], Range<usize>)> = Vec::with_capacity(48);
-    let mut at = start;
-    while at < end {
-        // ` prefix:name="value"`
-        let colon = find(b':', at).filter(|_| data[at] == b' ')?;
-        let equals = find(b'=', colon)?;
-        let close = find(b'"', equals + 2).filter(|close| *close < end)?;
-        let (prefix, name) = (&data[at + 1..colon], &data[colon + 1..equals]);
-        let value = &data[equals + 2..close];
-        let usual = data[equals + 1] == b'"' && named(prefix) && named(name);
-        let kept = prefix == b"xmlns" && name.starts_with(b"xml") || KEPT.contains(&value);
-        if !usual || kept || value.is_empty() || !value.iter().all(plain) {
-            return None;
-        }
-        written.push((prefix, name, at..close + 1));
-        at = close + 1;
-    }
-    let declared =
-        |name: &[u8]| name == b"xmlns" || written.iter().any(|w| w.0 == b"xmlns" && w.1 == name);
-    let mut others = written.iter().enumerate();
-    if !others.all(|(i, w)| declared(w.0) && !written[..i].iter().any(|v| v.1 == w.1 && v.0 == w.0))
-    {
-        return None;
-    }
-    written.sort_by_cached_key(|(prefix, name, _)| {
-        let usual = USUAL.iter().position(|usual| usual == name);
-        usual.filter(|_| *prefix == b"xmlns").unwrap_or(USUAL.len())
-    });
-    let mut sorted = String::with_capacity(end - start);
-    for (_, _, place) in written {
-        sorted.push_str(&xml[place]);
-    }
-    Some((start..end, sorted))
 }
 
 /// Master pages actually used by an OpenDocument text document (ODF 1.3 §16.9),
@@ -1705,7 +1734,8 @@ pub(super) fn parse(
         || can_hide(common)
         || outline().is_some() && lists::unlisted(common)
         || format == Format::Ods && common.contains("hidden-and-protected")
-        || raises(common, content);
+        || raises(common, content)
+        || format != Format::Ods && has_signs(content);
     let mut common = common;
     let mut shared = None;
     let mut styles_broken = false;
@@ -2853,7 +2883,7 @@ impl<'a> Layout<'a> {
                         inside.extend(aside);
                         continue;
                     }
-                    styles.lines(child, &mut lines, &mut inside, depth + 1)?;
+                    styles.placed_lines(child, None, &mut lines, &mut inside, depth + 1, true)?;
                 }
                 lines.retain(|line| !line.trim().is_empty());
                 let text = lines.join("\n").trim().to_owned();
@@ -2994,7 +3024,8 @@ impl<'a> Layout<'a> {
             let mut line = Vec::new();
             for (start, end, text, _) in row.cells.iter().filter(|cell| !cell.2.is_empty()) {
                 let columns = self.hidden.1.index(*start)..self.hidden.1.index(*end);
-                size = size.saturating_add((text.len() + 1) * columns.len() * repeat);
+                let words = marks::words(text).len();
+                size = size.saturating_add((words + 1) * columns.len() * repeat);
                 if size > LONG {
                     return None;
                 }
@@ -3055,6 +3086,42 @@ mod tests {
     }
 
     #[test]
+    fn styles_say_whether_they_can_hide_something() {
+        for text in [
+            "<s:text-properties t:display=\"none\"/>",
+            "<s:text-properties\nfo:color='#000000' t:display='none'/>",
+            "<s:text-properties t:display=\"true\" t:display=\"none\"/>",
+            "<s:table-properties t:display=\"false\"/>",
+            "<d:layer d:name=\"a\" d:display=\"none\">",
+            "<a display=\"none\"/><s:layer/><text-properties display=\"none\"/>",
+        ] {
+            assert!(can_hide(text), "{text}");
+        }
+        for text in [
+            "",
+            "display=\"none\"",
+            "<s:text-properties t:display=\"true\"/>",
+            "<s:text-properties t:display=\"false\"/>",
+            "<s:table-properties t:display=\"none\"/>",
+            "<s:text-properties/><s:style s:display=\"none\"/>",
+            "<s:text-properties/> t:layer display=\"none\"",
+        ] {
+            assert!(!can_hide(text), "{text}");
+        }
+        for text in [
+            "display=",
+            "display=\"none\" ",
+            "<a display=\"none\"",
+            "<a ",
+        ] {
+            let growth = crate::effort::growth(20_000, |times| {
+                assert!(!can_hide(&format!("<a {}", text.repeat(times))));
+            });
+            assert!(growth < 10.0, "{text}: {growth}");
+        }
+    }
+
+    #[test]
     fn a_format_tells_a_value_or_words_in_its_place() {
         let map = |condition: &str, name: &str| {
             format!("<map condition=\"{condition}\" apply-style-name=\"{name}\"/>")
@@ -3097,7 +3164,7 @@ mod tests {
         .chain(["<style family=\"table-cell\" name=\"heir\" parent-style-name=\"words\"/>".into()])
         .chain(["</automatic-styles></doc>".into()])
         .collect::<String>();
-        let tree = roxmltree::Document::parse(&xml).unwrap();
+        let tree = crate::tree::Document::parse(&xml).unwrap();
         let styles = Styles::new(tree.root_element(), None);
         for (style, number, tells) in [
             ("plain", Some(5.0), Some(true)),
@@ -3126,66 +3193,6 @@ mod tests {
     }
 
     /// The threads that read a batch have 2 MiB.
-    #[test]
-    fn the_usual_prefixes_come_first_and_nothing_else_changes() {
-        let sorted = |xml: &str| {
-            let mut sorted = xml.to_owned();
-            usual_prefixes_first(&mut sorted);
-            assert_eq!(sorted.len(), xml.len());
-            sorted
-        };
-        let start = "<?xml version=\"1.0\"?>\n<office:document-content";
-        let xml = |root: &str| format!("{start}{root}><office:body/></office:document-content>");
-        let (dc, office, text) = (
-            " xmlns:dc=\"urn:dc\"",
-            " xmlns:office=\"urn:office\"",
-            " xmlns:text=\"urn:text\"",
-        );
-        let version = " office:version=\"1.2\"";
-        assert_eq!(
-            sorted(&xml(&[dc, office, version, text].concat())),
-            xml(&[text, office, dc, version].concat())
-        );
-        for unusual in [
-            [dc, text, office, text],
-            [dc, text, office, " other:version=\"1.2\""],
-            [dc, text, office, " version=\"1.2\""],
-            [dc, text, office, " office:title=\"a&#62;b\""],
-            [dc, text, office, " office:title='1'"],
-            [dc, text, office, "\n office:title=\"1\""],
-            [dc, text, office, " office:title=\"a>b\""],
-            [dc, text, office, " office:title=\"a<b\""],
-            [dc, text, office, " office:title=\"a\tb\""],
-            [dc, text, office, " office:a:b=\"1\""],
-            [dc, text, office, ":office=\"1\""],
-            [dc, text, office, " office:title="],
-            [dc, text, office, " office:title=\""],
-            [dc, text, office, " office:title=\"\u{e9}\""],
-            [dc, text, office, " office:1a=\"1\""],
-            [dc, text, office, " xmlns:a=\"\""],
-            [dc, text, office, " xmlns:xml=\"urn:a\""],
-            [
-                dc,
-                text,
-                office,
-                " xmlns:a=\"http://www.w3.org/2000/xmlns/\"",
-            ],
-        ] {
-            let xml = xml(&unusual.concat());
-            assert_eq!(sorted(&xml), xml);
-        }
-        for damaged in [
-            "",
-            "<",
-            "<a",
-            "<?xml",
-            "<?xml?>",
-            "<!DOCTYPE a [<!ENTITY b \"c\">]><a/>",
-        ] {
-            assert_eq!(sorted(damaged), damaged);
-        }
-    }
-
     #[test]
     fn nesting_fits_a_small_stack() {
         let forms = [

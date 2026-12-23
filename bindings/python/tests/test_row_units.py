@@ -1,10 +1,11 @@
 """Different numeric rows need their own search text when tables would otherwise tie."""
 
 import doctwill
+import pytest
 from doctwill._native import count_tokens
 
 
-def _tables(tmp_path, both=True):
+def _tables(tmp_path, both=True, more=0):
     from docx import Document
 
     doc = Document()
@@ -13,7 +14,7 @@ def _tables(tmp_path, both=True):
         labels = ["廠區", "進料 (kg)", "退料 (kg)"]
         for cell, value in zip(t.rows[0].cells, labels, strict=True):
             cell.text = value
-        for i, name in enumerate(("東門", "長江", "山區")):
+        for i, name in enumerate(["東門", "長江", "山區", *(f"第{n}站" for n in range(more))]):
             nums = [(100 + i) * (k if both else 1), 10 + i]
             for cell, value in zip(t.add_row().cells, [name, *map(str, nums)], strict=True):
                 cell.text = value
@@ -23,19 +24,33 @@ def _tables(tmp_path, both=True):
     return path
 
 
-def test_identical_table_words_do_not_hide_the_amount_that_tells_rows_apart(tmp_path):
-    path = _tables(tmp_path)
+@pytest.mark.parametrize("more", [0, 18, 34])
+def test_identical_table_words_do_not_hide_the_amount_that_tells_rows_apart(tmp_path, more):
+    path = _tables(tmp_path, more=more)
     (doc,) = doctwill.ingest(path)
     tables = [p for p in doc.chunks if p["kind"] == "table"]
     assert len(tables) == 3
     assert len({p.layers[0]["text"] for p in tables}) == 1
     for k, packet in enumerate(tables, 1):
         units = packet.units
-        assert len(units) == 3
+        assert len(packet._units) == 3 + more
+        # The rows are searched one by one, but not where each would give a reader the whole table.
+        assert len({u["excerpt"] for u in units}) == len(units)
+        assert (count_tokens(packet["text"]) > doctwill.layers.UNIT) == (more > 18)
+        assert len(units) == (3 + more if more > 18 else 1)
         assert [u["text"] for u in units] == [v["text"] for v in packet.layers if v["kind"] == "detail"]
-        for i, u in enumerate(units):
+        rows = [
+            text
+            for u in units
+            for text in packet["text"][slice(*u["span"])].split("\n")
+            if "站" in text or "1" in text
+        ]
+        assert len(rows) == 3 + more
+        for u in units:
             a, b = u["span"]
-            assert str((100 + i) * k) in u["text"] and "進料" in u["text"] and "退料" in u["text"]
+            assert "進料" in u["text"] and "退料" in u["text"]
+            for row in packet["text"][a:b].split("\n")[2 * (a == 0) :]:
+                assert all(cell in u["text"] for cell in row.strip("| ").split(" | "))
             assert count_tokens(u["text"]) <= doctwill.layers.UNIT
             assert "進料" in u["excerpt"][: u["lead"] + len(packet["text"].splitlines()[0])]
             start, end = u["excerpt_span"]
@@ -45,6 +60,7 @@ def test_identical_table_words_do_not_hide_the_amount_that_tells_rows_apart(tmp_
                 set(u["source_ids"]) <= set(u["excerpt_source_ids"]) <= {x["id"] for x in packet["evidence"]}
             )
         assert "\n".join(packet["text"][slice(*u["span"])] for u in units) == packet["text"]
+        assert str(100 * k) in units[0]["text"]
     chunks = doctwill.convert(path, to="chunks")
     assert [[e["text"] for e in c["embed"]] for c in chunks] == [
         [u["text"] for u in p.units] for p in doc.chunks
@@ -121,6 +137,13 @@ def test_the_row_allowance_is_shared_by_every_tied_table_of_one_document(monkeyp
         assert all(p._units is None and len(p.units) == 1 for p in packets)
 
 
+def _texts(packets):
+    """The search texts of these passages, each row of a table that is searched row by row for itself."""
+    return [u[0] for p in packets if p._units for u in p._units] + [
+        u["text"] for p in packets if not p._units for u in p.units
+    ]
+
+
 def test_the_original_document_index_can_pay_for_its_rows():
     from doctwill import _row_units
     from doctwill.layers import ChunkPacket
@@ -128,10 +151,10 @@ def test_the_original_document_index_can_pay_for_its_rows():
     packets = _statements(12, 2)
     # Distinct passages elsewhere in the document provide more room than a single passage.
     packets.extend(ChunkPacket({"kind": "text", "text": f"Annex {i} " + "details " * 300}) for i in range(50))
-    before = sum(count_tokens(u["text"]) for p in packets for u in p.units)
+    before = sum(map(count_tokens, _texts(packets)))
     _row_units.separate_tables(packets)
-    assert all(len(p.units) == 18 for p in packets if p["kind"] == "table")
-    after = sum(count_tokens(u["text"]) for p in packets for u in p.units)
+    assert all(len(p._units) == 18 for p in packets if p["kind"] == "table")
+    after = sum(map(count_tokens, _texts(packets)))
     assert 4096 < after - before <= before
 
 
@@ -156,15 +179,15 @@ def test_the_extra_allowance_counts_only_growth_and_includes_its_endpoint(monkey
     from doctwill import _row_units
 
     sample = _statements(1, 2)
-    before = sum(count_tokens(u["text"]) for p in sample for u in p.units)
+    before = sum(map(count_tokens, _texts(sample)))
     _row_units.separate_tables(sample)
-    extra = sum(count_tokens(u["text"]) for p in sample for u in p.units) - before
+    extra = sum(map(count_tokens, _texts(sample))) - before
     assert before < extra < _row_units.DEFAULT_SIZE
     for allowance, expected in [(extra - 1, 1), (extra, 18)]:
         monkeypatch.setattr(_row_units, "DEFAULT_SIZE", allowance)
         packets = _statements(1, 2)
         _row_units.separate_tables(packets)
-        assert [len(p.units) for p in packets] == [expected, expected]
+        assert [len(p._units or p.units) for p in packets] == [expected, expected]
 
 
 def test_tables_beside_text_are_told_apart_by_their_amounts_where_their_units_read_the_same(tmp_path):
@@ -190,18 +213,24 @@ def test_tables_beside_text_are_told_apart_by_their_amounts_where_their_units_re
     assert len(texts) == len(set(texts))
     for k, packet in enumerate(doc.chunks, 1):
         assert packet["kind"] == "table"
-        above, *rows = packet.units
-        assert above["text"].startswith("Loads\nIn ") and "Site" not in above["text"]
-        assert [u["text"] for u in rows] == [
+        above, *rows = packet._units
+        assert above[0].startswith("Loads\nIn ") and "Site" not in above[0]
+        assert [u[0] for u in rows] == [
             f"Loads\nSite  Load (t)\nAldby  {100 * k}",
             f"Loads\nSite  Load (t)\nBrack  {100 * k + 1}",
             f"Loads\nSite  Load (t)\nCorley  {100 * k + 2}\nSource: scales.",
         ]
-        # The units cover the passage, each cites its own blocks, and a hit gives the whole passage.
-        assert "\n".join(packet["text"][slice(*u["span"])] for u in packet.units) == packet["text"]
+        # They cover the passage, and each cites its own blocks.
+        assert "\n".join(packet["text"][slice(*u[1:3])] for u in packet._units) == packet["text"]
         ids = [e["id"] for e in packet["evidence"]]
-        assert [u["source_ids"] for u in packet.units] == [ids[:1], ids[1:2], ids[1:2], ids[1:]]
-        assert all(u["excerpt"] == packet["text"] for u in packet.units)
+        assert [u[3] for u in packet._units] == [ids[:1], ids[1:2], ids[1:2], ids[1:]]
+        # Each would give a reader the whole passage, so that they are one unit, which keeps the amounts and says what
+        # leads them once.
+        (unit,) = packet.units
+        assert unit["excerpt"] == packet["text"] and unit["source_ids"] == ids
+        assert unit["text"] == above[0] + (
+            f"\nSite  Load (t)\nAldby  {100 * k}\nBrack  {100 * k + 1}\nCorley  {100 * k + 2}\nSource: scales."
+        )
 
 
 def test_the_few_words_beside_equal_tables_stay_with_their_first_and_last_row(tmp_path):
@@ -214,8 +243,10 @@ def test_the_few_words_beside_equal_tables_stay_with_their_first_and_last_row(tm
     assert len(doc.chunks) == 2
     for n, packet in zip((31, 32), doc.chunks, strict=True):
         above, table_id, below = (e["id"] for e in packet["evidence"])
-        assert [(u["text"], u["source_ids"]) for u in packet.units] == [
+        assert [(text, ids) for text, _, _, ids, _ in packet._units] == [
             (f"Loads of the month\nSite  Load (t)\nAldby  {n}", [above, table_id]),
             ("Loads of the month\nSite  Load (t)\nBrack  7\nSource: scales.", [table_id, below]),
         ]
-        assert "\n".join(packet["text"][slice(*u["span"])] for u in packet.units) == packet["text"]
+        assert "\n".join(packet["text"][slice(*u[1:3])] for u in packet._units) == packet["text"]
+        (unit,) = packet.units
+        assert unit["text"] == f"Loads of the month\nSite  Load (t)\nAldby  {n}\nBrack  7\nSource: scales."

@@ -29,9 +29,10 @@ enum Kind {
 }
 
 /// Signs that no sentence begins with.
-const SIGNS: &str = "•‣⁃∙◦⦁⦿⦾⚫⚪⬤●○◉◎❍■▪▫◼◾⬛⬝▣❏❐❑❒◆◇◈❖⬥⬦⧫♦▶▷▸▹►▻➢➣➤⮚⮞⯈✓✔🗸";
+const SIGNS: &str = "•‣⁃∙◦⦁⦿⦾⚫⚪⬤●○◉◎❍■▪▫◼◾⬛⬝▣❏❐❑❒◆◇◈❖⬥⬦⧫♦▶▷▸▹►▻➢➣➤⮚⮞⯈✓✔🗸\
+    ⬧⬩⬪⭘🔾🔿🞂🞄🞅🞆🞇🞈🞉🞊🞌🞍🞕🞖🞗🞘🞙🞚🞛🞜🞝🞞🞟🞠";
 /// Boxes that a reader ticks, and their ticks.
-const BOXES: &str = "☐☑☒🗹🗷□◻◽⬜▢✗✘";
+const BOXES: &str = "☐☑☒🗹🗷□◻◽⬜▢🞎🞏🞐🞑🞒🞓🞔✗✘";
 /// Signs that are bullets on most pages and boxes to tick on some.
 const BOTH: &str = "❏❐❑❒✓✔🗸■";
 /// Signs that can also stand in a text.

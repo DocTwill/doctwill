@@ -2,7 +2,8 @@
 
 A person names a document by its title or topic. A passage from the middle of a report rarely repeats either,
 so without them its vector cannot match a question that names the report. The title comes from the document
-alone: the title that its file states, when the opening text bears it out, else the heading that opens it.
+alone: the title that its file states, when the opening text bears it out, else the heading that opens it. On the
+first page of a PDF the name of a journal or a firm can stand above the title, in smaller letters.
 Where a letter, a report or minutes have neither, their title is typed on the first lines and formatted by hand.
 Many programs write a default title (a template name, "untitled"), and such a title is not in the text. Others state
 the name of the file, which serves where its words stand in the text. The packet text and its citations do not change.
@@ -14,7 +15,8 @@ import re
 import unicodedata
 from functools import lru_cache
 
-from ._native import _plain_scripts, _typed_title
+from ._index import passage
+from ._native import _plain_scripts, _typed_scripts, _typed_title
 
 # Words of a title, in any script: a run of two or more letters or digits.
 _WORD = re.compile(r"[^\W_]{2,}")
@@ -37,8 +39,12 @@ _ENDING = re.compile(
 # The opening of a document: as many blocks as several pages hold.
 _OPENING = 200
 _LONGEST = 250
-# Formats of word processors whose files often have no heading at all.
-_TYPED = {"odt", "rtf"}
+_HEADS = {"title", "heading"}
+# So many letters can stand above the title on the first page of a PDF, and two headings hold a title of so many.
+_ABOVE = 800
+_WHOLE = 160
+# Formats whose files often have no heading at all.
+_TYPED = {"odt", "rtf", "pdf"}
 # The first lines hold a title, and often a second part or a date, in so many lines and letters. Text begins with a
 # sentence, and a label such as `Date: 3 May` leads the particulars.
 _LINES = 3
@@ -59,16 +65,19 @@ _SHARE = 4
 def title(doc, graph) -> str:
     """The document's title, or "" when it shows none."""
     opening = [b for b in graph.blocks[:_OPENING] if b.text and b.kind not in {"header", "footer", "notes"}]
-    stated = _plain(str((doc.metadata.get("properties") or {}).get("title") or ""))
+    # Each look at the metadata makes new objects of all of it.
+    meta = doc.metadata
+    stated = _plain(str((meta.get("properties") or {}).get("title") or ""))
     name = _unfiled(stated, opening)
     if _borne_out(stated, opening):
         return name
-    head = next((b for b in opening if b.kind in {"title", "heading"} and b.parent is None), None)
+    form = meta.get("format")
+    head = next((b for b in opening if b.kind in _HEADS and b.parent is None), None)
     if head is not None:
-        text = _plain(head.text)
+        text = _highest(opening) if form == "pdf" else _plain(head.text)
         shown = text if len(text) <= _LONGEST and _named(text) else ""
     else:
-        shown = _typed(opening) if doc.metadata.get("format") in _TYPED else ""
+        shown = _typed(opening) if form in _TYPED else ""
     # The heading of a text says more than the name of its file, which says more than nothing.
     return shown or (name if name != stated and _borne_out(name, opening) else "")
 
@@ -88,6 +97,35 @@ def _unfiled(name, blocks):
     return name if bare == name else " ".join(bare.replace("_", " ").split())
 
 
+def _highest(opening):
+    """The heading of the highest level near the top of the first page, with those of its level that follow it: a
+    wrapped title can be parted into two of them."""
+    best, above = None, 0
+    for at, b in enumerate(opening):
+        if above > _ABOVE or (b.source.get("page") or 1) > 1:
+            break
+        level = b.attributes.get("level") or 1
+        if (
+            b.kind in _HEADS
+            and b.parent is None
+            and (best is None or level < best[0])
+            and _named(_plain(b.text))
+        ):
+            best = level, at
+        above += len(b.text)
+    if best is None:
+        return ""
+    level, first = best
+    text = _plain(opening[first].text)
+    for b in opening[first + 1 :]:
+        whole = f"{text} {_plain(b.text)}"
+        same = b.kind in _HEADS and b.attributes.get("level") == level and (b.source.get("page") or 1) == 1
+        if not same or len(whole) > _WHOLE:
+            break
+        text = whole
+    return text
+
+
 def _typed(opening):
     """The short lines at the top of a document without a heading, up to the first text, table, list, label or
     heading of a part, which is often one word, such as "Contents"."""
@@ -97,17 +135,17 @@ def _typed(opening):
         # The remark of a reader beside the title is no part of it.
         if not any(map(str.isalnum, text)) or _COMMENT.match(b.text.strip()):
             continue
-        dated = _YEAR.search(text)
-        entry = not dated and (_ENTRY.match(text) or lines and text[0].isdigit())
-        part = lines and not _named(text) and not any(map(str.isdigit, text))
         if (
-            b.kind != "text"
+            b.kind not in {"text", "normal"}
             or b.text.strip().count("\n") > 1
             or len(" ".join([*lines, text])) > _LETTERS
             or text.endswith(_ENDS)
-            or entry
-            or part
         ):
+            break
+        dated = _YEAR.search(text)
+        entry = not dated and (_ENTRY.match(text) or lines and text[0].isdigit())
+        part = lines and not _named(text) and not any(map(str.isdigit, text))
+        if entry or part:
             break
         label = _LABEL.match(text) and not (not lines and _PARTS.match(text))
         # The date tells the minutes of one meeting from those of the next.
@@ -126,7 +164,8 @@ def _borne_out(name, blocks):
     if len(name) > _LONGEST or all(w.isdigit() for w in words):
         return False
     for b in blocks:
-        text = _plain(b.text).casefold()
+        # Of all that a plain text lacks, only links and tags can stand within a word.
+        text = (_plain(b.text) if "](" in b.text or "<su" in b.text else b.text).casefold()
         left = [w for w in left if w not in text]
         if 3 * (len(words) - len(left)) >= 2 * len(words):
             return True
@@ -140,11 +179,12 @@ def shows(text, name):
     typed, line, words = _sought(name)
     # A passage has tags around raised figures, and its index text has them as people type them.
     # Without the marks of paths most texts are ASCII, whose letters are lowered at once.
-    text = (_typed_title(text, True) if typed else text).replace("›", " ").casefold()
+    text = (_typed_title(text) if typed else text).replace("›", " ").casefold()
     # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text. Most of the
     # others have the title on one line.
-    if not all(word in text for word in words):
-        return False
+    for word in words:
+        if word not in text:
+            return False
     return line in text and not line.startswith("#") or line in _flat(text)
 
 
@@ -152,7 +192,7 @@ def shows(text, name):
 def _sought(name):
     """Whether a title has tags around raised figures, then its words as people type them: on one line, and each of
     them, the longest one first."""
-    typed = _typed_title(name, True)
+    typed = _typed_title(name)
     line = _flat(typed)
     return typed != name, line, sorted(line.split(" "), key=len, reverse=True)
 
@@ -164,15 +204,23 @@ def _flat(text):
 
 def _plain(text):
     """Text without Markdown links, emphasis, heading marks and tags of raised figures, on one line."""
-    return " ".join(_plain_scripts(_LINK.sub(r"\1", text)).replace("*", " ").replace("#", " ").split())
+    if "](" in text:
+        text = _LINK.sub(r"\1", text)
+    if "<su" in text:
+        text = _plain_scripts(text)
+    return " ".join(text.replace("*", " ").replace("#", " ").split())
 
 
 def _named(text):
     """Two words with letters, or four letters of a script that puts no spaces between words: one word, such
     as "Summary" or "Résumé", or an address names a part or a place and not the document."""
-    if sum(any(c.isalpha() for c in w) for w in text.split()) >= 2:
-        return True
-    return any(_unspaced(c) for c in text) and sum(c.isalpha() for c in text) >= 4
+    words = 0
+    for word in text.split():
+        words += word.isalpha() or any(map(str.isalpha, word))
+        if words == 2:
+            return True
+    # No letter of ASCII is one of such a script.
+    return not text.isascii() and any(map(_unspaced, text)) and sum(map(str.isalpha, text)) >= 4
 
 
 def _unspaced(char):
@@ -184,10 +232,8 @@ def _unspaced(char):
 def lead(packet, name, measure, size):
     """The packet's index text with the title on its first line, or None where the index text shows the
     title already, is too short to carry it, or would exceed `size` with it."""
-    from ._index import passage
-
     view = passage(packet)
     if shows(view, name) or len(view.encode()) < _SHARE * len(name.encode()):
         return None
-    text = _typed_title(name, False) + "\n" + view
+    text = _typed_scripts(name) + "\n" + view
     return text if measure(text) <= size else None

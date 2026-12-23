@@ -5,19 +5,25 @@ mod table;
 mod text;
 mod unstyled;
 use super::Plan;
+use crate::office::fields;
 use crate::services::Session;
 use above::Head;
 use doctwill_core::{
-    Builder, Error, Kind, Limits, Result, Source, invalid, marks, scripts::Script,
+    Builder, Error, Kind, Limits, Result, Source, invalid, marks,
+    scripts::{self, Script},
 };
 use doctwill_renderers::shows;
 use std::{collections::HashSet, ops::Range, rc::Rc};
 use table::{Edge, MAX_COLUMNS, Shape, Table};
-use text::{Font, Look, Run, charset, decode, prose, sign, target, titled, words, words_of};
+use text::{
+    Font, Look, Run, charset, decode, prose, settle, sign, target, titled, words, words_of,
+};
 use unstyled::{Lines, Pieces, Shown};
 
 /// Groups inside of each other. Word writes about twenty.
 const MAX_DEPTH: usize = 10_000;
+/// How deep fields can lie in the code of a button or an equation that shows their results.
+const MAX_INNER: usize = 8;
 /// Tables inside of each other, the same limit as for other markup.
 const MAX_TABLES: usize = 24;
 /// Entries of the table of colors. Word writes a few dozen.
@@ -186,6 +192,8 @@ struct State {
     both: Place,
     look: Look,
     shown: Shown,
+    /// How far the text is moved up, in half points
+    shift: i32,
     /// Explicit direct or character-style `\v` / `\v0` override on this group.
     char_hidden: Option<bool>,
     font: i32,
@@ -236,6 +244,15 @@ impl ShapeProps {
 #[derive(Default)]
 struct Field {
     instruction: String,
+    /// Its code without what is hidden and with what the fields in it show, and where the first of them
+    /// stands.
+    code: String,
+    inner: Option<usize>,
+    /// The same of its result, for a field in the code of another one.
+    result: Option<String>,
+    /// How deep the fields lie whose results are in these texts.
+    depth: usize,
+    veiled: bool,
     place: Place,
     shown: bool,
     /// The state of a check box or the chosen entry of a list.
@@ -418,6 +435,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
             both: Place::Body,
             look: Look::default(),
             shown: Shown::default(),
+            shift: 0,
             char_hidden: None,
             font: -1,
             skip: 1,
@@ -1061,7 +1079,9 @@ impl Reader<'_> {
         if self.flat.skip.is_some() {
             return;
         }
-        let State { look, shown, .. } = self.state;
+        let State {
+            look, shown, shift, ..
+        } = self.state;
         match self.state.place {
             Place::Omitted | Place::Concealed => self.omitted_text |= !text.trim().is_empty(),
             _ if self.flat.concealed()
@@ -1088,6 +1108,15 @@ impl Reader<'_> {
                 if let Some(field) = self.fields.last_mut() {
                     field.shown = true;
                 }
+                let size = i32::try_from(shown.size).unwrap_or(i32::MAX);
+                let look = match shift {
+                    0 => look,
+                    _ if look.script.is_some() => look,
+                    _ => Look {
+                        moved: scripts::moved(shift, size),
+                        ..look
+                    },
+                };
                 let flow = self.flow();
                 flow.pieces.add(text.len(), Some(shown));
                 match flow.runs.last_mut() {
@@ -1104,6 +1133,15 @@ impl Reader<'_> {
             Place::Instruction => {
                 if let Some(field) = self.fields.last_mut() {
                     field.instruction.push_str(text);
+                    if look.hidden || look.deleted {
+                        field.veiled |= !text.trim().is_empty();
+                    } else {
+                        field
+                            .result
+                            .as_mut()
+                            .unwrap_or(&mut field.code)
+                            .push_str(text);
+                    }
                 }
             }
             Place::Form => {
@@ -1529,6 +1567,8 @@ impl Reader<'_> {
             (_, "super") => self.state.look.script = on.then_some(Script::Raised),
             (_, "sub") => self.state.look.script = on.then_some(Script::Lowered),
             (_, "nosupersub") => self.state.look.script = None,
+            (_, "up") => self.state.shift = number.unwrap_or(6),
+            (_, "dn") => self.state.shift = number.unwrap_or(6).saturating_neg(),
             (_, "plain") => {
                 // The link of a field result is no character format.
                 self.state.char_hidden = None;
@@ -1540,6 +1580,7 @@ impl Reader<'_> {
                     ..Look::default()
                 };
                 self.state.shown = Shown::default();
+                self.state.shift = 0;
                 self.state.font = self.font;
                 self.state.single_byte = false;
             }
@@ -1837,6 +1878,12 @@ impl Reader<'_> {
             }
             "field" => {
                 self.state.end = End::Field;
+                if place == Place::Instruction
+                    && let Some(outer) = self.fields.last_mut()
+                    && outer.result.is_none()
+                {
+                    outer.inner.get_or_insert(outer.code.len());
+                }
                 self.fields.push(Field {
                     place,
                     ..Field::default()
@@ -1865,6 +1912,8 @@ impl Reader<'_> {
                         Some(links.len() - 1)
                     });
                     self.state.look.link = link.or(self.state.look.link);
+                } else {
+                    field.result.get_or_insert_default();
                 }
                 field.place
             }
@@ -1971,6 +2020,7 @@ impl Reader<'_> {
             ..Look::default()
         };
         self.state.shown = Shown::default();
+        self.state.shift = 0;
         self.state.char_hidden = None;
         self.state.paragraph = Paragraph::default();
         self.state.nested = false;
@@ -2097,6 +2147,31 @@ impl Reader<'_> {
                     _ => String::new(),
                 }
             }
+            _ if !field.shown => {
+                // The text of buttons and equations stands in their code.
+                let shown = match (field.result, field.inner) {
+                    (Some(result), _) if !result.trim().is_empty() => Some(result),
+                    (_, Some(inner)) => fields::format_outer_field(&field.code, inner),
+                    _ => fields::format_visible_field(&field.code, true),
+                };
+                if field.place == Place::Instruction {
+                    // It is part of the text of a button or an equation around this one.
+                    if let Some(outer) = self.fields.last_mut() {
+                        outer.veiled |= field.veiled;
+                        outer.depth = outer.depth.max(field.depth + 1);
+                        if let Some(shown) = shown.filter(|_| field.depth < MAX_INNER) {
+                            let into = outer.result.as_mut().unwrap_or(&mut outer.code);
+                            into.push_str(&shown);
+                        }
+                    }
+                    return;
+                }
+                let Some(shown) = shown else {
+                    return;
+                };
+                self.hidden += usize::from(field.veiled);
+                shown
+            }
             _ => return,
         };
         self.state.place = field.place;
@@ -2197,14 +2272,18 @@ impl Reader<'_> {
         let flow = self.flows.last_mut().expect("the body is always open");
         // The line above or below a page is no heading.
         let heading = heading.filter(|_| !flow.margin);
-        let runs = std::mem::take(&mut flow.runs);
+        let mut runs = std::mem::take(&mut flow.runs);
+        settle(&mut runs);
         let mut pieces = std::mem::take(&mut flow.pieces);
         let label = std::mem::take(&mut flow.label);
         let numbered = std::mem::take(&mut flow.numbered);
         let label = label.trim();
         let full = Error::Limit("max_output_bytes", self.limits.max_output_bytes);
         let text = match heading {
-            _ if depth > 0 => Some(words_of(&runs)),
+            _ if depth > 0 && runs.iter().all(|run| run.look.link.is_none()) => {
+                Some(words_of(&runs))
+            }
+            _ if depth > 0 => titled(&runs, &self.links, self.room),
             Some(_) => titled(&runs, &self.links, self.room),
             None => prose(&runs, &self.links, self.room),
         };

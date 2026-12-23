@@ -8,6 +8,7 @@
 pub mod graphics_state;
 mod inline_image;
 pub mod operators;
+mod packed_length;
 pub mod parser;
 
 pub use crate::lexer::name_text;

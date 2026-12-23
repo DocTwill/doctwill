@@ -17,7 +17,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     iter, mem,
     ops::Range,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 mod beside;
@@ -344,6 +344,8 @@ struct Frame<'a> {
     /// What the name of each column takes of the limit, and the name of the sheet.
     costs: Vec<usize>,
     cost: usize,
+    /// The names of the columns as they stand with the words to search for, each made once.
+    sought: Vec<OnceLock<String>>,
     /// Whether each value has the name of its column.
     paired: bool,
     /// The merged values that stand in each of their columns.
@@ -434,6 +436,7 @@ pub(super) fn passages<'a, 'm>(
             .map(|i| maker.count(&book.untagged(table.name(i, NAME))) + 1)
             .collect(),
         cost: maker.count(name),
+        sought: vec![OnceLock::new(); table.columns.len()],
         paired: !table.headers().is_empty() && table.columns.len() > BY_PLACE,
         placed: match table.headers().is_empty() {
             true if is_grid(table) => Some(0),
@@ -596,9 +599,11 @@ pub(super) fn heading(
     table: &Table<'_>,
     say: fn(&str, usize) -> String,
 ) -> (String, Vec<String>) {
-    let mut titles = Vec::new();
+    let mut titles: Vec<String> = Vec::new();
     let mut head = clip(&table.sheet.name, TITLE);
-    for cell in &table.titles {
+    let mut said: Option<&Cell> = None;
+    for &cell in &table.titles {
+        let label = said.take().filter(|label| label.row == cell.row);
         let title = say(table.sheet.shown(cell), TITLE);
         if title.is_empty() || titles.contains(&title) || head == title {
             continue;
@@ -609,9 +614,21 @@ pub(super) fn heading(
             break;
         }
         // A label and its value stand in one row.
+        let number = label.is_some() && cell.kind == Kind::Number;
+        let label = titles
+            .last_mut()
+            .filter(|label| number && !label.ends_with(':'));
+        if let Some(label) = label {
+            for text in [&mut head, label] {
+                text.push_str(": ");
+                text.push_str(&title);
+            }
+            continue;
+        }
         head.push_str(if head.ends_with(':') { " " } else { " › " });
         head.push_str(&title);
         titles.push(title);
+        said = Some(cell).filter(|cell| cell.kind == Kind::Text);
     }
     (head, titles)
 }

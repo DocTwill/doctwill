@@ -9,6 +9,7 @@ import gzip
 import io
 import re
 import struct
+import time
 import zipfile
 
 import doctwill
@@ -827,6 +828,31 @@ def test_binary_ppt_reads_metafiles_and_withholds_what_is_cropped_or_drawn_at_no
         }
     )
     silent(deck_zero, "zero.ppt")
+
+
+def test_a_picture_that_many_shapes_show_is_read_once():
+    from test_hidden_pictures import compound_file, padded, ppt_slide
+
+    def deck(drawing, count):
+        shapes = b"".join([ppt_picture_shape(1)] * count)
+        slide = padded(ppt_slide("Intro", shapes))
+        return compound_file({"PowerPoint Document": slide, "Pictures": padded(ppt_emf_blip(drawing))})
+
+    # What may be hidden is not told, and nobody looks for it again in the next shape.
+    words = (run(20, 20 + n % 100, f"LEAK {n}") for n in range(6000))
+    covered = emf(font(1, 8), *words, box(0, 0, 319, 159))
+    start = time.process_time()
+    silent(deck(covered, 400), "covered.ppt")
+    assert time.process_time() - start < 4
+    # The runs without letters count once, as those that are read do.
+    signs = emf(font(1, 20, "Symbol", 2), run(10, 80, "abc"), run(10, 110, "def"))
+    for name, data in (("signs.ppt", deck(signs, 3)), ("signs.docx", word(*[("emf", signs)] * 3))):
+        doc = doctwill.load_bytes(name, data)
+        assert doc.warnings[0] == (
+            "Left out 2 runs of text in a picture: "
+            "a symbol font or glyph numbers do not say which characters they draw."
+        )
+        assert doc.metadata["incomplete"] and not doc.to_dict().get("readings")
 
 
 def test_binary_ppt_resolves_pib_through_bstore_fbse_offsets():

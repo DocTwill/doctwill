@@ -7,6 +7,7 @@ use super::{
     joined::{Joined, View},
     package::{self, Package},
 };
+use crate::tree::Node;
 use bytes::Bytes;
 use doctwill_core::{Error, Result, invalid};
 use office_oxide::{Document, DocumentFormat as Office, core::xml::ns, options::ParseOptions};
@@ -15,11 +16,12 @@ use quick_xml::{
     events::Event,
     name::{Namespace, QName, ResolveResult},
 };
-use roxmltree::Node;
+use regex::Regex;
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
     io::Cursor,
+    sync::LazyLock,
 };
 use zip::ZipArchive;
 
@@ -278,9 +280,15 @@ pub(super) fn open(
     };
     let mut document = read(bytes.clone(), &runs);
     drop(runs);
+    if matches!(&document, Err(Error::Invalid(msg)) if msg.contains("not a char boundary"))
+        && let Ok(Some(patched)) = mended(bytes.view(), |_| true, plain_colours)
+    {
+        bytes = patched.into();
+        document = read(bytes.clone(), &[]);
+    }
     if kind == Office::Docx
         && matches!(&document, Err(Error::Invalid(msg)) if msg.contains("integer parse error"))
-        && let Ok(Some(patched)) = repair_docx_decimals(bytes.view())
+        && let Ok(Some(patched)) = mended(bytes.view(), measured, normalize_wml_measurements)
     {
         bytes = patched.into();
         document = read(bytes.clone(), &[]);
@@ -408,33 +416,32 @@ pub(super) fn open(
     document
 }
 
-/// Cold-path recovery when `office_oxide::docx` rejects decimal, whitespace-padded,
-/// or scientific-notation measurement attributes (e.g. `w:before=" 240.5 "`,
-/// `w:after="1e3"`, `w:left="-120.5"`). Rounds them to canonical integers in place
-/// without altering any text or visibility elements.
+/// A copy of the package with the markup that `mend` gives for a part, for each part whose name counts.
+/// Nothing if no part changes.
 #[cold]
-fn repair_docx_decimals(bytes: View<'_>) -> Result<Option<Vec<u8>>> {
+fn mended(
+    bytes: View<'_>,
+    name: impl Fn(&str) -> bool,
+    mend: impl Fn(&str) -> Option<String>,
+) -> Result<Option<Vec<u8>>> {
     let mut package = Package::new(ZipArchive::new(bytes).map_err(invalid)?);
     let names: Vec<String> = package
         .file_names()
         .flatten()
-        .filter(|n| {
-            n.starts_with("word/")
-                && n.ends_with(".xml")
-                && !n.starts_with("word/media/")
-                && !n.starts_with("word/embeddings/")
-                && !n.starts_with("word/theme/")
-                && !n.starts_with("word/charts/")
-                && !n.starts_with("word/diagrams/")
-        })
+        .filter(|n| n.ends_with(".xml") && name(n))
         .map(|n| n.into_owned())
         .collect();
     let mut parts = HashMap::new();
     for name in names {
-        let Ok(Some(xml)) = package::text(&mut package, &name) else {
+        let Ok(bytes) = crate::tree::bytes(&mut package.zip, &name) else {
             continue;
         };
-        if let Some(fixed) = normalize_wml_measurements(&xml) {
+        // Bytes that are no UTF-8 count as the signs that the shared reader takes them for.
+        let bytes = office_oxide::core::xml::ensure_utf8(&bytes).unwrap_or(bytes);
+        let Ok(xml) = String::from_utf8(bytes) else {
+            continue;
+        };
+        if let Some(fixed) = mend(&xml) {
             parts.insert(name, fixed);
         }
     }
@@ -442,6 +449,41 @@ fn repair_docx_decimals(bytes: View<'_>) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     package::replace(&mut package, &parts).map(Some)
+}
+
+/// The shared reader cuts a colour into three pieces of two bytes. Six bytes that are no plain
+/// letters end it in the middle of a sign, and with it the whole file. No such text is a colour, so
+/// the colour counts as not stated.
+fn plain_colours(xml: &str) -> Option<String> {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"<(?:[\w.-]+:)?(?:srgbClr|sysClr|color)\s[^<>]*").expect("a tag of a colour")
+    });
+    static VALUE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""[^"]*"|'[^']*'"#).expect("a value"));
+    let mut edits = package::Edits::new();
+    for tag in TAG.find_iter(xml) {
+        for value in VALUE.find_iter(tag.as_str()) {
+            let text = &value.as_str()[1..value.len() - 1];
+            // A reference can stand for any sign.
+            if !text.is_ascii() || text.contains('&') {
+                let start = tag.start() + value.start() + 1;
+                edits.push((start..start + text.len(), "auto".to_owned()));
+            }
+        }
+    }
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
+}
+
+/// The parts of a DOCX file whose measurements matter, see [`normalize_wml_measurements`].
+fn measured(name: &str) -> bool {
+    const OTHERS: [&str; 5] = [
+        "word/media/",
+        "word/embeddings/",
+        "word/theme/",
+        "word/charts/",
+        "word/diagrams/",
+    ];
+    name.starts_with("word/") && !OTHERS.iter().any(|folder| name.starts_with(folder))
 }
 
 fn wml_measurement_unsigned(elem: &str, attr: &str) -> Option<bool> {
@@ -471,6 +513,10 @@ fn wml_measurement_unsigned(elem: &str, attr: &str) -> Option<bool> {
     }
 }
 
+/// Cold-path recovery when `office_oxide::docx` rejects decimal, whitespace-padded,
+/// or scientific-notation measurement attributes (e.g. `w:before=" 240.5 "`,
+/// `w:after="1e3"`, `w:left="-120.5"`). Rounds them to canonical integers in place
+/// without altering any text or visibility elements.
 fn normalize_wml_measurements(xml: &str) -> Option<String> {
     let doc = crate::tree::parse(xml).ok()?;
     let mut edits = package::Edits::new();

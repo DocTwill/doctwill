@@ -246,6 +246,18 @@ def test_the_lines_of_a_title_are_one_heading():
     # On the left, two lines of one look are two headings, unless the second one goes on with the words of the first.
     rows = [("Survey of", BOLD), ("all piles", BOLD), TEXT, ("Works", BOLD), ("Roads", BOLD), MORE]
     assert headings(TEXT, *rows) == ["# Survey of all piles", "# Works", "# Roads"]
+    # A tab at the end of a line shows nothing, and the number of a version is no number of a part.
+    rows = [
+        ("Survey of\t", BOLD),
+        ("all piles", BOLD),
+        TEXT,
+        ("Rules of the quay", BOLD),
+        ("v0.1", BOLD),
+        MORE,
+    ]
+    assert headings(TEXT, *rows) == ["# Survey of all piles", "# Rules of the quay v0.1"]
+    rows = [("a. ROADS AND BRIDGES", BOLD), ("a1. OFFICE FOR PILES", BOLD), TEXT]
+    assert "# a. ROADS AND BRIDGES a1. OFFICE FOR PILES" not in headings(TEXT, *rows)
 
 
 @pytest.mark.parametrize(

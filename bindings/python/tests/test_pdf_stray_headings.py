@@ -147,7 +147,9 @@ def test_words_set_sideways_are_no_heading_beside_level_text(tmp_path):
         page.showPage()
     page.save()
     assert headings(path) == [f"Dues of year {number}" for number in range(4)]
-    assert doctwill.load(path).content.count(HEAD) == 4
+    doc = doctwill.load(path)
+    assert doc.content.count(HEAD) == 1
+    assert [line["text"] for line in doc.metadata["page_furniture"]] == [HEAD] * 3
 
 
 def test_the_large_title_of_a_page_can_be_set_sideways(tmp_path):

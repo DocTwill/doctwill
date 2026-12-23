@@ -144,6 +144,7 @@ struct Said {
 
 impl crate::markup::More for Said {
     const LISTS: bool = false;
+    const ADDRESSES: bool = false;
 
     fn look(&self) -> Option<doctwill_renderers::Look> {
         None
