@@ -14,9 +14,11 @@
 //! initials, labels, phrases and the text of scans are no such runs.
 //!
 //! The upper number of a fraction right behind a whole one is in the list too,
-//! and is told from the others there: 33⅓ reads 33 1/3 and not 331/3.
+//! and is told from the others there: 33⅓ reads 33 1/3 and not 331/3. A font can
+//! have digits of its own for fractions, on the line and in the size of the text.
+//! They are known by their width.
 use crate::geometry::Rect;
-use crate::layout::TextSpan;
+use crate::layout::{Color, TextSpan};
 use crate::text::rtl_detector::is_rtl_text;
 use doctwill_core::letters::Letter;
 use std::collections::HashMap;
@@ -44,8 +46,27 @@ const TOUCH: [f32; 2] = [-0.06, 0.06];
 const APART: f32 = 0.45;
 /// Where its word begins behind it: "¹ Department" has a space.
 const BEFORE: [f32; 2] = [-0.1, 0.4];
+/// The same where the number opens its line: a tab stands between it and its note.
+/// Two columns are farther apart. A letter there can be one of a formula.
+const TAB: f32 = 3.0;
+const TAB_LETTER: f32 = 1.0;
+/// It stands at least this far above the line. The number of a list or of a cell
+/// that is set in the middle of a line of larger letters stands lower.
+const CLEAR: f32 = 0.2;
+/// It is smaller than its text by this much. The number of an equation is not, nor is
+/// that of a pin in a circuit, and both can stand half a line higher than other text.
+const SMALLER: f32 = 0.85;
+/// And it stands at least this far behind what has its own height, or it is the last
+/// number of a row, such as the price or the page behind a name.
+const ALONE: f32 = 8.0;
 /// The most signs of such a run.
 const SIGNS: usize = 16;
+/// The most letters of an index. A longer word stands beside an initial or in
+/// another line of a heading.
+const LETTERS: usize = 6;
+/// Two colours that differ by less in red, green and blue look like one: many files
+/// set their text in two blacks, 0 and #231F20.
+const SHADE: f32 = 0.2;
 /// Runs of one line stand on one height, up to this share of their em.
 const LEVEL: f32 = 0.02;
 /// Space between the glyphs of one run, in em of its own.
@@ -56,6 +77,13 @@ const ALIKE: f32 = 0.08;
 const BESIDE: f32 = 0.3;
 /// Space that divides a line into parts: columns, and cells of a table.
 const PART: f32 = 1.0;
+/// The digits that a font has for fractions are at most this share as wide as the
+/// others of it.
+const NARROW: f32 = 0.85;
+/// Widths that differ by less, in em, are the same.
+const WIDTH: f32 = 0.01;
+/// The most digits of a number in such a fraction.
+const DIGITS: usize = 4;
 /// The most lines that are tried for one run. A line of print has one or two
 /// neighbours within reach; a page that puts more there is no text.
 const TRIES: usize = 48;
@@ -102,9 +130,21 @@ pub struct Scripts {
     /// The spans of the runs that are signs only: the number of each, the line
     /// of its word, and its height above that line in em of its own.
     signs: Vec<(usize, f32, f32)>,
+    /// The place of the span of each run behind a word in the page's list, and of
+    /// that of the word.
+    bases: Vec<(usize, usize)>,
 }
 
 impl Scripts {
+    /// Give each run its word as the base, where it has none yet: a run that is not
+    /// put on the line of its word stands behind all of that line.
+    pub(crate) fn complete(&mut self, base_of: &mut Vec<Option<usize>>, spans: usize) {
+        for (run, base) in std::mem::take(&mut self.bases) {
+            base_of.resize(spans, None);
+            base_of[run].get_or_insert(base);
+        }
+    }
+
     /// Put the signs on the line of their word and note their rise there, as a
     /// file can do it itself (`Ts`). A sign alone on a height of its own is an
     /// ornament to the readers of the page, and they leave it out.
@@ -308,16 +348,113 @@ struct Run<'a> {
     set: bool,
     /// The number of its span.
     sequence: usize,
+    /// The place of its span in the page's list.
+    span: usize,
+    color: Color,
     row: usize,
     /// The run it belongs to, and on which side of it that one stands.
     base: Option<(usize, bool)>,
+    /// The upper numbers of the fractions in it that stand right behind a whole
+    /// number and are drawn by its font alone, see [`Digits::fractions`].
+    upper: Vec<Range<usize>>,
+}
+
+/// How wide each font of a page draws each digit at most, in em. It is read only
+/// if a slash stands between digits.
+struct Digits<'a> {
+    spans: &'a [TextSpan],
+    widest: Option<HashMap<&'a str, [f32; 10]>>,
+}
+
+/// The value of a digit from 0 to 9.
+fn value(c: char) -> Option<usize> {
+    c.to_digit(10).map(|value| value as usize)
+}
+
+impl<'a> Digits<'a> {
+    fn widest(&mut self, font: &str) -> [f32; 10] {
+        let spans = self.spans.iter().filter(|span| span.font_size > 0.0);
+        let widest = self.widest.get_or_insert_with(|| {
+            let mut widest = HashMap::new();
+            for span in spans {
+                let most: &mut [f32; 10] = widest.entry(&*span.font_name).or_default();
+                for (c, width) in span.text.chars().zip(&span.char_widths) {
+                    if let Some(value) = value(c) {
+                        most[value] = most[value].max(width / span.font_size);
+                    }
+                }
+            }
+            widest
+        });
+        widest.get(font).copied().unwrap_or_default()
+    }
+
+    /// The upper numbers of the fractions of a span that stand right behind a
+    /// whole number, as ranges of its text. Their font draws them: with digits
+    /// smaller than those of the whole number, or with one glyph for all of the
+    /// fraction, so that its signs share one width. Nothing else tells them.
+    fn fractions(&mut self, span: &TextSpan) -> Vec<Range<usize>> {
+        let text = &*span.text;
+        let mut found = Vec::new();
+        // The first byte of each slash.
+        if memchr::memchr2(b'/', 0xe2, text.as_bytes()).is_none() {
+            return found;
+        }
+        let digit = |b: Option<&u8>| b.is_some_and(u8::is_ascii_digit);
+        let mut bars = text.match_indices(slash).filter(|(at, bar)| {
+            let (left, right) = (&text.as_bytes()[..*at], &text.as_bytes()[at + bar.len()..]);
+            digit(left.last()) && digit(left.iter().nth_back(1)) && digit(right.first())
+        });
+        let Some(first) = bars.next() else {
+            return found;
+        };
+        let signs: Vec<(usize, char)> = text.char_indices().collect();
+        if signs.len() != span.char_widths.len() {
+            return found;
+        }
+        let widest = self.widest(&span.font_name);
+        let width = |i: usize| span.char_widths[i] / span.font_size;
+        let own = |i: usize| signs.get(i).and_then(|(_, c)| value(*c));
+        let digit = |i: usize| own(i).is_some();
+        // A 1 is narrow in many fonts.
+        let one = |i: usize| own(i) == Some(1);
+        // The page has this digit wider.
+        let small = |i: usize| own(i).is_some_and(|value| width(i) <= widest[value] * NARROW);
+        for (at, _) in std::iter::once(first).chain(bars) {
+            let bar = signs.partition_point(|(place, _)| *place < at);
+            let under = (bar + 1..=bar + DIGITS).take_while(|i| digit(*i));
+            let under = bar + 1..=bar + under.count();
+            // The last digit of the whole number is wider than all of the fraction.
+            let less = |whole: usize| {
+                let mut numbers = (whole + 1..bar).chain(under.clone());
+                numbers.all(|i| width(i) <= width(whole) * NARROW)
+            };
+            let wholes = (bar.saturating_sub(DIGITS + 1)..bar - 1).rev();
+            let Some(whole) = wholes.take_while(|i| digit(*i)).find(|i| less(*i)) else {
+                continue;
+            };
+            // Any other digit narrower than a 1 is a second drawing of it.
+            let alike = |i: usize| (width(i) - width(bar)).abs() <= WIDTH;
+            let glyph = alike(bar - 1) && alike(bar + 1);
+            let told = |i| glyph || one(whole) || small(i) && !small(whole);
+            let mut numbers = (whole + 1..bar).chain(under.clone());
+            if numbers.any(|i| !one(i) && told(i)) {
+                found.push(signs[whole + 1].0..at);
+            }
+        }
+        found
+    }
 }
 
 /// The runs that can be compared: upright, visible, with ink. Spaces at their
 /// ends are cut off.
 fn runs<'a>(spans: &'a [TextSpan], after: &HashMap<usize, f32>) -> Vec<Run<'a>> {
     let mut found = Vec::with_capacity(spans.len());
-    for span in spans {
+    let mut digits = Digits {
+        spans,
+        widest: None,
+    };
+    for (place, span) in spans.iter().enumerate() {
         let (size, b) = (span.font_size, &span.bbox);
         let known = [size, b.x, b.y, b.width, span.text_rise];
         if span.rotation_degrees != 0.0
@@ -347,6 +484,11 @@ fn runs<'a>(spans: &'a [TextSpan], after: &HashMap<usize, f32>) -> Vec<Run<'a>> 
         let rest = blank(&widths[widths.len().saturating_sub(tail)..], tail);
         let spacing = after.get(&span.sequence).copied().unwrap_or(0.0);
         let rise = span.text_rise * size;
+        let mut upper = digits.fractions(span);
+        let blanks = text.len() - shown.len();
+        for range in &mut upper {
+            *range = range.start - blanks..range.end - blanks;
+        }
         found.push(Run {
             text: shown,
             left: b.x + lead,
@@ -355,8 +497,11 @@ fn runs<'a>(spans: &'a [TextSpan], after: &HashMap<usize, f32>) -> Vec<Run<'a>> 
             size,
             set: span.text_rise.abs() >= RAISED[0],
             sequence: span.sequence,
+            span: place,
+            color: span.color,
             row: 0,
             base: None,
+            upper,
         });
     }
     found
@@ -485,19 +630,38 @@ fn leads(signs: impl Iterator<Item = char> + Clone) -> bool {
             .any(|(a, b)| a.is_alphabetic() && b.is_alphabetic())
 }
 
-/// Whether a run is a phrase: two words, or more, of two letters or more.
+/// Whether a run can be the number of a note that stands a tab before it: up to three
+/// digits, a small letter, or signs. `j=1` below a sum is none, and neither is 0.1.
+fn numbers(signs: impl Iterator<Item = char>) -> bool {
+    let text: String = signs.take(SIGNS).collect();
+    let own = text.trim_matches(|c| "()[]（）［］.,*∗†‡§¶#".contains(c));
+    let digit = |c: char| c.is_ascii_digit() || ('①'..='⑳').contains(&c);
+    match own.chars().count() {
+        0 => !text.is_empty(),
+        1 => own.contains(|c: char| digit(c) || c.is_ascii_lowercase()),
+        2..=3 => own.chars().all(digit),
+        _ => false,
+    }
+}
+
+/// Whether a run is a phrase: two words, or more, of two letters or more. Each letter
+/// of them can be a run of its own.
 fn phrase(runs: &[Run]) -> bool {
-    let word = |text: &&str| {
-        let mut pairs = text.chars().zip(text.chars().skip(1));
-        pairs.any(|(a, b)| a.is_alphabetic() && b.is_alphabetic())
-    };
-    let words = runs.iter().flat_map(|run| run.text.split_whitespace());
-    let apart = |pair: &[Run]| pair[1].left - pair[0].right > pair[0].size * BEHIND[1];
-    let parts = runs.windows(2).filter(|pair| apart(pair)).count() + 1;
-    let spaces = runs
-        .iter()
-        .any(|run| run.text.contains(char::is_whitespace));
-    (parts > 1 || spaces) && words.filter(word).count() > 1
+    let mut words = 0;
+    let (mut letter, mut word) = (false, false);
+    for (i, run) in runs.iter().enumerate() {
+        let before = i.checked_sub(1).map(|i| &runs[i]);
+        let apart = before.is_some_and(|last| run.left - last.right > last.size * BEHIND[1]);
+        for c in apart.then_some(' ').into_iter().chain(run.text.chars()) {
+            if c.is_whitespace() {
+                words += usize::from(word);
+                word = false;
+            }
+            word |= letter && c.is_alphabetic();
+            letter = c.is_alphabetic();
+        }
+    }
+    words + usize::from(word) > 1
 }
 
 /// The word that a group belongs to: the one that it touches behind, or else
@@ -515,6 +679,10 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
         let alike = (last.size - group.size).abs() <= group.size * ALIKE;
         (alike && between((group.left - last.right) / group.size, BEHIND)).then_some(last.left)
     });
+    let tab = || match signs(runs, group).any(char::is_alphabetic) {
+        true => TAB_LETTER,
+        false => TAB,
+    };
     let mut best: Option<(bool, f32, usize)> = None;
     for row in near() {
         let line = &runs[row.clone()];
@@ -525,6 +693,17 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
             _ => (i, false),
         });
         let sides = [last, (at < line.len()).then_some((at, true))];
+        // Nothing stands before the group in this line and on its own height, or between
+        // it and the word.
+        let opens = |last: Option<(usize, bool)>, word: &Run| {
+            let clear = |run: Option<&Run>, space: f32| {
+                run.is_none_or(|run| group.left - run.right > word.size * space)
+            };
+            let own = group.runs.start.checked_sub(1).map(|i| &runs[i]);
+            clear(last.map(|(i, _)| &line[i]), PART)
+                && clear(own.filter(|run| run.row == first.row), ALONE)
+                && !rows.parted(runs, word.row, (group.right, word.left), word.size)
+        };
         // The space up to what follows on this line.
         let next = |em: f32| line.get(at).map(|next| (next.left - group.right) / em);
         // A stop has no mark before it.
@@ -538,7 +717,18 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
             };
             let (gap, reach) = match before {
                 false => ((group.left - word.right) / word.size, behind),
-                true => ((word.left - group.right) / word.size, BEFORE),
+                true => {
+                    let gap = (word.left - group.right) / word.size;
+                    let small = group.size <= word.size * SMALLER;
+                    let clear = first.y - word.y >= word.size * CLEAR;
+                    // The next cell of a table has often no letters.
+                    let note = word.text.contains(char::is_alphabetic);
+                    let far = gap > BEFORE[1] && small && clear && note;
+                    match far && numbers(signs(runs, group)) && opens(last, word) {
+                        true => (gap, [BEFORE[0], tab()]),
+                        false => (gap, BEFORE),
+                    }
+                }
             };
             let gap = match link {
                 Some(left) if !before && gap > reach[1] => (left - word.right) / word.size,
@@ -549,13 +739,16 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
                 let signs = signs(runs, group);
                 leads(signs.clone()) || !before && number && ordered(signs)
             };
-            // Apart from its word it is the mark of a note, if no word is nearer.
+            // Apart from its word it is the mark of a note, if no word is nearer. A
+            // Greek letter is none: it belongs to a single letter, or to δ/δt.
+            let single = || word.text.chars().rev().take_while(|c| c.is_alphabetic());
             let apart = !before
                 && gap > reach[1]
                 && gap <= APART
                 && first.y > word.y
                 && (rival.is_none() || next(word.size).is_none_or(|next| gap <= next + LEVEL))
                 && !word.text.ends_with([',', ';'])
+                && (!signs(runs, group).any(greek) || single().count() == 1)
                 && mark();
             // Between brackets of its own: (¹).
             let closed = |c: char| {
@@ -575,7 +768,12 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
                         || closing(word.text).is_some_and(closed)
                         || lower && signs(runs, group).all(char::is_numeric)
                 }
-                true => word.text.starts_with(char::is_alphanumeric) && mark(),
+                // The text of a note can begin with a quotation.
+                true => {
+                    let opens = |c: char| gap > BEFORE[1] && "“”\"„«»‘([<".contains(c);
+                    let begins = |c: char| c.is_alphanumeric() || opens(c);
+                    word.text.starts_with(begins) && mark()
+                }
             };
             let bears = bears && !music(word.text);
             let nearer = best.is_none_or(|b| (before, gap.abs()) < (b.0, b.1));
@@ -606,6 +804,25 @@ fn goes_on(runs: &[Run], rows: &Rows, group: &Group, word: usize) -> bool {
     left.is_some_and(near) || right.is_some_and(near)
 }
 
+/// The word of the raised number that a slash touches, if the slash stands lower
+/// than that number and higher than the word.
+fn bar(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
+    let own = &runs[group.runs.start];
+    let above = rows.near(own.row, group.size / SIZE[0] * RAISED[1], 0.0);
+    above
+        .filter_map(|row| {
+            let line = &runs[row.clone()];
+            let last = line.partition_point(|run| run.left < group.left);
+            let last = &line[last.checked_sub(1)?];
+            let touches = between((group.left - last.right) / group.size, BEHIND);
+            let word = last
+                .base
+                .filter(|(word, before)| !before && runs[*word].y < own.y && last.y > own.y);
+            word.filter(|_| touches && last.text.ends_with(char::is_numeric))
+        })
+        .next()
+}
+
 /// The raised and lowered runs among the runs of a page. None if it has none.
 pub(crate) fn find(spans: &[TextSpan], after: &HashMap<usize, f32>) -> Option<Scripts> {
     search(spans, after, Rows::close)
@@ -623,7 +840,8 @@ fn search(
     let mut all = runs(spans, after);
     let rows = Rows::of(&mut all);
     let close = close(&rows, &all);
-    if !close.contains(&true) {
+    let mut found = all.iter().any(|run| !run.upper.is_empty());
+    if !found && !close.contains(&true) {
         return None;
     }
     let mut groups: Vec<Group> = Vec::new();
@@ -665,7 +883,6 @@ fn search(
         }
         groups.extend(last);
     }
-    let mut found = false;
     for group in &groups {
         let own = &all[group.runs.clone()];
         if !close[own[0].row] {
@@ -692,6 +909,16 @@ fn search(
             all[i].base = Some((base, before));
         }
         found = true;
+    }
+    // A slash can stand between the heights of its two numbers, on a line of its
+    // own. It is read in the line of the upper one.
+    for group in &groups {
+        if signs(&all, group).all(slash) && all[group.runs.start].base.is_none() {
+            let base = bar(&all, &rows, group);
+            for i in group.runs.clone() {
+                all[i].base = base;
+            }
+        }
     }
     let scripts = found.then(|| lines(&all, &groups))?;
     (!scripts.runs.is_empty()).then_some(scripts)
@@ -736,6 +963,77 @@ fn signs<'a>(runs: &'a [Run], group: &Group) -> impl Iterator<Item = char> + Clo
     signs.filter(|c| !unseen(*c))
 }
 
+/// Whether a sign is a letter of formulas.
+fn greek(c: char) -> bool {
+    matches!(c, '\u{370}'..='\u{3ff}' | '\u{1d6a8}'..='\u{1d7cb}')
+}
+
+/// Whether two runs have colours that a reader tells apart. Two greys say nothing: an
+/// ink with a name of its own, as the black of many papers, is read as a grey.
+fn tinted_apart(a: Color, b: Color) -> bool {
+    let [a, b] = [a, b].map(|color| [color.r, color.g, color.b]);
+    let far = |x: [f32; 3], y: [f32; 3]| x.iter().zip(y).any(|(x, y)| (x - y).abs() > SHADE);
+    let tinted = |[r, g, b]: [f32; 3]| far([r, g, b], [g, b, r]);
+    far(a, b) && (tinted(a) || tinted(b))
+}
+
+/// Whether a group is read on the line of the word before it even if the page does
+/// not say so by itself. One nearly as large as its word can be a piece of another
+/// row, and behind an operator, a divider or ® stands no index: a number there is
+/// that of a fraction. An index has room of its own in the line: a smaller line close
+/// to that one has letters above most of itself. The box of a sign, `）`, says nothing.
+/// Letters in another colour are a label or an icon beside the word.
+fn joins(runs: &[Run], group: &Group, base: usize) -> bool {
+    let word = &runs[base];
+    let line = runs[base + 1..].iter().take(TRIES);
+    let above = line
+        .take_while(|run| run.row == word.row)
+        .filter(|run| run.text.contains(char::is_alphanumeric));
+    let shared = |run: &Run| run.right.min(group.right) - run.left.max(group.left);
+    let covered: f32 = above.map(|run| shared(run).max(0.0)).sum();
+    let room = covered <= (group.right - group.left) * 0.5;
+    let ends = |c: char| c.is_alphanumeric() || ".,;:!?…)]}\"'”’»%‰°′″）］".contains(c);
+    let mut letters = 0;
+    let long = signs(runs, group).any(|c| {
+        letters = if c.is_alphabetic() { letters + 1 } else { 0 };
+        letters > LETTERS
+    });
+    let label = signs(runs, group).any(char::is_alphabetic)
+        && tinted_apart(runs[group.runs.start].color, word.color);
+    room && !label
+        && group.size <= word.size * SIZE[1]
+        && word.text.trim_end().ends_with(ends)
+        && signs(runs, group).any(char::is_alphanumeric)
+        && !long
+}
+
+/// The lower number of a fraction, if a slash and a small number follow this group
+/// in its line. The slash can be a run of its own or a sign of one of the numbers,
+/// and the lower number can be one group with the text behind it.
+fn under(runs: &[Run], items: &[&Group], at: usize, word: &Run) -> Option<usize> {
+    let own = items[at];
+    let reach = runs[own.runs.start].size * 0.5;
+    let mut end = own.right;
+    let rest = items[at + 1..].iter().flat_map(|group| group.runs.clone());
+    let mut rest = rest.map_while(|i| {
+        let gap = runs[i].left - end;
+        end = runs[i].right;
+        (gap < reach).then_some(i)
+    });
+    let mut lower = rest.next()?;
+    if !signs(runs, own).last().is_some_and(slash) {
+        if !runs[lower].text.starts_with(slash) {
+            return None;
+        }
+        if runs[lower].text.chars().all(slash) {
+            lower = rest.next()?;
+        }
+    }
+    let run = &runs[lower];
+    let number = run.text.chars().all(|c| c.is_numeric() || slash(c));
+    (number && run.size <= word.size * SIZE[1]).then_some(lower)
+}
+
 /// Runs of one line that are the numbers of a fraction: a raised one, a slash
 /// and a small one, or one above the other behind a number or apart from the
 /// word. And whether this is the first of them, right behind a whole number.
@@ -747,36 +1045,26 @@ fn fraction(runs: &[Run], items: &[&Group], at: usize) -> Option<bool> {
     if !before && word.text.ends_with(slash) {
         return Some(false);
     }
+    if signs(runs, own).all(slash) {
+        return Some(false);
+    }
     let digits = |c: char| c.is_numeric() || slash(c);
     let number = |group: &Group| signs(runs, group).all(digits);
-    let small = |group: &Group| group.size <= word.size * SIZE[1] && number(group);
-    let high = |group: &Group| runs[group.runs.start].y - word.y > word.size * RAISED[0];
-    let close = |left: &Group, right: &Group| right.left - left.right < first.size * 0.5;
-    let starts = |group: &Group| signs(runs, group).next().is_some_and(slash);
-    let ends = |group: &Group| signs(runs, group).last().is_some_and(slash);
-    let beside = |i: Option<usize>| i.and_then(|i| items.get(i)).copied();
-    let (last, next) = (beside(at.checked_sub(1)), beside(Some(at + 1)));
-    // The slash can be a run of its own, or a sign of one of the numbers.
-    let upper = |left: &Group, right: Option<&Group>, far: Option<&Group>| {
-        let right = right.filter(|right| close(left, right));
-        let own = right.filter(|right| small(right) && (ends(left) || starts(right)));
-        let bare = |bar: &Group| signs(runs, bar).all(slash);
-        let far = far.filter(|far| right.is_some_and(|bar| bare(bar) && close(bar, far)));
-        high(left) && (own.is_some() || far.is_some_and(small))
+    let lower = |at: usize| {
+        let up = |run: &Run| run.y - word.y > word.size * RAISED[0];
+        let upper = number(items[at]) && up(&runs[items[at].runs.start]);
+        upper.then(|| under(runs, items, at, word)).flatten()
     };
-    let far = beside(Some(at + 2));
-    if number(own) && upper(own, next, far) {
+    if let Some(lower) = lower(at) {
         // Two notes with a slash between them stand on one height.
-        let counts = |group: &&Group| signs(runs, group).any(char::is_numeric);
-        let below = [next, far].into_iter().flatten().find(counts);
-        let lower = |group: &Group| first.y - runs[group.runs.start].y > word.size * RAISED[0];
+        let below = first.y - runs[lower].y > word.size * RAISED[0];
         let whole = !before && word.text.ends_with(|c: char| c.is_ascii_digit());
-        return Some(whole && counts(&own) && below.is_some_and(lower));
+        return Some(whole && below);
     }
+    let small = |at: &usize| items[*at].size <= word.size * SIZE[1];
     let pair = || {
-        let two = at.checked_sub(2).map(|i| items[i]);
-        last.is_some_and(|last| small(last) && upper(last, Some(own), None))
-            || two.is_some_and(|two| small(two) && upper(two, last, Some(own)))
+        let mut upper = (at.saturating_sub(2)..at).filter(small);
+        upper.any(|at| lower(at).is_some_and(|run| own.runs.contains(&run)))
     };
     if number(own) && pair() {
         return Some(false);
@@ -810,6 +1098,25 @@ impl Scripts {
         (end, self.runs.len())
     }
 
+    /// Append the upper number of a fraction that its font alone draws.
+    fn upper(&mut self, run: &Run, upper: Range<usize>) {
+        let shown = &run.text[upper];
+        let start = self.text.len();
+        self.text.push_str(shown);
+        self.runs.push(Script {
+            raised: true,
+            mixed: true,
+            shown: shown.to_owned(),
+            at: start..self.text.len(),
+            after: String::new(),
+            line: 0..0,
+            part: 0..0,
+            before: false,
+            bbox: Rect::new(run.left, run.y, run.right - run.left, run.size),
+            em: run.size,
+        });
+    }
+
     /// Append one line, and its raised and lowered runs to the list.
     fn line(&mut self, runs: &[Run], items: &[&Group]) {
         let line = (self.text.len(), self.runs.len());
@@ -821,18 +1128,34 @@ impl Scripts {
         let bears = items
             .iter()
             .any(|group| runs[group.runs.start].base.is_some());
+        let drawn = items.iter().any(|group| {
+            let runs = &runs[group.runs.clone()];
+            runs.iter().any(|run| !run.upper.is_empty())
+        });
         let rtl = |group: &&Group| signs(runs, group).any(|c| is_rtl_text(c as u32));
-        let skip = !bears || items.iter().any(rtl);
+        let skip = !(bears || drawn) || items.iter().any(rtl);
         for (at, group) in items.iter().enumerate() {
             let own = &runs[group.runs.start];
-            if group.left - end > own.size * PART {
+            // The number of a note belongs to it across the tab.
+            let last = at
+                .checked_sub(1)
+                .and_then(|i| runs[items[i].runs.start].base);
+            let note = last.is_some_and(|(word, before)| before && group.runs.contains(&word));
+            if group.left - end > own.size * PART && !note {
                 part = self.close(part);
             }
             end = end.max(group.right);
             let start = self.text.len();
             let lead = after.clone();
             for run in &runs[group.runs.clone()] {
-                self.text.extend(letters(run.text));
+                let mut from = 0;
+                let upper = run.upper.iter().filter(|_| !skip && own.base.is_none());
+                for upper in upper {
+                    self.text.extend(letters(&run.text[from..upper.start]));
+                    self.upper(run, upper.clone());
+                    from = upper.end;
+                }
+                self.text.extend(letters(&run.text[from..]));
             }
             for c in signs(runs, group) {
                 match c.is_alphanumeric() {
@@ -849,6 +1172,16 @@ impl Scripts {
                 continue;
             }
             let word = &runs[base];
+            // The number before a note or an address keeps its own height: there it
+            // has a space before the text. Before a tab it needs none.
+            let goes = match before {
+                true => word.left - group.right > word.size * BEFORE[1],
+                false => share.is_none() && joins(runs, group, base),
+            };
+            if goes {
+                let own = runs[group.runs.clone()].iter();
+                self.bases.extend(own.map(|run| (run.span, word.span)));
+            }
             if word.base.is_some() {
                 // A sign on a sign is part of it.
                 let last = self.runs[part.1..].last_mut();
@@ -972,6 +1305,96 @@ mod tests {
         // A sign behind the letter is no accent, and one apart from it lies on nothing.
         assert_eq!(shown(&page("(", -3.5)), []);
         assert_eq!(shown(&page("˜", 4.)), []);
+    }
+
+    #[test]
+    fn an_index_with_room_in_the_line_goes_to_its_word() {
+        // The runs that the finder tells, and those of them that go to a word.
+        let joined = |spans: &[TextSpan]| {
+            let found = find(spans, &HashMap::new()).unwrap_or_default();
+            let text = |i: usize| spans[i].text.clone();
+            let bases = found
+                .bases
+                .iter()
+                .map(|&(run, word)| (text(run), text(word)));
+            (found.runs.len(), bases.collect::<Vec<_>>())
+        };
+        let index = page(&[
+            ("(OD", 10., 0., 0.),
+            ("600", 7., -2., 0.),
+            (" = 0.01)", 10., 0., 0.),
+        ]);
+        assert_eq!(joined(&index), (1, vec![("600".into(), "(OD".into())]));
+        let none: [&[(&str, f32, f32, f32)]; 4] = [
+            // the number before an address
+            &[("1", 7., 3.6, 0.), ("Department", 10., 0., 1.)],
+            // the second line beside an initial
+            &[("M", 72., 0., 0.), ("NOTICES", 36., -30., 0.)],
+            // the upper number of a fraction
+            &[
+                ("u −", 10., 0., 0.),
+                ("161", 7., 4., 0.),
+                ("u", 10., 0., 1.),
+            ],
+            // nearly as large as its word
+            &[("742", 10., 0., 0.), ("762", 9., 4.5, 0.)],
+        ];
+        for parts in none {
+            assert_eq!(joined(&page(parts)), (1, vec![]), "{parts:?}");
+        }
+        // A smaller line below the last letters of a large one, or behind them.
+        let below = |gap: f32| {
+            let mut spans = page(&[("Weihn", 27., 0., 0.), ("achten", 27., 0., 0.)]);
+            let mut line = page(&[("Jahr!", 17., -12.9, 5. * 13.5 + gap)]);
+            line[0].sequence = 2;
+            spans.append(&mut line);
+            joined(&spans).1.len()
+        };
+        assert_eq!((below(0.), below(6. * 13.5)), (0, 1));
+        // The box of a wide bracket.
+        let wide = page(&[
+            ("R", 10., 0., 0.),
+            ("2", 7., 3.6, 0.),
+            ("），", 10., 0., -2.),
+        ]);
+        assert_eq!(joined(&wide).1.len(), 1);
+        // A label in another colour, a number in one, an index in another black and
+        // one in an ink that has a name.
+        let painted = |text: &str, red: f32, others: f32| {
+            let mut spans = page(&[("Khanal", 10., 0., 0.), (text, 7., -2., 0.)]);
+            spans[1].color = Color::new(red, others, others);
+            joined(&spans).1.len()
+        };
+        assert_eq!((painted("ID", 1., 0.), painted("ID", 0.14, 0.)), (0, 1));
+        assert_eq!((painted("2", 1., 0.), painted("ID", 1., 1.)), (1, 1));
+    }
+
+    #[test]
+    fn a_phrase_set_letter_by_letter_is_no_index() {
+        // Below the word, with a narrow space between its own words.
+        let below = |text: &str| {
+            let mut parts = vec![("Weihnachten", 27., 0., 0.)];
+            let mut gap = 0.;
+            for at in 0..text.len() {
+                match &text[at..=at] {
+                    " " => gap = 3.4,
+                    letter => parts.push((letter, 17., -12.9, std::mem::take(&mut gap))),
+                }
+            }
+            shown(&page(&parts)).len()
+        };
+        assert_eq!(
+            (below("und ein gutes"), below("und"), below("a und")),
+            (0, 1, 1)
+        );
+        // One word in two runs.
+        let words = page(&[
+            ("R", 10., 0., 0.),
+            ("a,", 7., -1.5, 0.),
+            (" solvent/", 7., -1.5, 0.),
+            ("water", 7., -1.5, 0.),
+        ]);
+        assert_eq!(shown(&words).len(), 1);
     }
 
     // The rows that have no other one close by are left out.
@@ -1161,6 +1584,11 @@ mod tests {
                 .before
         );
         assert_eq!(line("net", 2.5, 2.5), []);
+        // The upper line of δ/δt, and the exponent of a single letter.
+        assert_eq!(line("δ", 2.5, 9.), []);
+        assert_eq!(line("b", 2.5, 9.).len(), 1);
+        let value = page(&[("V", 10., 0., 0.), ("π", 7., 3.6, 2.5)]);
+        assert_eq!(shown(&value).len(), 1);
         // The stop that follows is no word.
         let stop = page(&[
             ("the text", 10., 0., 0.),
@@ -1173,6 +1601,61 @@ mod tests {
         assert_eq!(mean("ab"), [(true, "ab".into(), "2881[ab]".into())]);
         assert_eq!(mean("net"), []);
         assert_eq!(line("16", 5., 5.), []);
+    }
+
+    #[test]
+    fn the_number_of_a_note_stands_a_tab_before_it() {
+        let note = |mark, rise, tab| {
+            shown(&page(&[
+                (mark, 6.5, rise, 0.),
+                ("17 CFR 240.17", 10., 0., tab),
+            ]))
+        };
+        let text = "[28]17CFR24017";
+        assert_eq!(note("28", 3.3, 25.), [(true, "28".into(), text.into())]);
+        assert_eq!(note("*", 3.3, 25.).len(), 1);
+        assert_eq!(note("a", 3.3, 8.).len(), 1);
+        assert_eq!(note("(1)", 3.3, 25.).len(), 1);
+        assert_eq!(note("②", 3.3, 25.).len(), 1);
+        // Another column, the number of a list, a letter of a formula, and a lowered
+        // number.
+        assert_eq!(note("28", 3.3, 35.), []);
+        assert_eq!(note("28", 1.5, 25.), []);
+        assert_eq!(note("a", 3.3, 25.), []);
+        assert_eq!(note("j=1", 3.3, 8.), []);
+        assert_eq!(note("0.1", 3.3, 8.), []);
+        assert_eq!(note("L", 3.3, 8.), []);
+        assert_eq!(note("2019", 3.3, 8.), []);
+        assert_eq!(note("28", -1.5, 25.), []);
+        // Behind other text the number does not open the line.
+        let inside = page(&[
+            ("the text", 10., 0., 0.),
+            ("28", 6.5, 3.3, 8.),
+            ("17 CFR 240.17", 10., 0., 8.),
+        ]);
+        assert_eq!(shown(&inside), []);
+        // Another cell of the row stands between them, or is all that follows.
+        let cells = page(&[
+            ("48", 6.5, 3.3, 0.),
+            ("37", 7., -0.5, 10.),
+            ("BARBER JR", 10., 0., 2.),
+        ]);
+        assert_eq!(shown(&cells), []);
+        for (size, next) in [(6.5, "40"), (9., "EN")] {
+            let number = page(&[("45", size, 5., 0.), (next, 10., 0., 20.)]);
+            assert_eq!(shown(&number), []);
+        }
+        // Two prices, or two columns of notes.
+        let row = |space| {
+            shown(&page(&[
+                ("12", 6.5, 3.3, 0.),
+                ("24", 6.5, 3.3, space),
+                ("Ginger beer", 10., 0., 20.),
+            ]))
+        };
+        assert_eq!((row(40.).len(), row(120.).len()), (0, 1));
+        let quoted = page(&[("6", 6.5, 3.3, 0.), ("„Kreditwesengesetz“", 10., 0., 20.)]);
+        assert_eq!(shown(&quoted).len(), 1);
     }
 
     #[test]
@@ -1241,6 +1724,91 @@ mod tests {
         assert!(own("2", ("/", 10., 0.), -1.5));
         assert!(!own("up to x", ("/", 10., 0.), 0.));
         assert!(!own("up to 33", ("/", 10., 0.), 3.5));
+    }
+
+    #[test]
+    fn a_fraction_can_be_one_run_with_the_text_behind_it() {
+        let own = |rest: &[(&str, f32, f32, f32)]| {
+            let whole = [("up to 19", 10., 0., 0.)];
+            mixed(&page(&[&whole, rest].concat()))
+        };
+        assert!(own(&[
+            ("1/", 6., 3.5, 0.),
+            ("2", 8., 0., 0.),
+            ("x39", 9., 0., 0.)
+        ]));
+        // The slash stands between the two heights, on a line of its own.
+        let bar = |rise, low| {
+            [
+                ("1", 6., 4.5, 0.),
+                ("/", 9., rise, 0.),
+                ("2", 6., low, 0.),
+                ("x39", 10., 0., 0.),
+            ]
+        };
+        assert!(own(&bar(1.5, 0.)));
+        assert!(own(&bar(0., 0.)));
+        assert!(!own(&bar(4.5, 4.5)));
+        // A word behind the slash is no number.
+        assert!(!own(&[
+            ("1/", 6., 3.5, 0.),
+            ("x", 8., 0., 0.),
+            ("39", 9., 0., 0.)
+        ]));
+    }
+
+    #[test]
+    fn the_digits_of_a_font_for_fractions_are_known_by_their_width() {
+        // The page draws each digit 0.5 em wide elsewhere.
+        let page = |text: &str, widths: &[f32], all: &str| {
+            let span = |text: &str, widths: Vec<f32>, sequence| TextSpan {
+                text: text.to_owned(),
+                bbox: Rect::new(72., 700. - 40. * sequence as f32, 90., 10.),
+                font_size: 10.,
+                char_widths: widths.into_iter().map(|width| width * 10.).collect(),
+                sequence,
+                ..Default::default()
+            };
+            let spans = [
+                span(text, widths.to_vec(), 0),
+                span(all, vec![0.5; all.len()], 1),
+            ];
+            let found = find(&spans, &HashMap::new()).unwrap_or_default();
+            assert!(found.runs.iter().all(|run| run.mixed && run.raised));
+            let runs = found.runs.iter();
+            runs.map(|run| format!("{}[{}]", &found.text[..run.at.start], run.shown))
+                .collect::<Vec<_>>()
+        };
+        let own = |text: &str, widths: &[f32]| page(text, widths, "0123456789/");
+        let (big, low, bar) = (0.5, 0.34, 0.16);
+        assert_eq!(own("17/8", &[big, low, bar, low]), ["1[7]"]);
+        assert_eq!(
+            own(" 215/16", &[0.25, big, low, low, bar, low, low]),
+            ["2[15]"]
+        );
+        // One glyph has all of the fraction: its signs share one width.
+        assert_eq!(own("81/8", &[big, 0.25, 0.25, 0.25]), ["8[1]"]);
+        // These are fractions of large digits, or without a whole number.
+        assert!(own("17/8", &[big, big, 0.28, big]).is_empty());
+        assert!(own("17/8", &[big, low, bar, big]).is_empty());
+        assert!(own("17/8", &[low, low, bar, low]).is_empty());
+        assert!(own("7/8", &[low, bar, low]).is_empty());
+        // A 1 is narrow in many fonts.
+        assert!(page("21/11", &[big, low, bar, low, low], "023").is_empty());
+        assert!(own("21/11", &[big, low, bar, low, low]).is_empty());
+        // One digit that the page has in both widths is enough, and a narrower one
+        // than the 1 before it is no plain digit in any case.
+        let sixteen = [big, big, low, low, bar, low, low];
+        assert_eq!(page("1215/16", &sixteen, "0236"), ["12[15]"]);
+        assert!(page("1215/16", &sixteen, "023").is_empty());
+        assert_eq!(page("17/8", &[big, low, bar, low], "023"), ["1[7]"]);
+        // The font has a slim 1 as well, as wide as the slash of a date.
+        assert_eq!(own("117/8", &[0.41, 0.41, low, bar, low]), ["11[7]"]);
+        assert!(own("21/1/2026", &[big, 0.4, 0.4, 0.4, 0.4, big, big, big, big]).is_empty());
+        // All of a number in narrow letters.
+        assert!(own("103/8", &[0.4, 0.42, low, bar, low]).is_empty());
+        // Nothing tells the width of each sign.
+        assert!(own("17/8", &[]).is_empty());
     }
 
     #[test]

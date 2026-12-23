@@ -5,7 +5,7 @@
 //! words behind its number.
 use super::contents::leaders;
 use super::tagged::in_one_item;
-use super::{baseline_distance, lists};
+use super::{baseline_distance, lists, marks::tick_box};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use doctwill_core::parts;
@@ -218,8 +218,8 @@ pub(super) fn titled<'a>(
 
 /// Whether a line is the title of nothing, whatever its letters and its tag are: an address on the
 /// net alone, letters without a neighbour, as the notes of a song and what is left of a scan that
-/// nobody could read, or a line to write on, "Signature: ____". Capitals that are set apart make a word,
-/// and so do five letters and more with nothing but blanks between them.
+/// nobody could read, a line to write on, "Signature: ____", or one with boxes to tick. Capitals that are
+/// set apart make a word, and so do five letters and more with nothing but blanks between them.
 pub fn heads_nothing(line: &str) -> bool {
     let line = line.trim();
     let shown = line
@@ -232,7 +232,10 @@ pub fn heads_nothing(line: &str) -> bool {
     if !line.contains(char::is_whitespace) && (www || line.contains("://") || line.contains('@')) {
         return true;
     }
-    if line.contains("____") {
+    // One box can stand behind a title: "Address ☐ as above".
+    let answer = line.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
+    let boxes = || line.chars().filter(|c| tick_box(*c)).nth(1).is_some();
+    if line.contains("____") || answer.ends_with(tick_box) || boxes() {
         return true;
     }
     let mut words = line.split(|c: char| !c.is_alphabetic());
@@ -669,6 +672,22 @@ mod tests {
             ("2. მეთოდი", "მეთოდი"),
         ] {
             assert_eq!(numbered_title(line), Some(title), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_line_with_boxes_to_tick_heads_nothing() {
+        for line in [
+            "Works ☐",
+            "Yes ☒ No ☐",
+            "OUI □ /",
+            "MAY YOU GO? □ YES / □ NO",
+        ] {
+            assert!(heads_nothing(line), "{line}");
+        }
+        for line in ["Address ☐ as above", "確認し、□にチェックを入れましょう！"]
+        {
+            assert!(!heads_nothing(line), "{line}");
         }
     }
 

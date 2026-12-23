@@ -370,6 +370,177 @@ def test_a_table_begins_behind_a_column_without_a_name(tmp_path):
     assert (names, lines[0], lines[-7]) == ("Yard | Tons | Tons", "Yard 0 | 0 | 20", "Buyer | Paid")
 
 
+RULES = ["The gate is shut", "The lamp is lit", "The rope is dry", "The boat is tied", "The shed is locked"]
+
+
+@pytest.mark.parametrize("numbered", [False, True])
+def test_a_name_one_line_above_the_others_keeps_its_column(tmp_path, numbered):
+    """The name of the first column stands beside the heading of the others, where nothing ties it to them. That
+    the rows go on says a line that numbers all columns, or cells that are merged over the same rows."""
+    rows = [["Form", None, None, "What the law says", None], [None, "No", "Rule", "Law", "Fine"]]
+    merges = ["D1:E1"]
+    if numbered:
+        rows.append([1, 2, 3, 4, 5])
+    for n, rule in enumerate(RULES, 1):
+        rows.append([f"NB {n}", f"{n}.01", rule, f"Article {n}7", n * 100])
+        if not numbered:
+            merges += [f"{column}{len(rows)}:{column}{len(rows) + 1}" for column in "ABCD"]
+            rows.append([None, None, None, None, n * 200])
+    (block,) = blocks(book(tmp_path / "a.xlsx", rows, merges))
+    assert block[1] == "Form | No | Rule | What the law says Law | What the law says Fine"
+    for n, rule in enumerate(RULES, 1):
+        assert f"NB {n} | {n}.01 | {rule} | Article {n}7 | {n}00" in block
+        assert numbered or f"NB {n} | {n}.01 | {rule} | Article {n}7 | {n * 2}00" in block
+
+
+def test_a_list_right_beside_a_table_stays_apart(tmp_path):
+    """One pair of merged cells side by side, or a line of other numbers, ties no rows together."""
+    path = tmp_path / "a.xlsx"
+    with writer.Workbook(path) as wb:
+        page, bold = wb.add_worksheet("Yard"), wb.add_format({"bold": True})
+        page.write_column(0, 0, ["Ferries", "Alder", "Birch", None, "Cedar", "Dogwood", "Elm"])
+        page.write_row(1, 1, ["Gate", "State", "Tons"], bold)
+        for r, row in enumerate(
+            [[3, 7, 9], ["North", "open", 20], ["South", "shut", 30], ["West", "open", 40]], 2
+        ):
+            page.write_row(r, 1, row)
+        page.merge_range("A3:A4", "Birch")
+        page.merge_range("B3:B4", "North")
+    (block,) = blocks(path)
+    assert "Dogwood" in block and "West | open | 40" in block
+
+
+YARDS = ["Alder", "Birch", "Cedar", "Dogwood", "Elm", "Fir"]
+
+
+def below(names, labels=1):
+    """The rows below so many names: words in the first columns, numbers in the others."""
+    words = [[f"{yard} {n}" for n in range(labels)] for yard in YARDS]
+    return [[*word, *(7 * r + 3 * c for c in range(names - labels))] for r, word in enumerate(words)]
+
+
+@pytest.mark.parametrize(
+    ("head", "merges", "title", "names", "header"),
+    [
+        # The sum of each group stands beside its name.
+        (
+            [
+                [None, "Boats", None, 1250, "Ropes", None, 980],
+                ["No", "Sign", "Set", "Price", "Sign", "Set", "Price"],
+            ],
+            ["B1:C1", "E1:F1"],
+            "",
+            "No | Boats Sign | Boats Set | 1250 Price | Ropes Sign | Ropes Set | 980 Price",
+            [1, 2],
+        ),
+        # A field of a form tells about the whole table.
+        (
+            [["Year:", 26, "Boats", None, "Ropes", None], ["No", "Owner", "Sign", "Price", "Sign", "Price"]],
+            ["C1:D1", "E1:F1"],
+            " › Year: 26",
+            "No | Owner | Boats Sign | Boats Price | Ropes Sign | Ropes Price",
+            [1, 2],
+        ),
+        (
+            [
+                ["District", 14, "Boats", None, "Ropes", None],
+                ["No", "Owner", "Sign", "Price", "Sign", "Price"],
+            ],
+            ["C1:D1", "E1:F1"],
+            " › District: 14",
+            "No | Owner | Boats Sign | Boats Price | Ropes Sign | Ropes Price",
+            [1, 2],
+        ),
+        # Numbers name the groups.
+        (
+            [["Pier", 8, None, 9, None], [None, "Low", "High", "Low", "High"]],
+            ["A1:A2", "B1:C1", "D1:E1"],
+            "",
+            "Pier | 8 Low | 8 High | 9 Low | 9 High",
+            [1, 2],
+        ),
+        # The number of a table is a part of its title.
+        (
+            [["Imports", 1, None, None, None], ["Hour", "Dawn", "Noon", "Dusk", "Night"]],
+            ["B1:E1"],
+            " › Imports: 1",
+            "Hour | Dawn | Noon | Dusk | Night",
+            [2],
+        ),
+        # Numbers of columns, or of events, stand between the groups and the names.
+        (
+            [
+                ["Boats", None, None, "Cargo", None, None],
+                [1, 2, 3, 4, 5, 6],
+                ["No", "Name", "Kind", "Load", "Crew", "Built"],
+            ],
+            ["A1:C1", "D1:F1"],
+            "",
+            "Boats 1 No | Boats 2 Name | Boats 3 Kind | Cargo 4 Load | Cargo 5 Crew | Cargo 6 Built",
+            [1, 2, 3],
+        ),
+        (
+            [
+                ["Race", None, 1, 2, 3],
+                [None, None, "50 m", "100 m", "200 m"],
+                ["Swimmer", "Age", "Time", "Time", "Time"],
+            ],
+            ["A1:B2"],
+            "",
+            "Race Swimmer | Race Age | 1 50 m Time | 2 100 m Time | 3 200 m Time",
+            [1, 2, 3],
+        ),
+        # An empty row stands between the groups and the names.
+        (
+            [
+                [None, None, "First half", None, "Second half", None],
+                [],
+                ["No", "Name", "Low", "Mid", "High", "Top"],
+            ],
+            ["C1:D1", "E1:F1"],
+            "",
+            "No | Name | First half Low | First half Mid | Second half High | Second half Top",
+            [1, 3],
+        ),
+    ],
+)
+def test_groups_keep_their_names_beside_numbers(tmp_path, head, merges, title, names, header):
+    rows = head + below(len(head[-1]), labels=1 + ("Owner" in head[-1]))
+    path = book(tmp_path / "a.xlsx", rows, merges, heads=len(head))
+    (block,) = blocks(path)
+    first = len(head) + 1
+    assert block[:2] == [f"Yard!A{first}:{chr(64 + len(head[-1]))}{len(rows)}{title}", names]
+    assert block[2] == " | ".join(str(cell) for cell in rows[len(head)])
+    assert len(block) == 2 + len(YARDS)
+    (table,) = doctwill.load(path).tables
+    assert table["header_rows"] == header
+    assert " | ".join(name.replace(" / ", " ") for name in table["headers"]) == names
+
+
+@pytest.mark.parametrize(
+    ("head", "merges"),
+    [
+        # Two merged amounts above other values, which are no names of theirs.
+        (
+            [["Piles driven", 4, None, None, 6, None, None], ["State", *["open", "shut", "wet"] * 2]],
+            ["B1:D1", "E1:G1"],
+        ),
+        # Two texts over the whole width in front of a table.
+        (
+            [["Harbour office", None, None, "Report of the year", None, None], [], ["No", "Name", *"LMHT"]],
+            ["A1:C1", "D1:F1"],
+        ),
+    ],
+)
+def test_other_merged_cells_above_a_table_are_no_part_of_its_names(tmp_path, head, merges):
+    rows = head + below(len(head[-1]))
+    path = book(tmp_path / "a.xlsx", rows, merges, heads=0)
+    text = "\n".join("\n".join(block) for block in blocks(path))
+    assert "4 open" not in text and "Harbour office No" not in text
+    names = [name for table in doctwill.load(path).tables for name in table["headers"]]
+    assert not any(name.startswith(("4 / ", "Harbour office / ")) for name in names)
+
+
 def test_a_label_keeps_a_row_of_a_form_with_merged_names(tmp_path):
     """Names above a number open a table of their own, but not beside a label that reaches down to them."""
     rows = [

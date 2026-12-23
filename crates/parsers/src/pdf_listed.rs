@@ -113,9 +113,9 @@ impl Listed {
         if !words.contains(char::is_alphanumeric) {
             return None;
         }
-        // A line that is written as an item has the sign that stays behind its dash.
-        let written = sign == '-' && words.trim_start_matches('*').starts_with(list_sign);
-        Some((shown, if shown.sign && !written { line } else { words }))
+        // Behind a dash the words begin with the sign that stays.
+        let own = shown.sign && list_sign(sign);
+        Some((shown, if own { line } else { words }))
     }
 }
 

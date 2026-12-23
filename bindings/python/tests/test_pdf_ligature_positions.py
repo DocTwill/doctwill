@@ -61,7 +61,7 @@ def test_a_move_inside_a_word_does_not_introduce_a_space(tmp_path, lead):
 
 
 def test_internal_offsets_and_multiple_show_operations_share_one_replacement(tmp_path):
-    shown = b"(With) Tj " + actual("fine") + b"[<> -320 (X) -330 (Y)] TJ [(Z)] TJ EMC ( print) Tj"
+    shown = b"(With) Tj " + actual("fine") + b"[<> -320 (f) -330 (i)] TJ [(n\\351)] TJ EMC ( print) Tj"
     assert typeset(tmp_path, shown) == "With fine print"
 
 
@@ -82,5 +82,5 @@ def test_an_inline_ligature_cannot_divide_the_page_into_columns(tmp_path):
 
 
 def test_the_gap_in_front_of_a_non_ascii_replacement_also_counts(tmp_path):
-    shown = b"(Analyse) Tj " + actual("élève") + b"[() -340 (12345)] TJ EMC ( suivant) Tj"
+    shown = b"(Analyse) Tj " + actual("élève") + b"[() -340 (eleve)] TJ EMC ( suivant) Tj"
     assert typeset(tmp_path, shown) == "Analyse élève suivant"

@@ -185,6 +185,12 @@ pub(super) fn caseless(c: char) -> bool {
     c.is_letter() && !c.is_lowercase() && !c.is_uppercase()
 }
 
+/// Whether most letters of a text are of a script without capitals, which tells less about its words.
+pub fn mostly_caseless(text: &str) -> bool {
+    let bare = text.chars().filter(|&c| caseless(c)).count();
+    2 * bare > text.chars().filter(|c| c.is_alphabetic()).count()
+}
+
 /// A blank where a line can be broken.
 fn blank(c: &char) -> bool {
     c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')

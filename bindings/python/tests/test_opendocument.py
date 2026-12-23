@@ -18,13 +18,13 @@ SPACES += ' xmlns:dc="http://purl.org/dc/elements/1.1/"'
 XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
 
 
-def package(fmt, body, styles="", common=None):
+def package(fmt, body, styles="", common=None, faces=""):
     root = "office:document-content"
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
         archive.writestr(
             "content.xml",
-            f"<{root} {SPACES}><office:automatic-styles>{styles}</office:automatic-styles>"
+            f"<{root} {SPACES}>{faces}<office:automatic-styles>{styles}</office:automatic-styles>"
             f"<office:body><office:{PARTS[fmt]}>{body}</office:{PARTS[fmt]}></office:body></{root}>",
         )
         if common:
@@ -34,8 +34,8 @@ def package(fmt, body, styles="", common=None):
     return data.getvalue()
 
 
-def load(fmt, body, styles="", common=None, **options):
-    return doctwill.load_bytes(f"file.{fmt}", package(fmt, body, styles, common), **options)
+def load(fmt, body, styles="", common=None, faces="", **options):
+    return doctwill.load_bytes(f"file.{fmt}", package(fmt, body, styles, common, faces), **options)
 
 
 def tag(name, content="", /, **attributes):
@@ -1343,3 +1343,41 @@ def test_odp_master_page_respects_hidden_layers_styles_and_sections():
     assert "SEENslide1" in by_slide[1] and "SEENmaster" in by_slide[1]
     assert by_slide[2] == ["SEENslide2"]
     assert "LEAK" not in doc.content
+
+
+def test_letters_of_symbol_fonts_are_the_signs_that_the_page_shows():
+    names = {"W": "Wingdings", "W2": "'Wingdings 2'", "S": "Symbol", "Own": "Own", "A": "Arial, Symbol"}
+    names["list"] = "Wingdings, Symbol"
+    sets = {"Own": ' style:font-charset="x-symbol"'}
+    faces = "".join(
+        f'<style:font-face style:name="{name}" svg:font-family="{family}"{sets.get(name, "")}/>'
+        for name, family in names.items()
+    )
+    faces = f"<office:font-face-decls>{faces}</office:font-face-decls>"
+
+    def style(name, family="text", more=""):
+        letters = f'<style:text-properties style:font-name="{name}"/>'
+        return f'<style:style style:name="{name}{more}" style:family="{family}">{letters}</style:style>'
+
+    styles = "".join(map(style, names)) + style("S", "paragraph", "p")
+    # A style takes the font of its parent.
+    styles += '<style:style style:name="child" style:family="text" style:parent-style-name="W"/>'
+
+    def span(name, text):
+        return f'<text:span text:style-name="{name}">{text}</text:span>'
+
+    lines = {
+        span("W", "\uf0fc") + " done, " + span("child", "ü") + " too": "✓ done, ✓ too",
+        span("W2", "\uf0a3") + " no " + span("W2", "\uf052") + " yes": "□ no ☑ yes",
+        "5 " + span("S", "m") + "g and " + span("S", "\uf061\uf020\uf062"): "5 μg and α β",
+        # No text stands in a font that nobody has listed or named.
+        span("Own", "\uf0fc") + " x " + span("A", "\uf0fc") + " y \uf0fc": "\uf0fc x \uf0fc y \uf0fc",
+        span("W", "ü" + span("A", " for ") + "ü"): "✓ for ✓",
+        span("list", "(") + " work": "☎ work",
+    }
+    body = "".join(map(p, lines)) + f'<text:p text:style-name="Sp">a {span("A", "for")} b</text:p>'
+    doc = load("odt", body, styles, faces=faces)
+    assert doc.content.split("\n\n") == [*lines.values(), "α for β"]
+    # The style can stand among those that all parts of the file share.
+    shared = f"{faces}<office:styles>{styles}</office:styles>"
+    assert load("odt", p(span("W", "\uf0fc") + " done"), common=shared).content == "✓ done"

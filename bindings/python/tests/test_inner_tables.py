@@ -3,6 +3,8 @@
 import re
 import time
 import zipfile
+from html.parser import HTMLParser
+from pathlib import Path
 
 import doctwill
 import pytest
@@ -253,3 +255,80 @@ def test_the_lines_of_a_list_stand_where_it_does(tmp_path):
     doc = doctwill.load(path)
     lines = "Rope<br>Size\t4<br>Colour\tblue<br>or<br>Length\t4<br>Colour\tblue<br>Paid."
     assert f"| {lines} | 1 |" in doc.content and len(doc.tables) == 1
+
+
+class Grids(HTMLParser):
+    """The tables of a page as rows of cells, each a list of its texts and of the tables in it."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.open, self.tables = [], []
+        self.feed(page)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            table = []
+            (self.open[-1][-1][-1] if self.open else self.tables).append(table)
+            self.open.append(table)
+        elif tag == "tr":
+            self.open[-1].append([])
+        elif tag in ("td", "th"):
+            self.open[-1][-1].append([])
+
+    def handle_endtag(self, tag):
+        if tag == "table":
+            self.open.pop()
+
+    def handle_data(self, text):
+        if self.open and text.strip():
+            self.open[-1][-1][-1].append(text.strip())
+
+
+def grid(rows):
+    """The same for rows as `write` takes them."""
+    texts = [[cell[0] if isinstance(cell, tuple) else cell for cell in row] for row in rows]
+    return [[[grid(text) if isinstance(text, list) else str(text)] for text in row] for row in texts]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_page_has_the_table_in_its_cell(tmp_path, kind):
+    path = write(tmp_path / f"t.{kind}", PORTS)
+    assert Grids(doctwill.convert(path, to="html")).tables == [grid(PORTS)]
+    # Markdown and plain text have no tables in cells: they come behind the one around them.
+    lines = doctwill.convert(path, to="text").split("\n")
+    assert lines.index("South\tGenoa\t31") < lines.index("Quarter\tCoal")
+
+
+def test_a_text_two_tables_and_one_further_in_stand_in_one_cell(tmp_path):
+    depots = [["Depot", "Tons", "Trade"], ["A", 4, "none"], ["B", 5, inner("Lucca")]]
+    named = html(depots).replace("<table>", "<table><caption>Depots of Genoa</caption>", 1)
+    path = write(tmp_path / "t.html", PORTS)
+    text = path.read_text().replace(html(inner("Genoa")), f"Since 1901{html(inner('Genoa'))}{named}")
+    path.write_text(text)
+    (table,) = Grids(doctwill.convert(path, to="html")).tables
+    held = ["Since 1901", grid(inner("Genoa")), "Depots of Genoa", grid(depots)]
+    assert table[3] == [["South"], ["Genoa"], ["31"], held]
+    etree = pytest.importorskip("lxml.etree")
+    schema = etree.XMLSchema(etree.parse(str(Path(__file__).parents[3] / "docs" / "convert.xsd")))
+    root = etree.fromstring(doctwill.convert(path, to="xml").encode())
+    assert schema.validate(root), schema.error_log.last_error
+    (outer,) = root.iterfind("section/table")
+    cell = outer[3][3]
+    assert (cell.text, [part.tag for part in cell]) == ("Since 1901\n", ["table", "p", "table"])
+    assert cell[1].text == "Depots of Genoa" and cell[2][2][2][0][0][0].text == "Quarter"
+
+
+def test_a_page_has_tables_in_each_other_to_a_limit(tmp_path):
+    """The one that stands too deep comes behind the others, with those in its cells."""
+    rows, towns = inner("Ulm"), [f"Town {n}" for n in range(60)]
+    for town in reversed(towns):
+        rows = [["Name", "Trade"], [town, rows]]
+    path = write(tmp_path / "t.odt", rows)
+    assert len(doctwill.load(path).tables) == 61
+    page, most = doctwill.convert(path, to="html"), 0
+    opened = 0
+    for tag in re.findall("</?table>", page):
+        opened += 1 if tag == "<table>" else -1
+        most = max(most, opened)
+    assert (opened, most, page.count("<table>")) == (0, 33, 61)
+    assert re.findall(r"Town \d+", page) == towns

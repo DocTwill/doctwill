@@ -24,7 +24,7 @@ pub use doctwill_core::titles::{caption, caption_number};
 pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
 pub use marks::{adorned, list_sign, may_mark, speaks, tick_box};
-pub use paragraphs::{Run, Text, Turn};
+pub use paragraphs::{mostly_caseless, Run, Text, Turn};
 pub use sections::{depth, heads_nothing, no_title, numbered_title, Items, Look};
 
 use crate::error::Result;
@@ -644,7 +644,8 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     };
     if gap <= threshold && !steps_backward {
         // Modified by DocTwill: a box to tick is a word of its own, however near its label is.
-        return crate::extractors::forms::parted_by_box(&prev.text, &current.text);
+        let (last, next) = (prev.text.chars().next_back(), current.text.chars().next());
+        return crate::extractors::forms::parted_by_box(last, next);
     }
 
     // Hangul syllables form words separated by spaces. Keep the measured
@@ -717,6 +718,32 @@ pub(crate) fn divided(line: &str, next: &str) -> bool {
 /// Modified by DocTwill: a page can have as many cells as runs, so a run is not asked against each cell.
 pub(crate) struct Owners<'a>(Vec<Owner<'a>>);
 
+/// Modified by DocTwill: how wide a run is without the wide blanks that it draws. The rows of a printout are one run
+/// each, and most of it are the blanks between its columns, which no cell covers. One blank stands between two words.
+fn width_of_words(span: &TextSpan) -> f32 {
+    let known = span.char_widths.len() == span.text.chars().count();
+    let mut widths = span.char_widths.iter().copied();
+    let (mut words, mut all) = (0.0, 0.0);
+    // The blanks since the last letter: how many, and how wide.
+    let (mut blanks, mut wide) = (0, 0.0);
+    for c in span.text.chars() {
+        let width = widths.next().filter(|_| known).unwrap_or(1.0);
+        all += width;
+        if c.is_whitespace() {
+            blanks += 1;
+            wide += width;
+            continue;
+        }
+        let between = blanks == 1 && words > 0.0;
+        words += width + if between { wide } else { 0.0 };
+        (blanks, wide) = (0, 0.0);
+    }
+    match all > 0.0 {
+        true => span.bbox.width * words / all,
+        false => span.bbox.width,
+    }
+}
+
 struct Owner<'a> {
     table: &'a Table,
     mcids: HashSet<u32>,
@@ -788,8 +815,12 @@ impl<'a> Owners<'a> {
             if table.spans {
                 let sw = span.bbox.width;
                 let band = span.font_size.max(1.0) * 0.5;
-                if sw > 0.0 && table.inks.covered(sx, sx + sw, sy, band) >= sw * 0.5 {
-                    return Some(i);
+                if sw > 0.0 {
+                    let covered = table.inks.covered(sx, sx + sw, sy, band);
+                    if covered >= sw * 0.5 || covered > 0.0 && covered >= width_of_words(span) * 0.5
+                    {
+                        return Some(i);
+                    }
                 }
                 continue;
             }
@@ -1280,5 +1311,34 @@ mod owner_tests {
             }
         }
         assert!(found.iter().all(|n| *n > 500), "{found:?}");
+    }
+
+    /// The row of a printout is one run whose wide blanks no cell shows. In a line of text every blank counts: a table
+    /// that shows less than half of the line does not own it.
+    #[test]
+    fn a_row_of_a_printout_belongs_to_its_table() {
+        let run = |text: &str, at: usize| TextSpan {
+            text: text.into(),
+            bbox: Rect::new(at as f32 * 5.0, 100.0, text.len() as f32 * 5.0, 8.0),
+            font_size: 8.0,
+            ..Default::default()
+        };
+        let owned = |line: &str, words: &[&str]| {
+            let mut row = crate::structure::TableRow::new(false);
+            for word in words {
+                let mut cell = TableCell::new(word.to_string(), false);
+                cell.spans = vec![run(word, line.find(word).unwrap())];
+                row.cells.push(cell);
+            }
+            let mut table = Table::new();
+            table.rows.push(row);
+            Owners::of(&[table]).owner(&run(line, 0)).is_some()
+        };
+        let row = "UPPER MILL          12           7";
+        assert!(owned(row, &["UPPER", "MILL", "12", "7"]));
+        assert!(!owned(row, &["MILL"]));
+        let line = "one two three four five six";
+        assert!(owned(line, &["one", "two", "three", "four"]));
+        assert!(!owned(line, &["one", "three", "five"]));
     }
 }
