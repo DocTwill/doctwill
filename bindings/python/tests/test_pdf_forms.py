@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from itertools import pairwise
 
 import doctwill
 import pytest
@@ -798,7 +799,7 @@ def test_a_table_can_have_one_row_of_boxes(tmp_path, comment):
     edges = (67, 225, 275, 325, 387, 437, 562)
     names = ("Name of the firm", "Grant", "Fees", "Support", "Other", "Remarks")
     draw = "0.5 w\n" + word(72, 630, "Imagen", 10) + word(442, 630, comment, 10)
-    for n, (left, right) in enumerate(zip(edges, edges[1:])):
+    for n, (left, right) in enumerate(pairwise(edges)):
         draw += word(left + 5, 655, names[n], 10)
         draw += f"{left} 645 {right - left} 25 re {left} 620 {right - left} 25 re S\n"
         draw += square(left + 11, 628) if 0 < n < 5 else ""
@@ -857,7 +858,7 @@ def test_a_box_in_a_ruled_table_is_no_cell_of_its_own(tmp_path, marked):
     edges = (72, 232, 272, 316, 380, 420, 540)
     names = ("Name of the firm", "Grant", "Fees", "Support", "Other", "Remarks")
     draw = "".join(word(x, y, line, size) for x, y, size, line in text)
-    for k, (left, right) in enumerate(zip(edges, edges[1:])):
+    for k, (left, right) in enumerate(pairwise(edges)):
         draw += f"{left} 638 {right - left} 37 re S\n" + word(left + 5, 655, names[k], 9)
         # The outer fields have a frame of their own inside their cells.
         frame = (left + 1.4, 621.4, right - left - 3, 15) if k in (0, 5) else (left, 620, right - left, 18)
