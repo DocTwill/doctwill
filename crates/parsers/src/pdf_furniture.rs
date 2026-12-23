@@ -425,8 +425,10 @@ impl<'a> Row<'a> {
     /// page stays there: a number that the file tags, or that counts one page.
     fn shared(&self, margins: &Margins, page: usize, only: bool) -> Leaves {
         let text = self.text.trim();
-        // The last line of a title can be a year.
-        if year(text, page) && !margins.goes_on(self, page) {
+        // The last line of a title can be a year, or a month.
+        if year(text, page) && !margins.goes_on(self, page)
+            || margins.issue(text, page) && !margins.shared(self, page)
+        {
             return Leaves::Never;
         }
         if alone(text) || brief(text) {
@@ -849,6 +851,12 @@ struct Mark {
 }
 
 impl Mark {
+    /// Whether the line has a number that is `by` away from this one.
+    fn has(&self, number: usize, by: usize) -> bool {
+        let steps = |word: &String| word.parse().map(|n: usize| n.abs_diff(number));
+        self.words.iter().any(|word| steps(word) == Ok(by))
+    }
+
     /// Words without a place.
     fn of(words: Vec<String>) -> Self {
         Self {
@@ -1207,17 +1215,35 @@ impl Margins {
     /// A lone number of four digits and more is a measure of a plan or an
     /// amount, unless it is that of its page or one close by counts on.
     fn odd(&self, text: &str, page: usize) -> bool {
-        let Some(number) = lone(text).filter(|&n| n >= 1000 && n != page + 1) else {
-            return false;
-        };
+        let number = lone(text).filter(|&n| n >= 1000 && n != page + 1);
+        number.is_some_and(|n| !self.counts_on(n, page)) || self.issue(text, page)
+    }
+
+    /// So is a number with the count of another file: "05/2021" is a month,
+    /// and "1540/2014" a law.
+    fn issue(&self, text: &str, page: usize) -> bool {
+        let count = text.trim().split_once('/');
+        let count = count.and_then(|(number, all)| Some((lone(number)?, lone(all)?)));
+        count.is_some_and(|(number, all)| {
+            let pages = self.marks.len();
+            let known = pages > FEW || (1900..2100).contains(&all);
+            let same = |word: &String| word.parse() == Ok(all);
+            let next = |m: &Mark, by: usize| m.words.iter().any(same) && m.has(number, by);
+            known && all != pages && number != page + 1 && !self.around(page, next)
+        })
+    }
+
+    /// Whether a page close by has the number that is this one there.
+    fn counts_on(&self, number: usize, page: usize) -> bool {
+        self.around(page, |m, by| m.has(number, by))
+    }
+
+    /// Whether a line of a page close by is so, with the way to that page.
+    fn around(&self, page: usize, so: impl Fn(&Mark, usize) -> bool) -> bool {
         let mut around = page.saturating_sub(AROUND)..=page + AROUND;
-        !around.any(|j| {
-            let next = |word: &String| {
-                let steps = word.parse().map(|n: usize| n.abs_diff(number));
-                steps == Ok(page.abs_diff(j))
-            };
+        around.any(|j| {
             let marks = self.page(j).filter(|_| j != page).unwrap_or_default();
-            marks.iter().any(|m| m.words.iter().any(next))
+            marks.iter().any(|m| so(m, page.abs_diff(j)))
         })
     }
 
