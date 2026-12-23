@@ -186,6 +186,20 @@ def test_every_passage_of_a_table_shows_the_line_above_it(tmp_path, write, size)
     assert len(parts[0]["evidence"]) == (2 if size == 1024 else 4)
 
 
+@pytest.mark.parametrize("write", [docx, web])
+def test_the_context_of_a_passage_has_only_the_start_of_an_endless_title(tmp_path, write):
+    """Each passage would else cost as much as the whole title."""
+    rows = ([f"Alba {i}", f"{i} boats with {i + 2} sails for the way home"] for i in range(100))
+    name, data = write(TEXT, "Table 1: " + "boats " * 5000, [["Town", "Boats"], *rows], TEXT)
+    path = tmp_path / name
+    path.write_bytes(data)
+    [result] = doctwill.ingest(path, chunk_size=1024)
+    parts = [chunk for chunk in result.chunks if "| Alba " in chunk["text"]]
+    given = [n["title"] for part in parts for n in part["context_nodes"] if n["signal"] == "caption"]
+    assert len(parts) > 1 and all("Table 1: boats" in part["text"] for part in parts)
+    assert given and max(map(len, given)) == 4000
+
+
 @pytest.mark.parametrize("write", [odt, rtf, web, mail, md])
 def test_the_words_of_a_line_make_it_a_title(tmp_path, write):
     """Only beside a table or a picture. A list of tables and a sentence have no titles."""
