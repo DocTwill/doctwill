@@ -70,7 +70,7 @@ pub(super) struct Labels {
     available: usize,
     /// What left the text because the shared reader would take too long with it, or why it must not see
     /// the file at all.
-    calmed: Vec<String>,
+    calmed: turns::Calmed,
     letters: eastern::Turned,
     limit: Option<Error>,
 }
@@ -289,7 +289,7 @@ impl Labels {
             self.conflict = may_hide;
             if numbered || may_hide {
                 // The shared reader gets the file as it is.
-                if self.settle(turns::calm(&mut doc, &table)) {
+                if self.settle(turns::calm(&mut doc, &table, |_, _| ())) {
                     self.limit = Some(turns::limit());
                 }
             } else {
@@ -337,12 +337,12 @@ impl Labels {
     }
 
     /// Keeps what `turns` says. Gives whether the text has changed.
-    fn settle(&mut self, calmed: Result<Vec<String>>) -> bool {
+    fn settle(&mut self, calmed: Result<turns::Calmed>) -> bool {
         match calmed {
             Ok(calmed) => self.calmed = calmed,
             Err(limit) => self.limit = Some(limit),
         }
-        !self.calmed.is_empty()
+        self.calmed.any()
     }
 
     /// Keep the changed stream for `conceal`. The other one had `length` bytes before.
@@ -356,13 +356,17 @@ impl Labels {
         let name = records::table_name(&doc).unwrap_or_default();
         let left = |doc: &[u8]| dense::Pages::read(doc, table, name);
         let tables = styled::Tables::of(name, length, table);
-        let calmer = self.settle(turns::calm(&mut doc, table));
+        let mut kept = None;
+        let calmer = self.settle(turns::calm(&mut doc, table, |doc, places| {
+            kept = Some(raised::Kept::read(doc, table, places));
+        }));
         let styled = std::mem::take(&mut self.styled);
         if (calmer || tables.is_some() || !styled.is_empty()) && !self.pages.empty() {
             self.pages = left(&doc).unwrap_or_default();
         }
         let symbols = symbols::Symbols::mark(&mut doc, table);
-        self.raised = raised::Raised::read(&doc, table, self.notes.stand()).unwrap_or_default();
+        let stand = self.notes.stand();
+        self.raised = raised::Raised::read(&doc, table, stand, kept);
         let stands = self.notes.stands();
         let needed = withheld.any || expanded || symbols.is_some() || stands || calmer;
         let needed = needed || tables.is_some();
@@ -432,7 +436,11 @@ impl Labels {
                 Some(false) if !styled => false,
                 _ if replace().is_ok() => {
                     crate::visibility::left_out(out, "text", withheld.count);
-                    self.calmed.drain(..).for_each(|said| out.warn(said));
+                    self.calmed
+                        .links
+                        .take()
+                        .into_iter()
+                        .for_each(|said| out.warn(said));
                     true
                 }
                 // The container is damaged. Without the looks of the styles, less of it has to change.
@@ -440,7 +448,7 @@ impl Labels {
                     *self = Self::of(bytes, self.available, true);
                     return self.conceal(bytes, out);
                 }
-                _ if !self.calmed.is_empty() => return Err(turns::limit()),
+                _ if self.calmed.any() => return Err(turns::limit()),
                 _ => {
                     self.conflict |= withheld.any;
                     self.boxes.fail_closed();
@@ -473,6 +481,9 @@ impl Labels {
         rows::level(ir, bytes, self.unread);
         self.boxes.apply(ir, out);
         self.raised.mark(ir);
+        if let Some(said) = self.calmed.looks.take().filter(|_| !self.raised.whole()) {
+            out.warn(said);
+        }
         self.symbols.show(ir);
         if let Some(said) = crate::symbol_fonts::left_out(&self.symbols.unknown) {
             out.warn(said);
