@@ -197,6 +197,17 @@ def test_the_line_below_a_long_first_row_is_no_unit(tmp_path, above):
         assert len(parts) > 1 and all(any(c.isalpha() for c in part) for part in parts), length
 
 
+def test_no_unit_begins_with_the_line_below_a_long_first_row(tmp_path):
+    cells = f"<td>{'river stone copper quiet harbour ' * 60}</td><td>{'slate peat ' * 60}</td>"
+    rows = "".join(f"<tr><td>{word} kept in the yard</td><td>{word} by the lane</td></tr>" for word in ("hay", "oats"))
+    (tmp_path / "a.html").write_text(f"<h1>Yard</h1><p>Goods</p><table><tr>{cells}</tr>{rows}</table>")
+    assert doctwill.load(tmp_path / "a.html").tables[0]["header_rows"] == []
+    (item,) = doctwill.ingest(tmp_path / "a.html")
+    parts = [p["text"][slice(*unit["span"])] for p in item.chunks for unit in p.units]
+    assert any("oats" in part for part in parts)
+    assert not any(part.lstrip().startswith("| ---") for part in parts), parts
+
+
 @pytest.mark.parametrize("size", [60, 70, 90])
 def test_a_group_of_columns_does_not_repeat_a_row(tmp_path, size):
     # Each group of columns has passages of its own here. The cells of a group can cover several rows, and then a row

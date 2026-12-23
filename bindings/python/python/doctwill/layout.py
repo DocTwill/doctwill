@@ -96,7 +96,7 @@ class DocumentGraph:
     warnings: list[str] = field(default_factory=list)
     version: int = 1
     # No fields: the native document, which cuts its own tables, and the ID of each of its blocks here. For PDF and
-    # Word also the block of each ID; there each title above the rows of a table has a line of its own.
+    # Word also the block of each ID.
     _native = None
     _ids = None
     _numbers = None
@@ -466,10 +466,6 @@ class DocumentGraph:
                 names = naming.get(b.id)
                 parts = self._cut_table(b, heading, lookup, max_size, measure, title, names, numbers)
                 shown = parts[0].block_ids[1:] if parts else []
-                if heading.split("\n", 1)[0] in self._headings:
-                    # A caption can stand behind the heading, on its line.
-                    first = (part.text.split("\n", 1)[0] for part in parts)
-                    self._headings.update(line for line in first if line.startswith("#"))
                 while chunks and chunks[-1].block_ids == shown:
                     chunks.pop()
                 parts[:0] = [
@@ -681,12 +677,11 @@ class DocumentGraph:
         holds the blocks of the caption, and `names` is the ID of the part that names the columns of a later part.
         `numbers` has the number of each block in the native document."""
         count = None if getattr(measure, "_byte_bound", False) else measure
-        native, index, ids, beside = self._native, b.source.get("table_index"), self._ids, {}
+        native, index, ids = self._native, b.source.get("table_index"), self._ids
+        numbers = self._numbers or numbers or {}
+        beside = {"lines": True, "caption": [numbers[t.id] for t in title if t.id in numbers] or None}
         if self._numbers is not None:
-            names = names and self._table(lookup[names])["headers"]
-            beside = {"lines": True, "names": names}
-        if title and index is not None:
-            beside |= {"lines": True, "caption": [numbers[t.id] for t in title]}
+            beside["names"] = names and self._table(lookup[names])["headers"]
         if index is None:
             from ._native import _page_table
 
