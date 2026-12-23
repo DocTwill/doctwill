@@ -27,6 +27,8 @@ use paint::{Bit, Cell, Group, Joints, Piece, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
+#[path = "pdf_from_right.rs"]
+mod from_right;
 #[path = "pdf_regions.rs"]
 mod regions;
 
@@ -72,6 +74,15 @@ impl Links {
             next
         });
         self.areas.push((area, at));
+    }
+
+    /// The same addresses with their areas at other places.
+    pub fn moved(&self, to: impl Fn(Rect) -> Rect) -> Self {
+        Self {
+            areas: self.areas.iter().map(|(r, at)| (to(*r), *at)).collect(),
+            addresses: self.addresses.clone(),
+            known: self.known.clone(),
+        }
     }
 
     /// The address of an area.
@@ -2241,7 +2252,7 @@ fn compose<'a>(
     ctx: &Context,
     plain: &Plain,
 ) -> Option<(Vec<Part>, Evidence)> {
-    let pieces = paint::pieces_over(spans, ctx.blanks)?;
+    let pieces = paint::pieces_over(spans, ctx.blanks, plain.ordered)?;
     let mut headings = HashMap::new();
     for line in ctx.view.unwrap_or("").lines() {
         let title = line.trim_start_matches('#');
@@ -2373,7 +2384,11 @@ fn compose<'a>(
             first += 1;
             continue;
         }
-        let groups = gaps::beside(paint::groups(pieces), &composer.page);
+        let mut groups = paint::groups(pieces);
+        if plain.ordered {
+            groups = from_right::titled(groups);
+        }
+        let groups = gaps::beside(groups, &composer.page);
         let groups = arrange::spread(arrange::threaded(groups));
         let groups = columns::headed(weave::rows(groups));
         // Beside a ruled table there may be nothing but the reading from the top then, which tears
@@ -2566,6 +2581,8 @@ struct Plain {
     bands: Vec<(f32, f32)>,
     /// The rows of the first view of the page, whose order the bands take.
     first: Vec<String>,
+    /// Whether each run holds a whole stretch of a line, in the order in which it is read.
+    ordered: bool,
 }
 
 /// The bands of the places that a reading breaks: blocks that share a broken
@@ -2603,6 +2620,7 @@ fn regions(breaks: &[crate::pdf_lines::Break], first: &[String]) -> Plain {
         region: region.collect(),
         bands,
         first: first.to_vec(),
+        ordered: false,
     }
 }
 
@@ -2782,7 +2800,10 @@ pub(super) fn recover(
     };
     let before = displayed(view);
     let first = rows_of_view(&before);
-    let (mut parts, mut evidence) = read(spans, &ctx)?;
+    let Some((mut parts, mut evidence)) = read(spans, &ctx) else {
+        let tables = from_right::tables(spans, &ctx);
+        return (!tables.is_empty()).then_some(Better::View(None, tables));
+    };
     let mut kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
     // Blocks that break a printed line are read line by line, so that the
     // rest of the page keeps its repair.
@@ -2964,7 +2985,7 @@ pub(super) fn keeps_lines(
     };
     let rows = |text: &str| rows_of_view(&displayed(text));
     let (before, after) = (rows(view), rows(reading));
-    let pieces: Vec<String> = paint::pieces_over(spans, blanks)
+    let pieces: Vec<String> = paint::pieces_over(spans, blanks, false)
         .into_iter()
         .flatten()
         .map(|p| displayed(&p.text()))

@@ -11,7 +11,9 @@ use super::{
     paint::{Cell, Piece, Row, cell_text},
 };
 use doctwill_core::{Merge, Shown, is_currency};
-use doctwill_pdf::{geometry::Rect, pipeline::converters::written, structure::TableShape};
+use doctwill_pdf::{
+    geometry::Rect, pipeline::converters::written, reads_from_right, structure::TableShape,
+};
 use std::{collections::HashMap, ops::Range};
 
 /// Dots, points or strokes in a row from here on are a leader.
@@ -356,6 +358,11 @@ pub(super) fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The words of a table, row by row.
+fn words_of(table: &[Vec<String>]) -> Vec<String> {
+    table.iter().flatten().flat_map(|f| words(f)).collect()
+}
+
 /// A line of a view, or a part of a page.
 struct Line<'a> {
     text: &'a str,
@@ -376,6 +383,11 @@ enum Kind {
 struct Reading<'a> {
     lines: Vec<Line<'a>>,
     begin: HashMap<String, Vec<usize>>,
+    /// How many words stand down to the end of each line.
+    ends: Vec<usize>,
+    /// Whether the page is read from the right. A table can begin at the left there and its lines at
+    /// the right, so that the first word of the table is not the first one of its lines.
+    from_right: bool,
 }
 
 impl<'a> Reading<'a> {
@@ -386,12 +398,74 @@ impl<'a> Reading<'a> {
                 begin.entry(word.clone()).or_default().push(n);
             }
         }
-        Self { lines, begin }
+        let ends = lines.iter().scan(0, |sum, line| {
+            *sum += line.words.len();
+            Some(*sum)
+        });
+        Self {
+            ends: ends.collect(),
+            from_right: reads_from_right(lines.iter().map(|line| line.text)),
+            lines,
+            begin,
+        }
+    }
+
+    /// Which words of the page are those of a table, in any order, but all together.
+    fn window(&self, table: &[String]) -> Option<Range<usize>> {
+        if table.is_empty() {
+            return None;
+        }
+        let mut need: HashMap<&str, i32> = HashMap::new();
+        for word in table {
+            *need.entry(word).or_default() += 1;
+        }
+        let words = self.lines.iter().flat_map(|line| &line.words);
+        let page: Vec<&str> = words.map(String::as_str).collect();
+        // How many words the last ones of the page have that the table has not, or not so often.
+        let mut other = 0;
+        let mut found: Option<(usize, Range<usize>)> = None;
+        for (n, word) in page.iter().enumerate() {
+            let need_more = need.entry(word).or_default();
+            *need_more -= 1;
+            other += usize::from(*need_more < 0);
+            if let Some(first) = n.checked_sub(table.len()) {
+                let need_more = need.entry(page[first]).or_default();
+                *need_more += 1;
+                other -= usize::from(*need_more <= 0);
+            }
+            if other > 0 || n + 1 < table.len() {
+                continue;
+            }
+            // The first word can be one before the table and the last one of it, or the other way round.
+            let window = n + 1 - table.len()..n + 1;
+            let ends = [window.start, window.end].map(|at| usize::from(self.place(at).1 == 0));
+            let score = 2 * ends[0] + ends[1];
+            if found.as_ref().is_none_or(|(best, _)| score > *best) {
+                found = Some((score, window));
+            }
+        }
+        found.map(|(_, window)| window)
+    }
+
+    /// The line of a word of the page, and how many words stand before it there.
+    fn place(&self, word: usize) -> (usize, usize) {
+        let line = self.ends.partition_point(|end| *end <= word);
+        let before = line.checked_sub(1).map_or(0, |last| self.ends[last]);
+        (line, word - before)
     }
 
     /// The lines that hold the words of a table, all of them and no others.
     fn find(&self, table: &[Vec<String>]) -> Option<Range<usize>> {
-        let all: Vec<String> = table.iter().flatten().flat_map(|f| words(f)).collect();
+        let all = words_of(table);
+        if self.from_right {
+            let window = self.window(&all)?;
+            let ((from, before), (last, _)) =
+                (self.place(window.start), self.place(window.end - 1));
+            // A table has no links, and those of its lines would be lost.
+            let linked = || (self.lines[from..=last].iter()).any(|line| line.text.contains("]("));
+            let whole = before == 0 && self.ends[last] == window.end && !linked();
+            return whole.then_some(from..last + 1);
+        }
         let places = self.begin.get(all.first()?)?;
         places.iter().take(MAX_PLACES).find_map(|&from| {
             let mut left: HashMap<&str, usize> = HashMap::new();
@@ -580,6 +654,79 @@ pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableSha
     if tables.is_empty() {
         return None;
     }
+    if let Some((parted, count)) = apart(view, &tables)
+        && let Some(out) = put(&parted, &tables, &merges)
+        && out.1.len() == count
+    {
+        return Some(out);
+    }
+    put(view, &tables, &merges)
+}
+
+/// A view that is read from the right with these tables on lines of their own, and how many of them it has.
+/// The line with the last field of a table can go on with the text below it. None, if no line has to be parted.
+fn apart(view: &str, tables: &[&[Vec<String>]]) -> Option<(String, usize)> {
+    if !reads_from_right(std::iter::once(view)) {
+        return None;
+    }
+    let line = |text| Line {
+        text,
+        words: words(text),
+        kind: Kind::Text,
+    };
+    let reading = Reading::of(view.lines().map(line).collect());
+    let windows = tables.iter().map(|table| reading.window(&words_of(table)));
+    let windows: Vec<Range<usize>> = windows.flatten().collect();
+    let places = windows.iter().flat_map(|window| [window.start, window.end]);
+    let mut cuts: Vec<(usize, usize)> = places.map(|at| reading.place(at)).collect();
+    cuts.retain(|(_, words)| *words > 0);
+    if cuts.is_empty() {
+        return None;
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out = String::with_capacity(view.len() + 2 * cuts.len());
+    for (n, line) in reading.lines.iter().enumerate() {
+        let own = &cuts[cuts.partition_point(|cut| cut.0 < n)..];
+        // A line keeps the blanks before it, as those of an item in a list.
+        let part = |from: usize, to: usize| match from {
+            0 => &line.text[..to],
+            _ => line.text[from..to].trim_start(),
+        };
+        let mut at = 0;
+        for (_, words) in own.iter().take_while(|cut| cut.0 == n) {
+            let end = parting(line, *words)?;
+            out.push_str(part(at, end));
+            out.push_str("\n\n");
+            at = end;
+        }
+        out.push_str(part(at, line.text.len()));
+        out.push('\n');
+    }
+    Some((out, windows.len()))
+}
+
+/// Where a line of text can be parted behind some of its words.
+fn parting(line: &Line, count: usize) -> Option<usize> {
+    let blanks: Vec<usize> = line.text.match_indices(' ').map(|(at, _)| at).collect();
+    let before = |at: &usize| words(&line.text[..*at]).len() < count;
+    let at = *blanks.get(blanks.partition_point(before))?;
+    let (left, right) = line.text.split_at(at);
+    // A mark around words stays whole, and so do the rows of a table.
+    let whole = left.matches("**").count() % 2 == 0
+        && left.replace("**", "").matches('*').count() % 2 == 0
+        && left.matches('<').count() == left.matches('>').count()
+        && !line.text.trim_start().starts_with(['|', '<', '`']);
+    let (left, right) = (words(left), words(right));
+    (whole && left[..] == line.words[..count] && right[..] == line.words[count..]).then_some(at)
+}
+
+/// A view with tables in the place of the lines that hold their words, and their shapes.
+fn put(
+    view: &str,
+    tables: &[&[Vec<String>]],
+    merges: &[&[Merge]],
+) -> Option<(String, Vec<TableShape>)> {
     let (mut code, mut rows) = (false, false);
     let mut ahead = view.lines().skip(1);
     let lines = view.lines().map(|text| {
@@ -601,7 +748,7 @@ pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableSha
         Line { text, words, kind }
     });
     let reading = Reading::of(lines.collect());
-    let found = reading.take(&tables);
+    let found = reading.take(tables);
     let shapes = found.iter().map(|(_, n)| shape(tables[*n], merges[*n]));
     let shapes = shapes.collect();
     let found = found
@@ -693,6 +840,34 @@ mod tests {
         assert!(place(torn, &[table(&FLEET)]).is_none());
         let has = "| | 2019 | 2018 |\n|---|---|---|\n| Boats ........ | 1,204 | 988 |\n| Crews ........ | 77 | — |";
         assert!(place(has, &[table(&FLEET)]).is_none());
+    }
+
+    #[test]
+    fn a_line_from_the_right_is_parted_where_a_table_ends() {
+        let ships: [&[&str]; 3] = [
+            &["רבעון", "ספינות", "מטען"],
+            &["ראשון", "128", "4,310"],
+            &["שני", "164", "5,275"],
+        ];
+        let above = "- נמל\n    - רציף\n\n";
+        let fields = "רבעון ספינות מטען\nראשון 128 4,310\nשני 164 5,275";
+        let below = "המספרים נבדקו (*כולם*) בעיר.";
+        let rows = "\n| רבעון | ספינות | מטען |\n|---|---|---|\n| ראשון | 128 | 4,310 |\n| שני | 164 | 5,275 |\n\n";
+        for view in [
+            format!("{above}{fields} {below}"),
+            format!("{above}{fields}\n\n{below}"),
+        ] {
+            let (text, _) = place(&view, &[table(&ships)]).unwrap();
+            assert_eq!(
+                text.replace("\n\n\n", "\n\n"),
+                format!("{above}{rows}{below}\n").replace("\n\n\n", "\n\n")
+            );
+        }
+        // Not within bold words, nor in a page that is read from the left.
+        let bold = format!("{above}{} {below}**", fields.replace("5,275", "**5,275"));
+        assert!(place(&bold, &[table(&ships)]).is_none());
+        let latin = "2019 2018\nBoats ........ 1,204 988\nCrews ........ 77 — All boats are blue.";
+        assert!(place(latin, &[table(&FLEET)]).is_none());
     }
 
     #[test]
