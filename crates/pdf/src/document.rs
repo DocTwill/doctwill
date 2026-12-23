@@ -5504,8 +5504,7 @@ impl PdfDocument {
                 // Budgets are denominated in the cell's member-span tokens,
                 // not its rendered text: the cell builders rewrite text
                 // while joining spans (sub-em gaps and CJK/fullwidth pairs
-                // glue two spans with no separator, column-spanning decimals
-                // split "12.11" into "12 11"), so the rendered text is not a
+                // glue two spans with no separator), so the rendered text is not a
                 // token superset of the spans the cell was built from. The
                 // member spans are, by construction — they are clones of the
                 // same flow spans this filter walks. A cell recorded without
@@ -7488,62 +7487,6 @@ impl PdfDocument {
                 .is_some_and(|c| c.is_alphanumeric())
     }
 
-    /// Detect a span whose text is `N.M` (all-digit groups around one dot) and whose
-    /// bbox.width is >40% larger than char_widths imply. This pattern occurs in
-    /// sailing-score / competition-table PDFs where two adjacent columns (e.g. Q8=1,
-    /// F9=10) are stored as a single Tj text run "1.10" spanning both column cells.
-    /// Reference ground truth tokenises them as separate words; we must split at the dot.
-    pub(crate) fn is_column_spanning_decimal(span: &TextSpan) -> bool {
-        let text = &span.text;
-        let dot_pos = match text.find('.') {
-            Some(p) if p > 0 && p < text.len() - 1 => p,
-            _ => return false,
-        };
-        if text[dot_pos + 1..].contains('.') {
-            return false;
-        }
-        if !text[..dot_pos].chars().all(|c| c.is_ascii_digit()) {
-            return false;
-        }
-        if !text[dot_pos + 1..].chars().all(|c| c.is_ascii_digit()) {
-            return false;
-        }
-        let char_count = text.chars().count();
-        // Signal 1: sparse char_widths array. When the font's glyph
-        // iteration produces fewer advance-width entries than there are
-        // characters in the decoded string, the span was assembled from two
-        // (or more) concatenated Tj runs whose widths come from different
-        // points in the glyph table. This is the exact pattern issue 487
-        // nougat_018 sailing-score grids hit: each score cell is emitted as
-        // a single Tj like `1.10` with `char_widths=[w]` while the PDF
-        // semantically means "1" followed by "10" in adjacent score
-        // columns. bbox.width can still be tight here (the producer set
-        // it to cover just the rendered glyph run), so the existing
-        // bbox-inflation check below misses these. Catch them via the
-        // sparse-cw signal directly.
-        if !span.char_widths.is_empty() && span.char_widths.len() < char_count {
-            return true;
-        }
-        let expected_width = if !span.char_widths.is_empty() {
-            let cw_sum: f32 = span.char_widths.iter().sum();
-            cw_sum * (char_count as f32 / span.char_widths.len() as f32)
-        } else if span.font_size > 0.0 {
-            // Digits are narrower than average; 0.50em per char is a safe
-            // upper bound for all-digit strings (avoids the 0.60 fallback
-            // producing false negatives on column-spanning sailing scores
-            // when char_widths is empty, e.g. word_spans from extract_words).
-            span.font_size * 0.50 * char_count as f32
-        } else {
-            return false;
-        };
-        // Use absolute gap (bbox_w - expected) rather than a ratio so that
-        // 5-char spans like "12.11" (gap ≈ 1.1×fs) are caught along with
-        // 4-char spans like "1.10" (gap ≈ 1.4×fs). 1.0×font_size is a safe
-        // lower bound: normal text rarely has >1em of hidden whitespace.
-        let gap = span.bbox.width - expected_width;
-        span.font_size > 0.0 && gap > span.font_size * 1.0
-    }
-
     /// When a CID font's glyph iteration produces fewer advance-width entries than
     /// `decode_text_to_unicode` produces unicode chars, `char_widths.len()` < char count.
     /// This indicates two concatenated text runs stored in one Tj operator (e.g. "Theorem1.7"
@@ -7843,8 +7786,7 @@ impl PdfDocument {
 
     /// Append span text to `out`, splitting merged runs for cleaner word tokenisation.
     /// Priority 0: spans whose text is entirely `\n`/`\r` are line-break signals.
-    /// Priority 1: column-spanning decimal (nougat_018 sailing tables).
-    /// Priority 2: char_widths boundary split (pdfa_004 CID-font merge artifacts).
+    /// Priority 1: char_widths boundary split (pdfa_004 CID-font merge artifacts).
     #[inline]
     pub(crate) fn push_span_text(out: &mut String, span: &TextSpan) {
         // A span whose entire text is one or more newline/CR characters is a
@@ -7856,12 +7798,7 @@ impl PdfDocument {
             }
             return;
         }
-        if Self::is_column_spanning_decimal(span) {
-            let dot = span.text.find('.').unwrap();
-            Self::push_str_without_soft_hyphens(out, &span.text[..dot]);
-            out.push(' ');
-            Self::push_str_without_soft_hyphens(out, &span.text[dot + 1..]);
-        } else if let Some(split) = Self::char_widths_boundary_split(span) {
+        if let Some(split) = Self::char_widths_boundary_split(span) {
             Self::push_str_without_soft_hyphens(out, &span.text[..split]);
             out.push(' ');
             Self::push_str_without_soft_hyphens(out, &span.text[split..]);
