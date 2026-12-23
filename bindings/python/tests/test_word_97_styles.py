@@ -165,6 +165,15 @@ def test_letters_that_a_style_makes_bold_read_as_those_that_say_it_themselves():
     assert [styled[0], styled[2], styled[-2]] == ["# Harbour works", "| Name | Piles |", "# Costs"]
 
 
+@pytest.mark.parametrize("style", [LEAD, HEAD, (6, "heading 6", 0, bold(ON) + italic(ON))])
+def test_a_row_in_a_bold_style_names_the_columns_also_in_a_style_for_headings(style):
+    rows = ["Quay\x07Piles\x07\x07", "North\x07 12\x07\x07", "South\x07 40\x07\x07"]
+    marks = [mark for i in range(3) for mark in [(int(i == 0), IN_TABLE)] * 2 + [(0, IN_TABLE + ROW)]]
+    text = "It was measured in spring.\r" + "".join(rows) + "So much for it.\r"
+    file = word_97({BODY: [(text, b"")]}, styles=[USUAL, style], marks=[(0, b""), *marks, (0, b"")])
+    assert lines(file)[1:4] == ["| Quay | Piles |", "| --- | --- |", "| North | 12 |"]
+
+
 @pytest.mark.parametrize("wide", [False, True])
 def test_hidden_words_in_a_bold_style_stay_hidden(wide):
     runs = [
@@ -191,6 +200,19 @@ def test_hidden_words_stay_hidden_in_a_file_that_breaks_off():
     whole, broken = (doctwill.load_bytes("a.doc", data) for data in (file, file[:-512]))
     assert whole.content.split() == ["**SEEN**", "SEEN."] and "LEAK" not in broken.content
     assert broken.metadata["hidden_content"] == whole.metadata["hidden_content"] == {"text": 1}
+
+
+def test_a_file_that_has_lost_what_it_hides_says_so():
+    runs = [("SEEN ", b""), ("LEAK ", HIDDEN), ("SEEN.\r", accent(2))]
+    file = word_97({BODY: runs}, styles=[USUAL, LEAD, (OWN, "Fine", bold(ON))], marks=[(1, b"")])
+    # On the page with three runs, it is lost where the last ones begin and where the records of all stand. The
+    # records themselves are still there.
+    pages = range(512, len(file), 512)
+    page = next(at for at in pages if file[at + 511] == 3 and HIDDEN in file[at : at + 511])
+    broken = file[: page + 8] + bytes(8 + 3) + file[page + 19 :]
+    told = "Hidden DOC text could not be fully removed. The text may contain words that Word does not show."
+    assert told in doctwill.load_bytes("a.doc", broken).warnings
+    assert told not in doctwill.load_bytes("a.doc", file).warnings
 
 
 def test_deleted_words_stay_out_in_a_file_that_calls_a_part_of_it_free():

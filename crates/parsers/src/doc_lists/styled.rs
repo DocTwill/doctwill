@@ -1,27 +1,34 @@
 //! Bold and italic letters. The shared reader takes for it only what a run says about its letters,
 //! and Word says there how they differ from their style: "the opposite" makes the letters of a plain
 //! paragraph bold, and those of a bold one plain. What the style of the paragraph or of the letters
-//! says is not asked at all. So the runs that read otherwise get new pages of properties at the end
-//! of the private copy of the stream, where each of them says itself how it looks. No character moves.
+//! says is not asked at all. So the runs that read otherwise say themselves how they look in the
+//! private copy of the stream. Their page of properties is written anew where it stands. Only where it
+//! has no room for them, new pages stand at the end of the stream. No character moves.
 use super::{
-    heads::{Says, Weights, switch},
+    heads::{Place, Says, Weights, switch},
+    lighter::{self, Old, PAGE},
     records::{each, long, pages, part, record, word},
 };
 use memchr::memmem::Finder;
 use office_oxide::cfb::CfbReader;
 use std::{
-    borrow::Cow,
     collections::HashMap,
     io::{Cursor, Error, Read, Result, Seek, SeekFrom, Write},
-    mem::take,
+    mem::{replace, take},
     ops::Range,
 };
 
 /// sprmCFBold, sprmCFItalic and sprmCIstd ([MS-DOC] §2.6.1).
-const LOOKS: [u16; 2] = [0x0835, 0x0836];
+const BOLD: u16 = 0x0835;
+const SLANTED: u16 = 0x0836;
 const STYLE: u16 = 0x4a30;
-/// The size of a page, and the most runs on one that the shared reader takes.
-const PAGE: usize = 512;
+/// Neither the shared reader nor a module beside this one asks for these: who wrote it and when, the
+/// languages, and how letters look that are written from right to left or are East Asian.
+const UNREAD: [u16; 13] = [
+    0x6815, 0x6816, 0x6817, 0x486d, 0x486e, 0x4873, 0x4874, 0x485f, 0x085c, 0x085d, 0x4a50, 0x4a5e,
+    0x4a61,
+];
+/// The most runs on a page that the shared reader takes.
 const RUNS: usize = 63;
 /// The most bytes that a run says about itself.
 const RECORD: usize = 255;
@@ -62,14 +69,32 @@ impl Own {
 /// The place of a record on its old page, and the look that it has to say itself.
 type Key = (u8, Option<Look>);
 
-/// New pages, and the list of all pages with them.
-pub(super) struct Pages {
-    index: Vec<u8>,
+/// Lets every run say itself how it looks. Gives the pages that changed where they stand, as they were.
+/// Nothing changes if a page cannot be read.
+pub(super) fn settle(doc: &mut Vec<u8>, table: &mut Vec<u8>, weights: Weights) -> Option<Vec<Old>> {
+    let pages = Pages::read(doc, table, weights)?;
+    let change = |(number, page): &Old| {
+        let place = doc.get_mut(number * PAGE..)?.first_chunk_mut()?;
+        Some((*number, replace(place, *page)))
+    };
+    let old = pages.inside.iter().map(change).collect::<Option<_>>()?;
+    if !pages.extra.is_empty() {
+        pages.append(doc, table)?;
+    }
+    Some(old)
+}
+
+/// The pages of runs that change.
+struct Pages {
+    /// Those that stay where they are, with their numbers
+    inside: Vec<Old>,
+    /// New ones, and the list of all pages with them
     extra: Vec<u8>,
+    index: Vec<u8>,
 }
 
 impl Pages {
-    pub fn read(doc: &[u8], table: &[u8], weights: Weights) -> Option<Self> {
+    fn read(doc: &[u8], table: &[u8], weights: Weights) -> Option<Self> {
         let index = part(doc, table, 0xfa)?;
         let count = index.len().checked_sub(4)? / 8;
         if count > doc.len() / PAGE || index.len() != 8 * count + 4 {
@@ -88,6 +113,7 @@ impl Pages {
         let accented = Finder::new(&STYLE.to_le_bytes()).into_owned();
         let first = doc.len().next_multiple_of(PAGE);
         let (mut starts, mut numbers, mut extra) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut inside, mut single) = (Vec::new(), None);
         for (i, page) in pages(doc, index).enumerate() {
             let start = &index[4 * i..4 * i + 4];
             let runs = page.filter(|page| {
@@ -98,12 +124,24 @@ impl Pages {
                 Some(page) => reader.runs(page)?.map(|runs| (page, runs)),
                 None => None,
             };
-            let Some((page, runs)) = runs else {
-                starts.extend_from_slice(start);
-                numbers.extend_from_slice(&index[4 * (count + 1 + i)..][..4]);
-                continue;
+            let number = &index[4 * (count + 1 + i)..][..4];
+            let mut new = match runs {
+                Some((page, runs)) => fresh(page, &runs)?,
+                None => Vec::new(),
             };
-            for (n, (from, fresh)) in fresh(page, &runs)?.into_iter().enumerate() {
+            if let [(_, page)] = new[..] {
+                let single = single.get_or_insert_with(|| lighter::single(doc, table));
+                let number = (long(number, 0)? & 0x3f_ffff) as usize;
+                if single.as_ref().is_some_and(|single| single[number]) {
+                    inside.push((number, page));
+                    new.clear();
+                }
+            }
+            if new.is_empty() {
+                starts.extend_from_slice(start);
+                numbers.extend_from_slice(number);
+            }
+            for (n, (from, fresh)) in new.into_iter().enumerate() {
                 match n {
                     0 => starts.extend_from_slice(start),
                     _ => starts.extend(from.to_le_bytes()),
@@ -120,19 +158,17 @@ impl Pages {
                 return None;
             }
         }
-        if extra.is_empty() {
-            return None;
-        }
         starts.extend_from_slice(&index[4 * count..4 * count + 4]);
         starts.append(&mut numbers);
         Some(Self {
-            index: starts,
+            inside,
             extra,
+            index: starts,
         })
     }
 
-    /// Puts the pages behind the text, and their list behind the other tables.
-    pub fn apply(self, doc: &mut Vec<u8>, table: &mut Vec<u8>) -> Option<()> {
+    /// Puts the new pages behind the text, and the list behind the other tables.
+    fn append(self, doc: &mut Vec<u8>, table: &mut Vec<u8>) -> Option<()> {
         let place = [table.len(), self.index.len()].map(|n| u32::try_from(n).ok());
         let [place, size] = [place[0]?, place[1]?].map(u32::to_le_bytes);
         doc.get_mut(0xfa..0x102)?
@@ -249,14 +285,14 @@ impl Reader {
     fn own(&self, page: &[u8], run: usize) -> Option<Own> {
         let (mut read, mut says, mut style) = (PLAIN, [None; 2], None);
         let record = record(page, run, false)?;
-        each(record, |code, value| {
-            if let Some(i) = LOOKS.iter().position(|look| *look == code) {
-                let value = record[value.start];
+        each(record, |code, value| match code {
+            BOLD | SLANTED => {
+                let (i, value) = (usize::from(code - BOLD), record[value.start]);
                 read[i] = switch(value, read[i]);
                 says[i] = Some(value);
-            } else if code == STYLE {
-                style = word(record, value.start);
             }
+            STYLE => style = word(record, value.start),
+            _ => {}
         })?;
         let style = style.and_then(|style| self.accents.get(&style));
         let style = style.copied().unwrap_or_default();
@@ -313,52 +349,68 @@ fn paragraphs(doc: &[u8], weights: &Weights) -> Vec<Paragraph> {
     if weights.styles.iter().all(|(look, _)| *look == PLAIN) {
         return Vec::new();
     }
-    let paragraphs = weights
-        .paragraphs
-        .iter()
-        .filter_map(|&(start, end, style)| {
-            let &(look, heading) = weights.styles.get(usize::from(style))?;
-            // One without a letter is only its end, in one byte or in two.
-            let mark = matches!(doc.get(start as usize), None | Some(7 | 13));
-            let place = start..end;
-            let letters = place.len() > if mark { 2 } else { 0 };
-            (look != PLAIN && letters).then_some(Paragraph {
-                place,
-                look,
-                heading,
-            })
-        });
+    let paragraphs = weights.paragraphs.iter().filter_map(|paragraph| {
+        let &Place {
+            start,
+            end,
+            style,
+            cell,
+        } = paragraph;
+        let &(look, heading) = weights.styles.get(usize::from(style))?;
+        // One without a letter is only its end, in one byte or in two.
+        let mark = matches!(doc.get(start as usize), None | Some(7 | 13));
+        let place = start..end;
+        let letters = place.len() > if mark { 2 } else { 0 };
+        (look != PLAIN && letters).then_some(Paragraph {
+            place,
+            look,
+            // A cell shows no heading, and bold letters tell which rows name the columns.
+            heading: heading && !cell,
+        })
+    });
     paragraphs.collect()
 }
 
-/// What a run says on its new page. As before if it would be too long with its look, and nothing if it
-/// breaks off.
-fn said(old: &[u8], (place, look): Key) -> Option<Cow<'_, [u8]>> {
+/// The list of a run, and how long it is. There is room for its look behind the longest one.
+type List = ([u8; RECORD + 6], usize);
+
+/// What a run says on its new page: how it looks, and nothing that nobody reads. A list that breaks off
+/// stays as it is. Nothing if it leaves its page or becomes too long.
+fn said(old: &[u8], (place, look): Key) -> Option<List> {
     let at = 2 * usize::from(place);
     let own = match at {
         0 => &[],
         _ => old[at + 1..].get(..usize::from(old[at]))?,
     };
-    let Some(look) = look else {
-        return Some(own.into());
-    };
-    let (mut fresh, mut stated) = (own.to_vec(), PLAIN);
-    each(own, |code, value| {
-        if let Some(i) = LOOKS.iter().position(|look| *look == code) {
-            fresh[value.start] = look[i].into();
+    let (mut new, mut size, mut from) = ([0; RECORD + 6], 0, 0);
+    let mut stated = [false; 2];
+    let whole = each(own, |code, value| {
+        let property = &own[from..value.end];
+        from = value.end;
+        if UNREAD.contains(&code) {
+            return;
+        }
+        let to = size + property.len();
+        new[size..to].copy_from_slice(property);
+        if let (BOLD | SLANTED, Some(look)) = (code, look) {
+            let i = usize::from(code - BOLD);
+            new[to - 1] = look[i].into();
             stated[i] = true;
         }
-    })?;
-    for i in [0, 1] {
-        if look[i] && !stated[i] {
-            let [low, high] = LOOKS[i].to_le_bytes();
-            fresh.splice(..0, [low, high, 1]);
+        size = to;
+    });
+    if whole.is_none() {
+        new[..own.len()].copy_from_slice(own);
+        return Some((new, own.len()));
+    }
+    for (i, code) in [BOLD, SLANTED].into_iter().enumerate() {
+        if look.is_some_and(|look| look[i]) && !stated[i] {
+            let [low, high] = code.to_le_bytes();
+            new[size..size + 3].copy_from_slice(&[low, high, 1]);
+            size += 3;
         }
     }
-    Some(match fresh.len() {
-        ..=RECORD => fresh.into(),
-        _ => own.into(),
-    })
+    (size <= RECORD).then_some((new, size))
 }
 
 /// New pages with the runs of an old one, and where each begins in the stream.
@@ -403,30 +455,26 @@ impl Page {
     fn add(&mut self, old: &[u8], start: u32, key: Key) -> Option<bool> {
         let known = self.known.iter().find(|(known, _)| *known == key);
         let known = known.map(|(_, place)| *place);
-        let record = match known {
-            Some(_) => Cow::default(),
+        let (list, size) = match known {
+            Some(_) => ([0; RECORD + 6], 0),
             None => said(old, key)?,
         };
-        let low = match record.len() {
+        let low = match size {
             0 => self.low,
             // Its size stands before it, at an even place.
-            size => self.low.saturating_sub(size + 1) & !1,
+            _ => self.low.saturating_sub(size + 1) & !1,
         };
         // The start of each run and the end of the last one, and the place of what each says.
         let runs = self.starts.len() + 1;
         if runs > RUNS || low < 5 * runs + 4 {
             return Some(false);
         }
-        if !record.is_empty() {
-            self.bytes[low] = record.len() as u8;
-            self.bytes[low + 1..=low + record.len()].copy_from_slice(&record);
+        if size > 0 {
+            self.bytes[low] = size as u8;
+            self.bytes[low + 1..=low + size].copy_from_slice(&list[..size]);
             self.low = low;
         }
-        let place = known.unwrap_or(if record.is_empty() {
-            0
-        } else {
-            (low / 2) as u8
-        });
+        let place = known.unwrap_or(if size > 0 { (low / 2) as u8 } else { 0 });
         if known.is_none() {
             self.known.push((key, place));
         }

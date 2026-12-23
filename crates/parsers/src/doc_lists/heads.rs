@@ -22,8 +22,9 @@ const SLANTED: u16 = 0x0836;
 const CAPITALS: u16 = 0x083b;
 const STYLE: u16 = 0x4a30;
 const SWITCHES: [u16; 3] = [BOLD, SLANTED, CAPITALS];
-/// `sprmPIstd`
+/// `sprmPIstd` and `sprmPFInTable`
 const NAMED: u16 = 0x4600;
+const IN_TABLE: u16 = 0x2416;
 /// The colours with a number ([MS-DOC] §2.9.119), from 2 on. Number 1 is black.
 const COLORS: [[u8; 3]; 15] = [
     [0, 0, 255],
@@ -113,13 +114,24 @@ pub(super) struct Looks {
 /// What tells whether letters are bold and whether they are italic, beside what they say themselves.
 #[derive(Default)]
 pub(super) struct Weights {
-    /// The places of the paragraphs in their order, with the numbers of their styles
-    pub paragraphs: Vec<(u32, u32, u16)>,
+    /// In the order of their places
+    pub paragraphs: Vec<Place>,
     /// How a paragraph with each style looks, and whether the style is for headings. One that no
     /// paragraph has is plain here, and so is one that is not for paragraphs.
     pub styles: Vec<([bool; 2], bool)>,
     /// The styles for letters that say something
     pub letters: HashMap<u16, Says>,
+}
+
+/// A paragraph in the stream.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Place {
+    pub start: u32,
+    pub end: u32,
+    /// The number of its style
+    pub style: u16,
+    /// It stands in a table.
+    pub cell: bool,
 }
 
 /// A paragraph that does not look as its style says, or whose style has such paragraphs.
@@ -161,7 +173,7 @@ impl Looks {
         let sheet = Sheet::read(sheet)?;
         let paragraphs = paragraphs(doc, table)?;
         let mut uses = vec![0usize; known.len()];
-        for (_, _, style) in &paragraphs {
+        for Place { style, .. } in &paragraphs {
             if let Some(uses) = uses.get_mut(usize::from(*style)) {
                 *uses += 1;
             }
@@ -254,7 +266,7 @@ impl Looks {
     fn compare(
         &mut self,
         doc: &[u8],
-        paragraphs: &[(u32, u32, u16)],
+        paragraphs: &[Place],
         runs: &[Letters],
         used: &[Option<Shows>],
         plain: &[bool],
@@ -271,7 +283,10 @@ impl Looks {
         let mut differ = vec![false; used.len()];
         // Of each switch: whether all of its letters are the opposite of a style that shows it.
         let mut opposite = HashMap::<usize, bool>::new();
-        for &(start, end, style) in paragraphs {
+        for &Place {
+            start, end, style, ..
+        } in paragraphs
+        {
             let id = usize::from(style);
             let Some(own) = used.get(id).copied().flatten() else {
                 continue;
@@ -365,28 +380,33 @@ fn part_by_part<T: Ord>(parts: &mut Vec<T>, place: impl Fn(&mut T) -> [&mut u32;
     });
 }
 
-/// Where the paragraphs stand, with their styles.
-fn paragraphs(doc: &[u8], table: &[u8]) -> Option<Vec<(u32, u32, u16)>> {
+fn paragraphs(doc: &[u8], table: &[u8]) -> Option<Vec<Place>> {
     let mut all = Vec::new();
     let pages = pages(doc, part(doc, table, 0x102)?).take(doc.len() / 512);
+    let finders =
+        [NAMED, IN_TABLE].map(|code| memmem::Finder::new(&code.to_le_bytes()).into_owned());
     for page in pages.flatten() {
         // What a paragraph says about itself can name another style than its record does.
-        let named = memmem::find(page, &NAMED.to_le_bytes()).is_some();
+        let says = finders.iter().any(|finder| finder.find(page).is_some());
         for run in 0..usize::from(page[511]) {
             let record = record(page, run, true).unwrap_or_default();
-            let mut style = word(record, 0).unwrap_or_default();
-            if named && let Some(own) = record.get(2..) {
-                each(own, |code, place| {
-                    if code == NAMED {
-                        style = word(own, place.start).unwrap_or(style);
-                    }
+            let (mut style, mut cell) = (word(record, 0).unwrap_or_default(), false);
+            if says && let Some(own) = record.get(2..) {
+                each(own, |code, place| match code {
+                    NAMED => style = word(own, place.start).unwrap_or(style),
+                    IN_TABLE => cell = own[place.start] != 0,
+                    _ => {}
                 });
             }
-            let (start, end) = (long(page, 4 * run)?, long(page, 4 * run + 4)?);
-            all.push((start, end, style));
+            all.push(Place {
+                start: long(page, 4 * run)?,
+                end: long(page, 4 * run + 4)?,
+                style,
+                cell,
+            });
         }
     }
-    part_by_part(&mut all, |(start, end, _)| [start, end]);
+    part_by_part(&mut all, |place| [&mut place.start, &mut place.end]);
     Some(all)
 }
 
@@ -573,19 +593,21 @@ impl<'a> Sheet<'a> {
 
     /// The styles for letters that say something, with what they say.
     fn letterings(&self) -> HashMap<u16, Says> {
-        let own = |id| says(self.letters(id).unwrap_or_default());
+        let own = |id| {
+            let own = self.letters(id).filter(|_| self.kind(id) == Some(2));
+            own.map(says)
+        };
         let own: Vec<_> = (0..self.0.len()).map(own).collect();
-        let ids = (0..=u16::MAX).take(own.len());
-        ids.filter(|id| self.kind((*id).into()) == Some(2))
-            .map(|id| {
-                let chain = self.chain(id.into()).filter_map(|id| own.get(id));
-                let says = chain.fold([None; 3], |below: Says, own| {
-                    [0, 1, 2].map(|at| based(own[at], below[at]))
-                });
-                (id, says)
-            })
-            .filter(|(_, says)| *says != [None; 3])
-            .collect()
+        let whole = |(id, says): (u16, &Option<Says>)| {
+            (*says)?;
+            let chain = self.chain(id.into());
+            let chain = chain.filter_map(|id| *own.get(id)?);
+            let says = chain.fold([None; 3], |below: Says, own| {
+                [0, 1, 2].map(|at| based(own[at], below[at]))
+            });
+            (says != [None; 3]).then_some((id, says))
+        };
+        (0..=u16::MAX).zip(&own).filter_map(whole).collect()
     }
 }
 

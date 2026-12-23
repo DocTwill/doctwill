@@ -63,6 +63,8 @@ pub(super) struct Labels {
     thorough: bool,
     /// Leave out what the styles say about bold and italic letters.
     plain: bool,
+    /// The pages on which that has changed something, as they were.
+    styled: Vec<lighter::Old>,
     /// How many bytes the labels may take.
     available: usize,
     /// What left the text because the shared reader would take too long with it, or why it must not see
@@ -77,8 +79,10 @@ struct Private {
     /// The stream with the tables that belongs to it, if that is another one.
     tables: Option<styled::Tables>,
     withheld: records::Withheld,
-    /// Its changed pages, if they are only lighter. The finished document is the same without them.
+    /// Its changed pages, if only the pages of properties changed, and all where they stand.
     lighter: Option<Vec<lighter::Change>>,
+    /// Letters look otherwise on them. If not, the finished document is the same without them.
+    styled: bool,
     /// The pages with too many runs that are left in it.
     pages: Option<dense::Pages>,
 }
@@ -176,20 +180,20 @@ impl Labels {
         let settled = scripts::settle(&mut doc, &table).unwrap_or(false) | settled;
         // Of the file as it is. The private copy can have others.
         self.pages = dense::Pages::read(&doc, &table, name).unwrap_or_default();
+        // In a damaged file, a page can hold records that belong to no run any more. They tell that
+        // something was hidden, and are gone when the page is written anew.
+        let may_hide = records::may_hide(&doc, &table);
         // A stream that breaks off takes no more pages at its end, and hidden words would stay.
         let (whole, length) = (file.truncated_streams().is_empty(), table.len());
         self.looks = looks;
-        let weights = self
-            .looks
-            .as_mut()
-            .map(|looks| std::mem::take(&mut looks.weights));
-        let styled = weights
-            .filter(|_| whole && !self.plain)
-            .and_then(|weights| styled::Pages::read(&doc, &table, weights))
-            .and_then(|pages| pages.apply(&mut doc, &mut table));
-        let settled = settled || styled.is_some();
+        if let Some(looks) = self.looks.as_mut()
+            && whole
+            && !self.plain
+        {
+            let weights = std::mem::take(&mut looks.weights);
+            self.styled = styled::settle(&mut doc, &mut table, weights).unwrap_or_default();
+        }
         (self.even, self.title_pages) = records::margins(&doc, &table);
-        let may_hide = records::may_hide(&doc, &table);
         let expanded = records::expand_visible_fields(&mut doc, &table) | settled;
         let mut notes = notes::Notes::read(&doc, &table).unwrap_or_default();
         let drawn = long(&doc, 0x22e).unwrap_or(0) != 0;
@@ -321,6 +325,7 @@ impl Labels {
                 tables: None,
                 withheld,
                 lighter: None,
+                styled: false,
                 pages: None,
             });
         }
@@ -347,24 +352,30 @@ impl Labels {
         let left = |doc: &[u8]| dense::Pages::read(doc, table, name);
         let tables = styled::Tables::of(name, length, table);
         let calmer = self.settle(turns::calm(&mut doc, table));
-        if (calmer || tables.is_some()) && !self.pages.empty() {
+        let styled = std::mem::take(&mut self.styled);
+        if (calmer || tables.is_some() || !styled.is_empty()) && !self.pages.empty() {
             self.pages = left(&doc).unwrap_or_default();
         }
         let symbols = symbols::Symbols::mark(&mut doc, table);
         self.raised = raised::Raised::read(&doc, table).unwrap_or_default();
         let stands = self.notes.stands();
         let needed = withheld.any || expanded || symbols.is_some() || stands || calmer;
+        let needed = needed || tables.is_some();
         self.symbols = symbols.unwrap_or_default();
         let dense = !self.pages.empty();
         let lighter = lighter::lighten(&mut doc, table, dense).unwrap_or_default();
-        if needed || !lighter.is_empty() {
+        let looks = tables.is_some() || !styled.is_empty();
+        if needed || looks || !lighter.is_empty() {
             let pages = dense && !lighter.is_empty();
             let pages = pages.then(|| left(&doc).unwrap_or_default());
+            let changed = || lighter::changes(&doc, styled.into_iter().chain(lighter));
+            let lighter = if needed { None } else { changed() };
             self.text = Some(Private {
                 text: doc,
                 tables,
                 withheld,
-                lighter: (!needed).then_some(lighter),
+                lighter,
+                styled: looks,
                 pages,
             });
         }
@@ -380,8 +391,14 @@ impl Labels {
                 text,
                 tables,
                 withheld,
+                styled,
                 ..
             } = private;
+            let put = private.lighter.map(|pages| {
+                // Where hardly any of a large file is text, the look for the pages costs more than they
+                // save.
+                (styled || bytes.len() / 16 <= text.len()) && lighter::put(bytes, pages)
+            });
             let mut replace = || {
                 let mut copy = bytes.clone();
                 if old::flat(&text) {
@@ -405,23 +422,21 @@ impl Labels {
                 *bytes = copy;
                 std::io::Result::Ok(())
             };
-            let replaced = match private.lighter {
-                // Where hardly any of a large file is text, the look for the pages costs more than
-                // they save.
-                Some(pages) => bytes.len() / 16 <= text.len() && lighter::put(bytes, pages),
-                None if replace().is_ok() => {
+            let replaced = match put {
+                Some(true) => true,
+                Some(false) if !styled => false,
+                _ if replace().is_ok() => {
                     crate::visibility::left_out(out, "text", withheld.count);
                     self.calmed.drain(..).for_each(|said| out.warn(said));
                     true
                 }
-                // The container is damaged and has no room for more. Without the looks of the styles, it
-                // needs none.
-                None if tables.is_some() => {
+                // The container is damaged. Without the looks of the styles, less of it has to change.
+                _ if styled => {
                     *self = Self::of(bytes, self.available, true);
                     return self.conceal(bytes, out);
                 }
-                None if !self.calmed.is_empty() => return Err(turns::limit()),
-                None => {
+                _ if !self.calmed.is_empty() => return Err(turns::limit()),
+                _ => {
                     self.conflict |= withheld.any;
                     self.boxes.fail_closed();
                     false
