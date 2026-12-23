@@ -181,7 +181,9 @@ pub fn names_beside(rows: &[Vec<Beside>]) -> (usize, Option<Shown>) {
         if below_words(row, Shown::Number) {
             return (at, Some(Shown::Number));
         }
-        let item = matches!(&row[..], [sign, text, ..] if at > 0 && sign.item && !text.item);
+        // Words stand beside the sign of an item, no amount as in `0.5 | 1 | 2.5`.
+        let words_of = |text: &Beside| text.kind == Shown::Text && !text.item;
+        let item = matches!(&row[..], [sign, text, ..] if at > 0 && sign.item && words_of(text));
         if item || words(at) && words(at + 1) {
             return (at, Some(Shown::Text));
         }

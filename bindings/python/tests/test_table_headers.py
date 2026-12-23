@@ -539,6 +539,13 @@ LOSS = ("Loss of power in percent, by the distance from the coast in kilometres"
             ["Set-up", *(f"{LOSS[0]} / {n}" for n in (2, 4, 8, 16))],
             [1, 2],
         ),
+        # One with a point in it is no sign of an item, as `2.1` is before a text.
+        (
+            [[("Set-up", 1, 2), LOSS], ["0.5", "1", "2.5", "10"]]
+            + [[f"Mast {n}", f"{n}.2", f"{n}.4", f"{n}.7", f"{n}.9"] for n in range(5)],
+            ["Set-up", *(f"{LOSS[0]} / {n}" for n in ("0.5", "1", "2.5", "10"))],
+            [1, 2],
+        ),
         (
             [[("", 1, 2), ("Discount", 2, 1), ("Total", 1, 2)], ["5 %", "10 %"]]
             + [[f"Fund {n}", f"{n}1", f"{n}2", f"{n}3"] for n in range(1, 6)],
