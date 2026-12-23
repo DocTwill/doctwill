@@ -287,6 +287,32 @@ def test_words_below_merged_headings_are_names(tmp_path):
     assert len(found) > 1 and all(block[1] == names for block in found)
 
 
+def test_amounts_that_are_stored_as_texts_are_no_names(tmp_path):
+    """A program that writes its report into a workbook often stores all of it as texts. Merged cells tie its
+    first sums to the names above them."""
+    rows = [["Code and name", None, "Paid in 2024", None, "Plan 2025", None, "Share"]]
+    rows += [["1", None, "2", None, "3", None, "3/2"]]
+    for code, name in [("6", "Income"), ("61", "Taxes"), ("611", "Tax on boats"), ("612", "Tax on yards")]:
+        n = len(rows)
+        rows.append([code, name, f"1.{n}57.507,79", None, f"2.{n}22.390,39", None, f"10{n},76%"])
+    rows += [[f"62{n}", f"Fee {n}", f"3{n}.458,80", None, f"3{n}.732,06", None, f"9{n},83%"] for n in range(6)]
+    merges = ["A1:B1", "A2:B2", *(f"{a}{r}:{b}{r}" for r in range(1, len(rows) + 1) for a, b in ("CD", "EF"))]
+    ((_, names, *lines),) = blocks(book(tmp_path / "a.xlsx", rows, merges, heads=5))
+    assert "Paid in 2024" in names and not any(word in names for word in ("Income", "507,79", "61"))
+    assert any(line.startswith("6 | Income | 1.257.507,79") for line in lines)
+    assert any(line.startswith("611 | Tax on boats | 1.457.507,79") for line in lines)
+    # A share above all columns and a dash in place of a unit belong to the names.
+    rows = [["Blend", None, None, None], ["0,5 %", None, None, None], ["Food", "Share", "Rate", "Price"], ["", "kg", "-", "-"]]
+    rows += [[f"Food {n}", n + 0.5, n + 0.25, n + 0.75] for n in range(6)]
+    ((_, names, *lines),) = blocks(book(tmp_path / "b.xlsx", rows, ["A1:D1", "A2:D2", "A3:A4"], heads=4))
+    assert "Share kg" in names and "Price -" in names and lines[0].startswith("Food 0 | 0.5")
+    # Numbers that go up one by one count the columns.
+    rows = [["Yard", "Tons in month", None, None, None], [None, "202411", "202412", "202501", "202502"]]
+    rows += [[f"Yard {n}", *(n + k + 0.5 for k in range(4))] for n in range(6)]
+    ((_, names, *lines),) = blocks(book(tmp_path / "c.xlsx", rows, ["A1:A2", "B1:E1"]))
+    assert "Tons in month 202412" in names and lines[0].startswith("Yard 0 | 0.5")
+
+
 def test_people_below_merged_headings_are_no_names(tmp_path):
     # Two lists side by side: what stands below their headings is of the same kind as the rest.
     towns = [["Ada", "Oslo", "Eva", "Rome"], ["Ben", "Rome", "Finn", "Oslo"], ["Cleo", "Oslo", "Gus", "Rome"]]
