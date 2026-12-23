@@ -340,10 +340,8 @@ impl<'a> Text<'a> {
     /// The same at once, which is faster.
     fn all(&self) -> Vec<u16> {
         if self.wide {
-            let units = self.chars.chunks_exact(2);
-            units
-                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
-                .collect()
+            let (units, _) = self.chars.as_chunks();
+            units.iter().map(|unit| u16::from_le_bytes(*unit)).collect()
         } else {
             self.chars.iter().map(|&unit| unit.into()).collect()
         }
