@@ -94,6 +94,11 @@ pub fn has_box(text: &str) -> bool {
     text.contains([TICKED, EMPTY])
 }
 
+/// Whether a line begins with a box to tick: it is an item to choose.
+pub fn begins_with_box(line: &str) -> bool {
+    line.trim_start().starts_with(is_state)
+}
+
 /// Whether a line has two labels of a form or more, each with a colon and with room behind it for what
 /// somebody writes there: "Signature: Date:". Such a line is no title.
 pub fn is_labels(line: &str) -> bool {
@@ -267,6 +272,19 @@ pub(crate) fn take_outside(spans: &mut Vec<TextSpan>) -> [Vec<TextSpan>; 2] {
     let above = above.collect();
     let below = spans.extract_if(.., |s| outside(s) && s.bbox.y + s.bbox.height <= low);
     [above, below.collect()]
+}
+
+/// Where the words of a run begin, and these words. The box to tick before them is none of them: it
+/// says nothing about whether they are running text, a list or the cells of a table.
+pub(crate) fn words_of(run: &TextSpan) -> (f32, &str) {
+    let (left, text) = (run.bbox.left(), run.text.trim_start());
+    let words = text.strip_prefix(is_state).map(str::trim_start);
+    let Some(words) = words.filter(|words| !words.is_empty()) else {
+        return (left, text);
+    };
+    let known = run.char_widths.len() == run.text.chars().count();
+    let room = run.char_widths.iter().take(if known { 2 } else { 0 });
+    (left + room.sum::<f32>(), words)
 }
 
 /// Whether a word is a box to tick and nothing else.

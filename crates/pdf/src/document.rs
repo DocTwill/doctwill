@@ -13727,9 +13727,11 @@ impl PdfDocument {
                 }
             }
         }
-        let inside = starts
+        // Modified by DocTwill: without the boxes to tick before them.
+        let words = starts
             .iter()
-            .filter(|start| start.text.trim_start().starts_with(char::is_lowercase));
+            .map(|&run| crate::extractors::forms::words_of(run).1);
+        let inside = words.filter(|words| words.starts_with(char::is_lowercase));
         2 * inside.count() > starts.len()
     }
 

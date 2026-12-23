@@ -781,6 +781,22 @@ def test_the_last_box_of_a_row_can_stand_farther_from_its_word(tmp_path):
     assert found == "Requested service: Standard: ☐ Priority: ☐ Emergency: ☐"
 
 
+def test_boxes_before_short_words_leave_them_in_their_columns(tmp_path):
+    """Two short lists side by side. Each is read from its first word to its last one."""
+    more = "ask for a small one"
+    lists = [
+        f"corn, onions, cantaloupe, celery, {more}, yam, rice, soy".split(", "),
+        f"beet, pie, mint, figs, {more}, eggplant, ham, okra".split(", "),
+    ]
+    draw, want = "", []
+    for x, names in zip((60, 220), lists, strict=True):
+        for n, name in enumerate(names):
+            draw += word(x + 14, 640 - 20 * n, name, 10)
+            draw += "" if name == more else square(x, 639 - 20 * n, 8)
+            want.append(name if name == more else f"☐ {name}")
+    assert drawn(tmp_path / "lists.pdf", draw) == want
+
+
 def test_all_boxes_of_a_page_can_be_drawn_at_once(tmp_path):
     """One path has the squares of all boxes, and one stroke draws them."""
     names = [("Cats", 72, 700), ("Dogs", 172, 700), ("Birds", 72, 680), ("Fish", 172, 680)]

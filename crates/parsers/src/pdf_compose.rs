@@ -1389,11 +1389,7 @@ fn compose<'a>(
                 }
             }
         }
-        units.push(arrange::Unit {
-            rect,
-            lines: g.rows.len(),
-            chars: cells().map(paint::Cell::length).sum(),
-        });
+        units.push(arrange::Unit::of(&g, rect));
         slots.push((None, Some(g)));
     };
     for (region, pieces) in blocks {
@@ -1402,6 +1398,7 @@ fn compose<'a>(
                 rect: ctx.regions[i],
                 lines: usize::MAX,
                 chars: 0,
+                item: false,
             });
             slots.push((region, None));
             first += 1;
@@ -3064,6 +3061,7 @@ pub(super) mod tests {
                 rect: Rect::new(x, 600., width, 110.),
                 lines,
                 chars: 100,
+                item: false,
             };
             let pieces = vec![
                 piece("Not at", 400., 0, gap),
