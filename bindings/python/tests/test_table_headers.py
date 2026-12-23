@@ -849,6 +849,42 @@ def test_names_stay_above_cells_that_are_cut_in_other_places(tmp_path, rows, hea
     assert of_merged(tmp_path, rows)[1] == header
 
 
+@pytest.mark.parametrize("high", [9, 26])
+def test_a_text_over_more_rows_than_a_header_has_names_no_column(tmp_path, high):
+    """Also where most cells beside it reach down as far. Only on a fine grid do all cells of a row."""
+    groups = [
+        [
+            [(f"{side} ferry", 1, high), ("goods", 1, high), f"{side} landing 1", ("daily", 1, high)],
+            *([f"{side} landing {n}"] for n in range(2, high + 1)),
+        ]
+        for side in ("North", "South")
+    ]
+    assert of_merged(tmp_path, groups[0])[1] == of_merged(tmp_path, groups[0] + groups[1])[1] == []
+    names = [("<b>Service</b>", 1, high), ("<b>Goods</b>", 1, high), ("<b>Crates</b>", 1, high)]
+    values = [
+        [(f"{side} ferry", 1, high), ("coal", 1, high), (f"{n}7", 1, high)]
+        for n, side in enumerate("NESW", 1)
+    ]
+    rows = [row for cells in [names, *values] for row in [cells, *([] for _ in range(high - 1))]]
+    assert of_merged(tmp_path, rows)[1] == [1]
+
+
+def test_the_labels_of_a_long_group_name_no_column(tmp_path):
+    """Its first row has no numbers below it, and most of its cells reach down over the group."""
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    table = document.add_table(52, 4)
+    trees = ["Alder", "Dogwood", "Ginkgo", "Hazel"]
+    for row in range(52):
+        table.cell(row, 1).text = f"{trees[row % 4]} landing" + ", behind the old granary" * (row % 3 == 2)
+    for top, label in [(0, "North shore ferry"), (26, "Island night boats")]:
+        for column, text in [(0, label), (2, "goods and people"), (3, "Berg and Linden")]:
+            table.cell(top, column).merge(table.cell(top + 25, column)).text = text
+    document.save(tmp_path / "a.docx")
+    (table,) = doctwill.load(tmp_path / "a.docx").tables
+    assert table["header_rows"] == []
+
+
 def test_long_texts_below_the_names_cost_their_length(tmp_path):
     writer = pytest.importorskip("xlsxwriter")
     path = tmp_path / "t.xlsx"

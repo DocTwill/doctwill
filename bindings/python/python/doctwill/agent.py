@@ -191,17 +191,18 @@ def _short(fields, omitted, path=""):
     return out
 
 
+def _place(cell):
+    """Where a cell begins. The cells of a table come in this order."""
+    return cell["row"], cell["column"]
+
+
 def _cells_in(cells, rows, columns, most):
     """The cells that begin in these rows, from the first to the last one, and stand in these ranges of columns or
     reach into them. None where they are more than `most`."""
-
-    def place(cell):
-        return cell["row"], cell["column"]
-
     first, last = rows
     if columns is None:
-        start = bisect_left(cells, (first, 0), key=place)
-        end = bisect_left(cells, (last + 1, 0), start, key=place)
+        start = bisect_left(cells, (first, 0), key=_place)
+        end = bisect_left(cells, (last + 1, 0), start, key=_place)
         return cells[start:end] if end - start <= most else None
     if last - first >= most:
         # A passage of some columns leaves out the rows without a value there.
@@ -209,11 +210,11 @@ def _cells_in(cells, rows, columns, most):
     found, end = [], 0
     for row in range(first, last + 1):
         for left, right in columns:
-            start = bisect_left(cells, (row, left), end, key=place)
+            start = bisect_left(cells, (row, left), end, key=_place)
             if start > end:
                 before = cells[start - 1]
                 start -= before["row"] == row and before["column"] + before["colspan"] > left
-            end = bisect_right(cells, (row, right), start, key=place)
+            end = bisect_right(cells, (row, right), start, key=_place)
             if len(found) + end - start > most:
                 return None
             found += cells[start:end]
@@ -621,15 +622,11 @@ class AgentDocument:
                 elif b.text in chunk.text and (cells := self._table_cells(table_index)):
                     data["cells"] = cells
                 if parent := data["parent_cell"]:
-                    owner = self._table_cells(parent["table_index"])
-                    data["parent_text"] = next(
-                        (
-                            c["text"]
-                            for c in owner or ()
-                            if c["row"] == parent["row"] and c["column"] == parent["column"]
-                        ),
-                        None,
-                    )
+                    # Each of many tables in the rows of one looks for its own cell.
+                    owner = self._table_cells(parent["table_index"]) or []
+                    at = bisect_left(owner, _place(parent), key=_place)
+                    found = at < len(owner) and _place(owner[at]) == _place(parent)
+                    data["parent_text"] = owner[at]["text"] if found else None
             elif chunk.rows:
                 # A table without native cells still names the rows that the passage shows.
                 item["data"]["rows"] = list(chunk.rows)
@@ -826,7 +823,8 @@ class AgentDocument:
                     compact = data["sheet"] + "\n" + " | ".join(c["value"] for c in view)
                     if measure(compact) <= text_budget:
                         item["text"] = compact
-            titled = any(self._tables[t]["titled"] for t in _table_numbers(chunk) if t < len(self._tables))
+            tables = [self._tables[t] for t in _table_numbers(chunk) if t < len(self._tables)]
+            titled, tall = (any(table[key] for table in tables) for key in ("titled", "tall"))
             if not chunk.places:
                 fitted = self._fit(item, max_size, text_budget, measure, block_ids=chunk.block_ids)
             elif _fits({**item, "index_text": item["text"]}, max_size, measure):
@@ -840,7 +838,9 @@ class AgentDocument:
                 else:
                     packets = (packet,)
                 for ready in packets:
-                    ready = ChunkPacket(ready, text_budget, titled=titled, headings=self.graph._headings)
+                    ready = ChunkPacket(
+                        ready, text_budget, titled=titled, tall=tall, headings=self.graph._headings
+                    )
                     yield self._lettered(ready, chunk, max_size, measure, cuts)
 
     def _lettered(self, packet, chunk, budget, measure, cuts):

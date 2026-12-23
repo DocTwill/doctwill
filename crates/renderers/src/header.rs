@@ -881,9 +881,10 @@ impl<'a> Lines<'a> {
     }
 
     /// The rows of a header without those in which the labels of the rows below begin: a merged cell
-    /// at the left reaches past the names, and most cells beside it do not. A row with a name above
-    /// numbers stays, as names can stand beside such a label. A text over several columns is none
-    /// where the next label has one in the same place: each is a question above its answers.
+    /// at the left reaches past the names, and most cells beside it do not, or it reaches further than
+    /// names do. A row with a name above numbers stays, as names can stand beside such a label. A text
+    /// over several columns is none where the next label has one in the same place: each is a question
+    /// above its answers.
     fn above_labels(&self, mut rows: Range<usize>, merges: &[Merge]) -> Range<usize> {
         let (top, end, last) = (rows.start, rows.end, self.cells.len());
         if rows.is_empty() || end >= last {
@@ -926,9 +927,11 @@ impl<'a> Lines<'a> {
                 (deep + usize::from(bottom >= end), all + 1)
             });
             let beside = row + 1..last.min(first.bottom + 1);
+            // No name reaches down over more rows than a header has, unless all cells of the row do.
+            let tall = first.bottom - row >= DEPTH && line.iter().any(|cell| cell.bottom == row);
             (first.column == 0
                 && first.bottom >= end
-                && deep * 2 <= all
+                && (deep * 2 <= all || tall)
                 && !named(row, first.right)
                 && !self.explains(beside)
                 && !self.ends_with_names(row, merges))
