@@ -178,19 +178,15 @@ fn parts(rows: &[Row]) -> Vec<(Range<usize>, usize)> {
         Some(top)
     };
     // A row with as many fields as the last values, each below its own, is of the same table. So is a
-    // second line in some of its columns, but the one of the labels: a title can stand there.
-    let follows = |n: usize, last: usize| {
+    // second line behind the labels, if a row above has one there too. A title can stand anywhere.
+    let follows = |n: usize, from: usize, last: usize| {
         let (own, values) = (&rows[n].cells, &rows[last].cells);
         let below = |(c, v): (&Cell, &Cell)| v.x0 < c.x1 && c.x0 < v.x1;
-        let line = |c: &Cell| {
-            let near = NEAR * c.em();
-            let column = values.iter().rposition(|v| v.x0 < c.x0 + near);
-            column.is_some_and(|n| {
-                let next = values.get(n + 1);
-                n > 0 && c.x0 - values[n].x0 < near && next.is_none_or(|next| c.x1 < next.x0)
-            })
-        };
-        own.len() == values.len() && own.iter().zip(values).all(below) || own.iter().all(line)
+        let same = |(c, o): (&Cell, &Cell)| (c.x0 - o.x0).abs() < NEAR * c.em();
+        let line = |r: &Row| r.cells.len() == own.len() && own.iter().zip(&r.cells).all(same);
+        let second = n == last + 1 && own.len() < values.len() && own[0].x0 > values[0].x1;
+        own.len() == values.len() && own.iter().zip(values).all(below)
+            || second && rows[from..last].iter().any(line)
     };
     let figures = |n: usize| {
         let figure = |f: &String| f.contains(char::is_numeric) || !f.contains(char::is_alphabetic);
@@ -205,9 +201,9 @@ fn parts(rows: &[Row]) -> Vec<(Range<usize>, usize)> {
             && named(n)
             && let Some(top) = head(n, from, last)
         {
-            let end = (last + 1..top).find(|&n| !follows(n, last));
+            let end = (last + 1..top).find(|&n| !follows(n, from, last));
             let end = end.unwrap_or(top);
-            let more = (end..top).rfind(|&n| figures(n) && follows(n, last));
+            let more = (end..top).rfind(|&n| figures(n) && follows(n, from, last));
             out.push((from..end, more.map_or(end, |n| n + 1)));
             (from, count) = (top, 0);
         }
