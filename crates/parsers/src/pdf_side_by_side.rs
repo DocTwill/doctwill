@@ -14,6 +14,10 @@
 //! one that follows more lines, and only if it puts lines before those above them,
 //! or if it leaves its columns often: at more than one line in ten, and twice as
 //! often as this order.
+//!
+//! The first page of a paper that has a narrow column beside its abstract alone,
+//! and its text in two columns below, is such a page too. A view can read it as
+//! well, with that column before the abstract, so one line more says nothing there.
 
 use super::compose::{Body, Part};
 use super::{links, paint, quietly};
@@ -35,7 +39,8 @@ pub(super) fn plain(parts: &[Part]) -> Option<String> {
 }
 
 /// The view of a page with its columns one after the other. None for a page
-/// with fewer columns, or if the view or the page as it was `painted` is as good.
+/// with fewer columns that has none beside its abstract, or if the view or the
+/// page as it was `painted` is as good.
 pub(super) fn recover(
     pdf: &PdfDocument,
     page: usize,
@@ -71,7 +76,12 @@ pub(super) fn recover(
     }
     let joins = joins(&lines);
     let new = Order::of(&lines, &joins, &now);
-    if !new.better(&Order::of(&lines, &joins, &before)) {
+    let more = if PdfDocument::has_columns(spans) {
+        1
+    } else {
+        2
+    };
+    if !new.better(&Order::of(&lines, &joins, &before), more) {
         return None;
     }
     let mends = |old: &str| new.mends(&Order::of(&lines, &joins, old), joins.len());
@@ -139,11 +149,11 @@ struct Order {
 }
 
 impl Order {
-    /// Whether it is as good in both counts and better in one. A single pair of
-    /// lines out of order says nothing.
-    fn better(&self, old: &Self) -> bool {
+    /// Whether it is as good in both counts and better in one: it follows at
+    /// least `more` lines more. A single pair of lines out of order says nothing.
+    fn better(&self, old: &Self, more: usize) -> bool {
         let as_good = self.followed >= old.followed && self.raised <= old.raised;
-        as_good && (self.followed > old.followed || self.raised + 1 < old.raised)
+        as_good && (self.followed >= old.followed + more || self.raised + 1 < old.raised)
     }
 
     /// Whether it is the better one where the page as it was painted is out of order.
@@ -227,15 +237,19 @@ mod tests {
 
     #[test]
     fn an_order_is_better_if_it_is_as_good_in_both_counts_and_better_in_one() {
-        let better = |new: (usize, usize), old: (usize, usize)| {
+        let better = |new: (usize, usize), old: (usize, usize), more| {
             let order = |(followed, raised)| Order { followed, raised };
-            order(new).better(&order(old))
+            order(new).better(&order(old), more)
         };
-        assert!(better((77, 0), (76, 0)));
-        assert!(better((107, 0), (107, 228)));
-        assert!(!better((65, 0), (65, 1)));
-        assert!(!better((80, 3), (70, 2)));
-        assert!(!better((69, 0), (70, 40)));
+        assert!(better((77, 0), (76, 0), 1));
+        assert!(!better((77, 0), (76, 0), 2));
+        assert!(better((79, 0), (77, 0), 2));
+        for more in [1, 2] {
+            assert!(better((107, 0), (107, 228), more));
+            assert!(!better((65, 0), (65, 1), more));
+            assert!(!better((80, 3), (70, 2), more));
+            assert!(!better((69, 0), (70, 40), more));
+        }
     }
 
     #[test]
