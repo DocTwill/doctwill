@@ -1,5 +1,6 @@
 """The shortcuts of the passage graph find what the plain reading of each rule finds."""
 
+import itertools
 import random
 import re
 from statistics import median
@@ -276,5 +277,60 @@ def test_running_heads_are_looked_for_from_the_third_page_on(monkeypatch):
     cleaned, clean = [], structure._clean
     monkeypatch.setattr(structure, "_clean", lambda text: cleaned.append(text) or clean(text))
     assert structure._furniture(document(2)) == set() and not cleaned
-    # One look at a text gives its words and its numbers.
-    assert structure._furniture(document(4)) and len(cleaned) == 12
+    # One look at a text gives its words and its numbers, and a text between two others needs none.
+    assert structure._furniture(document(4)) and len(cleaned) == 8
+
+
+def test_running_heads_are_those_of_a_look_at_all_texts():
+    def plain(graph):
+        pages, seen, out = {}, {}, set()
+        for b in graph.blocks:
+            pages.setdefault(b.source["page"], []).append(b.text)
+        for page, texts in pages.items():
+            lettered = [i for i, text in enumerate(texts) if any(c.isalpha() for c in text)]
+            for i, text in enumerate(texts):
+                if len(text) > 200:
+                    continue
+                above, below = bool(lettered) and lettered[0] < i, bool(lettered) and lettered[-1] > i
+                place = "head" if below and not above else "foot" if above and not below else ""
+                parts = re.split(r"(\d+)", structure._clean(text))
+                numbers = [int(n) for n in parts[1::2]]
+                seen.setdefault(tuple(parts[::2]), {}).setdefault(page, (numbers, place))
+        for shape, found in seen.items():
+            rows = sorted(found.items())
+            steps = [b[0] - a[0] for a, b in itertools.pairwise(rows)]
+            if len(rows) < 3 or 2 * sum(step <= 2 for step in steps) < len(steps):
+                continue
+            numbers = [n for _, (n, _) in rows]
+            varying = [i for i in range(len(numbers[0])) if len({n[i] for n in numbers}) > 1]
+            if len(varying) > 1 or varying and len({n[varying[0]] - page for page, (n, _) in rows}) > 1:
+                continue
+            counted = varying and set(steps) == {1} and len(numbers[0]) == 1
+            framing = {"foot"} if counted else {"head", "foot"}
+            if 4 * sum(place in framing for _, (_, place) in rows) >= 3 * len(rows):
+                out.add(shape)
+        return out
+
+    draw, found = random.Random(5), 0
+    texts = [
+        "Annual report",
+        "**Annual report**",
+        "# Annual report",
+        " Annual report",
+        "Page {p}",
+        "{p}",
+        "٣",
+    ]
+    texts += ["{p} of 9", "Part {n}", "Body {n} text", "__A__ {p}", "–", "{p} – {p}", "Foot", "7"]
+    texts.append("Body " * 50)
+    for _ in range(3000):
+        graph, usual = DocumentGraph("a.pdf", "d"), draw.sample(texts, 3)
+        for page in range(1, draw.randint(3, 7)):
+            page *= draw.choice((1, 1, 1, 2))
+            for _ in range(draw.randint(0, 5)):
+                text = draw.choice(usual if draw.random() < 0.7 else texts)
+                graph.add("text", text.format(p=page, n=draw.randint(1, 9)), {"page": page})
+        expected = plain(graph)
+        assert structure._furniture(graph) == expected
+        found += len(expected)
+    assert found > 300

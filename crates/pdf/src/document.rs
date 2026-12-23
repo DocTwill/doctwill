@@ -692,11 +692,17 @@ struct Baselines<'a> {
     /// Letters in `lines`. Those of one height stand in one line only, but lines
     /// of several heights can share letters.
     kept: usize,
+    /// The long lines that a piece has asked for.
+    asked: HashSet<(usize, usize)>,
+    /// The letters behind the start of the last one of these pieces.
+    part: Vec<&'a TextChar>,
 }
 
 impl<'a> Baselines<'a> {
     /// How many times the letters of a page can stand in the lines that stay.
     const TIMES: usize = 8;
+    /// No line of a text has so many letters.
+    const LONG: usize = 512;
 
     fn new(letters: &'a [TextChar], slanted: bool) -> Self {
         let mut by_y: Vec<u32> = (0..letters.len() as u32).collect();
@@ -712,18 +718,74 @@ impl<'a> Baselines<'a> {
             ys,
             lines: HashMap::new(),
             kept: 0,
+            asked: HashSet::new(),
+            part: Vec::new(),
         }
     }
 
-    /// The letters at most `off` above or below `y`, from the left, those of one
-    /// place in the order of the page. Nothing stands at a height without end.
-    fn line(&mut self, y: f32, off: f32) -> &[&'a TextChar] {
+    /// The places of the letters at most `off` above or below `y` in `by_y`.
+    /// Nothing stands at a height without end.
+    fn range(&self, y: f32, off: f32) -> Option<(usize, usize)> {
         // A difference grows with the height, also when it is rounded.
         let from = self.ys.partition_point(|&at| at - y < -off);
         let to = self.ys.partition_point(|&at| at - y <= off);
-        if from >= to || !y.is_finite() {
-            return &[];
+        (from < to && y.is_finite()).then_some((from, to))
+    }
+
+    /// The letters of a line, and the first one of them that does not stand left
+    /// of `left`, or 0 if all do. From there on, only `most` of them are certain.
+    ///
+    /// The names all over a drawing stand each on a line of their own, which goes
+    /// across the whole page. Such a line is put in order when a second piece
+    /// asks for it.
+    fn from(
+        &mut self,
+        y: f32,
+        off: f32,
+        left: f32,
+        most: impl FnOnce() -> usize,
+    ) -> (&[&'a TextChar], usize) {
+        let Some((from, to)) = self.range(y, off) else {
+            return (&[], 0);
+        };
+        let is_long = to - from > Self::LONG;
+        if !is_long || self.lines.contains_key(&(from, to)) || !self.asked.insert((from, to)) {
+            let line = self.ordered(from, to);
+            let at = line.partition_point(|c| c.origin_x < left);
+            let is_there = line.get(at).is_some_and(|c| c.origin_x >= left);
+            return (line, if is_there { at } else { 0 });
         }
+        let letters = self.letters;
+        let x = |i: u32| letters[i as usize].origin_x;
+        let place = |a: &u32, b: &u32| crate::utils::safe_float_cmp(x(*a), x(*b)).then(a.cmp(b));
+        let line = &self.by_y[from..to];
+        let is_left = |i: &u32| x(*i) < left;
+        let mut order: Vec<u32> = line.iter().copied().filter(|i| !is_left(i)).collect();
+        if !order.iter().any(|&i| x(i) >= left) {
+            order = line.to_vec();
+        }
+        let most = most();
+        if order.len() > most {
+            order.select_nth_unstable_by(most, place);
+            order.truncate(most);
+        }
+        order.sort_unstable_by(place);
+        self.part.clear();
+        self.part
+            .extend(order.iter().map(|&i| &letters[i as usize]));
+        (&self.part, 0)
+    }
+
+    /// The letters at most `off` above or below `y`, from the left, those of one
+    /// place in the order of the page.
+    fn line(&mut self, y: f32, off: f32) -> &[&'a TextChar] {
+        match self.range(y, off) {
+            Some((from, to)) => self.ordered(from, to),
+            None => &[],
+        }
+    }
+
+    fn ordered(&mut self, from: usize, to: usize) -> &[&'a TextChar] {
         if !self.lines.contains_key(&(from, to)) {
             if self.kept > Self::TIMES * self.ys.len() {
                 self.lines.clear();
@@ -12044,13 +12106,15 @@ impl PdfDocument {
 
             // Accurate chars sharing this span's baseline, left-to-right.
             let baseline_tol = 0.6 * span.font_size.max(1.0);
-            let line = baselines.line(span.bbox.y, baseline_tol);
-            if line.is_empty() {
-                continue;
-            }
-
-            if Self::compose_spacing_accent(span, after.first_mut(), line) || half_turn {
-                continue;
+            let first = span.text.chars().next();
+            if half_turn || first.and_then(Self::combining_for).is_some() {
+                let line = baselines.line(span.bbox.y, baseline_tol);
+                if line.is_empty()
+                    || Self::compose_spacing_accent(span, after.first_mut(), line)
+                    || half_turn
+                {
+                    continue;
+                }
             }
             let glyphs: Vec<char> = span.text.chars().collect();
             let n = glyphs.len();
@@ -12063,12 +12127,16 @@ impl PdfDocument {
             // a combining mark) no longer discards the whole span — such glyphs
             // are interpolated below so `char_x_offsets` still fills every index.
             let left = span.bbox.x - 0.5;
-            let at = line.partition_point(|c| c.origin_x < left);
-            let start = if line.get(at).is_some_and(|c| c.origin_x >= left) {
-                at
-            } else {
-                0
+            let is_hebrew = |c: &char| crate::text::rtl_detector::is_hebrew_letter(*c as u32);
+            // No glyph goes further than six letters.
+            let most = || match glyphs.iter().any(is_hebrew) {
+                true => usize::MAX,
+                false => 6 * (n + 1),
             };
+            let (line, start) = baselines.from(span.bbox.y, baseline_tol, left, most);
+            if line.is_empty() {
+                continue;
+            }
             if !span.rtl_keep_order && Self::stamp_hebrew_origins(span, &glyphs, line, start) {
                 continue;
             }
@@ -23166,6 +23234,43 @@ mod header_pass_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_long_line_is_put_in_order_when_it_is_asked_for_again() {
+        let mut seed = 7u32;
+        let mut next = |most: u32| {
+            seed = seed.wrapping_mul(48_271) % 0x7fff_ffff;
+            seed % most
+        };
+        let of = |_| (next(900) as f32 * 2.5, 700.0 - next(40) as f32 * 0.7);
+        let mut page = letters((0..3000).map(of));
+        page[7].origin_x = f32::NAN;
+        page[8].origin_x = f32::INFINITY;
+        let mut parts = 0;
+        for (i, letter) in page.iter().enumerate().step_by(7) {
+            let mut found = Baselines::new(&page, false);
+            let mut whole = Baselines::new(&page, false);
+            let off = [1.4, 7.2, 30.0][i % 3];
+            let left = letter.origin_x + [0.0, 0.3, -90.0, 9000.0][i % 4];
+            let line = whole.line(letter.origin_y, off);
+            let at = line.partition_point(|c| c.origin_x < left);
+            let at = if at < line.len() && !line[at].origin_x.is_nan() {
+                at
+            } else {
+                0
+            };
+            for most in [1, 40, usize::MAX] {
+                for _ in 0..2 {
+                    let (own, start) = found.from(letter.origin_y, off, left, || most);
+                    let count = most.min(line.len() - at);
+                    let same = own[start..][..count].iter().zip(&line[at..]);
+                    assert!(same.clone().all(|(a, b)| std::ptr::eq(*a, *b)));
+                    parts += usize::from(own.len() < line.len());
+                }
+            }
+        }
+        assert!(parts > 100, "{parts}");
     }
 
     #[test]
