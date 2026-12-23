@@ -8,6 +8,7 @@ use doctwill_pdf::{
     layout::TextSpan,
 };
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 
 pub(crate) mod subrows;
 
@@ -159,11 +160,169 @@ pub fn regions(paths: &[PathContent], spans: &[TextSpan], limit: usize) -> Vec<R
     }
     // Blank runs stay: painted between two words, they part them.
     let texts: Vec<Text> = spans.iter().map(|s| (paint::centre(s), s)).collect();
-    let found = components
-        .into_values()
-        .filter_map(|(rules, v)| build(&rules, &v, &texts, limit, &h))
-        .collect();
+    let mut found = Vec::new();
+    for (rules, v) in components.into_values() {
+        match build(&rules, &v, &texts, limit, &h) {
+            Some(region) => found.push(region),
+            None => found.extend(side_by_side(&rules, &v, &texts, limit, &h)),
+        }
+    }
     enclosing(found, spans, &texts)
+}
+
+/// The share of the letters between rules that may stand in none of their tables, as a note does.
+const NOTE: f32 = 0.1;
+
+/// The tables among rules that meet, but whose outline is no rectangle: two of them side by side
+/// on one frame, of which one is longer. Nothing if more than a note stands in none of them, since
+/// the rules tell too little about the whole then.
+fn side_by_side(
+    h: &[Edge],
+    v: &[Edge],
+    texts: &[Text],
+    limit: usize,
+    page: &[Edge],
+) -> Vec<Region> {
+    let (xs, mut ys) = (axes(v), axes(h));
+    ys.reverse();
+    let (nr, nc) = (ys.len().saturating_sub(1), xs.len().saturating_sub(1));
+    if nr < 2 || nc < 2 || nr * nc > limit.min(50_000) || nr * nc * (h.len() + v.len()) > 24_000_000
+    {
+        return vec![];
+    }
+    let parts = closed(h, v, &xs, &ys);
+    if parts.len() < 2 {
+        return vec![];
+    }
+    let mut tables = Vec::new();
+    let mut held = vec![false; nr * nc];
+    // The last row of the tables so far, and whether another one begins above it.
+    let (mut last, mut beside) = (0, false);
+    for part in parts {
+        if part.parted {
+            let x = (xs[part.columns.start], xs[part.columns.end]);
+            let y = (ys[part.rows.end], ys[part.rows.start]);
+            let Some(table) = build(&cut(h, y, x), &cut(v, x, y), texts, limit, page) else {
+                continue;
+            };
+            tables.push(table);
+            beside |= part.rows.start < last;
+            last = last.max(part.rows.end);
+        }
+        for r in part.rows {
+            held[r * nc + part.columns.start..r * nc + part.columns.end].fill(true);
+        }
+    }
+    if !beside {
+        return vec![];
+    }
+    let (mut all, mut loose) = (0, 0);
+    for (p, span) in texts {
+        if xs[0] <= p.x && p.x <= xs[nc] && ys[nr] <= p.y && p.y <= ys[0] {
+            let c = xs.partition_point(|x| *x <= p.x).saturating_sub(1);
+            let r = ys.partition_point(|y| *y > p.y).saturating_sub(1);
+            let letters = span.text.chars().filter(|c| c.is_alphanumeric()).count();
+            all += letters;
+            if !held[r.min(nr - 1) * nc + c.min(nc - 1)] {
+                loose += letters;
+            }
+        }
+    }
+    if loose as f32 > NOTE * all as f32 {
+        return vec![];
+    }
+    tables
+}
+
+/// A closed rectangle of rules.
+struct Closed {
+    rows: Range<usize>,
+    columns: Range<usize>,
+    /// Rules stand within it, so it is more than a frame around a text.
+    parted: bool,
+}
+
+/// The closed rectangles in a grid of rules: the cells side by side that cannot be reached from
+/// beyond the grid without crossing a rule, for as many rows as they are the same.
+fn closed(h: &[Edge], v: &[Edge], xs: &[f32], ys: &[f32]) -> Vec<Closed> {
+    let (nr, nc) = (ys.len() - 1, xs.len() - 1);
+    let middle = |a: &[f32], i: usize| (a[i] + a[i + 1]) / 2.;
+    let side: Vec<bool> = (0..nr * (nc + 1))
+        .map(|i| drawn(v, xs[i % (nc + 1)], middle(ys, i / (nc + 1))))
+        .collect();
+    let level: Vec<bool> = (0..(nr + 1) * nc)
+        .map(|i| drawn(h, ys[i / nc], middle(xs, i % nc)))
+        .collect();
+    let side = |r: usize, c: usize| side[r * (nc + 1) + c];
+    let level = |r: usize, c: usize| level[r * nc + c];
+    let mut open = vec![false; nr * nc];
+    let mut next = Vec::new();
+    for r in 0..nr {
+        next.extend((!side(r, 0)).then_some((r, 0)));
+        next.extend((!side(r, nc)).then_some((r, nc - 1)));
+    }
+    for c in 0..nc {
+        next.extend((!level(0, c)).then_some((0, c)));
+        next.extend((!level(nr, c)).then_some((nr - 1, c)));
+    }
+    while let Some((r, c)) = next.pop() {
+        if std::mem::replace(&mut open[r * nc + c], true) {
+            continue;
+        }
+        next.extend((r > 0 && !level(r, c)).then(|| (r - 1, c)));
+        next.extend((r + 1 < nr && !level(r + 1, c)).then_some((r + 1, c)));
+        next.extend((c > 0 && !side(r, c)).then(|| (r, c - 1)));
+        next.extend((c + 1 < nc && !side(r, c + 1)).then_some((r, c + 1)));
+    }
+    let mut found: Vec<Closed> = Vec::new();
+    let mut above: Vec<usize> = Vec::new();
+    for r in 0..nr {
+        let mut row = Vec::new();
+        let mut c = 0;
+        while c < nc {
+            let start = c;
+            while c < nc && !open[r * nc + c] {
+                c += 1;
+            }
+            if c == start {
+                c += 1;
+                continue;
+            }
+            let columns = start..c;
+            let ruled = columns.clone().skip(1).any(|c| side(r, c));
+            let known = above.binary_search_by_key(&start, |&i| found[i].columns.start);
+            match known.map(|i| above[i]) {
+                Ok(i) if found[i].columns == columns => {
+                    found[i].rows.end = r + 1;
+                    found[i].parted |= ruled || columns.into_iter().any(|c| level(r, c));
+                    row.push(i);
+                }
+                _ => {
+                    row.push(found.len());
+                    found.push(Closed {
+                        rows: r..r + 1,
+                        columns,
+                        parted: ruled,
+                    });
+                }
+            }
+        }
+        above = row;
+    }
+    found
+}
+
+/// The pieces of rules within a rectangle.
+fn cut(edges: &[Edge], axis: (f32, f32), along: (f32, f32)) -> Vec<Edge> {
+    (edges.iter())
+        .filter(|e| axis.0 - 1.5 < e.axis && e.axis < axis.1 + 1.5)
+        .map(|e| Edge {
+            axis: e.axis,
+            lo: e.lo.max(along.0),
+            hi: e.hi.min(along.1),
+        })
+        .filter(|e| e.hi - e.lo > 1.5)
+        .collect()
 }
 
 // Rules around some columns of a table are no grid of it. Its rows are then
