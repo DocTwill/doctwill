@@ -1538,6 +1538,9 @@ impl MarkdownOutputConverter {
         // block by `fence_monospace_blocks` after rendering.
         // Modified by DocTwill: and part of a program, as `programs` tells it.
         let mut current_line_all_mono = true;
+        // Modified by DocTwill: how many blanks stand before a line of a program, and how many letters
+        // and blanks it has so far.
+        let (mut indent, mut column) = (0, 0);
         // Modified by DocTwill: whether it is a running head, a running foot
         // or a page number, by a tag of the file or by the guess of the
         // header pass.
@@ -1602,8 +1605,8 @@ impl MarkdownOutputConverter {
                 || footnote_plan.definition_spans.contains(&i)
         };
         let places = paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
-        let programs = super::programs::programs(&sorted, &places);
-        let of_program = |idx: usize| programs.get(idx).is_some_and(|program| *program);
+        let programs = super::programs::Programs::of(&sorted, &places);
+        let of_program = |idx: usize| programs.has(idx);
         let loose = super::tagged::loose_blanks(&sorted, |at| marks.at(&sorted, at).is_some());
         let mut turn = Turn::Open;
         let mut alike = false;
@@ -1979,7 +1982,7 @@ impl MarkdownOutputConverter {
                             push_plain_paragraph(
                                 &mut result,
                                 current_line.trim(),
-                                current_line_all_mono,
+                                current_line_all_mono.then_some(indent),
                                 standing(current_line_aside, current_line_note),
                             );
                             current_line.clear();
@@ -2193,6 +2196,8 @@ impl MarkdownOutputConverter {
                 // So is the rest of a word that a soft hyphen divides.
                 let column_gap = !label_to_body
                     && !wrap_closed
+                    // The words of a program can stand far apart.
+                    && !(same_line && current_line_all_mono && of_program(idx))
                     && !word_goes_on
                     && !(same_line && dash_in_row(&sorted, idx))
                     && matches!(step, Turn::Open | Turn::Far)
@@ -2362,7 +2367,7 @@ impl MarkdownOutputConverter {
                             push_plain_paragraph(
                                 &mut result,
                                 current_line.trim(),
-                                current_line_all_mono,
+                                current_line_all_mono.then_some(indent),
                                 standing(current_line_aside, current_line_note),
                             );
                         }
@@ -2581,7 +2586,12 @@ impl MarkdownOutputConverter {
                 let had_leading_space =
                     same_line && prev_span.is_some() && text.starts_with(char::is_whitespace);
                 let had_trailing_space = text.ends_with(char::is_whitespace);
-                let mut norm = self.normalize_whitespace(text);
+                // Modified by DocTwill: the blanks of a program are a part of it.
+                let program = of_program(idx) && (current_line_all_mono || current_line.is_empty());
+                let mut norm = match program {
+                    true => text.replace(char::is_whitespace, " "),
+                    false => self.normalize_whitespace(text),
+                };
                 if had_leading_space && !norm.starts_with(' ') {
                     norm.insert(0, ' ');
                 }
@@ -2670,7 +2680,20 @@ impl MarkdownOutputConverter {
             // same gap heuristic used by extract_text()'s should_insert_space():
             // gap > 15% of font size → space, but not if > 5× font size (column
             // boundary).
-            if same_line && !lists::bare(&current_line).is_empty() {
+            // Modified by DocTwill: the words of a program stand in the columns of its letters.
+            let begun = same_line && !lists::bare(&current_line).trim().is_empty();
+            let place = programs
+                .column(&sorted, idx)
+                .filter(|_| begun && current_line_all_mono && !blank);
+            if let Some(place) = place {
+                let words = linkified.trim_start().len();
+                let gap = prev_span.is_some_and(|p| super::has_horizontal_gap(&p.span, &span.span));
+                let apart = !current_line.ends_with(' ') && (linkified.len() > words || gap);
+                linkified.drain(..linkified.len() - words);
+                let blanks = usize::max(place.saturating_sub(column), apart.into());
+                current_line.extend(std::iter::repeat_n(' ', blanks));
+                column += blanks;
+            } else if same_line && !lists::bare(&current_line).is_empty() {
                 if let Some(prev) = prev_span {
                     let no_existing_ws =
                         !current_line.ends_with(' ') && !linkified.starts_with(' ');
@@ -2760,6 +2783,8 @@ impl MarkdownOutputConverter {
                 current_line_all_mono = true;
                 current_line_aside = true;
                 current_line_note = false;
+                indent = programs.indent(&sorted, idx);
+                column = indent;
             }
             // Modified by DocTwill: a short note is no value of the text that ends above it.
             let number = lists::bare(&current_line).trim().trim_matches('*');
@@ -2771,8 +2796,13 @@ impl MarkdownOutputConverter {
                     number.is_some_and(|number| super::numbers_a_note(&number.span, &span.span));
             }
             if span.span.text.chars().any(|c| !c.is_whitespace()) {
-                // Modified by DocTwill: a text can be set in typewriter letters, too.
-                current_line_all_mono &= of_program(idx);
+                // Modified by DocTwill: a text can be set in typewriter letters, too. Behind the words
+                // of a program on a line of text one blank is enough.
+                let program = of_program(idx);
+                if current_line_all_mono && !program && current_line.contains("  ") {
+                    current_line = one_blank(&current_line);
+                }
+                current_line_all_mono &= program;
                 current_line_aside &= matches!(
                     span.span.artifact_type,
                     Some(crate::extractors::text::ArtifactType::Pagination(_))
@@ -2784,6 +2814,11 @@ impl MarkdownOutputConverter {
                 linkified = linkified.replace('*', super::STAR_SENTINEL);
             }
             current_line.push_str(&linkified);
+            column += match blank {
+                true if begun => linkified.len(),
+                true => 0,
+                false => text.trim_start().chars().count(),
+            };
 
             prev_span = Some(span);
         }
@@ -2853,7 +2888,7 @@ impl MarkdownOutputConverter {
                         push_plain_paragraph(
                             &mut result,
                             current_line.trim(),
-                            current_line_all_mono,
+                            current_line_all_mono.then_some(indent),
                             standing(current_line_aside, current_line_note),
                         );
                     }
@@ -2871,9 +2906,7 @@ impl MarkdownOutputConverter {
             } else if current_line_all_mono {
                 // Trailing monospace paragraph — sentinel-wrap so the fence pass
                 // fuses it with any preceding code lines.
-                result.push(MONO_SENTINEL);
-                result.push_str(current_line.trim());
-                result.push(MONO_SENTINEL);
+                push_program_line(&mut result, current_line.trim(), indent);
                 result.push('\n');
             } else {
                 let sign = standing(current_line_aside, current_line_note);
@@ -4008,14 +4041,33 @@ fn words(
     text
 }
 
+/// Modified by DocTwill: a line with one blank for each row of them.
+fn one_blank(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for c in line.chars() {
+        if c != ' ' || !out.ends_with(' ') {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Modified by DocTwill: writes a line of a program with the blanks that stand before it.
+fn push_program_line(result: &mut String, line: &str, indent: usize) {
+    result.push(MONO_SENTINEL);
+    result.extend(std::iter::repeat_n(' ', indent));
+    result.push_str(line);
+    result.push(MONO_SENTINEL);
+}
+
 /// Emit a plain (non-heading, non-list) paragraph, wrapping it in
 /// [`MONO_SENTINEL`] markers when it is entirely monospace so the fence pass
 /// can fuse a run of them into one code block.
-fn push_plain_paragraph(result: &mut String, line: &str, mono: bool, sign: Option<char>) {
-    if mono && !line.is_empty() {
-        result.push(MONO_SENTINEL);
-        result.push_str(line);
-        result.push(MONO_SENTINEL);
+///
+/// Modified by DocTwill: `mono` has the blanks before a line of a program.
+fn push_plain_paragraph(result: &mut String, line: &str, mono: Option<usize>, sign: Option<char>) {
+    if let Some(indent) = mono.filter(|_| !line.is_empty()) {
+        push_program_line(result, line, indent);
     } else {
         push_line_sign(result, line, sign);
         result.push_str(&super::no_title(line));
@@ -4054,7 +4106,11 @@ fn fence_monospace_blocks(s: &str) -> String {
     let mut code: Vec<String> = Vec::new();
     let flush_code = |code: &mut Vec<String>, out: &mut Vec<String>| {
         if !code.is_empty() {
-            let body = code.join("\n");
+            // Modified by DocTwill: what stands further to the left can be in a block of its own.
+            let blanks = |line: &String| line.len() - line.trim_start_matches(' ').len();
+            let common = code.iter().map(blanks).min().unwrap_or_default();
+            let lines: Vec<&str> = code.iter().map(|line| &line[common..]).collect();
+            let body = lines.join("\n");
             // A fence around whitespace-only content carries no information and,
             // on a scanned / blank page (whose only spans are stray whitespace),
             // it would make the page's Markdown non-empty — masking the empty

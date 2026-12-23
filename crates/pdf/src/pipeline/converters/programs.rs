@@ -5,6 +5,7 @@
 //! sentence has hardly any brackets, "=", "_" or "#".
 
 use super::paragraphs::{Place, Turn};
+use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use std::collections::HashSet;
 
@@ -95,8 +96,107 @@ struct Stretch {
     tagged: bool,
 }
 
+/// The programs of a page.
+#[derive(Default)]
+pub(super) struct Programs {
+    /// For each run whether it belongs to a program or to a command.
+    own: Vec<bool>,
+    /// Where the lines of the program begin that a run belongs to.
+    edges: Vec<Edge>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Edge {
+    left: f32,
+    /// How wide its letters are, and whether each of them is.
+    wide: f32,
+    even: bool,
+}
+
+/// The most blanks before a line, or between two words of it.
+const BLANKS: f32 = 200.;
+
+impl Programs {
+    pub(super) fn of(spans: &[&OrderedTextSpan], places: &[Option<Place>]) -> Self {
+        let own = programs(spans, places);
+        let edges = edges(spans, &own);
+        Self { own, edges }
+    }
+
+    pub(super) fn has(&self, run: usize) -> bool {
+        self.own.get(run).is_some_and(|own| *own)
+    }
+
+    /// How many letters of the program have room before a run.
+    pub(super) fn indent(&self, spans: &[&OrderedTextSpan], run: usize) -> usize {
+        let edge = self.edges.get(run).filter(|_| self.has(run));
+        edge.map_or(0, |edge| {
+            let blanks = (begins(&spans[run].span, edge.wide) - edge.left) / edge.wide;
+            blanks.round().clamp(0., BLANKS) as usize
+        })
+    }
+
+    /// The same for a run behind another one on its line. None if the letters are not as wide as each
+    /// other, since their number does not tell their place then.
+    pub(super) fn column(&self, spans: &[&OrderedTextSpan], run: usize) -> Option<usize> {
+        let edge = self.edges.get(run).filter(|edge| edge.even);
+        edge.map(|_| self.indent(spans, run))
+    }
+}
+
+/// Where the first letter of a run stands. Blanks can stand before it.
+fn begins(span: &TextSpan, wide: f32) -> f32 {
+    let blanks = span.text.chars().take_while(|c| c.is_whitespace()).count();
+    if blanks == 0 {
+        return span.bbox.x;
+    }
+    let place = span.char_x_offsets.get(blanks).copied();
+    place.unwrap_or(span.bbox.x + blanks as f32 * wide)
+}
+
+/// Where the lines of the program begin that each run belongs to. A program ends where another text or
+/// the next column begins.
+fn edges(spans: &[&OrderedTextSpan], own: &[bool]) -> Vec<Edge> {
+    let mut edges = vec![Edge::default(); own.len()];
+    let mut from = 0;
+    while from < own.len() {
+        if !own[from] {
+            from += 1;
+            continue;
+        }
+        let (mut to, mut last) = (from, spans[from].span.bbox.y);
+        while to < own.len() {
+            let span = &spans[to].span;
+            let blank = span.text.trim().is_empty();
+            if !own[to] && !blank || span.bbox.y > last + 0.5 * span.font_size {
+                break;
+            }
+            last = if blank { last } else { span.bbox.y };
+            to += 1;
+        }
+        let runs = || spans[from..to].iter().map(|s| &s.span);
+        let runs = || runs().filter(|s| !s.text.trim().is_empty());
+        let letters: usize = runs().map(|s| s.text.chars().count()).sum();
+        let wide = runs().map(|s| s.bbox.width).sum::<f32>() / letters.max(1) as f32;
+        let wide = wide.max(0.1);
+        // Each run has the same width for a letter, whatever its size and its blanks are.
+        let same = |s: &TextSpan| {
+            let own = s.bbox.width / s.text.chars().count() as f32;
+            (own - wide).abs() < 0.05 * wide && s.typewritten()
+        };
+        let edge = Edge {
+            left: runs().map(|s| begins(s, wide)).fold(f32::MAX, f32::min),
+            wide,
+            even: runs().all(same),
+        };
+        edges[from..to].fill(edge);
+        from = to.max(from + 1);
+    }
+    edges
+}
+
 /// The runs in typewriter letters that belong to a program, or to a command.
-pub(super) fn programs(spans: &[&OrderedTextSpan], places: &[Option<Place>]) -> Vec<bool> {
+fn programs(spans: &[&OrderedTextSpan], places: &[Option<Place>]) -> Vec<bool> {
     let mut stretches: Vec<Stretch> = Vec::new();
     let mut follows = false;
     for (i, s) in spans.iter().enumerate() {

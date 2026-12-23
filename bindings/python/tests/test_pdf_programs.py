@@ -1,5 +1,7 @@
 """Text in typewriter letters in a PDF: a program in its fence, a typed letter as text."""
 
+import re
+
 import doctwill
 import pytest
 from reportlab.lib.utils import simpleSplit
@@ -66,6 +68,60 @@ def test_a_few_words_in_typewriter_letters(tmp_path, words, command):
     assert (first, last) == (WORDS, MORE)
     assert few.startswith("```") == command
     assert words.split()[0] in few
+
+
+INDENTED = """\
+def ground(corn, stones):
+    flour = {"rye": 0, "wheat": 0}
+    for name, amount in corn.items():
+        if amount > 0:
+            flour[name] += amount * stones[0]
+    return flour""".split("\n")
+
+
+def by_strings(canvas, y, line, left):
+    """The blanks before the line are letters of it."""
+    canvas.drawString(left, y, line)
+
+
+def by_places(canvas, y, line, left):
+    """Nothing is painted for the blanks before the line."""
+    words = line.lstrip()
+    canvas.drawString(left + 6 * (len(line) - len(words)), y, words)
+
+
+def by_words(canvas, y, line, left):
+    """An editor paints words in colours of their own."""
+    for word in re.finditer(r"\S+", line):
+        canvas.setFillColorRGB(0.6 * (word[0] in ("def", "for", "in", "if", "return")), 0, 0)
+        canvas.drawString(left + 6 * word.start(), y, word[0])
+    canvas.setFillColorRGB(0, 0, 0)
+
+
+@pytest.mark.parametrize("draw", [by_strings, by_places, by_words])
+@pytest.mark.parametrize("left", [72, 108])
+def test_a_program_keeps_its_indents(tmp_path, draw, left):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = write(canvas, 760, WORDS, "Helvetica")
+    canvas.setFont("Courier", 10)
+    for i, line in enumerate(INDENTED):
+        draw(canvas, y - 12 * i, line, left)
+    write(canvas, y - 12 * len(INDENTED) - 14, MORE, "Helvetica")
+    canvas.save()
+    text = doctwill.load(tmp_path / "a.pdf").content.strip()
+    assert text.split("\n\n") == [WORDS, fence(INDENTED), MORE]
+
+
+@pytest.mark.parametrize("draw", [by_strings, by_places, by_words])
+def test_the_words_of_a_program_can_stand_in_columns(tmp_path, draw):
+    lines = ["wheel = stones[0]    # the upper one", "corn  = {}           # by its name"]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = write(canvas, 760, WORDS, "Helvetica")
+    canvas.setFont("Courier", 10)
+    for i, line in enumerate(lines):
+        draw(canvas, y - 12 * i, line, 72)
+    canvas.save()
+    assert doctwill.load(tmp_path / "a.pdf").content.strip().split("\n\n") == [WORDS, fence(lines)]
 
 
 def test_a_listing_without_signs_beside_a_program(tmp_path):
