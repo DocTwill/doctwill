@@ -160,6 +160,43 @@ def test_the_line_of_an_entry_can_begin_with_a_blank(tmp_path):
     )
 
 
+def test_an_entry_in_bold_type_is_no_title(tmp_path):
+    """The chapters of this file have titles that look like their entries in the contents."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    chapters = [
+        ("Introduction", []),
+        ("The Mill", TITLES[:3]),
+        ("The Oven", TITLES[:3]),
+        ("Summary", []),
+        ("Index", []),
+    ]
+    canvas.setFont("Helvetica-Bold", 16)
+    canvas.drawString(LEFT, 760, "Contents")
+    want, y = [], 730
+    for i, (chapter, sections) in enumerate(chapters):
+        for x, font, title in [(LEFT, "Helvetica-Bold", chapter), *((86, "Helvetica", s) for s in sections)]:
+            points = "." * int((420 - x - canvas.stringWidth(title, font)) / canvas.stringWidth(".", font))
+            canvas.setFont(font, SIZE)
+            canvas.drawString(x, y, f"{title} {points} {i + 2}")
+            want.append(f"{title}\t{i + 2}")
+            y -= 14 if sections else 20
+        y -= 6
+    for chapter, _ in chapters:
+        canvas.showPage()
+        canvas.setFont("Helvetica-Bold", SIZE)
+        canvas.drawString(LEFT, 760, chapter)
+        canvas.setFont("Helvetica", SIZE)
+        for i in range(6):
+            canvas.drawString(
+                LEFT, 736 - 14 * i, "The miller paid the sum for the wheel and the stones at the river."
+            )
+    canvas.save()
+    found = blocks(tmp_path)
+    assert [line.strip("*") for line in found[1 : len(want) + 1]] == want
+    titles = [line.lstrip("# ") for line in found if line.startswith("#")]
+    assert titles == ["Contents", *(chapter for chapter, _ in chapters)]
+
+
 def test_a_part_of_an_entry_is_no_heading(tmp_path):
     parts = ["..................... 5", "The Flood ..................... D"]
     # The points behind a title can also lead to nothing.

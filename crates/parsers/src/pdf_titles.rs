@@ -14,7 +14,7 @@ use doctwill_core::{Document, Kind, Source};
 use doctwill_pdf::extractors::forms::is_labels;
 use doctwill_pdf::geometry::Rect;
 use doctwill_pdf::pipeline::converters::{
-    caption, caption_number, depth, inner_stars, numbered_title,
+    caption, caption_number, depth, inner_stars, numbered_title, written,
 };
 use serde_json::{Map, Value};
 use std::{
@@ -689,6 +689,10 @@ fn plain(doc: &Document, block: usize) -> Option<(String, bool)> {
     // "**Molecular weight:** 313.4" is a value with its label.
     let behind = text.rsplit("**").next().unwrap_or_default();
     if marked && behind.contains(char::is_numeric) {
+        return None;
+    }
+    // An entry of contents.
+    if written(text) {
         return None;
     }
     // A star behind the words that no star before them opens refers to a note. Those that do not come in
