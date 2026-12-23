@@ -17,13 +17,13 @@ use doctwill_core::{Document, Kind, Source, parts, titles};
 use doctwill_pdf::extractors::forms::is_labels;
 use doctwill_pdf::geometry::Rect;
 use doctwill_pdf::pipeline::converters::{
-    caption, caption_number, depth, inner_stars, led, numbered_title,
+    caption, caption_number, depth, inner_stars, led, no_title, numbered_title,
 };
 use serde_json::{Map, Value};
 use std::{
     cell::{Cell as Count, OnceCell},
     cmp::Reverse,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
 };
 
@@ -60,6 +60,11 @@ const LIKE: usize = 2;
 const ROW: usize = 4;
 /// Blocks to look at below the number of a part.
 const NEXT: usize = 3;
+/// The letters of a running head are less than so many times as large as the text. The title of a page of a
+/// catalogue is larger.
+const HEAD: f32 = 1.6;
+/// They have less than this share of the height of their page. The title of a slide has more.
+const LOW: f32 = 0.03;
 /// How much larger than the text below them the letters of a light title are, in points.
 const LARGER: f32 = 0.4;
 /// How many times its size a line in light type is at most below the name that it goes with.
@@ -148,6 +153,11 @@ impl Place {
         })
     }
 
+    /// Whether a line at this height from the bottom of a page stands in it.
+    fn holds(self, height: f32, y: f32) -> bool {
+        (height - self.y1 - 1. ..=height - self.y0).contains(&y)
+    }
+
     /// The same place, measured from the bottom of a page of this height.
     fn rect(self, height: f32) -> Rect {
         Rect::from_points(self.x0, height - self.y1, self.x1, height - self.y0)
@@ -164,6 +174,24 @@ pub struct Titles {
     running: HashSet<usize>,
     /// The lines with the name and the number of a part that have another line right below them.
     parts: Vec<usize>,
+    /// The headings in the first or the last line of their page that are known without this pass.
+    edges: Vec<Edge>,
+    /// How many pages were read.
+    pages: usize,
+}
+
+/// A heading at the edge of its page.
+struct Edge {
+    block: usize,
+    page: usize,
+    /// Its letters and digits.
+    key: String,
+    /// Its upper edge in points.
+    top: i32,
+    /// Its letters are hardly larger than those of the text.
+    small: bool,
+    /// They are small beside the page as well.
+    low: bool,
 }
 
 impl Titles {
@@ -179,17 +207,39 @@ impl Titles {
         let Some(frame) = sheet.frames.iter().find(|frame| frame.turn == 0) else {
             return;
         };
+        self.pages += 1;
+        // The heights of the first and the last line with words.
+        let words = |line: &&Line| line.cells.iter().any(|cell| letters(&cell.text) > 0);
+        let ends = [
+            frame.lines.iter().find(words),
+            frame.lines.iter().rev().find(words),
+        ];
+        let ends = ends.map(|line| line.map_or(f32::MAX, |line| line.y));
+        let mut text = None;
         for block in blocks.clone() {
             let words = heading(doc, block).filter(|_| self.heads.len() < MAX_TITLES);
             let place = words.and_then(|_| Place::of(boxes, block));
             let Some((words, place)) = words.zip(place) else {
                 continue;
             };
-            if let Some(look) = printed(&frame.lines, place, height, words) {
+            let look = printed(&frame.lines, place, height, words);
+            if let Some(look) = look {
                 self.heads.insert(block, look);
             }
             if desk.first_copy(&place.rect(height)) {
                 self.running.insert(block);
+            }
+            if let Some(look) = look.filter(|_| ends.iter().any(|y| place.holds(height, *y))) {
+                let text = *text.get_or_insert_with(|| text_size(&frame.lines));
+                let size = look.size.0 as f32 / 2.;
+                self.edges.push(Edge {
+                    block,
+                    page: sheet.page,
+                    key: words.chars().filter(|c| c.is_alphanumeric()).collect(),
+                    top: place.y0.round() as i32,
+                    small: size < HEAD * text,
+                    low: size < LOW * height,
+                });
             }
         }
         let drawn = Drawn::of(frame);
@@ -504,21 +554,28 @@ impl Titles {
         let tied: HashSet<_> = (heads.titles.values().chain(heads.numbers.values()))
             .copied()
             .collect();
+        let running = if tagged {
+            HashSet::new()
+        } else {
+            running_heads(&self.edges, self.pages)
+        };
         // On how many pages the same words are a heading, and the last of them.
         let mut again: HashMap<String, (usize, usize)> = HashMap::new();
         for (i, block) in doc.blocks.iter().enumerate() {
             let title = titles.get(&i);
             let given = block.level.filter(|_| block.kind == Kind::Heading);
             let known = || self.heads.get(&i).copied().unwrap_or(UNSEEN);
+            let runs = running.contains(&i);
             match (title, given) {
                 (None, Some(level)) if tagged => drop(heads.given.insert(i, level)),
-                (Some(_), _) | (_, Some(_)) if tied.contains(&i) => {}
+                (Some(_), _) | (_, Some(_)) if runs || tied.contains(&i) => {}
                 (Some(look), _) => heads.looks.entry(*look).or_default().push(i),
                 (None, Some(_)) => heads.looks.entry(known()).or_default().push(i),
                 (None, None) => continue,
             }
             let text = doc.block_text(block).unwrap_or_default().replace('*', "");
-            if let Some(parts) = rank(text.trim_start_matches(['#', ' '])) {
+            let parts = rank(text.trim_start_matches(['#', ' ']));
+            if let Some(parts) = parts.filter(|_| !runs) {
                 heads.parts.insert(i, parts);
             }
             if let Source::Page { page } = block.source {
@@ -538,6 +595,7 @@ impl Titles {
         }
         let mut levels = heads.levels();
         levels.retain(|i, level| doc.blocks[*i].level != Some(*level));
+        levels.extend(running.into_iter().map(|block| (block, 0)));
         if !levels.is_empty() {
             let stars = self.found.iter().filter(|title| title.star);
             write(doc, &levels, &stars.map(|title| title.block).collect());
@@ -1849,6 +1907,50 @@ fn ended((words, title, size): (&str, Place, f32), text: &str, column: (f32, f32
     room > (word + 0.5) * size
 }
 
+/// The headings that are running heads: their words stand at the same height on three pages or more, each one
+/// or two behind the one before it, as left and right pages can have their own. The first of such a row stays
+/// a heading. Words in larger letters, as the title of a slide has them, stand on most pages of the file.
+fn running_heads(edges: &[Edge], pages: usize) -> HashSet<usize> {
+    let mut places: HashMap<(&str, i32), BTreeSet<usize>> = HashMap::new();
+    for edge in edges {
+        for top in edge.top - 1..=edge.top + 1 {
+            let place = places.entry((edge.key.as_str(), top)).or_default();
+            place.insert(edge.page);
+        }
+    }
+    // The first page of each row, and how many it has.
+    let rows = places.into_iter().map(|(place, pages)| {
+        let mut rows: Vec<(usize, usize)> = Vec::new();
+        let mut last = 0;
+        for &page in &pages {
+            match rows.last_mut() {
+                Some((_, n)) if page - last <= 2 => *n += 1,
+                _ => rows.push((page, 1)),
+            }
+            last = page;
+        }
+        (place, (rows, pages.len()))
+    });
+    let rows: HashMap<_, _> = rows.collect();
+    let again = |edge: &&Edge| {
+        let (rows, all) = &rows[&(edge.key.as_str(), edge.top)];
+        let row = rows.partition_point(|(first, _)| *first <= edge.page) - 1;
+        let (first, n) = rows[row];
+        (edge.small && edge.low || 2 * all > pages) && first < edge.page && n >= PAGES
+    };
+    edges.iter().filter(again).map(|edge| edge.block).collect()
+}
+
+/// The size in which most letters of a page are set.
+fn text_size(lines: &[Line]) -> f32 {
+    let mut sizes: HashMap<u32, usize> = HashMap::new();
+    for cell in lines.iter().flat_map(|line| &line.cells) {
+        *sizes.entry(half_points(cell.size).0).or_default() += letters(&cell.text);
+    }
+    let most = sizes.into_iter().max_by_key(|(size, n)| (*n, *size));
+    most.map_or(0., |(size, _)| size as f32 / 2.)
+}
+
 /// Write some blocks as headings and move all blocks to match. The page prints a star in some of them.
 fn write(doc: &mut Document, titles: &BTreeMap<usize, u8>, stars: &HashSet<usize>) {
     // No text has this character: it is none of Unicode.
@@ -1865,7 +1967,10 @@ fn write(doc: &mut Document, titles: &BTreeMap<usize, u8>, stars: &HashSet<usize
         };
         doc.content.push_str(before);
         doc.content.push_str(&"#".repeat(level.into()));
-        if block.kind == Kind::Heading {
+        if level == 0 {
+            let words = words.trim_start_matches('#').trim_start();
+            doc.content.push_str(&no_title(words));
+        } else if block.kind == Kind::Heading {
             doc.content.push_str(words.trim_start_matches('#'));
         } else {
             let words = match stars.contains(&i) {
@@ -1878,7 +1983,10 @@ fn write(doc: &mut Document, titles: &BTreeMap<usize, u8>, stars: &HashSet<usize
             }
         }
         at = block.end;
-        (block.kind, block.level) = (Kind::Heading, Some(level));
+        (block.kind, block.level) = match level {
+            0 => (Kind::Text, None),
+            _ => (Kind::Heading, Some(level)),
+        };
         moved.push((at, doc.content.len() as isize - at as isize));
     }
     doc.content.push_str(&old[at..]);

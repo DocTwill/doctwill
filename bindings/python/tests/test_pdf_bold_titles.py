@@ -496,7 +496,8 @@ def test_a_small_line_above_the_title_of_the_file_is_one_step_below_it(tmp_path)
 
 @pytest.mark.parametrize("kind", ["in one place", "in several places", "numbered"])
 def test_a_word_above_every_page_heads_no_others(tmp_path, kind):
-    """In one place its copies leave the text. With a number it is the title of a part."""
+    """In one place its copies leave the text, elsewhere they stay as text. With a number it is the title
+    of a part."""
     path = tmp_path / "article.pdf"
     page = canvas(path)
     want = []
@@ -505,7 +506,7 @@ def test_a_word_above_every_page_heads_no_others(tmp_path, kind):
         head = f"Part {n}" if kind == "numbered" else "Article"
         page.setFont("Helvetica-Bold", 28)
         page.drawString(72 + 40 * n * (kind == "in several places"), 735, head)
-        if n == 1 or kind != "in one place":
+        if n == 1 or kind == "numbered":
             want.append((head, 1))
         y = 690
         for words in titles:
