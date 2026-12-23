@@ -15,6 +15,7 @@ import re
 import unicodedata
 from functools import lru_cache
 
+from ._index import passage
 from ._native import _plain_scripts, _typed_scripts, _typed_title
 
 # Words of a title, in any script: a run of two or more letters or digits.
@@ -134,17 +135,17 @@ def _typed(opening):
         # The remark of a reader beside the title is no part of it.
         if not any(map(str.isalnum, text)) or _COMMENT.match(b.text.strip()):
             continue
-        dated = _YEAR.search(text)
-        entry = not dated and (_ENTRY.match(text) or lines and text[0].isdigit())
-        part = lines and not _named(text) and not any(map(str.isdigit, text))
         if (
             b.kind not in {"text", "normal"}
             or b.text.strip().count("\n") > 1
             or len(" ".join([*lines, text])) > _LETTERS
             or text.endswith(_ENDS)
-            or entry
-            or part
         ):
+            break
+        dated = _YEAR.search(text)
+        entry = not dated and (_ENTRY.match(text) or lines and text[0].isdigit())
+        part = lines and not _named(text) and not any(map(str.isdigit, text))
+        if entry or part:
             break
         label = _LABEL.match(text) and not (not lines and _PARTS.match(text))
         # The date tells the minutes of one meeting from those of the next.
@@ -163,7 +164,8 @@ def _borne_out(name, blocks):
     if len(name) > _LONGEST or all(w.isdigit() for w in words):
         return False
     for b in blocks:
-        text = _plain(b.text).casefold()
+        # Of all that a plain text lacks, only links and tags can stand within a word.
+        text = (_plain(b.text) if "](" in b.text or "<su" in b.text else b.text).casefold()
         left = [w for w in left if w not in text]
         if 3 * (len(words) - len(left)) >= 2 * len(words):
             return True
@@ -180,8 +182,9 @@ def shows(text, name):
     text = (_typed_title(text) if typed else text).replace("›", " ").casefold()
     # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text. Most of the
     # others have the title on one line.
-    if not all(word in text for word in words):
-        return False
+    for word in words:
+        if word not in text:
+            return False
     return line in text and not line.startswith("#") or line in _flat(text)
 
 
@@ -201,15 +204,23 @@ def _flat(text):
 
 def _plain(text):
     """Text without Markdown links, emphasis, heading marks and tags of raised figures, on one line."""
-    return " ".join(_plain_scripts(_LINK.sub(r"\1", text)).replace("*", " ").replace("#", " ").split())
+    if "](" in text:
+        text = _LINK.sub(r"\1", text)
+    if "<su" in text:
+        text = _plain_scripts(text)
+    return " ".join(text.replace("*", " ").replace("#", " ").split())
 
 
 def _named(text):
     """Two words with letters, or four letters of a script that puts no spaces between words: one word, such
     as "Summary" or "Résumé", or an address names a part or a place and not the document."""
-    if sum(any(c.isalpha() for c in w) for w in text.split()) >= 2:
-        return True
-    return any(_unspaced(c) for c in text) and sum(c.isalpha() for c in text) >= 4
+    words = 0
+    for word in text.split():
+        words += word.isalpha() or any(map(str.isalpha, word))
+        if words == 2:
+            return True
+    # No letter of ASCII is one of such a script.
+    return not text.isascii() and any(map(_unspaced, text)) and sum(map(str.isalpha, text)) >= 4
 
 
 def _unspaced(char):
@@ -221,8 +232,6 @@ def _unspaced(char):
 def lead(packet, name, measure, size):
     """The packet's index text with the title on its first line, or None where the index text shows the
     title already, is too short to carry it, or would exceed `size` with it."""
-    from ._index import passage
-
     view = passage(packet)
     if shows(view, name) or len(view.encode()) < _SHARE * len(name.encode()):
         return None

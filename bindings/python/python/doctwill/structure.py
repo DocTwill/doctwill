@@ -19,8 +19,8 @@ _SUB = re.compile(
     re.IGNORECASE,
 )
 _NUM = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){1,4})[.、]?\s+\S")
-# The ASCII characters that a text which one of these three matches can begin with.
-_BEGINS = frozenset("ABCINPSVabcinpsv0123456789")
+# The first two letters of the words that these look for, in lower case.
+_BEGINS = frozenset({"an", "ap", "ar", "bo", "ch", "cl", "it", "no", "pa", "se", "vo"})
 _MARKUP = re.compile(r"(?:\*\*|__|^#{1,6}\s+)")
 # Leaders of a list of contents, and three numbers in a row.
 _LISTED = re.compile(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}")
@@ -58,6 +58,10 @@ _BOUND = {
 }
 
 
+# The scope of a block that stands in none of these.
+_NOWHERE = None, None, None, None
+
+
 def _scope(b):
     s = b.source
     return s.get("sheet"), s.get("slide"), s.get("layout"), s.get("insert")
@@ -83,9 +87,14 @@ def _median(values):
     return values[half] if len(values) % 2 else (values[half - 1] + values[half]) / 2
 
 
+def begins(text):
+    """Whether a text can begin as a numbered heading does, by its first two characters. Those beyond ASCII can."""
+    first = text[:2]
+    return not first.isascii() or first[:1].isdigit() or first.lower() in _BEGINS
+
+
 def _numbering(text):
-    first = text[:1]
-    if first not in _BEGINS and first.isascii():
+    if not begins(text):
         return None
     if _SCOPE.match(text):
         return 1
@@ -159,11 +168,23 @@ def _candidates(graph):
     out = []
     lines = Lines((b.kind, b.source, b.text) for b in graph.blocks)
     for i, b in enumerate(graph.blocks):
-        if b.kind not in _TEXT or not b.text or b.source.get("sheet") or b.source.get("slide"):
+        text = b.text
+        if not text or len(text) > 192 or b.kind not in _TEXT:
             continue
-        if b.attributes.get("numeric_field") or len(b.text) > 192:
+        if (
+            body <= 0
+            and b.kind != "heading"
+            and text[0].isalpha()
+            and not begins(text)
+            and not text.isupper()
+            and "**" not in text
+            and "__" not in text
+        ):
+            # Most lines are nothing of all that is asked below.
             continue
-        text = _clean(b.text)
+        if b.source.get("sheet") or b.source.get("slide") or b.attributes.get("numeric_field"):
+            continue
+        text = _clean(text)
         if not 2 <= len(text) <= 150:
             continue
         level = _numbering(text)
@@ -205,7 +226,7 @@ def _candidates(graph):
         }
         seen[text.casefold()] += 1
         out.append(rec)
-    if not out:
+    if all(count <= 3 for count in seen.values()):
         return out
     pages = len({b.source.get("page") for b in graph.blocks})
     return [r for r in out if r["signal"] == "native" or seen[r["title"].casefold()] <= max(3, pages // 6)]
@@ -213,6 +234,8 @@ def _candidates(graph):
 
 def project(graph):
     """Derive a separate tree strictly from the current document."""
+    from .layout import Block
+
     selected = {
         v["id"]: (v["level"], v["signal"])
         for v in _candidates(graph)
@@ -230,7 +253,7 @@ def project(graph):
         if area != previous:
             stack.clear()
             previous = area
-        if b.kind in _BOUND or any(v is not None for v in area):
+        if b.kind in _BOUND or area != _NOWHERE:
             new.append(b)
             continue
         if b.kind == "heading":
@@ -240,22 +263,16 @@ def project(graph):
             while stack and stack[-1][0] >= level:
                 stack.pop()
             parent = stack[-1][1] if stack else None
-            new.append(
-                replace(
-                    b,
-                    kind="heading",
-                    parent=parent,
-                    attributes={
-                        **b.attributes,
-                        "outline_level": level,
-                        "outline_signal": reason,
-                        "boundary": True,
-                    },
-                )
-            )
+            attributes = {
+                **b.attributes,
+                "outline_level": level,
+                "outline_signal": reason,
+                "boundary": True,
+            }
+            new.append(Block(b.id, "heading", b.text, b.source, parent, attributes))
             stack.append((level, b.id))
         elif stack and (b.parent is None or b.parent in native):
-            new.append(replace(b, parent=stack[-1][1]))
+            new.append(Block(b.id, b.kind, b.text, b.source, stack[-1][1], b.attributes))
         else:
             new.append(b)
     return replace(graph, blocks=new, relations=list(graph.relations), warnings=list(graph.warnings))
@@ -653,8 +670,8 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
     lookup = {b.id: b for b in tree.blocks}
     links = _link_index(graph, lookup)
     furniture = _furniture(graph)
-    original = {b.id: b for b in graph.blocks}
-    paths = {}
+    original = {b.id: b for b in graph.blocks} if furniture else {}
+    paths, titles = {}, {}
 
     def path_to(b):
         """The headings above a block, the same for all blocks of a section."""
@@ -678,11 +695,14 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
         # A table or chart keeps all headings above it, and its own place, where the text beside it shares the passage.
         first = next(i for i, key in enumerate(c.block_ids) if lookup[key].kind in FIGURES) if c.places else 0
         path = path_to(lookup[c.block_ids[first]]) if c.places else nodes
+        for n in path:
+            if n.id not in titles:
+                titles[n.id] = _clean(n.text)
         refs = [
             {
                 "id": n.id,
                 "kind": n.kind,
-                "title": _clean(n.text),
+                "title": titles[n.id],
                 "source": n.source,
                 "signal": n.attributes.get("outline_signal", "native"),
             }

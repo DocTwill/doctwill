@@ -193,6 +193,8 @@ def _titled(parts, lookup):
 
 def _drawn(text):
     """True when text only draws: white space, punctuation (Unicode categories P and Z) and = ~ + | ^ `."""
+    if text[:1].isalnum():
+        return False
     return all(c.isspace() or c in _DRAWING or unicodedata.category(c)[0] in "PZ" for c in text)
 
 
@@ -227,7 +229,8 @@ def _head(lookup, chunk):
     if not path:
         return None
     text = heading_text(chunk.text)
-    for head in (path_line(reversed(path)), *path):
+    # The line of the whole path begins with the outermost title.
+    for head in (path_line(reversed(path)), *path) if text.startswith(path[-1]) else path[:-1]:
         if text.startswith(head) and text[len(head) : len(head) + 1] == "\n":
             return chunk.text[: len(chunk.text) - len(text) + len(head)]
     return None
