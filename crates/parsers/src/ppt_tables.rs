@@ -15,7 +15,7 @@
 use crate::{
     office::bullets::is_label,
     picture_signs::Picture,
-    ppt_pictures::{DeckStreams, records},
+    ppt_pictures::{DeckStreams, properties, records},
 };
 use office_oxide::{
     DocumentIR,
@@ -45,6 +45,9 @@ const CLIENT_TEXTBOX: u16 = 0xF00D;
 const CHILD_ANCHOR: u16 = 0xF00F;
 const TERTIARY_FOPT: u16 = 0xF122;
 const IS_TABLE: u16 = 0x039F;
+/// `[MS-ODRAW]` `fillColor`, and the flags that say whether it is used
+const FILL_COLOUR: u16 = 0x0181;
+const FILL_FLAGS: u16 = 0x01BF;
 /// `[MS-ODRAW]` §2.3.21.1 `gtextUNICODE` (WordArt UTF-16LE text) and §2.3.21.16 `fGtext` flags.
 const GTEXT_UNICODE: u16 = 0x00C0;
 const GTEXT_FLAGS: u16 = 0x00FF;
@@ -58,6 +61,7 @@ struct CellSpec {
     right: i32,
     bottom: i32,
     norm: String,
+    fill: Option<[u8; 3]>,
 }
 
 struct TableSpec {
@@ -65,6 +69,8 @@ struct TableSpec {
     cols: usize,
     /// Cells in exact stream shape order, each paired with its `(r0, c0, r1, c1)` grid rect.
     cells: Vec<(String, usize, usize, usize, usize)>,
+    /// The colour behind each of them
+    fills: Vec<Option<[u8; 3]>>,
 }
 
 /// Reconstruct `fIsTable` tables and extract visible Escher WordArt (`gtextUNICODE`)
@@ -381,7 +387,27 @@ fn parse_cell_shape(body: &[u8]) -> Option<CellSpec> {
         right,
         bottom,
         norm: extract_shape_norm(body),
+        fill: fill(body),
     })
+}
+
+/// The colour that fills a shape. A colour of the slide's scheme has a number there, which stands for it
+/// here: cells are only compared with each other. The first one is that of the background.
+fn fill(body: &[u8]) -> Option<[u8; 3]> {
+    let tables = records(body).filter(|record| matches!(record.2, FOPT | 0xF121 | TERTIARY_FOPT));
+    let (mut colour, mut filled) = (None, true);
+    for (property, complex, value) in properties(tables) {
+        match property {
+            FILL_COLOUR if !complex => colour = Some(value),
+            FILL_FLAGS if value & 0x0010_0000 != 0 => filled = value & 0x10 != 0,
+            _ => {}
+        }
+    }
+    let [red, green, blue, kind] = colour.filter(|_| filled)?.to_le_bytes();
+    if kind & 0x08 != 0 {
+        return (red != 0).then_some([red, 0, 0]);
+    }
+    Some([red, green, blue])
 }
 
 /// The edges of cells that begin and end at `sides`. Edges that lie a little apart are one: up to a
@@ -440,10 +466,16 @@ fn build_table_spec(cells: Vec<CellSpec>) -> Option<TableSpec> {
     }
     // In a table of more than a hundred rows each one is as thin as the usual distance.
     let (rows, cols, places) = grid_of(&cells, false).or_else(|| grid_of(&cells, true))?;
+    let fills = cells.iter().map(|cell| cell.fill).collect();
     let cells = (cells.into_iter().zip(places))
         .map(|(cell, (r0, c0, r1, c1))| (cell.norm, r0, c0, r1, c1))
         .collect();
-    Some(TableSpec { rows, cols, cells })
+    Some(TableSpec {
+        rows,
+        cols,
+        cells,
+        fills,
+    })
 }
 
 /// How many rows and columns the cells of a table make, and where each of them begins and ends.
@@ -720,10 +752,10 @@ fn apply_tables(elements: &mut Vec<Element>, specs: &[TableSpec]) {
 
 /// The table of `spec`, whose cells hold the elements in `spans` of `parts`.
 fn grid(spec: &TableSpec, spans: Vec<(usize, usize)>, parts: &mut [Option<Element>]) -> Element {
-    let mut grid_cells: HashMap<(usize, usize), (usize, usize, Vec<Element>)> =
-        HashMap::with_capacity(spec.cells.len());
+    let mut grid_cells = HashMap::with_capacity(spec.cells.len());
     let mut covered = vec![false; spec.rows * spec.cols];
-    for ((_, r0, c0, r1, c1), (start, end)) in spec.cells.iter().zip(spans) {
+    let cells = spec.cells.iter().zip(&spec.fills).zip(spans);
+    for (((_, r0, c0, r1, c1), fill), (start, end)) in cells {
         let content = parts[start..end].iter_mut().filter_map(Option::take);
         for r in *r0..*r1 {
             for c in *c0..*c1 {
@@ -732,7 +764,14 @@ fn grid(spec: &TableSpec, spans: Vec<(usize, usize)>, parts: &mut [Option<Elemen
                 }
             }
         }
-        grid_cells.insert((*r0, *c0), (*r1 - *r0, *c1 - *c0, content.collect()));
+        let cell = TableCell {
+            content: content.collect(),
+            col_span: (*c1 - *c0) as u32,
+            row_span: (*r1 - *r0) as u32,
+            background_color: *fill,
+            ..Default::default()
+        };
+        grid_cells.insert((*r0, *c0), cell);
     }
     let mut rows = Vec::with_capacity(spec.rows);
     for r in 0..spec.rows {
@@ -741,25 +780,16 @@ fn grid(spec: &TableSpec, spans: Vec<(usize, usize)>, parts: &mut [Option<Elemen
             if covered[r * spec.cols + c] {
                 continue;
             }
-            if let Some((rowspan, colspan, content)) = grid_cells.remove(&(r, c)) {
-                row_cells.push(TableCell {
-                    content,
-                    col_span: colspan as u32,
-                    row_span: rowspan as u32,
-                    ..Default::default()
-                });
-            } else {
-                row_cells.push(TableCell {
-                    content: Vec::new(),
-                    col_span: 1,
-                    row_span: 1,
-                    ..Default::default()
-                });
-            }
+            let cell = grid_cells.remove(&(r, c)).unwrap_or_else(|| TableCell {
+                col_span: 1,
+                row_span: 1,
+                ..Default::default()
+            });
+            row_cells.push(cell);
         }
+        // The file does not say whether the first row names the columns: it shows in how that looks.
         rows.push(TableRow {
             cells: row_cells,
-            is_header: r == 0,
             ..Default::default()
         });
     }
