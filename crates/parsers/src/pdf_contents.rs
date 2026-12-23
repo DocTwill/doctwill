@@ -5,7 +5,7 @@ use super::{
     paint::{Cell, Piece, Row},
 };
 use doctwill_pdf::pipeline::converters as contents;
-pub(super) use doctwill_pdf::pipeline::converters::written;
+pub(super) use doctwill_pdf::pipeline::converters::{unled, written};
 
 /// Letters of a paragraph that tell its place in another view of its page.
 const PLACED: usize = 12;

@@ -48,6 +48,8 @@ pub(super) struct Page<'a> {
     boxes: &'a [Area],
     /// The words of the page, where their places are known.
     spans: Option<&'a [TextSpan]>,
+    /// The numbers of pages that are painted apart from their titles.
+    numbers: HashSet<(usize, u32)>,
     lines: OnceCell<Lines<'a>>,
     named: OnceCell<bool>,
     indexed: OnceCell<bool>,
@@ -65,6 +67,7 @@ impl<'a> Page<'a> {
             pages,
             boxes,
             spans: None,
+            numbers: HashSet::new(),
             lines: OnceCell::new(),
             named: OnceCell::new(),
             indexed: OnceCell::new(),
@@ -110,6 +113,17 @@ impl<'a> Page<'a> {
         Self { indexed, ..self }
     }
 
+    /// The page has contents, and these are the numbers of its pages.
+    pub fn count<'p>(&mut self, numbers: impl Iterator<Item = &'p Piece<'p>>) {
+        self.named = OnceCell::from(true);
+        self.numbers.extend(numbers.filter_map(sign));
+    }
+
+    /// Whether a piece is one of these numbers.
+    pub fn counts(&self, piece: &Piece) -> bool {
+        !self.numbers.is_empty() && sign(piece).is_some_and(|sign| self.numbers.contains(&sign))
+    }
+
     /// Whether the page names contents.
     pub fn named(&self) -> bool {
         *(self.named).get_or_init(|| named(self.view))
@@ -128,13 +142,18 @@ impl<'a> Page<'a> {
 
     /// Whether the numbers of a list are those of pages, by their order and by the name of the page.
     pub fn lists(&self, order: &contents::Order) -> bool {
+        self.lists_as(order, || self.named())
+    }
+
+    /// The same where `named` tells whether something names contents.
+    pub fn lists_as(&self, order: &contents::Order, named: impl Fn() -> bool) -> bool {
         let rising = || {
             order.different >= RISING
                 && order.falls == 0
                 && !order.counts()
                 && self.holds(order.greatest)
         };
-        order.values >= NAMED && order.falls * ODD <= order.values && (self.named() || rising())
+        order.values >= NAMED && order.falls * ODD <= order.values && (named() || rising())
     }
 
     /// Whether rows were no contents only for want of a name.
@@ -176,6 +195,12 @@ impl<'a> Page<'a> {
         let high = |b: &Area| (b.y1.min(y1) - b.y0.max(y0)).max(0.);
         edges.map(high).sum::<f32>() * 2. > y1 - y0
     }
+}
+
+/// What tells a piece from all others: its first run, and where it begins on the page.
+fn sign(piece: &Piece) -> Option<(usize, u32)> {
+    let first = piece.bits.first()?;
+    Some((std::ptr::from_ref(first.span) as usize, first.x0.to_bits()))
 }
 
 /// The words of a page in the order of their baselines, and those that begin with a number.
@@ -238,7 +263,7 @@ struct Place {
 }
 
 /// The number of a page in a field of its own, also behind the word for a page: "S. 12".
-fn paged(text: &str) -> Option<(&str, Option<u32>)> {
+pub(super) fn paged(text: &str) -> Option<(&str, Option<u32>)> {
     let text = text.trim();
     number(text).or_else(|| {
         let at = text.find(|c: char| c.is_ascii_digit())?;
@@ -254,11 +279,13 @@ fn letters(text: &str) -> bool {
 }
 
 /// The entries of rows that are contents, one column of them after the other. `ruled` tells whether
-/// a line stands between two places in these rows.
+/// a line stands between two places in these rows, and `sure` whether their numbers are known to be
+/// those of pages.
 fn lists(
     rows: &[Vec<Slot>],
     page: &Page,
     ruled: impl Fn(f32, f32) -> bool,
+    sure: bool,
 ) -> Option<Vec<Vec<Place>>> {
     // Most tables end with something else.
     let last = |r: &Vec<Slot>| {
@@ -267,7 +294,7 @@ fn lists(
             .is_some_and(|s| paged(&s.text).is_some())
     };
     let ends = rows.iter().filter(|r| last(r)).count();
-    if ends < NAMED || ends * NAMED < rows.len() {
+    if !sure && (ends < NAMED || ends * NAMED < rows.len()) {
         return None;
     }
     let mut places: Vec<Place> = Vec::with_capacity(rows.len());
@@ -396,7 +423,7 @@ fn lists(
             && page.holds(order.greatest)
     };
     let few = order.values >= NAMED && order.falls * ODD <= order.values;
-    if few && page.named() || rising() && !crossed() {
+    if sure || few && page.named() || rising() && !crossed() {
         return Some(lists);
     }
     page.doubt.set(page.doubt.get() || few);
@@ -732,7 +759,10 @@ pub(super) fn entries<'r, 'a>(
         r.cells.len() > 1 && last.is_some_and(|c| paged(&paint::cell_text(c)).is_some())
     };
     let ends = rows.iter().filter(paged).count();
-    if ends < NAMED || ends * NAMED < rows.len() {
+    // Numbers that are painted apart from their titles have shown what they are.
+    let counted = |r: &&Row| (r.cells.last()).is_some_and(|c| page.counts(&c.lines[0]));
+    let sure = ends > 0 && rows.iter().filter(paged).all(|r| counted(&r));
+    if !sure && (ends < NAMED || ends * NAMED < rows.len()) {
         return None;
     }
     let slot = |c: &Cell| Slot {
@@ -749,7 +779,7 @@ pub(super) fn entries<'r, 'a>(
     let low = rows.iter().map(Row::low).fold(f32::MAX, f32::min);
     // An upright line between the titles and the numbers, or the end of boxes around the titles.
     let ruled = |end: f32, start: f32| level && page.crossed((end - 1., start + 1.), (low, high));
-    let Some(mut lists) = lists(&slots, page, ruled) else {
+    let Some(mut lists) = lists(&slots, page, ruled, sure) else {
         return in_index(all, own, &slots, page);
     };
     for place in lists.iter_mut().flatten() {
@@ -912,7 +942,7 @@ pub(super) fn table(rows: &[Vec<String>], page: &Page) -> Option<Vec<String>> {
         })
         .filter(|r: &Vec<&str>| !r.is_empty())
         .collect();
-    let Some(lists) = lists(&slots, page, |_, _| page.ruled()) else {
+    let Some(lists) = lists(&slots, page, |_, _| page.ruled(), false) else {
         return page.indexes(&texts).then(|| index::lines(rows));
     };
     // The letters of a printed line without its leaders.
@@ -1017,7 +1047,7 @@ impl Line {
 }
 
 /// The lines of the title in some fields: the number of the section stands beside the first one.
-fn lines<'r, 'a>(cells: &'r [Cell<'a>]) -> Vec<Vec<&'r Piece<'a>>> {
+pub(super) fn lines<'r, 'a>(cells: &'r [Cell<'a>]) -> Vec<Vec<&'r Piece<'a>>> {
     let mut out: Vec<Vec<&Piece>> = Vec::new();
     for (i, piece) in cells.iter().flat_map(|c| c.lines.iter().enumerate()) {
         match out.first_mut() {
@@ -1128,10 +1158,26 @@ impl<'r, 'a> Listing<'r, 'a> {
         out.apart = out.least(|i| out.numbered(i - 1));
         // Two lines with a small letter below a number show it.
         let shows = |&i: &usize| out.numbered(i - 1) && !out.numbered(i) && out.small(i);
-        if (1..out.lines.len()).filter(shows).nth(1).is_some() {
+        // So do all of the lines there together, if they stand closer than two entries do and none of them
+        // begins with a word that had room above it: the names of authors stand below any title.
+        let next = |&i: &usize| out.numbered(i - 1) && !out.numbered(i);
+        let apart = out.least(|i| out.numbered(i - 1) && out.numbered(i));
+        let mut more = (1..out.lines.len()).filter(next).peekable();
+        if (1..out.lines.len()).filter(shows).nth(1).is_some()
+            || more.peek().is_some() && more.all(|i| out.step(i) < apart && out.full(i))
+        {
             out.below = out.least(|i| out.numbered(i));
         }
         out
+    }
+
+    /// Whether the first word of a line had no room before the edge of the titles above it.
+    fn full(&self, i: usize) -> bool {
+        let (a, b) = (Line::of(&self.lines[i - 1].words), &self.lines[i].words);
+        let text = b[0].text();
+        let word = text.split_whitespace().next().unwrap_or("");
+        let em = a.em.max(b[0].em);
+        a.x1 + (0.3 + 0.5 * word.chars().count() as f32) * em > self.edge
     }
 
     fn numbered(&self, i: usize) -> bool {
@@ -1188,8 +1234,7 @@ impl<'r, 'a> Listing<'r, 'a> {
             return if part { Tie::Apart } else { Tie::Whole };
         }
         let (em, drop) = (a.em.max(b.em), self.step(at));
-        // The next word had no room before the edge of the titles.
-        let full = a.x1 + (0.3 + 0.5 * word.chars().count() as f32) * em > self.edge;
+        let full = self.full(at);
         let sure = self.small(at) || open || number && drop < self.below;
         // A line that stands closer to the one above it is no beginning of a title.
         let begins = before.len() == 1 && at > 1 && drop >= 1.1 * self.step(at - 1);
