@@ -5,6 +5,7 @@ mod table;
 mod text;
 mod unstyled;
 use super::Plan;
+use crate::mac_pages;
 use crate::office::fields;
 use crate::services::Session;
 use above::Head;
@@ -1093,7 +1094,7 @@ impl Reader<'_> {
         // bytes, retain the file's ANSI text and report the contradiction.
         if problem.is_some()
             && self.state.single_byte
-            && matches!(page, 932 | 936 | 949 | 950 | 1361)
+            && (matches!(page, 932 | 936 | 949 | 950 | 1361) || mac_pages::wide(page).is_some())
             && let (fallback, None) = decode(self.page, raw)
         {
             text = fallback;

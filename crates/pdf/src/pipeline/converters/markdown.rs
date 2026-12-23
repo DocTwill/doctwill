@@ -1272,6 +1272,10 @@ impl MarkdownOutputConverter {
             None => (span, Cow::Borrowed(span.text.as_str())),
         };
         if let Some(level) = self.heading_level_ratio(run, &line, body) {
+            // Bold words before others in the letters of the text are a label.
+            if lists::beside_bold(spans, at).is_some_and(|words| own(&words.text, words)) {
+                return None;
+            }
             // The number of a section tells a title in any letters, unless a sentence follows.
             let text = match sections::numbered_title(&line) {
                 Some(_) => sections::sentence(spans, at),
