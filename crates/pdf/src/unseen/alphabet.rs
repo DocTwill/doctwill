@@ -158,7 +158,7 @@ impl Alphabet {
         if !may(1) {
             return;
         }
-        let mut count = vec![0; self.ids.len()];
+        let mut count = vec![[0; 2]; self.ids.len()];
         let told: Vec<_> = rows.iter().map(|row| row.told(&key, &mut count)).collect();
         let found = |row: &Row, told: &[i32]| {
             let drawn = row.letters.iter().zip(told).filter(|(l, _)| l.drawn);
@@ -489,11 +489,15 @@ impl Row {
     /// What the shape of each letter tells: more than nothing if it stands for
     /// the letter, less if it stands for another one. So does a letter that
     /// comes again in the text without a shape of its own. Half as much tells a
-    /// shape that stands for a sign, or lies at many letters. `count` holds
-    /// nothing before and after.
-    fn told(&self, key: &Key, count: &mut [usize]) -> Vec<i32> {
+    /// shape that stands for a sign, or lies at many letters, and a letter that
+    /// comes again as a capital only: some of them look like the small ones.
+    /// `count` holds nothing before and after.
+    fn told(&self, key: &Key, count: &mut [[usize; 2]]) -> Vec<i32> {
         let drawn = || self.letters.iter().filter(|letter| letter.drawn);
-        drawn().for_each(|letter| count[letter.own] += 1);
+        for letter in drawn() {
+            count[letter.own][0] += 1;
+            count[letter.id][1] += 1;
+        }
         let told = self.letters.iter().enumerate().map(|(i, letter)| {
             let shape = self.pairs[i].map(|pair| self.shapes[pair].1);
             match self.known(i, key) {
@@ -501,12 +505,15 @@ impl Row {
                 Some(id) if id == letter.like => 2,
                 Some(_) if shape.is_some_and(|shape| key.signs[shape]) => -1,
                 Some(_) => -2,
-                None if count[letter.own] > 1 => -2,
+                None if count[letter.own][0] > 1 => -2,
+                None if count[letter.id][1] > 1 => -1,
                 None => -i32::from(shape.is_some_and(|shape| key.mixed[shape])),
             }
         });
         let told = told.collect();
-        drawn().for_each(|letter| count[letter.own] = 0);
+        for letter in drawn() {
+            (count[letter.own], count[letter.id]) = ([0; 2], [0; 2]);
+        }
         told
     }
 

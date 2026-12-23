@@ -1095,7 +1095,6 @@ UNSEEN = {
     "not painted": (BODY + "BT 3 Tr /F1 12 Tf 72 600 Td (LEAK_unpainted) Tj ET\n",),
     # Letters drawn as lines, with their text behind them.
     "drawn letters": _behind(_drawn(72, 600, "SEEN_DRAWN LINES"), "SEEN_DRAWN LINES"),
-    "drawn capitals and small letters": _behind(_drawn(72, 600, "SEEN_Insides"), "SEEN_Insides"),
     "drawn letters in single strings": (
         "% SEEN_DRAWN\n"
         + BODY
@@ -1317,6 +1316,12 @@ def test_drawn_letters_are_narrower_than_their_font(tmp_path, wide):
     content = f"{BODY}{_drawn(72, 600, text)}3 Tr {wide} Tz " + "".join(strings)
     path = _page(tmp_path / "page.pdf", content, "", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R")
     assert text in doctwill.load(path).content
+
+
+def test_a_drawn_word_can_begin_with_the_capital_of_one_of_its_letters(tmp_path):
+    # The I and the i are two shapes. The s comes again with its own.
+    path = _page(tmp_path / "page.pdf", *_behind(_drawn(72, 600, "Insides"), "Insides"))
+    assert "Insides" in doctwill.load(path).content.split()
 
 
 def test_a_label_painted_twice_keeps_its_words(tmp_path):
