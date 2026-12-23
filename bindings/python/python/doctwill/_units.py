@@ -831,7 +831,9 @@ def _names(parts, measure):
 
 
 def _shorter(header, room, measure):
-    """A row of column names in at most `room` tokens, shortened where it takes more. Empty without room for all."""
+    """A row of column names in at most `room` tokens, shortened where it takes more. Empty without room for all. Above
+    the rows of each unit a name needs no address."""
+    header = unlinked(header)
     if measure(header) <= room:
         return header
     names = _shorter_names(_row_cells(header), max(0, room))
@@ -948,7 +950,7 @@ def _below(cells, tops):
     each in its place."""
     texts = [tops[k] if cell == "↑" and k < len(tops) else cell for k, cell in enumerate(cells)]
     texts = ["" if cell in ("←", "↑") else cell for cell in texts]
-    labels = [texts[k] if cell == "↑" else "" for k, cell in enumerate(cells)]
+    labels = [unlinked(texts[k]) if cell == "↑" else "" for k, cell in enumerate(cells)]
     labels = [label if len(label) <= _LABEL else _brief(label[: _LABEL - 2]) for label in labels]
     while labels and not labels[-1]:
         labels.pop()
@@ -1032,13 +1034,29 @@ def _alone(text, a, b):
 def _label(text, a, b):
     """The first cell of a table row as a row of its own, if it is short."""
     pipe = _PIPE.search(text, a + 1, min(b, a + 2 * _LABEL))
-    cell = text[a + 1 : pipe.start()].strip() if pipe else ""
+    if text.find("](", a, pipe.start() if pipe else min(b, a + 2 * _LABEL)) >= 0:
+        cell, whole = _worded(text, a, b)
+        cell = cell if whole else ""
+    else:
+        cell = text[a + 1 : pipe.start()].strip() if pipe else ""
     return f"| {cell} |" if 0 < len(cell) <= _LABEL else ""
 
 
 def _start(text, a, b):
     """The start of the first cell of a table row, which is too long to be repeated, as a row of its own."""
-    return f"| {_brief(text[a + 1 : min(b, a + _LABEL)].strip())} |"
+    end = min(b, a + _LABEL)
+    if text.find("](", a, end + _LABEL) < 0:
+        return f"| {_brief(text[a + 1 : end].strip())} |"
+    cell, whole = _worded(text, a, b)
+    return f"| {cell if whole and len(cell) < _LABEL else _brief(cell[: _LABEL - 2])} |"
+
+
+def _worded(text, a, b):
+    """The first cell of a table row without the addresses of its links, which name no row, and whether all of it is
+    here. An address can be longer than the words of the cell by far."""
+    end = min(b, a + 40 * _LABEL)
+    pipe = _PIPE.search(text, a + 1, end)
+    return unlinked(text[a + 1 : pipe.start() if pipe else end].strip()), pipe is not None
 
 
 def _brief(cell):

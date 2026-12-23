@@ -259,13 +259,13 @@ impl Labels {
     fn add(&mut self, cell: &Cell) {
         // One cell can hold several amounts.
         let amounts = |text: &str| text.split_whitespace().all(|part| is_amount(part, false));
-        let amount = is_amount(&cell.text, false) || amounts(&cell.text);
-        if !cell.filled() || !short(&cell.text) || amount {
+        let amount = is_amount(cell.words(), false) || amounts(cell.words());
+        if !cell.filled() || !short(cell.words()) || amount {
             return;
         }
         // With the sign between two labels
         let size = |text: &str| text.chars().count() + 3;
-        let text = index::plain(&cell.text).trim().to_owned();
+        let text = index::plain(cell.words()).trim().to_owned();
         self.size += size(&text);
         self.texts.push_back(text);
         while self.size > LABEL + 3 {
