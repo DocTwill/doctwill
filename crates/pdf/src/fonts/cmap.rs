@@ -161,6 +161,22 @@ impl CMap {
         None
     }
 
+    /// Added by DocTwill: the codes that stand for one code of a font of signs each,
+    /// U+F020 to U+F0FF.
+    pub(super) fn sign_codes(&self) -> impl Iterator<Item = (u32, char)> + '_ {
+        let listed = self.chars.iter().filter_map(|(code, text)| {
+            let mut chars = text.chars();
+            let sign = chars.next().filter(|c| super::symbol_fonts::is_code(*c))?;
+            chars.next().is_none().then_some((*code, sign))
+        });
+        let runs = self.ranges.iter().flat_map(|run| {
+            let last = run.target.saturating_add(run.end - run.start);
+            let signs = run.target.max(0xF020)..=last.min(0xF0FF);
+            signs.filter_map(|sign| Some((run.start + (sign - run.target), char::from_u32(sign)?)))
+        });
+        listed.chain(runs)
+    }
+
     pub(crate) fn mixed_widths(&self) -> bool {
         self.short.is_some()
     }

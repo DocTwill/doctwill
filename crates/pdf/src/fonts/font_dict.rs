@@ -631,6 +631,7 @@ pub struct FontInfo {
     /// See [`FontInfo::usual_blank`].
     blank_memo: std::sync::OnceLock<Option<f32>>,
     pub(super) letter_scale_memo: std::sync::OnceLock<f32>,
+    pub(super) letter_codes_memo: std::sync::OnceLock<bool>,
     /// Raw `/Differences` glyph names retained by character code (simple fonts).
     /// Populated alongside the `Encoding::Custom` map during `parse_encoding`,
     /// but unlike the Custom map (which stores the *resolved* char) this keeps the
@@ -2225,6 +2226,7 @@ impl FontInfo {
             std14_memo: std::sync::OnceLock::new(),
             blank_memo: std::sync::OnceLock::new(),
             letter_scale_memo: std::sync::OnceLock::new(),
+            letter_codes_memo: std::sync::OnceLock::new(),
             diff_glyph_names,
             wmode,
             cid_vertical_metrics,
@@ -5052,7 +5054,8 @@ impl FontInfo {
             return text;
         }
         let Some(font) = self.named_glyphs().signs else {
-            return text;
+            let letter = if private { self.letter_at(c) } else { None };
+            return letter.unwrap_or(text);
         };
         let key = if private {
             Some(u32::from(c) - 0xF000)
