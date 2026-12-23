@@ -2,6 +2,8 @@
 use super::scan::{numbers, Scan};
 use crate::content::graphics_state::Matrix;
 use std::cell::Cell;
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -149,6 +151,48 @@ impl Grid {
             next = before;
             Some(item as usize)
         })
+    }
+}
+
+/// Letters by the place where they begin. The cells of a grid are so large on a very large page that
+/// each of them holds thousands.
+#[derive(Default)]
+pub(super) struct Begun(HashMap<[i32; 2], Vec<(usize, Reverse<usize>)>>);
+
+impl Begun {
+    fn part(v: f32) -> i32 {
+        (v / 8.0).floor() as i32
+    }
+
+    /// With the cell of the grid that it lies in.
+    pub fn add(&mut self, [x, y]: Point, cell: usize, letter: usize) {
+        let part = [Self::part(x), Self::part(y)];
+        self.0
+            .entry(part)
+            .or_default()
+            .push((cell, Reverse(letter)));
+    }
+
+    /// The letters that can begin within `reach` of a place, as a grid gives them: cell by cell, the
+    /// last one of each first. None where that means to look at many parts of the page.
+    pub fn near(&self, [x, y]: Point, reach: f32) -> Option<Vec<(usize, Reverse<usize>)>> {
+        let parts = |v: f32| {
+            // Rounding makes two places a little closer or farther than they are.
+            let reach = reach * 1.01 + v.abs() * 1.0e-6;
+            (Self::part(v - reach), Self::part(v + reach))
+        };
+        let ((left, right), (low, high)) = (parts(x), parts(y));
+        if right.saturating_sub(left).max(high.saturating_sub(low)) > 4 {
+            return None;
+        }
+        let mut found = Vec::new();
+        for row in low..=high {
+            for column in left..=right {
+                found.extend(self.0.get(&[column, row]).into_iter().flatten());
+            }
+        }
+        found.sort_unstable();
+        Some(found)
     }
 }
 
@@ -540,6 +584,50 @@ pub(super) fn bands(lines: &[Vec<Point>], width: f32) -> Vec<Vec<Point>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever is within reach comes in the order in which a grid gives it.
+    #[test]
+    fn letters_are_found_by_their_beginning_as_in_a_grid() {
+        let mut state = 5u32;
+        let mut next = |n: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((state >> 8) % n) as f32
+        };
+        let (mut asked, mut met) = (0, 0);
+        for round in 0..300 {
+            let side = [90.0, 700.0, 40_000.0][round % 3];
+            let page = Area([0.0, 0.0, side, side / 2.0]);
+            let (mut begun, mut grid, mut places) = (Begun::default(), Grid::default(), Vec::new());
+            for letter in 0..120 {
+                let new = [
+                    next(400) * side / 380.0 - 2.0,
+                    next(60) * side / 118.0 - 1.0,
+                ];
+                let reach = [0.5, 3.0, 11.0, 90.0][next(4) as usize];
+                let within = |old: &Point| (0..2).all(|i| (old[i] - new[i]).abs() <= reach);
+                let around = [
+                    [new[0] - reach, new[1] - reach],
+                    [new[0] + reach, new[1] + reach],
+                ];
+                let cells_around: Vec<_> = cells(page, Area::around(around)).map(|c| c.0).collect();
+                let old = cells_around.iter().flat_map(|cell| grid.at(*cell));
+                let old: Vec<usize> = old.filter(|letter| within(&places[*letter])).collect();
+                if let Some(found) = begun.near(new, reach) {
+                    let found = found.iter().filter(|(cell, _)| cells_around.contains(cell));
+                    let found = found.map(|(_, letter)| letter.0);
+                    let found: Vec<usize> = found.filter(|i| within(&places[*i])).collect();
+                    assert_eq!(found, old);
+                    (asked, met) = (asked + 1, met + usize::from(old.len() > 1));
+                }
+                for (cell, _) in cells(page, Area::around([new])) {
+                    begun.add(new, cell, letter);
+                    grid.add(cell, letter);
+                }
+                places.push(new);
+            }
+        }
+        assert!(asked > 10_000 && met > 1_000, "{asked} {met}");
+    }
 
     #[test]
     fn a_straight_path_has_the_ends_of_its_outline() {

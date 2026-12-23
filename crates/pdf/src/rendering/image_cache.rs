@@ -333,10 +333,8 @@ mod tests {
 
     #[test]
     fn inline_or_resource_dependent_images_cannot_alias() {
-        let object = Object::Dictionary(HashMap::from([(
-            "ColorSpace".into(),
-            Object::Name("paint".into()),
-        )]));
+        let paint = Object::Name("paint".into());
+        let object = Object::Dictionary([("ColorSpace".into(), paint)].into());
         let spaces = HashMap::from([("paint".into(), Object::Name("DeviceRGB".into()))]);
         assert!(Key::new(None, &object, &spaces, Transform::identity(), None).is_none());
         assert!(Key::new(

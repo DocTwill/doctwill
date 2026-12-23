@@ -307,6 +307,7 @@ pub(super) fn left_out(out: &mut Builder, first: &str, count: usize, limit: Limi
 /// Says that some things are left out, such as the charts of a sheet.
 pub(super) fn missing(out: &mut Builder, what: &str, place: &str, count: usize, limit: Limit) {
     let things = match (count, what) {
+        (1, "embedded object") => format!("an {what}"),
         (1, _) => format!("a {what}"),
         (n, "text box") => format!("{n} text boxes"),
         (n, _) => format!("{n} {what}s"),

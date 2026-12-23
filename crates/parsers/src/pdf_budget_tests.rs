@@ -31,6 +31,39 @@ fn a_branching_tree_is_counted_without_drawing_it() {
 }
 
 #[test]
+fn what_is_kept_of_a_shared_list_is_written_once() {
+    // A tree of forms that draws far too much, and many labels
+    let tree = |n: usize| {
+        let resources = format!("{FORM}/Resources<</XObject<</next {n} 0 R>>>>");
+        stream(&resources, &"/next Do ".repeat(12))
+    };
+    let mut objects: Vec<_> = (4..14).map(tree).collect();
+    objects.push(stream(FORM, "q Q"));
+    objects.push(stream(FORM, "BT (Label) Tj ET"));
+    let labels: String = (0..1000).map(|n| format!("/L{n} 14 0 R")).collect();
+    let list = format!("<</top 3 0 R{labels}>>");
+    objects.push(list.clone());
+    objects.push(format!("<</XObject{list}>>"));
+    let content = "BT (Page) Tj ET /top Do /L1 Do";
+    for resources in ["<</XObject 15 0 R>>", " 16 0 R"] {
+        let page = (format!("/Resources{resources}"), content.to_owned());
+        let pdf = pages(&vec![page; 50], &objects);
+        let before = pdf.source_bytes.len();
+        let found = bounded(pdf, 50, 1 << 20).unwrap();
+        assert_eq!((found.partial.len(), found.skipped.len()), (50, 0));
+        assert!(found.pdf.source_bytes.len() - before < list.len() + 50 * 400);
+        for page in [0, 49] {
+            let resources = found.pdf.get_page_resources(page).unwrap();
+            let kept = found
+                .pdf
+                .resolve_object(&resources.as_dict().unwrap()["XObject"]);
+            let kept = kept.unwrap().entries().unwrap().clone();
+            assert_eq!((kept.len(), kept.contains_key("L1")), (1000, true));
+        }
+    }
+}
+
+#[test]
 fn one_bare_form_can_inherit_two_different_namespaces() {
     let draw = |id| {
         let names = format!("{FORM}/Resources<</XObject<</bare 5 0 R/item {id} 0 R>>>>");

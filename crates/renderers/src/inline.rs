@@ -4,26 +4,33 @@
 //! `*emphasis*` and `_emphasis_`, code spans, links, images, `<br>`, `<sup>`
 //! and `<sub>`, autolinks and character references. Anything else stays text, character for
 //! character, so no word is lost. The closing marks are indexed once per text,
-//! so finding a closer is a binary search whatever the input. Stars pair by the rules of CommonMark.
+//! so finding a closer is a binary search whatever the input. Stars, brackets and backticks pair by
+//! the rules of CommonMark.
+use crate::definitions::Definitions;
 use doctwill_core::{
     marks::flanks,
     scripts::{self, Script},
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Span<'a> {
     Text(Cow<'a, str>),
     Strong(Vec<Span<'a>>),
     Emphasis(Vec<Span<'a>>),
+    /// Text that is crossed out, `~~old~~`.
+    Struck(Vec<Span<'a>>),
     Code(Cow<'a, str>),
+    /// The title is empty for a link or a picture that has none.
     Link {
         href: Cow<'a, str>,
+        title: Cow<'a, str>,
         text: Vec<Span<'a>>,
     },
     Image {
         alt: Cow<'a, str>,
         src: Cow<'a, str>,
+        title: Cow<'a, str>,
     },
     /// A raised (`<sup>`) or lowered (`<sub>`) run, as the Office readers write it.
     Script {
@@ -44,11 +51,17 @@ pub enum Marks {
     Scripts,
     /// The same with such backslashes. A tag behind one is a text of the file.
     EscapedScripts,
-    /// Markdown written by a reader or by a person.
+    /// Markdown written by the reader of another format.
     Markdown,
+    /// Markdown written by a person, with comments that no viewer shows.
+    Person,
 }
 
 impl Marks {
+    pub fn markdown(self) -> bool {
+        matches!(self, Marks::Markdown | Marks::Person)
+    }
+
     /// How to read a text of such a document that has backslashes.
     pub fn escaped(self) -> Self {
         match self {
@@ -81,7 +94,16 @@ pub fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
             }
         }
         Marks::Markdown => Parser::new(text).run(0, text.len(), 0),
+        Marks::Person => person(text, None),
     }
+}
+
+/// The spans of a Markdown file. A link can take its address from somewhere else in the file.
+pub(crate) fn person<'a>(text: &'a str, definitions: Option<&Definitions<'a>>) -> Vec<Span<'a>> {
+    let mut parser = Parser::new(text);
+    parser.comments = true;
+    parser.definitions = definitions;
+    parser.run(0, text.len(), 0)
 }
 
 /// The spans of a cell in a row of HTML, as the readers write it. No reader of Markdown looks for marks
@@ -118,13 +140,16 @@ pub fn owned(spans: Vec<Span<'_>>) -> Vec<Span<'static>> {
             Span::Code(t) => Span::Code(Cow::Owned(t.into_owned())),
             Span::Strong(inner) => Span::Strong(owned(inner)),
             Span::Emphasis(inner) => Span::Emphasis(owned(inner)),
-            Span::Link { href, text } => Span::Link {
+            Span::Struck(inner) => Span::Struck(owned(inner)),
+            Span::Link { href, title, text } => Span::Link {
                 href: Cow::Owned(href.into_owned()),
+                title: Cow::Owned(title.into_owned()),
                 text: owned(text),
             },
-            Span::Image { alt, src } => Span::Image {
+            Span::Image { alt, src, title } => Span::Image {
                 alt: Cow::Owned(alt.into_owned()),
                 src: Cow::Owned(src.into_owned()),
+                title: Cow::Owned(title.into_owned()),
             },
             Span::Script { raised, text } => Span::Script {
                 raised,
@@ -136,7 +161,8 @@ pub fn owned(spans: Vec<Span<'_>>) -> Vec<Span<'static>> {
 }
 
 /// The characters a reader sees, without the signs of Markdown. Raised and lowered text has its plain
-/// form, as `10³` would read `103` without its tags.
+/// form, as `10³` would read `103` without its tags. Struck text keeps its signs, because `~~40~~ 35`
+/// would read as two prices without them.
 pub fn plain(spans: &[Span<'_>]) -> String {
     let mut out = String::new();
     flat(spans, &mut out);
@@ -151,6 +177,11 @@ fn flat(spans: &[Span<'_>], out: &mut String) {
         match span {
             Span::Text(t) | Span::Code(t) => out.push_str(t),
             Span::Strong(inner) | Span::Emphasis(inner) => flat(inner, out),
+            Span::Struck(inner) => {
+                out.push_str("~~");
+                flat(inner, out);
+                out.push_str("~~");
+            }
             Span::Script { raised, text } => {
                 let [open, close] = match raised {
                     true => Script::Raised.marks(),
@@ -160,7 +191,7 @@ fn flat(spans: &[Span<'_>], out: &mut String) {
                 flat(text, out);
                 out.push_str(close);
             }
-            Span::Link { href, text } => {
+            Span::Link { href, text, .. } => {
                 let start = out.len();
                 flat(text, out);
                 let shown = &out[start..];
@@ -176,14 +207,14 @@ fn flat(spans: &[Span<'_>], out: &mut String) {
     }
 }
 
-struct Parser<'a> {
+struct Parser<'a, 'd> {
     text: &'a str,
     /// Whether it is a [cell].
     cell: bool,
-    index: Option<Index>,
-    /// The target after a closing bracket, for the end of the run that looked:
-    /// every opener before the same bracket finds the same one, so it is read once.
-    targets: std::collections::HashMap<(usize, usize), Option<(&'a str, usize)>>,
+    /// Whether comments are hidden.
+    comments: bool,
+    definitions: Option<&'d Definitions<'a>>,
+    index: Option<Index<'a>>,
 }
 
 /// A piece of a text whose emphasis is not known yet.
@@ -193,7 +224,7 @@ enum Piece<'a> {
     Row(Row),
 }
 
-/// A row of stars, or an underscore.
+/// A row of stars, an underscore, or two tildes.
 struct Row {
     /// The signs that have found no partner.
     at: usize,
@@ -229,48 +260,43 @@ impl Row {
     }
 }
 
+/// A link or a picture: `[words](address "title")`.
+#[derive(Clone, Copy)]
+struct Link<'a> {
+    /// The brackets around the words.
+    open: usize,
+    close: usize,
+    address: &'a str,
+    title: &'a str,
+    /// Where the text goes on.
+    end: usize,
+}
+
 /// Where each closing mark of the text is, found in one pass, so that every
 /// search for a closer is a binary search and no input makes the parser slow.
 #[derive(Default)]
-struct Index {
-    brackets: Vec<usize>,
-    /// The bracket that opens and the one that closes, in a [cell].
-    pairs: Vec<(usize, usize)>,
-    parens: Vec<usize>,
+struct Index<'a> {
+    links: Vec<Link<'a>>,
     /// Starts of `</sup>` and `</sub>`.
     raised: Vec<usize>,
     lowered: Vec<usize>,
-    /// Backtick runs and, for each, the next run of the same length.
-    ticks: Vec<(usize, usize)>,
-    next_tick: Vec<Option<usize>>,
+    /// Where the rows of backticks start, by their length.
+    ticks: HashMap<usize, Vec<usize>>,
 }
 
-impl Index {
-    fn new(text: &str, cell: bool) -> Self {
+impl<'a> Index<'a> {
+    fn new(text: &'a str, cell: bool, definitions: Option<&Definitions<'a>>) -> Self {
         let bytes = text.as_bytes();
         let mut index = Self::default();
-        let mut open = Vec::new();
         let mut i = 0;
         while i < bytes.len() {
-            match bytes[i] {
-                b'\\' if !cell && bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => i += 2,
-                b'[' if cell => {
-                    open.push(i);
-                    i += 1;
-                }
+            i += match bytes[i] {
+                // A backslash is a word of code, so a row of backticks behind one can end it.
+                b'\\' if !cell && escapes(bytes, i) && bytes[i + 1] != b'`' => 2,
                 b'`' => {
-                    let len = bytes[i..].iter().take_while(|&&c| c == b'`').count();
-                    index.ticks.push((i, len));
-                    i += len;
-                }
-                b']' => {
-                    index.brackets.push(i);
-                    index.pairs.extend(open.pop().map(|open| (open, i)));
-                    i += 1;
-                }
-                b')' => {
-                    index.parens.push(i);
-                    i += 1;
+                    let length = row(&bytes[i..]);
+                    index.ticks.entry(length).or_default().push(i);
+                    length
                 }
                 b'<' => {
                     match script(&bytes[i..], true) {
@@ -278,20 +304,165 @@ impl Index {
                         Some(false) => index.lowered.push(i),
                         None => {}
                     }
-                    i += 1;
+                    1
                 }
-                _ => i += 1,
-            }
+                _ => 1,
+            };
         }
-        index.pairs.sort_unstable();
-        let mut last = std::collections::HashMap::new();
-        index.next_tick = vec![None; index.ticks.len()];
-        for k in (0..index.ticks.len()).rev() {
-            let len = index.ticks[k].1;
-            index.next_tick[k] = last.insert(len, k);
-        }
+        index.links = index.links(text, cell, definitions);
         index
     }
+
+    /// Where the code ends that a row of so many backticks at `at` begins.
+    fn code(&self, at: usize, length: usize) -> Option<usize> {
+        first(self.ticks.get(&length)?, at + length)
+    }
+
+    /// The links and pictures by their first bracket. A bracket that closes belongs to the last one that
+    /// is open, and no link has another one in its words.
+    fn links(
+        &self,
+        text: &'a str,
+        cell: bool,
+        definitions: Option<&Definitions<'a>>,
+    ) -> Vec<Link<'a>> {
+        let bytes = text.as_bytes();
+        let mut links = Vec::new();
+        let mut open = Vec::new();
+        let mut last = None;
+        let mut at = 0;
+        while at < bytes.len() {
+            at += match bytes[at] {
+                // Brackets in the words of the link have no backslash in a cell.
+                b'\\' if !cell && escapes(bytes, at) => 2,
+                b'`' if !cell => {
+                    let length = row(&bytes[at..]);
+                    let close = self.code(at, length);
+                    close.map_or(length, |close| close + length - at)
+                }
+                b'<' if !cell => autolink(&text[at..]).map_or(1, |close| close + 1),
+                b'!' if !cell && bytes.get(at + 1) == Some(&b'[') => {
+                    open.push((at + 1, true));
+                    2
+                }
+                b'[' => {
+                    open.push((at, false));
+                    1
+                }
+                b']' => {
+                    let start = open.pop();
+                    let start = start
+                        .filter(|(open, picture)| *picture || last.is_none_or(|at| at < *open));
+                    let target = |open: usize| {
+                        let known = || definitions?.target(text, open, at);
+                        target(text, at, cell).or_else(known)
+                    };
+                    match start.and_then(|start| Some((start, target(start.0)?))) {
+                        Some(((open, picture), (address, title, end))) => {
+                            if !picture {
+                                last = Some(open);
+                            }
+                            links.push(Link {
+                                open,
+                                close: at,
+                                address,
+                                title,
+                                end,
+                            });
+                            end - at
+                        }
+                        None => 1,
+                    }
+                }
+                _ => 1,
+            };
+        }
+        links.sort_unstable_by_key(|link: &Link<'_>| link.open);
+        links
+    }
+}
+
+/// Whether the backslash at `at` takes the meaning from the sign behind it.
+fn escapes(bytes: &[u8], at: usize) -> bool {
+    bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation)
+}
+
+/// The length of the row of backticks at the start.
+fn row(bytes: &[u8]) -> usize {
+    bytes.iter().take_while(|b| **b == b'`').count()
+}
+
+/// What stands in the parentheses right behind the bracket at `close`: an address with a title or an
+/// empty one, and where the text goes on behind them. All else is text in parentheses.
+fn target(text: &str, close: usize, cell: bool) -> Option<(&str, &str, usize)> {
+    let bytes = text.as_bytes();
+    let blanks = |from: usize| {
+        let blank = |b: &&u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
+        from + bytes[from..].iter().take_while(blank).count()
+    };
+    bytes.get(close + 1).filter(|b| **b == b'(')?;
+    let (address, after) = address(text, blanks(close + 2))?;
+    let behind = blanks(after);
+    let (title, at) = match bytes.get(behind) {
+        Some(b'"' | b'\'' | b'(') if behind > after => {
+            let (title, after) = title(text, behind)?;
+            (title, blanks(after))
+        }
+        _ => ("", behind),
+    };
+    // `f[i](x)` in a cell is no link.
+    let leads = || address.contains([':', '/', '#', '.']) && address.contains(char::is_alphabetic);
+    (bytes.get(at) == Some(&b')') && (!cell || leads())).then_some((address, title, at + 1))
+}
+
+/// The address at `at`, and where the text goes on behind it. It can be empty.
+pub(crate) fn address(text: &str, mut at: usize) -> Option<(&str, usize)> {
+    let bytes = text.as_bytes();
+    if bytes.get(at) == Some(&b'<') {
+        let from = at + 1;
+        at = from;
+        loop {
+            at += match bytes.get(at)? {
+                b'>' => return Some((&text[from..at], at + 1)),
+                b'<' | b'\n' => return None,
+                b'\\' if escapes(bytes, at) => 2,
+                _ => 1,
+            };
+        }
+    }
+    let (from, mut depth) = (at, 0);
+    while let Some(b) = bytes.get(at) {
+        match b {
+            b'\\' if escapes(bytes, at) => at += 1,
+            // Readers take no more than 32 of them.
+            b'(' if depth == 32 => return None,
+            b'(' => depth += 1,
+            b')' if depth == 0 => break,
+            b')' => depth -= 1,
+            0..=b' ' | 127 => break,
+            _ => {}
+        }
+        at += 1;
+    }
+    (depth == 0).then_some((&text[from..at], at))
+}
+
+/// The words of the title at `at`, and where the text goes on behind it.
+pub(crate) fn title(text: &str, at: usize) -> Option<(&str, usize)> {
+    let bytes = text.as_bytes();
+    let sign = bytes.get(at).filter(|b| b"\"'(".contains(b))?;
+    let from = at + 1;
+    let mut at = from;
+    loop {
+        at += match (sign, bytes.get(at)?) {
+            (b'(', b')') => break,
+            (b'(', b'(') => return None,
+            (b'"' | b'\'', b) if b == sign => break,
+            (_, b'\\') if escapes(bytes, at) => 2,
+            _ => 1,
+        };
+    }
+    Some((&text[from..at], at + 1))
 }
 
 /// The first position in a sorted list at or after `from`.
@@ -299,19 +470,21 @@ fn first(list: &[usize], from: usize) -> Option<usize> {
     list.get(list.partition_point(|&p| p < from)).copied()
 }
 
-impl<'a> Parser<'a> {
+impl<'a> Parser<'a, '_> {
     fn new(text: &'a str) -> Self {
         Self {
             text,
             cell: false,
+            comments: false,
+            definitions: None,
             index: None,
-            targets: Default::default(),
         }
     }
 
-    fn index(&mut self) -> &Index {
-        let (text, cell) = (self.text, self.cell);
-        self.index.get_or_insert_with(|| Index::new(text, cell))
+    fn index(&mut self) -> &Index<'a> {
+        let (text, cell, definitions) = (self.text, self.cell, self.definitions);
+        self.index
+            .get_or_insert_with(|| Index::new(text, cell, definitions))
     }
 
     fn run(&mut self, start: usize, end: usize, depth: usize) -> Vec<Span<'a>> {
@@ -326,10 +499,25 @@ impl<'a> Parser<'a> {
                 add(out, Span::Text(Cow::Borrowed(&text[from..to])));
             }
         };
+        let mut comments = self.comments;
         while at < end {
             let b = bytes[at];
             match b {
-                b'\\' | b'`' | b'*' | b'_' | b'!' if self.cell => at += 1,
+                b'\\' | b'`' | b'*' | b'_' | b'~' | b'!' if self.cell => at += 1,
+                b'<' if comments && text[at..end].starts_with("<!--") => {
+                    // `<!-->` is a whole one.
+                    match text[at + 2..end].find("-->") {
+                        Some(close) => {
+                            let next = at + close + 5;
+                            let blank = next == end || bytes[next] == b' ';
+                            let one = blank && at > plain_from && bytes[at - 1] == b' ';
+                            flush(&mut out, plain_from, at - usize::from(one));
+                            (at, plain_from) = (next, next);
+                        }
+                        // None ends in what comes behind either.
+                        None => comments = false,
+                    }
+                }
                 b'\\' if at + 1 < end && bytes[at + 1].is_ascii_punctuation() => {
                     flush(&mut out, plain_from, at);
                     add(&mut out, Span::Text(Cow::Borrowed(&text[at + 1..at + 2])));
@@ -337,15 +525,8 @@ impl<'a> Parser<'a> {
                     plain_from = at;
                 }
                 b'`' => {
-                    let index = self.index();
-                    let k = index.ticks.binary_search_by_key(&at, |t| t.0);
-                    let (size, closer) = match k {
-                        Ok(k) => (
-                            index.ticks[k].1,
-                            index.next_tick[k].map(|n| index.ticks[n].0),
-                        ),
-                        Err(_) => (1, None),
-                    };
+                    let size = row(&bytes[at..]);
+                    let closer = self.index().code(at, size);
                     let open_end = at + size;
                     match closer.filter(|&close| close + size <= end && open_end <= end) {
                         Some(close) => {
@@ -364,10 +545,9 @@ impl<'a> Parser<'a> {
                         None => at = open_end.min(end),
                     }
                 }
-                b'*' | b'_' if depth < DEPTH => {
+                b'*' | b'_' | b'~' if depth < DEPTH => {
                     let size = bytes[at..end].iter().take_while(|&&c| c == b).count();
-                    // No reader writes `__`: a row of them is a place to fill in.
-                    if b == b'*' || size == 1 {
+                    if b != b'~' || size == 2 {
                         flush(&mut out, plain_from, at);
                         out.push(Piece::Row(Row::new(&text[start..end], at - start, size)));
                         plain_from = at + size;
@@ -375,26 +555,25 @@ impl<'a> Parser<'a> {
                     at += size;
                 }
                 b'!' if at + 1 < end && bytes[at + 1] == b'[' => match self.link(at + 1, end) {
-                    Some((label, href, after)) => {
+                    Some(link) => {
                         flush(&mut out, plain_from, at);
-                        let alt = unescape(&text[label.0..label.1]);
-                        let src = Cow::Borrowed(href);
-                        add(&mut out, Span::Image { alt, src });
-                        at = after;
+                        let alt = unescape(&text[link.open + 1..link.close]);
+                        let src = unescape(link.address);
+                        let title = unescape(link.title);
+                        add(&mut out, Span::Image { alt, src, title });
+                        at = link.end;
                         plain_from = at;
                     }
                     None => at += 1,
                 },
                 b'[' if depth < DEPTH => match self.link(at, end) {
-                    Some((label, href, after)) => {
+                    Some(link) => {
                         flush(&mut out, plain_from, at);
-                        let text = self.run(label.0, label.1, depth + 1);
-                        let href = match self.cell {
-                            true => unescape(href),
-                            false => Cow::Borrowed(href),
-                        };
-                        add(&mut out, Span::Link { href, text });
-                        at = after;
+                        let text = self.run(link.open + 1, link.close, depth + 1);
+                        let href = unescape(link.address);
+                        let title = unescape(link.title);
+                        add(&mut out, Span::Link { href, title, text });
+                        at = link.end;
                         plain_from = at;
                     }
                     None => at += 1,
@@ -444,7 +623,8 @@ impl<'a> Parser<'a> {
                         flush(&mut out, plain_from, at);
                         let href = Cow::Borrowed(&rest[1..close]);
                         let text = vec![Span::Text(href.clone())];
-                        add(&mut out, Span::Link { href, text });
+                        let title = "".into();
+                        add(&mut out, Span::Link { href, title, text });
                         at += close + 1;
                         plain_from = at;
                     } else {
@@ -467,69 +647,29 @@ impl<'a> Parser<'a> {
         emphasis(&text[start..end], out)
     }
 
-    /// `[label](target)` starting at the bracket: the label's range, the target
-    /// and the position after the closing parenthesis.
-    fn link(&mut self, at: usize, end: usize) -> Option<((usize, usize), &'a str, usize)> {
-        let cell = self.cell;
-        let index = self.index();
-        let close = match cell {
-            // Brackets in the words of the link have no backslash there.
-            true => {
-                let pair = index.pairs.binary_search_by_key(&at, |pair| pair.0);
-                index.pairs[pair.ok()?].1
-            }
-            false => first(&index.brackets, at + 1)?,
-        };
-        if close >= end {
-            return None;
-        }
-        let found = match self.targets.get(&(close, end)) {
-            Some(&found) => found,
-            None => {
-                let found = self.target(close, end);
-                self.targets.insert((close, end), found);
-                found
-            }
-        };
-        let (target, after) = found?;
-        Some(((at + 1, close), target, after))
-    }
-
-    /// The `(target)` right after the closing bracket at `close`, and the
-    /// position after its parenthesis.
-    fn target(&mut self, close: usize, end: usize) -> Option<(&'a str, usize)> {
-        let text = self.text;
-        if text.as_bytes().get(close + 1) != Some(&b'(') {
-            return None;
-        }
-        let paren = first(&self.index().parens, close + 2).filter(|&p| p < end)?;
-        let target = text[close + 2..paren].trim();
-        // A target with spaces or a line break is prose in parentheses.
-        if target.contains(['\n', ' ']) && !(target.starts_with('<') && target.ends_with('>')) {
-            return None;
-        }
-        let target = target
-            .strip_prefix('<')
-            .and_then(|t| t.strip_suffix('>'))
-            .unwrap_or(target);
-        // `f[i](x)` in a cell is no link.
-        let leads =
-            || target.contains([':', '/', '#', '.']) && target.contains(char::is_alphabetic);
-        (!self.cell || leads()).then_some((target, paren + 1))
+    /// The link or picture whose words begin behind the bracket at `at`, if it ends before `end`.
+    fn link(&mut self, at: usize, end: usize) -> Option<Link<'a>> {
+        let links = &self.index().links;
+        let found = links.binary_search_by_key(&at, |link| link.open).ok()?;
+        Some(links[found]).filter(|link| link.end <= end)
     }
 }
 
-/// Pairs the rows of stars and underscores. One that finds no partner is text.
+/// Pairs the rows of stars, underscores and tildes. One that finds no partner is text.
 fn emphasis<'a>(text: &'a str, pieces: Vec<Piece<'a>>) -> Vec<Span<'a>> {
     let mut out: Vec<Piece<'a>> = Vec::with_capacity(pieces.len());
     // Where the rows stand that can open.
-    let mut open: [Vec<usize>; 2] = Default::default();
+    let mut open: [Vec<usize>; 3] = Default::default();
     for piece in pieces {
         let Piece::Row(mut row) = piece else {
             out.push(piece);
             continue;
         };
-        let kind = usize::from(row.sign == b'_');
+        let kind = match row.sign {
+            b'*' => 0,
+            b'_' => 1,
+            _ => 2,
+        };
         while row.close && row.left > 0 {
             let partner = |at: &usize| matches!(&out[*at], Piece::Row(other) if other.pairs(&row));
             let Some(back) = open[kind].iter().rev().take(64).position(partner) else {
@@ -565,6 +705,7 @@ fn emphasis<'a>(text: &'a str, pieces: Vec<Piece<'a>>) -> Vec<Span<'a>> {
                 _ => open[kind].push(at),
             }
             let span = match width {
+                _ if row.sign == b'~' => Span::Struck(inner),
                 1 => Span::Emphasis(inner),
                 2 => Span::Strong(inner),
                 _ => Span::Strong(vec![Span::Emphasis(inner)]),
@@ -648,24 +789,66 @@ fn autolink(rest: &str) -> Option<usize> {
 pub fn reference(rest: &str) -> Option<(char, usize)> {
     let end = rest.bytes().take(12).position(|b| b == b';')?;
     let name = rest.get(1..end)?;
-    let ch = match name {
-        "lt" => '<',
-        "gt" => '>',
-        "amp" => '&',
-        "quot" => '"',
-        "apos" => '\'',
-        "nbsp" => '\u{a0}',
-        _ => {
-            let number = name.strip_prefix('#')?;
+    let ch = match name.strip_prefix('#') {
+        Some(number) => {
             let value = match number.strip_prefix(['x', 'X']) {
                 Some(hex) => u32::from_str_radix(hex, 16).ok()?,
                 None => number.parse().ok()?,
             };
             char::from_u32(value).filter(|&c| c != '\0')?
         }
+        None => match NAMES.iter().find(|(known, _)| *known == name) {
+            Some((_, sign)) => *sign,
+            None => {
+                let at = LATIN
+                    .split_ascii_whitespace()
+                    .position(|known| known == name)?;
+                char::from_u32(0xa0 + at as u32)?
+            }
+        },
     };
     Some((ch, end + 1))
 }
+
+/// The names of characters that people write, from the table of HTML (section 13.5).
+const NAMES: [(&str, char); 29] = [
+    ("lt", '<'),
+    ("gt", '>'),
+    ("amp", '&'),
+    ("quot", '"'),
+    ("apos", '\''),
+    ("mdash", '—'),
+    ("ndash", '–'),
+    ("hellip", '…'),
+    ("lsquo", '‘'),
+    ("rsquo", '’'),
+    ("ldquo", '“'),
+    ("rdquo", '”'),
+    ("bull", '•'),
+    ("trade", '™'),
+    ("euro", '€'),
+    ("larr", '←'),
+    ("uarr", '↑'),
+    ("rarr", '→'),
+    ("darr", '↓'),
+    ("harr", '↔'),
+    ("minus", '−'),
+    ("ne", '≠'),
+    ("le", '≤'),
+    ("ge", '≥'),
+    ("infin", '∞'),
+    ("ensp", '\u{2002}'),
+    ("emsp", '\u{2003}'),
+    ("thinsp", '\u{2009}'),
+    ("check", '✓'),
+];
+/// Those of the characters from U+00A0 to U+00FF.
+const LATIN: &str = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr \
+    deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest \
+    Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml \
+    ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig \
+    agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml \
+    eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml";
 
 /// Backslash escapes and character references only, for alternative text.
 pub fn unescape(text: &str) -> Cow<'_, str> {
@@ -721,6 +904,10 @@ mod tests {
         );
         assert_eq!(flat("<https://x.org>"), "https://x.org");
         assert_eq!(flat("a&lt;b &amp; c&#33;"), "a<b & c!");
+        assert_eq!(
+            flat("a&mdash;b &nbsp;&eacute;&yuml; &nope; &"),
+            "a—b \u{a0}éÿ &nope; &"
+        );
         assert_eq!(flat("line<br>next<br> cell"), "line\nnext\ncell");
         assert_eq!(flat("`a **b**` c"), "a **b** c");
         assert_eq!(flat("![chart](img.png)"), "chart");
@@ -730,6 +917,11 @@ mod tests {
         );
         assert_eq!(flat("price (in USD) [note]"), "price (in USD) [note]");
         assert_eq!(flat("m<sup>2</sup> and H<sub>2</sub>O"), "m² and H₂O");
+        // Without its signs the old price would be one more price.
+        assert_eq!(
+            flat("~~**40**~~ 35, 10~12 ~~~x~~~"),
+            "~~40~~ 35, 10~12 ~~~x~~~"
+        );
         assert_eq!(
             flat("10<sup>**3**</sup>, the 7<sup>th</sup>"),
             "10³, the 7th"
@@ -752,6 +944,7 @@ mod tests {
         );
         let link = |href: &'static str, text: Vec<Span<'static>>| Span::Link {
             href: href.into(),
+            title: "".into(),
             text,
         };
         let raised = |text| Span::Script { raised: true, text };
@@ -782,7 +975,8 @@ mod tests {
             ("**net ** weight", "**net ** weight"),
             ("a**(b)**c", "a**(b)**c"),
             ("**[a](https://x.org) b**", "a (https://x.org) b"),
-            ("Name:____Date:____", "Name:____Date:____"),
+            ("__a _b___ snake__case__name", "a b snake__case__name"),
+            ("____ 2024, __", "____ 2024, __"),
         ] {
             assert_eq!(flat(text), shown);
         }
@@ -791,6 +985,59 @@ mod tests {
             spans("**a *b***", Marks::Markdown),
             vec![Span::Strong(both(vec![Span::Text("b".into())]))]
         );
+    }
+
+    #[test]
+    fn brackets_pair_as_other_readers_pair_them() {
+        let link = |href: &'static str, title: &'static str, text| Span::Link {
+            href: href.into(),
+            title: title.into(),
+            text,
+        };
+        let words = |text: &'static str| vec![Span::Text(text.into())];
+        for (text, span) in [
+            (
+                "[x](https://x.org/A_(b))",
+                link("https://x.org/A_(b)", "", words("x")),
+            ),
+            (r"[x](a\)b\(c)", link("a)b(c", "", words("x"))),
+            (
+                r#"[x]( /u "A \"b\" (c)" )"#,
+                link("/u", r#"A "b" (c)"#, words("x")),
+            ),
+            ("[x](/u 'A \"b\"')", link("/u", "A \"b\"", words("x"))),
+            ("[x](<a b)c>\n(A))", link("a b)c", "A", words("x"))),
+            ("[a [b] c](d)", link("d", "", words("a [b] c"))),
+            ("[x]()", link("", "", words("x"))),
+            (
+                "[![a [b]](c)](d)",
+                link(
+                    "d",
+                    "",
+                    vec![Span::Image {
+                        alt: "a [b]".into(),
+                        src: "c".into(),
+                        title: "".into(),
+                    }],
+                ),
+            ),
+        ] {
+            assert_eq!(spans(text, Marks::Markdown), [span], "{text}");
+        }
+        for (text, shown) in [
+            ("[a [b](https://x.org) c](d)", "[a b (https://x.org) c](d)"),
+            ("[a](b(c) d", "[a](b(c) d"),
+            ("[a](b c) [d](<e\nf>)", "[a](b c) [d](<e\nf>)"),
+            ("[a](b\"c\") [d](e \"f\" g)", "a (b\"c\") [d](e \"f\" g)"),
+            ("[a `](b)` c](d)", "a ](b) c (d)"),
+            (r"`C:\` and `D:\`", r"C:\ and D:\"),
+            (r"\`a `b`", "`a b"),
+        ] {
+            assert_eq!(flat(text), shown);
+        }
+        // More of them than readers count.
+        let deep = format!("[a]({}{})", "(".repeat(33), ")".repeat(33));
+        assert_eq!(flat(&deep), deep);
     }
 
     #[test]
@@ -876,6 +1123,10 @@ mod tests {
             "x ".to_owned() + &"[".repeat(100_000) + "](" + &"a".repeat(100_000) + " b)",
             "![".repeat(50_000) + "](" + &" ".repeat(100_000) + "a b)",
             "[".repeat(50_000) + "](" + &" ".repeat(100_000) + "a)",
+            "[".repeat(50_000) + &"](a)".repeat(50_000),
+            "[a](<b".repeat(30_000) + &"[a](b 'c ".repeat(30_000) + &"[a](b (c".repeat(30_000),
+            "[a](b \"c".repeat(50_001),
+            "`a [`` ".repeat(30_000) + &"](b) ``` ".repeat(30_000),
             // References read at most 12 bytes; an autolink stops at the next opener.
             "&#x".repeat(50_000) + &"&amp".repeat(50_000),
             "<https://".repeat(50_000) + "<mailto:" + &"a".repeat(100_000),

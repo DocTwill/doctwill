@@ -6,6 +6,7 @@ use doctwill_core::{
     scripts, signs,
 };
 
+mod definitions;
 pub mod inline;
 pub mod outline;
 mod output;

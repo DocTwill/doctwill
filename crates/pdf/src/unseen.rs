@@ -29,7 +29,7 @@ use crate::extractors::TextExtractor;
 use crate::fonts::ink::{letters, KnownInk, Shows, FEW};
 use crate::fonts::known_texts::GlyphText;
 use crate::fonts::unicode_decode::TextCharIter;
-use crate::fonts::{listed, of_state, FontInfo, FontSet, FontSets, PageFont};
+use crate::fonts::{listed, of_state, FontInfo, FontSet, PageFont};
 use crate::object::{Held, Object, ObjectRef};
 use crate::optional_content::{
     annotation_is_excluded, decode_pdf_text_string, resolve_and_check_ocg_excluded,
@@ -43,11 +43,13 @@ use memchr::memmem;
 use notes::{drawings, Note};
 use scan::{all_numbers, matrix_of, name, numbers, one, pieces, plain, Piece, Scan};
 use shape::{
-    bands, cells, corners, count_cells, on, outline, straight, Area, Clip, Grid, Point, Shape,
+    bands, cells, corners, count_cells, on, outline, straight, Area, Begun, Clip, Grid, Point,
+    Shape,
 };
 use smallvec::SmallVec;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -55,6 +57,7 @@ use traced::Traced;
 
 mod alphabet;
 mod notes;
+mod pictures;
 mod rims;
 pub(crate) mod scan;
 mod shape;
@@ -122,9 +125,7 @@ const LONG: usize = 64;
 pub struct ShownPage {
     /// The content of the page, all its streams as one.
     pub content: Vec<u8>,
-    /// What the names in the content stand for, without `forms`.
-    pub resources: Object,
-    /// Forms that the new content draws.
+    /// Forms that the new content draws. The resources do not list them.
     pub forms: Vec<ShownForm>,
     /// Annotations with hidden text: their places in the list of the page, in
     /// order, and their appearances without that text. None without one.
@@ -140,13 +141,12 @@ pub struct ShownPage {
 
 /// A form without the text that it does not show at one of its places.
 pub struct ShownForm {
-    /// A name that the resources around it do not have. Empty for the
-    /// appearance of an annotation.
+    /// A name that the resources around it do not have. Forms with the same
+    /// name are the same, on all pages.
     pub name: String,
     /// The form as the file holds it.
     pub source: ObjectRef,
     pub content: Vec<u8>,
-    pub resources: Object,
     pub forms: Vec<ShownForm>,
 }
 
@@ -161,20 +161,19 @@ impl PdfDocument {
         if drawings.is_empty() && without(b"BT") && without(b"Do") {
             return None;
         }
-        let resources = self.get_page_resources(page).unwrap_or(Object::Null);
+        let resources = entries.as_dict().and_then(|page| page.get("Resources"));
+        let resources = resources.cloned().unwrap_or(Object::Null);
         let (x0, y0, x1, y1) = self.get_page_visible_box(page).ok()?;
         let area = Area([x0, y0, x1, y1]);
         let unit = entry(self, &entries, "UserUnit").as_ref().and_then(number);
         let unit = unit.filter(|unit| *unit > 0.0).unwrap_or(1.0);
-        let sets = Rc::<RefCell<FontSets>>::default();
         let inks = Rc::<RefCell<Inks>>::default();
         let scope = Rc::new(Scope {
-            names: Rc::new(Names::new(Arc::new(resources), &sets)),
+            names: Rc::new(Names::of(&resources, self).unwrap_or_default()),
             outer: None,
         });
         let read = |traced: Option<Traced>| {
             let mut walk = Walk::new(self, area, unit);
-            walk.sets = Rc::clone(&sets);
             walk.inks = Rc::clone(&inks);
             walk.traced = traced;
             walk.frames.push(Frame {
@@ -480,10 +479,11 @@ impl std::ops::Deref for Scope {
 /// The resources that names stand for. Forms can share them.
 #[derive(Default)]
 struct Names {
+    /// Where the resources stand, if they are an object of their own.
+    place: Option<ObjectRef>,
     resources: Arc<Object>,
     parts: RefCell<HashMap<&'static str, Arc<Object>>>,
     fonts: OnceCell<FontSet>,
-    sets: Rc<RefCell<FontSets>>,
     widths: RefCell<HashMap<String, Option<Rc<Widths>>>>,
     procedures: RefCell<HashMap<String, Rc<Object>>>,
     spaces: RefCell<HashMap<String, Space>>,
@@ -492,12 +492,18 @@ struct Names {
 }
 
 impl Names {
-    fn new(resources: Arc<Object>, sets: &Rc<RefCell<FontSets>>) -> Self {
-        Self {
+    /// None if the object cannot be read.
+    fn of(resources: &Object, doc: &PdfDocument) -> Option<Self> {
+        let place = resources.as_reference();
+        let resources = match place {
+            Some(id) => doc.shared_object(id).ok()?,
+            None => Arc::new(resources.clone()),
+        };
+        Some(Self {
+            place,
             resources,
-            sets: Rc::clone(sets),
             ..Self::default()
-        }
+        })
     }
 
     /// One of the dictionaries of the resources. It can hold thousands of
@@ -515,18 +521,12 @@ impl Names {
 
     fn fonts(&self, doc: &PdfDocument) -> &FontSet {
         self.fonts.get_or_init(|| {
-            let list = FontSets::list(&self.resources);
-            let known = self.sets.borrow().get(list);
-            known.unwrap_or_else(|| {
-                let mut loaded = TextExtractor::new();
-                // The library reads a string without its font in the same way.
-                let whole = doc.load_fonts(&self.resources, &mut loaded).is_ok();
-                let fonts = loaded.into_fonts();
-                if whole {
-                    self.sets.borrow_mut().keep(list, &fonts);
-                }
-                fonts
-            })
+            let mut loaded = TextExtractor::new();
+            // The library reads a string without its font in the same way.
+            let resources = self.place.map(Object::Reference);
+            let resources = resources.as_ref().unwrap_or(&self.resources);
+            let _ = doc.load_fonts(resources, &mut loaded);
+            loaded.into_fonts()
         })
     }
 
@@ -606,7 +606,7 @@ impl Names {
             masked: value("SMask").map(|mask| mask.as_name() != Some("None")),
             width: value("LW").as_ref().and_then(number),
             font: font.map(|(font, size)| {
-                let names = Rc::new(Names::new(Arc::new(listed(font)), &self.sets));
+                let names = Rc::new(Names::of(&listed(font), doc).unwrap_or_default());
                 (Rc::new(Scope { names, outer: None }), size)
             }),
         };
@@ -638,7 +638,7 @@ impl Names {
             let own = |name: &str| Some((name.to_owned(), all.as_dict()?.get(name)?.clone()));
             let own = list.as_name().and_then(own).into_iter().collect();
             let own = HashMap::from([("Properties".to_owned(), Object::Dictionary(own))]);
-            let resources = &Object::Dictionary(own);
+            let resources = &Object::Dictionary(own.into());
             let resources = Some(resources);
             let dict = resolve_bdc_properties(&list, resources, Some(doc)).unwrap_or_default();
             let off = doc.default_off();
@@ -806,11 +806,11 @@ impl Type {
         (self.font, self.widths, self.drawn) = (None, None, None);
         while let Some(here) = scope {
             if let Some(font) = here.fonts(doc).get(name) {
-                self.font = Some(font.clone());
-                self.widths = here.widths(name, font);
+                self.widths = here.widths(name, &font);
                 if font.subtype == "Type3" {
                     self.drawn = Some(Rc::new((Rc::clone(here), name.to_owned())));
                 }
+                self.font = Some(font);
                 return;
             }
             scope = here.outer.as_ref();
@@ -1463,11 +1463,10 @@ struct Walk<'d> {
     page: Area,
     unit: f32,
     frames: Vec<Frame>,
-    /// What the names in each form stand for, what they stand for in each
-    /// object with resources, and the fonts of each object that lists fonts.
+    /// What the names in each form stand for, and what they stand for in each
+    /// object with resources.
     scopes: HashMap<ObjectRef, Rc<Scope>>,
     names: HashMap<ObjectRef, Rc<Names>>,
-    sets: Rc<RefCell<FontSets>>,
     inks: Rc<RefCell<Inks>>,
     paints: Vec<Paint>,
     /// Colours of text, the paints looked at for each, and whether one of
@@ -1540,7 +1539,6 @@ impl<'d> Walk<'d> {
             frames: Vec::new(),
             scopes: HashMap::new(),
             names: HashMap::new(),
-            sets: Rc::default(),
             inks: Rc::default(),
             paints: Vec::new(),
             met: SmallVec::new(),
@@ -2789,11 +2787,7 @@ impl<'d> Walk<'d> {
         if let Some(known) = id.and_then(|id| self.names.get(&id)) {
             return Some(Rc::clone(known));
         }
-        let own = match id {
-            Some(id) => self.doc.shared_object(id).ok()?,
-            None => Arc::new(resources.clone()),
-        };
-        let new = Rc::new(Names::new(own, &self.sets));
+        let new = Rc::new(Names::of(resources, self.doc)?);
         if let Some(id) = id {
             self.names.insert(id, Rc::clone(&new));
         }
@@ -3023,6 +3017,7 @@ impl<'d> Walk<'d> {
         }
         self.join_windows();
         let (mut letters, mut places) = (Vec::<Letter>::new(), Grid::default());
+        let mut begun = Begun::default();
         // The runs that a clip cuts, and their letters.
         let mut texts = Vec::new();
         for (index, run) in self.runs.iter().enumerate() {
@@ -3063,15 +3058,27 @@ impl<'d> Walk<'d> {
                 };
                 let [x, y] = spots[4];
                 let around = [[x - reach, y - reach], [x + reach, y + reach]];
-                let known = cells(self.page, Area::around(around))
-                    .flat_map(|(cell, _)| places.at(cell))
-                    .take_while(|_| self.may(1))
-                    .find(|known| repeats(&letters[*known]));
+                let around = || cells(self.page, Area::around(around)).map(|(cell, _)| cell);
+                let repeats = |known: &usize| repeats(&letters[*known]);
+                let known = match begun.near(new.ends[0], reach) {
+                    Some(near) => near
+                        .into_iter()
+                        .filter(|(cell, _)| around().any(|around| around == *cell))
+                        .map(|(_, letter)| letter.0)
+                        .take_while(|_| self.may(1))
+                        .find(repeats),
+                    None => around()
+                        .flat_map(|cell| places.at(cell))
+                        .take_while(|_| self.may(1))
+                        .find(repeats),
+                };
                 let letter = known.unwrap_or(letters.len());
                 if known.is_none() {
+                    for (cell, _) in cells(self.page, Area::around([spots[4]])) {
+                        begun.add(new.ends[0], cell, letter);
+                        places.add(cell, letter);
+                    }
                     letters.push(new);
-                    let place = Area::around([spots[4]]);
-                    cells(self.page, place).for_each(|(cell, _)| places.add(cell, letter));
                 }
                 letters[letter].copies.push((texts.len(), text.len()));
                 letters[letter].cut |= cut[text.len()];
@@ -3273,21 +3280,27 @@ impl<'d> Walk<'d> {
             });
             cuts[mark.frame].push((mark.bytes.clone(), text));
         }
+        // A form can have any number of notes, and each of them a frame.
+        let mut changed = vec![false; self.frames.len()];
         let ends = self.ends.iter().map(|end| end.0);
-        let changed = ends.chain(self.plain.iter().copied());
-        let changed: HashSet<_> = changed.collect();
-        let cut = |note: &Note| note.frame.is_some_and(|frame| changed.contains(&frame));
+        for frame in ends.chain(self.plain.iter().copied()) {
+            changed[frame] = true;
+        }
+        let cut = |note: &Note| note.frame.is_some_and(|frame| changed[frame]);
         let notes = self.notes.iter();
         let notes = notes.filter(|note| note.apart || gone(note) || cut(note));
         let notes = Vec::from_iter(notes);
+        let mut whole = vec![false; self.frames.len()];
+        for frame in notes.iter().filter_map(|note| note.frame) {
+            whole[frame] = true;
+        }
         let mut looks: HashMap<usize, ShownForm> = HashMap::new();
         let mut forms: Vec<Vec<ShownForm>> = Vec::new();
         forms.resize_with(self.frames.len(), Vec::new);
         // A form comes after the frame that draws it.
         for (index, frame) in self.frames.iter().enumerate().rev() {
             let mut changes = std::mem::take(&mut cuts[index]);
-            let whole = index == 0 || notes.iter().any(|note| note.frame == Some(index));
-            if changes.is_empty() && !whole {
+            if changes.is_empty() && index > 0 && !whole[index] {
                 continue;
             }
             changes.sort_by_key(|(range, _)| range.start);
@@ -3301,16 +3314,14 @@ impl<'d> Walk<'d> {
                 at = range.end;
             }
             content.extend_from_slice(&frame.content[at..]);
-            let resources = Object::clone(&frame.scope.resources);
             let inner = std::mem::take(&mut forms[index]);
             let (source, parent, operands) = match frame.drawn.clone() {
                 Drawn::Form(source, parent, operands) => (source, parent, operands),
                 Drawn::Note(source) => {
                     let look = ShownForm {
-                        name: String::new(),
+                        name: new_name(source, &content),
                         source,
                         content,
-                        resources,
                         forms: inner,
                     };
                     looks.insert(index, look);
@@ -3322,7 +3333,6 @@ impl<'d> Walk<'d> {
                     let notes = notes.into_iter().map(|note| (note.index, look(note)));
                     return Some(ShownPage {
                         content,
-                        resources,
                         forms: inner,
                         notes: notes.collect(),
                         withheld,
@@ -3335,7 +3345,7 @@ impl<'d> Walk<'d> {
             };
             let around = &self.frames[parent].scope;
             let taken = |name: &String| around.drawn(self.doc, name).is_some();
-            let mut name = format!("Shown{index}");
+            let mut name = new_name(source, &content);
             while taken(&name) {
                 name.push('x');
             }
@@ -3344,12 +3354,22 @@ impl<'d> Walk<'d> {
                 name,
                 source,
                 content,
-                resources,
                 forms: inner,
             });
         }
         None
     }
+}
+
+/// A name for a form with new content. The content names the forms that it
+/// draws, so it tells all of it.
+fn new_name(source: ObjectRef, content: &[u8]) -> String {
+    let mut hash = std::hash::DefaultHasher::new();
+    source.hash(&mut hash);
+    content.hash(&mut hash);
+    let first = hash.finish();
+    hash.write_u8(1);
+    format!("Shown{first:016x}{:016x}", hash.finish())
 }
 
 /// A point of the page in the unit square of a picture.

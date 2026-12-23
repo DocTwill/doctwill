@@ -1,7 +1,7 @@
 //! Carry a header between physical grids only when the page boundary,
 //! column rules and row profiles agree. Never insert synthetic data cells.
-use super::{counts_pages, ruled};
-use doctwill_core::{Builder, Result, Source};
+use super::{counts_pages, ruled, titled};
+use doctwill_core::{Builder, Kind, Result, Source};
 use regex::{Captures, Regex};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
@@ -72,10 +72,14 @@ impl Tracker {
     pub fn emit(
         &mut self,
         out: &mut Builder,
-        r: ruled::Region,
+        mut r: ruled::Region,
         page: usize,
         height: f32,
     ) -> Result<()> {
+        if let Some(caption) = titled::lift(&mut r.fields, &mut r.merges) {
+            self.text(&caption);
+            out.prose(&caption, Kind::Caption, Source::Page { page }, None)?;
+        }
         let prev = self.tail.take();
         let label = self.label.take();
         let table = out.doc.tables.len();

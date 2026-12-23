@@ -3,7 +3,7 @@
 use crate::pdf::paint::{self, Piece, Row};
 use doctwill_core::{Merge, Shown};
 
-pub(super) fn amount(s: &str) -> bool {
+pub(crate) fn amount(s: &str) -> bool {
     // A comparison sign belongs to the measurement. A parenthesized
     // count or uncertainty can belong to the value immediately above.
     let s = s.strip_prefix(['<', '>', '≤', '≥']).unwrap_or(s).trim();
@@ -25,7 +25,7 @@ fn name(s: &str) -> bool {
 
 // The same baseline tolerance as paint::flow, measured on the smaller type.
 // Compare each line with the witness, not with the previous column.
-fn level(a: &Piece, b: &Piece) -> bool {
+pub(super) fn level(a: &Piece, b: &Piece) -> bool {
     (a.y - b.y).abs() < 0.4 * a.em.min(b.em)
 }
 
@@ -196,7 +196,7 @@ type Fields<'a> = Vec<Vec<Piece<'a>>>;
 
 /// Whether the first word of a line would have fitted behind another line of its column. A field
 /// that wraps ends a line only where the next word does not fit.
-fn room(line: &Piece, next: &Piece, width: f32) -> bool {
+pub(super) fn room(line: &Piece, next: &Piece, width: f32) -> bool {
     let text = next.text();
     let word = text.split_whitespace().next().unwrap_or_default();
     // Scripts without spaces between words can wrap behind each character.

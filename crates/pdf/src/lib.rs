@@ -68,6 +68,7 @@ pub use document::{BandRuns, PdfDocument};
 pub use error::{Error, Result};
 pub use fonts::global_cache::set_global_font_cache_capacity;
 pub use text::emphasis;
+pub use text::rtl_columns::reads_from_right;
 pub use unseen::{ShownForm, ShownPage};
 
 pub(crate) mod utils {
@@ -453,6 +454,11 @@ pub(crate) mod utils {
         all_spans: &[crate::layout::TextSpan],
         indices: &[usize],
     ) -> Vec<f32> {
+        snapped(all_spans, indices, 32)
+    }
+
+    /// The same with the number of members of a row that are kept together. See `blocks` below.
+    fn snapped(all_spans: &[crate::layout::TextSpan], indices: &[usize], block: usize) -> Vec<f32> {
         // Baseline and top of a span. A degenerate box falls back to the font
         // size so it still gets a row rather than becoming one.
         let edges = |i: usize| -> (f32, f32) {
@@ -466,7 +472,7 @@ pub(crate) mod utils {
         };
         let quadrant = |i: usize| -> i32 {
             let r = all_spans[i].rotation_degrees;
-            if !r.is_finite() {
+            if !r.is_finite() || r == 0.0 {
                 return 0;
             }
             (r / 90.0).round().rem_euclid(4.0) as i32
@@ -510,11 +516,14 @@ pub(crate) mod utils {
         // The dominant text size, to 0.5 pt. Seeding rows from one size keeps
         // the grid regular; mixing every size in would let a run centred
         // between two rows define a row of its own between them.
+        let half_points = |fs: f32| (fs * 2.0).round() as i32;
         let mut tally: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
-        for &i in indices {
-            let fs = all_spans[i].font_size;
+        // Most runs have the size of the run before them.
+        let same = |a: &usize, b: &usize| all_spans[*a].font_size == all_spans[*b].font_size;
+        for alike in indices.chunk_by(same) {
+            let fs = all_spans[alike[0]].font_size;
             if fs.is_finite() && fs > 0.0 {
-                *tally.entry((fs * 2.0).round() as i32).or_insert(0) += 1;
+                *tally.entry(half_points(fs)).or_insert(0) += alike.len();
             }
         }
         let modal = tally
@@ -565,14 +574,6 @@ pub(crate) mod utils {
         let occupies_the_same_space = |i: usize, j: usize| -> bool {
             #[cfg(test)]
             ROW_PROBES.with(|n| n.set(n.get() + 1));
-            // A blank run competes for no reading space. Producers emit
-            // space-only runs freely, and one drawn a fraction of a point under
-            // a heading at the same left edge belongs to that heading's row —
-            // separating it there would undo the rule that keeps a two-line
-            // section title whole.
-            if all_spans[i].text.trim().is_empty() || all_spans[j].text.trim().is_empty() {
-                return false;
-            }
             let ((li, ri), (lj, rj)) = (x_extent(i), x_extent(j));
             if !(li.is_finite() && ri.is_finite() && lj.is_finite() && rj.is_finite()) {
                 return false;
@@ -583,6 +584,18 @@ pub(crate) mod utils {
             }
             let shorter = (ri - li).min(rj - lj).max(0.0);
             overlap > MIN_OVERLAP_PT.max(shorter * OVERLAP_FRACTION)
+                && !all_spans[j].text.trim().is_empty()
+        };
+        // Whether a run can occupy the space of another one at all.
+        //
+        // A blank run competes for no reading space. Producers emit
+        // space-only runs freely, and one drawn a fraction of a point under
+        // a heading at the same left edge belongs to that heading's row —
+        // separating it there would undo the rule that keeps a two-line
+        // section title whole. And no overlap is wider than the narrower run.
+        let takes_space = |i: usize| {
+            let (left, right) = x_extent(i);
+            right - left > MIN_OVERLAP_PT && !all_spans[i].text.trim().is_empty()
         };
 
         // A row is remembered by the span that seeded it, and by everything
@@ -591,9 +604,15 @@ pub(crate) mod utils {
         // the row later.
         let mut rows: Vec<usize> = Vec::new();
         let mut members: Vec<Vec<usize>> = Vec::new();
+        // The ends of each block of members, once a row is long: a run asks only the
+        // blocks near it. A line can have as many runs as letters, each of which
+        // reaches a little into the next.
+        let mut blocks: Vec<Vec<(f32, f32)>> = Vec::new();
         // Wide rows of individually placed glyphs usually grow outwards.
         // Outside the row's full horizontal extent no member can overlap,
-        // whichever way the producer paints the line.
+        // whichever way the producer paints the line. Modified by DocTwill:
+        // words touch or overlap slightly, so a run may reach into the extent by
+        // as much as it may into a member.
         let mut bounds: Vec<(f32, f32)> = Vec::new();
         let mut row_of: Vec<Option<usize>> = vec![None; indices.len()];
         // Each pass appends seeds in descending baseline order. Search
@@ -619,9 +638,8 @@ pub(crate) mod utils {
             })
             .filter(|h| h.is_finite())
             .fold(0.0f32, f32::max);
-        let is_modal = |i: usize| -> bool {
-            modal.is_some_and(|m| ((all_spans[i].font_size * 2.0).round() as i32) == m)
-        };
+        let is_modal =
+            |i: usize| -> bool { modal.is_some_and(|m| half_points(all_spans[i].font_size) == m) };
 
         // Two passes over the same order: the dominant size lays down the
         // grid, then everything else attaches to it.
@@ -670,21 +688,44 @@ pub(crate) mod utils {
                 // whose space it can be competing for. A run vetoed there opens
                 // a row of its own, which is what it needs.
                 let (left, right) = x_extent(i);
+                let free = |r: usize| {
+                    let apart = |ends: &(f32, f32)| {
+                        ends.1 - left <= MIN_OVERLAP_PT || right - ends.0 <= MIN_OVERLAP_PT
+                    };
+                    let clear = |all: &[usize]| !all.iter().any(|&m| occupies_the_same_space(i, m));
+                    apart(&bounds[r])
+                        || !takes_space(i)
+                        || match blocks[r].is_empty() {
+                            true => clear(&members[r]),
+                            false => (members[r].chunks(block).zip(&blocks[r]))
+                                .all(|(block, ends)| apart(ends) || clear(block)),
+                        }
+                };
                 match best {
-                    Some((d, r, seed))
-                        if d <= ROW_BAND_TOLERANCE_PT
-                            && (left >= bounds[r].1
-                                || right <= bounds[r].0
-                                || !members[r].iter().any(|&m| occupies_the_same_space(i, m))) =>
-                    {
+                    Some((d, r, seed)) if d <= ROW_BAND_TOLERANCE_PT && free(r) => {
                         row_of[pos] = Some(seed);
                         members[r].push(i);
+                        let n = members[r].len();
+                        let wider = |ends: (f32, f32), m: usize| match takes_space(m) {
+                            true => (ends.0.min(x_extent(m).0), ends.1.max(x_extent(m).1)),
+                            false => ends,
+                        };
+                        let none = (f32::MAX, f32::MIN);
+                        if n == 2 * block {
+                            let ends = |all: &[usize]| all.iter().fold(none, |e, &m| wider(e, m));
+                            blocks[r] = members[r].chunks(block).map(ends).collect();
+                        } else if n > 2 * block && (n - 1).is_multiple_of(block) {
+                            blocks[r].push(wider(none, i));
+                        } else if let Some(ends) = blocks[r].last_mut() {
+                            *ends = wider(*ends, i);
+                        }
                         bounds[r].0 = bounds[r].0.min(left);
                         bounds[r].1 = bounds[r].1.max(right);
                     }
                     _ => {
                         rows.push(i);
                         members.push(vec![i]);
+                        blocks.push(Vec::new());
                         bounds.push((left, right));
                         row_of[pos] = Some(i);
                     }
@@ -718,7 +759,7 @@ pub(crate) mod utils {
 
     #[cfg(test)]
     mod row_tests {
-        use super::{snap_baselines_to_rows, ROW_PROBES};
+        use super::{snap_baselines_to_rows, snapped, ROW_PROBES};
         use crate::{geometry::Rect, layout::TextSpan};
 
         fn span(x: f32, y: f32, size: f32) -> TextSpan {
@@ -755,8 +796,51 @@ pub(crate) mod utils {
         }
 
         #[test]
+        fn long_rows_are_the_same_in_blocks_and_without() {
+            let mut state = 5_u64;
+            let mut below = |n: u64| {
+                state = (state.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407);
+                (state >> 33) % n
+            };
+            let mut rows = [0; 2];
+            for round in 0..60 {
+                let n = 40 + below(500);
+                let order = below(3);
+                let spans: Vec<_> = (0..n)
+                    .map(|i| {
+                        // From the left, from the right or anywhere, with a little of the next one.
+                        let at = [i, n - i, below(n)][order as usize] as f32 * 6.0;
+                        let mut run =
+                            span(at + below(5) as f32, 100.0 + below(6) as f32 * 0.4, 12.0);
+                        run.bbox.width = [1.5, 5.0, 7.5, 9.0, 40.0][below(5) as usize];
+                        match below(40) {
+                            0 => run.text = "  ".into(),
+                            1 => run.bbox.width = f32::NAN,
+                            2 if round % 5 == 0 => run.bbox.x = f32::NAN,
+                            3 => run.bbox.width = 900.0,
+                            _ => {}
+                        }
+                        run
+                    })
+                    .collect();
+                let indices: Vec<_> = (0..spans.len()).collect();
+                let whole = snapped(&spans, &indices, usize::MAX / 4);
+                for block in [1, 2, 3, 32] {
+                    let bits = |ys: &[f32]| ys.iter().map(|y| y.to_bits()).collect::<Vec<_>>();
+                    let same = bits(&snapped(&spans, &indices, block)) == bits(&whole);
+                    assert!(same, "round {round}, blocks of {block}");
+                }
+                for y in whole {
+                    rows[usize::from(y == spans[0].bbox.y)] += 1;
+                }
+            }
+            assert!(rows.iter().all(|n| *n > 1000), "{rows:?}");
+        }
+
+        #[test]
         fn wide_rows_check_interior_collisions_but_not_disjoint_extensions() {
-            for step in [-10., 10.] {
+            // Words that touch overlap by half a point.
+            for step in [-10., 10., -7.5, 7.5] {
                 let mut spans: Vec<_> = (0..4096)
                     .map(|i| span(i as f32 * step, 100., 12.))
                     .collect();

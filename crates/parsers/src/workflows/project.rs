@@ -89,6 +89,64 @@ fn word(input: &mut &[u8]) -> Option<usize> {
     Some(u16::from_le_bytes(input.split_off(..2)?.try_into().ok()?) as usize)
 }
 
+/// The tag and the data of the next record of the directory. Not every size there counts bytes.
+fn record<'a>(data: &mut &'a [u8], page: Option<u16>) -> Option<(usize, &'a [u8])> {
+    let tag = word(data)?;
+    let size = u32::from_le_bytes(data.split_off(..4)?.try_into().ok()?) as usize;
+    let rest = *data;
+    // Where the text ends whose size stands at this place.
+    let past = |at: usize| {
+        let start = at.checked_add(4)?;
+        let size = u32::from_le_bytes(rest.get(at..start)?.try_into().ok()?);
+        start.checked_add(size as usize)
+    };
+    // All tags are below 0x100, so a record ends where the second byte of a tag is zero. No name holds one.
+    let ends = |at: &usize| match rest.get(*at..) {
+        Some([]) => true,
+        Some([tag, 0, ..]) => *tag != 0,
+        _ => false,
+    };
+    let length = match tag {
+        // PROJECTVERSION stores a minor version after the four-byte major version.
+        0x09 => size.checked_add(2)?,
+        // The whole size of a reference has to be ignored (MS-OVBA 2.3.4.2.2). Excel counts the
+        // characters of the paths in it, and one of Chinese or Japanese has two bytes.
+        0x0d | 0x0e | 0x2f | 0x30 => {
+            let (text, more) = match tag {
+                0x0e => (past(0).and_then(past), 6),
+                0x30 => (past(0), 26),
+                _ => (past(0), 6),
+            };
+            let end = text.and_then(|end| end.checked_add(more));
+            end.filter(ends).unwrap_or(size)
+        }
+        // Some programs count the characters of a name in the same way.
+        0x04 | 0x05 | 0x06 | 0x0c | 0x16 | 0x19 | 0x1a | 0x1c | 0x33 if !ends(&size) => {
+            let zero = rest.iter().position(|byte| *byte == 0);
+            let counts = |end: &usize| {
+                let text = decode(page.unwrap_or(0), &rest[..*end]);
+                text.encode_utf16().count() == size
+            };
+            let end = zero.and_then(|at| at.checked_sub(1));
+            end.filter(counts).unwrap_or(size)
+        }
+        _ => size,
+    };
+    Some((tag, data.split_off(..length)?))
+}
+
+/// Excel for Mac has code pages of its own. Those of East Asia hold the letters of the ones of Windows
+/// in the same places.
+fn windows(page: u16) -> u16 {
+    match page {
+        10001 => 932,
+        10002 => 950,
+        10003 => 949,
+        10008 => 936,
+        page => page,
+    }
+}
+
 fn expand(mut input: &[u8], limit: usize) -> Option<Vec<u8>> {
     if input.split_off_first()? != &1 {
         return None;
@@ -163,28 +221,17 @@ fn stream(
     expand(bytes.get(offset..)?, *left)
 }
 
-fn decode(page: u16, bytes: &[u8]) -> Option<String> {
-    // Code page zero means the writer's system default. Only invariant ASCII is safe.
-    if page == 0 {
-        return Some(
-            bytes
-                .iter()
-                .map(|&b| {
-                    if b.is_ascii() {
-                        b as char
-                    } else {
-                        char::REPLACEMENT_CHARACTER
-                    }
-                })
-                .collect(),
-        );
+pub(super) fn decode(page: u16, bytes: &[u8]) -> String {
+    if let Some(encoding) = codepage::to_encoding_no_replacement(page) {
+        return encoding.decode_without_bom_handling(bytes).0.into_owned();
     }
-    Some(
-        codepage::to_encoding_no_replacement(page)?
-            .decode_without_bom_handling(bytes)
-            .0
-            .into_owned(),
-    )
+    // Code page zero means the writer's system default, and some pages of Excel for Mac have no
+    // table here. Only invariant ASCII is safe.
+    let safe = |byte: &u8| match byte.is_ascii() {
+        true => *byte as char,
+        false => char::REPLACEMENT_CHARACTER,
+    };
+    bytes.iter().map(safe).collect()
 }
 
 pub(super) fn read(bytes: Vec<u8>) -> Option<Project> {
@@ -222,17 +269,14 @@ fn read_in(bytes: &[u8], prefix: &str) -> Option<Project> {
     let mut seen = HashSet::new();
     let (mut name, mut part, mut offset, mut standard) = (None, None, None, None);
     while !data.is_empty() {
-        let tag = word(&mut data)?;
-        let size = u32::from_le_bytes(data.split_off(..4)?.try_into().ok()?) as usize;
-        // PROJECTVERSION stores a minor version after the four-byte major version.
-        let field = data.split_off(..size.checked_add(usize::from(tag == 9) * 2)?)?;
+        let (tag, field) = record(&mut data, page)?;
         match tag {
-            3 => page = Some(u16::from_le_bytes(field.try_into().ok()?)),
+            3 => page = Some(windows(u16::from_le_bytes(field.try_into().ok()?))),
             0x0f => count = Some(u16::from_le_bytes(field.try_into().ok()?) as usize),
-            0x19 => name = Some(decode(page?, field)?),
+            0x19 => name = Some(decode(page?, field)),
             0x47 => name = Some(wide(field)?),
             0x32 => part = Some(wide(field)?),
-            0x1a => part = Some(decode(page?, field)?),
+            0x1a => part = Some(decode(page?, field)),
             0x31 => offset = Some(u32::from_le_bytes(field.try_into().ok()?) as usize),
             0x21 | 0x22 => standard = Some(tag == 0x21),
             0x2b => {
@@ -241,7 +285,7 @@ fn read_in(bytes: &[u8], prefix: &str) -> Option<Project> {
                     return None;
                 }
                 let raw = stream(&mut file, prefix, &part.take()?, offset.take()?, &mut left)?;
-                let code = decode(page?, &raw)?;
+                let code = decode(page?, &raw);
                 if code.trim().is_empty() || code.contains('\0') {
                     return None;
                 }
@@ -270,10 +314,10 @@ fn read_in(bytes: &[u8], prefix: &str) -> Option<Project> {
                 .read_to_end(&mut text)
                 .is_ok()
         });
-    let access = match decode(page?, &text).filter(|_| found) {
-        Some(text) => access(&text),
+    let access = match found {
+        true => access(&decode(page?, &text)),
         // Without this stream nothing says that the code may be shown, nor that it may not.
-        None => Access::default(),
+        false => Access::default(),
     };
     let mut form_designs = HashMap::new();
     if !access.locked {
@@ -311,8 +355,60 @@ mod tests {
     }
     #[test]
     fn unknown_system_codepage_preserves_only_ascii() {
-        assert_eq!(decode(0, b"'\x81").unwrap(), "'�");
-        assert_eq!(decode(932, &[0x93, 0xfa, 0x96, 0x7b]).unwrap(), "日本");
+        assert_eq!(decode(0, b"'\x81"), "'�");
+        assert_eq!(decode(10029, b"Sub A\x8e"), "Sub A�");
+        assert_eq!(decode(932, &[0x93, 0xfa, 0x96, 0x7b]), "日本");
+    }
+    /// The tags of a directory and the length of what stands behind them.
+    fn tags(mut data: &[u8], page: u16) -> Option<Vec<(usize, usize)>> {
+        let mut found = vec![];
+        while !data.is_empty() {
+            let (tag, field) = record(&mut data, Some(page))?;
+            found.push((tag, field.len()));
+        }
+        Some(found)
+    }
+    #[test]
+    fn a_name_whose_size_counts_characters_ends_before_the_next_tag() {
+        // The name of the first module of a Chinese workbook, with three characters in five bytes.
+        let name = [0xc4, 0xa3, 0xbf, 0xe9, 0x31];
+        for size in [3, 5] {
+            let mut data = vec![0x19, 0, size, 0, 0, 0];
+            data.extend(name);
+            data.extend([0x47, 0, 6, 0, 0, 0, 0x21, 0x6a, 0x57, 0x57, 0x31, 0]);
+            data.extend([0x1a, 0, size, 0, 0, 0]);
+            data.extend(name);
+            data.extend([0x2b, 0, 0, 0, 0, 0]);
+            let all = [(0x19, 5), (0x47, 6), (0x1a, 5), (0x2b, 0)];
+            assert_eq!(tags(&data, 936).unwrap(), all, "{size}");
+        }
+        // Four characters do not fit, and nothing says what the size counts.
+        let mut data = vec![0x19, 0, 4, 0, 0, 0];
+        data.extend(name);
+        data.extend([0x2b, 0, 0, 0, 0, 0]);
+        assert!(tags(&data, 936).is_none());
+        assert!(tags(&data[..11], 936).is_none());
+    }
+    #[test]
+    fn the_whole_size_of_a_reference_does_not_count() {
+        let path = [0x2a, 0x5c, 0x47, 0xa4, 0xa4, 0xa4, 0xe5];
+        let text = |size: u32| [&size.to_le_bytes()[..], &path[..]].concat();
+        for (tag, texts, more) in [(0x0d, 1, 6), (0x2f, 1, 6), (0x0e, 2, 6), (0x30, 1, 26)] {
+            let whole = (4 + path.len()) * texts + more;
+            // The two characters of the path have four bytes. The last number of 0x30 is one.
+            for size in [whole, whole - 2 * texts, whole - 4, 0] {
+                let mut data = vec![tag, 0];
+                data.extend((size as u32).to_le_bytes());
+                (0..texts).for_each(|_| data.extend(text(7)));
+                data.extend(vec![0; more - 4]);
+                data.extend([1, 0, 0, 0, 0x10, 0, 0, 0, 0, 0]);
+                let read = tags(&data, 950).unwrap();
+                assert_eq!(read, [(tag as usize, whole), (0x10, 0)], "{tag} {size}");
+            }
+        }
+        // Without sound sizes inside, the whole one is all there is.
+        let read = tags(&[0x0d, 0, 4, 0, 0, 0, 9, 9, 9, 9, 0x10, 0, 0, 0, 0, 0], 950);
+        assert_eq!(read.unwrap(), [(0x0d, 4), (0x10, 0)]);
     }
     #[test]
     fn overlapping_backreferences_are_local_to_the_chunk_and_bounded() {

@@ -11,8 +11,17 @@ from pathlib import Path
 from ._beside import apart
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
-from ._index import FIGURES, headed, project, unsigned
-from ._native import Loader, _fits_bytes, _formula_text, _json, _json_within, _value_text, cad_lettering
+from ._index import FIGURES, headed, path_line, project, unsigned
+from ._native import (
+    Loader,
+    _fits_bytes,
+    _formula_text,
+    _json,
+    _json_left,
+    _json_within,
+    _value_text,
+    cad_lettering,
+)
 from ._units import _whole
 from .layers import ChunkPacket
 from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
@@ -43,6 +52,12 @@ def _fits(payload, limit, measure):
         if counter is not None:
             return counter.fits(text, limit)
     return measure(text) <= limit
+
+
+def _left(payload, limit, measure):
+    """How many bytes of its budget the JSON of a packet leaves at least. None where it may take more, or where the
+    budget counts something else. What the packet gets later is then measured alone (`_json_left`)."""
+    return _json_left(payload, limit) if getattr(measure, "_byte_bound", False) else None
 
 
 def _halves(text, pieces):
@@ -180,6 +195,8 @@ def _repeatable(value):
 
 def _short(fields, omitted, path=""):
     """The fields whose values each packet can repeat; the paths of the others go to omitted."""
+    if _json_within(fields, _REPEATED):
+        return dict(fields)
     out = {}
     for key, value in fields.items():
         if _repeatable(value):
@@ -523,7 +540,7 @@ class AgentDocument:
         text = chunk.text
         if b.kind in {"formula", "procedure", "control"} and (told := [_value_text(t) for t in path]) != path:
             # The title of a table can be the path of a file.
-            first, rest = " › ".join(path) + "\n", " › ".join(told) + "\n"
+            first, rest = path_line(path) + "\n", path_line(told) + "\n"
             text = rest + text.removeprefix(first) if text.startswith(first) else text
             path = told
         item = {
@@ -823,9 +840,17 @@ class AgentDocument:
                     compact = data["sheet"] + "\n" + " | ".join(c["value"] for c in view)
                     if measure(compact) <= text_budget:
                         item["text"] = compact
-            tables = [self._tables[t] for t in _table_numbers(chunk) if t < len(self._tables)]
-            titled, tall = (any(table[key] for table in tables) for key in ("titled", "tall"))
-            if not chunk.places:
+            titled = tall = False
+            if self._tables:
+                tables = [self._tables[t] for t in _table_numbers(chunk) if t < len(self._tables)]
+                titled, tall = (any(table[key] for table in tables) for key in ("titled", "tall"))
+            left = _left({**item, "index_text": item["text"]} if chunk.places else item, max_size, measure)
+            if left is not None:
+                fitted = (item,)
+                if chunk.places:
+                    # That index text goes again, at least a byte for each of its characters.
+                    left += len(item["text"])
+            elif not chunk.places:
                 fitted = self._fit(item, max_size, text_budget, measure, block_ids=chunk.block_ids)
             elif _fits({**item, "index_text": item["text"]}, max_size, measure):
                 fitted = (item,)
@@ -834,13 +859,14 @@ class AgentDocument:
             for packet in fitted:
                 if graph_aided or index_titles:
                     # An already-split row must never index a sibling column's value.
-                    packets = self._with_context(packet, chunk, max_size, text_budget, measure)
+                    packets = self._with_context(packet, chunk, max_size, text_budget, measure, left)
                 else:
-                    packets = (packet,)
-                for ready in packets:
+                    packets = ((packet, left),)
+                for ready, rest in packets:
                     ready = ChunkPacket(
                         ready, text_budget, titled=titled, tall=tall, headings=self.graph._headings
                     )
+                    ready._left = rest
                     yield self._lettered(ready, chunk, max_size, measure, cuts)
 
     def _lettered(self, packet, chunk, budget, measure, cuts):
@@ -872,7 +898,11 @@ class AgentDocument:
             packet["index_text"] = index.replace(text, packet._lettering, 1)
         else:
             return packet
-        if not _fits(packet, budget, measure):
+        if packet._left is not None:
+            # The other index text goes, at least a byte for each of its characters.
+            left = packet._left + len(index)
+            packet._left = _json_left({"index_text": packet["index_text"]}, left)
+        if packet._left is None and not _fits(packet, budget, measure):
             packet["index_text"] = index
         return packet
 
@@ -923,8 +953,9 @@ class AgentDocument:
             words = self._lettering_words[key] = ([a for a, _ in found], [b for _, b in found])
         return words
 
-    def _with_context(self, packet, chunk, budget, text_budget, measure):
-        """Include only grounded context that fits after preserving all primary evidence."""
+    def _with_context(self, packet, chunk, budget, text_budget, measure, left=None):
+        """Include only grounded context that fits after preserving all primary evidence. Each packet comes with what it
+        leaves of its budget (`_left`), as the one given does."""
         refs = [{**ref, "id": self._ids[ref["id"]]} for ref in chunk.context_nodes]
         if packet["category"] in {"prose", "drawing"} and len(packet["evidence"]) != len(chunk.block_ids):
             # A local cross-reference cannot follow a sibling into another packet.
@@ -981,15 +1012,16 @@ class AgentDocument:
         views = [plain, index] if plain != index and measure(plain) <= text_budget else [index]
         for view in views:
             extra = {"context_nodes": refs, "index_text": view}
-            if _fits({**packet, **extra}, budget, measure):
-                yield {**packet, **extra}
+            rest = None if left is None else _json_left(extra, left)
+            if rest is not None or _fits({**packet, **extra}, budget, measure):
+                yield {**packet, **extra}, rest
                 return
         if plain := _without_cells(packet):
             yield from self._with_context(plain, chunk, budget, text_budget, measure)
             return
         # Do not sacrifice a primary cell or its formula for optional breadcrumbs.
         if _fits({**packet, "context_nodes": refs}, budget, measure):
-            yield {**packet, "context_nodes": refs}
+            yield {**packet, "context_nodes": refs}, None
             return
 
         # Keep each cited value together with its address and key provenance.
@@ -1071,12 +1103,12 @@ class AgentDocument:
             return
         limited = {**packet, "context_nodes": compact, "context_omitted": len(refs) - len(compact)}
         if _fits(limited, budget, measure):
-            yield limited
+            yield limited, None
         elif _fits({**packet, "context_omitted": len(refs)}, budget, measure):
-            yield {**packet, "context_omitted": len(refs)}
+            yield {**packet, "context_omitted": len(refs)}, None
         else:
             # No extra space. A caller can detect the fallback from missing context_nodes.
-            yield packet
+            yield packet, None
 
 
 def read_agent(path, *, include_workflows=False, sheet_mode="tables", ocr=None):

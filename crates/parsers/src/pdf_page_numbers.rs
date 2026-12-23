@@ -29,8 +29,8 @@ const WORDS: [&str; 18] = [
     "slide",
 ];
 /// "of" in "page 2 of 9".
-const OF: [&str; 13] = [
-    "of", "/", "|", "de", "von", "ze", "z", "из", "sur", "di", "af", "av", "van",
+const OF: [&str; 14] = [
+    "of", "/", "|", "de", "von", "ze", "z", "из", "sur", "di", "af", "av", "van", "מתוך",
 ];
 /// The Roman numbers below ten.
 const UNITS: [&str; 10] = ["", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"];
@@ -62,7 +62,7 @@ fn sign(c: char) -> bool {
 fn bar(c: char) -> bool {
     matches!(
         c,
-        '|' | '•' | '·' | '\u{2502}' | '\u{2758}' | '\u{25AA}' | '\u{25A0}'
+        '|' | '•' | '·' | '\u{23AE}' | '\u{2502}' | '\u{2758}' | '\u{25AA}' | '\u{25A0}'
     )
 }
 
@@ -264,6 +264,7 @@ mod tests {
             "第 3 页",
             "第3頁",
             "стр. 5 из 9",
+            "5 מתוך 9",
             "Pages iii",
             "p. 12",
             "－ 5 －",
@@ -331,6 +332,7 @@ mod tests {
         assert_eq!(found("12| Report"), some(false, "12"));
         assert_eq!(found("iv  Report"), some(false, "iv"));
         assert_eq!(found("- 4 - Report"), some(false, "- 4 -"));
+        assert_eq!(found("12 ⎮ Report"), some(false, "12"));
         assert_eq!(found("Report • 12"), some(true, "12"));
         assert_eq!(found("Report |12"), some(true, "12"));
         assert_eq!(found("Report\tA12"), some(true, "A12"));

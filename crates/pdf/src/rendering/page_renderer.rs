@@ -3259,7 +3259,7 @@ impl PageRenderer {
                             .map(|o| matches!(o, Object::Boolean(true)))
                             .unwrap_or(false);
                         let synthetic = Object::Stream {
-                            dict: expanded,
+                            dict: expanded.into(),
                             data: bytes::Bytes::from(data.clone()),
                         };
                         if is_image_mask {
@@ -8915,7 +8915,7 @@ impl PageRenderer {
                                     annot_transform,
                                     doc,
                                     page_num,
-                                    &Object::Dictionary(std::collections::HashMap::new()),
+                                    &Object::Dictionary(Default::default()),
                                     // Do not clip the appearance to its own
                                     // /BBox. Table 95 says those boundaries
                                     // "shall be used to clip the form XObject",

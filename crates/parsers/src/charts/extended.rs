@@ -94,14 +94,18 @@ pub(super) fn plan<'a>(
         };
         let labels = dimension(set, &["cat"])?;
         let values = dimension(set, &["val", "size", "colorVal", "colorStr"])?;
-        let [shown, stored] = formats.values(&values);
+        let (shown, formatted) = formats.values(&values);
+        let behind = match formatted {
+            true => formats.behind(&values, &shown, &shown),
+            false => Cells::new(),
+        };
         plan.series.push(Series {
             name: words(Some(series)),
             along: Some(0),
             measure: Some(1),
-            labels: formats.labels(&labels, "", false),
+            labels: formats.labels(&labels, "", false).into(),
+            stored: [behind, Cells::new()],
             values: shown,
-            stored: [stored, Cells::new()],
             ranges: [labels.range, values.range, ""],
             ..Default::default()
         });

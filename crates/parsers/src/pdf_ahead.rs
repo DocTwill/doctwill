@@ -59,6 +59,11 @@ fn cores() -> usize {
 pub struct Helpers(pub usize);
 
 impl Helpers {
+    /// Whether another thread may help now.
+    pub fn free() -> bool {
+        HELPING.load(Relaxed) < cores().min(THREADS) - 1
+    }
+
     pub fn claim(wanted: usize) -> Self {
         if wanted == 0 {
             return Self(0);
@@ -162,6 +167,9 @@ impl<T, F: Fn(usize) -> T, G: FnMut(usize, &mut T)> Pages<T, F, G> {
         }
     }
 
+    /// The page that the caller needs. It waits only for one that a thread reads
+    /// or will read. A damaged file can have more pages than were counted, and a
+    /// page is handed on once: the caller reads any other itself, as without help.
     fn take(&self, page: usize) -> T {
         let mut state = self.lock();
         state.needed = page;
@@ -170,6 +178,13 @@ impl<T, F: Fn(usize) -> T, G: FnMut(usize, &mut T)> Pages<T, F, G> {
             if let Some(value) = state.ready.remove(&page) {
                 drop(state);
                 return value.unwrap_or_else(|panic| resume_unwind(panic));
+            }
+            if page >= self.count || page < state.turn {
+                drop(state);
+                let mut value = (self.read)(page);
+                let mut then = self.then.lock().unwrap_or_else(PoisonError::into_inner);
+                then(page, &mut value);
+                return value;
             }
             state = self.step(state).unwrap_or_else(|state| self.wait(state));
         }
@@ -485,6 +500,26 @@ mod tests {
             !waited.unwrap().1.timed_out()
         };
         assert!(with(3, 100, long, nothing, |next| (0..100).all(&mut *next)));
+    }
+
+    /// A damaged file had five pages when they were counted, and more when the
+    /// library went through them. The caller waited for the sixth for ever.
+    #[test]
+    fn nobody_waits_for_a_page_that_no_thread_reads() {
+        for (helpers, count) in [(1, 2), (3, 3), (3, 40)] {
+            let (sent, got) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let asked: Vec<_> = (0..count + 2).chain([1, count + 1, 0]).collect();
+                let then = |page: usize, value: &mut usize| *value += page;
+                let all = with(helpers, count, slow, then, |next| {
+                    asked.iter().map(|page| next(*page)).collect::<Vec<_>>()
+                });
+                let alone = asked.iter().map(|page| page * page + page);
+                sent.send(alone.eq(all))
+            });
+            let ended = got.recv_timeout(Duration::from_secs(20));
+            assert_eq!(ended, Ok(true), "{helpers} {count}");
+        }
     }
 
     #[test]

@@ -8,9 +8,10 @@ use super::{
     o200k_tables::{LETTER, LOWER, NUMBER, SPACE, UPPER},
 };
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use std::hash::BuildHasher;
 
 // Bound stored text independently of the input. A miss is always measured,
-// including when a document has filled the cache. A longer piece takes room from the rows.
+// including when a document has filled the cache. Longer pieces share their own room.
 const KEY: usize = 96;
 /// A register of companies or places has some twenty thousand different words.
 const ENTRIES: usize = 1 << 16;
@@ -57,13 +58,43 @@ impl Recent {
     }
 }
 
+/// The tokens of whole rows and other lines. A row is measured while its table is cut, and again when
+/// the passages of the document are joined. The text of all rows of a large workbook would take more
+/// memory than its cells do. Two hashes with seeds of their own stand for it: no two rows share 128 bits.
+#[derive(Default)]
+struct Rows {
+    counts: HashMap<[u64; 2], u32>,
+    seeds: [foldhash::quality::RandomState; 2],
+}
+
+impl Rows {
+    /// So many take up to 26 MB.
+    const ENTRIES: usize = 1 << 19;
+
+    fn key(&self, row: &str) -> [u64; 2] {
+        self.seeds.each_ref().map(|seed| seed.hash_one(row))
+    }
+
+    fn get(&self, key: [u64; 2]) -> Option<usize> {
+        self.counts.get(&key).map(|&count| count as usize)
+    }
+
+    fn put(&mut self, key: [u64; 2], count: usize) {
+        if self.counts.len() < Self::ENTRIES
+            && let Ok(count) = u32::try_from(count)
+        {
+            self.counts.insert(key, count);
+        }
+    }
+}
+
 #[derive(Default)]
 #[pyclass(module = "doctwill._native", name = "_TokenCounter")]
 pub(super) struct Counter {
     counts: HashMap<Box<str>, u32>,
     /// Those that find no room there.
     recent: Recent,
-    rows: HashMap<Box<str>, usize>,
+    rows: Rows,
     retained: usize,
     /// The JSON of a packet that was measured. The next one is often the same with a few more words.
     last: Measured,
@@ -126,7 +157,7 @@ impl Counter {
     }
 
     fn __call__(&mut self, py: Python<'_>, text: &str) -> PyResult<usize> {
-        py.detach(|| self.rows.get(text).copied().or_else(|| self.tokens(text)))
+        py.detach(|| self.known(text).or_else(|| self.tokens(text)))
             .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
     }
 
@@ -229,19 +260,26 @@ impl Counter {
         }
     }
 
+    /// The tokens of a row that was measured before.
+    fn known(&self, text: &str) -> Option<usize> {
+        let row = !text.contains('\n');
+        row.then(|| self.rows.get(self.rows.key(text))).flatten()
+    }
+
     /// A row measured while cutting a table will be measured again when
     /// checking whether two passages fit together. Retain exact matches
     /// only. Never reuse a whole-row count for a fragment, or across a
     /// line break where ingestion charges one token regardless of BPE.
     pub(super) fn table(&mut self, text: &str) -> usize {
-        if let Some(&n) = self.rows.get(text) {
+        let key = (!text.contains('\n')).then(|| self.rows.key(text));
+        if let Some(n) = key.and_then(|key| self.rows.get(key)) {
             return n;
         }
         let Some(n) = self.tokens(text) else {
             return text.len();
         };
-        if !text.contains('\n') {
-            self.retain(text, n);
+        if let Some(key) = key {
+            self.rows.put(key, n);
         }
         n
     }
@@ -251,22 +289,16 @@ impl Counter {
         if text.len() < 32 {
             return self.tokens(text);
         }
-        if let Some(&n) = self.rows.get(text) {
+        let key = self.rows.key(text);
+        if let Some(n) = self.rows.get(key) {
             return Some(n);
         }
         let n = self.tokens(text)?;
-        self.retain(text, n);
+        self.rows.put(key, n);
         Some(n)
     }
 
-    /// Bound both the storage for strings and the number of entries.
-    fn retain(&mut self, text: &str, n: usize) {
-        if self.rows.len() < 65536 && self.charge(text) {
-            self.rows.insert(text.into(), n);
-        }
-    }
-
-    /// Whether there is room for another long string.
+    /// Whether there is room for another long piece.
     fn charge(&mut self, text: &str) -> bool {
         let fits = text.len() <= (32 << 20) - self.retained;
         self.retained += if fits { text.len() } else { 0 };
@@ -588,6 +620,37 @@ mod tests {
                 assert_eq!(found, Some(tokens <= limit), "{text:?} {limit}");
             }
         }
+    }
+
+    #[test]
+    fn the_rows_of_a_long_table_are_counted_once() {
+        let mut counter = Counter::default();
+        let row = |n: usize| format!("| Station {n} | north of the river | {} |", n % 7);
+        const ROWS: usize = 70_000;
+        for n in 0..ROWS {
+            let row = row(n);
+            assert_eq!(counter.known(&row), None);
+            let count = counter.table(&row);
+            assert_eq!(counter.known(&row), Some(count));
+        }
+        for n in [0, 1, ROWS / 2, ROWS - 1] {
+            let row = row(n);
+            assert_eq!(counter.line(&row), ordinary(&row));
+            // A part of a row, or two rows, have a count of their own.
+            for other in [&row[1..], &format!("{row}\n{row}")] {
+                assert_eq!(counter.known(other), None);
+                assert_eq!(Some(counter.table(other)), ordinary(other));
+            }
+        }
+        assert_eq!(counter.rows.counts.len(), ROWS + 4);
+        // More rows than there is room for are counted each time.
+        for n in 0..Rows::ENTRIES as u64 {
+            counter.rows.put([n, n], 3);
+        }
+        assert_eq!(counter.rows.counts.len(), Rows::ENTRIES);
+        let row = row(ROWS);
+        assert_eq!(counter.line(&row), ordinary(&row));
+        assert_eq!(counter.known(&row), None);
     }
 
     #[test]

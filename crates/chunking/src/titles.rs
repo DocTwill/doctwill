@@ -7,6 +7,7 @@
 use crate::{
     grid::{Cell, Rows},
     index, same_area,
+    sheets::Sheets,
     table::{LABEL, Tagged, short},
 };
 use doctwill_core::{
@@ -23,6 +24,7 @@ use std::{
 pub struct Titles {
     tables: Vec<Vec<usize>>,
     inside: HashMap<usize, String>,
+    sheets: Sheets,
     /// In the order of the document.
     pub pairs: Vec<Pair>,
 }
@@ -86,6 +88,7 @@ impl Titles {
         let mut titles = Self {
             tables: vec![Vec::new(); doc.tables.len()],
             inside: inside(doc),
+            sheets: Sheets::read(doc),
             pairs: Vec::new(),
         };
         if !doc.blocks.iter().any(|block| block.kind == Kind::Caption) {
@@ -160,6 +163,12 @@ impl Titles {
     /// The blocks of the title of `doc.tables[at]`. None for a table without a title.
     pub fn of(&self, at: usize) -> &[usize] {
         self.tables.get(at).map_or(&[], Vec::as_slice)
+    }
+
+    /// The title of the sheet, from the outside in, where it is that of `doc.tables[at]` as well: a
+    /// table below the first one that has no title.
+    pub fn sheet(&self, at: usize) -> &[String] {
+        self.sheets.of(at)
     }
 
     /// Where `doc.tables[at]` stands in the table around it: `North › Bergen › Trade` for the labels

@@ -6,7 +6,9 @@
 //! alone do not show that, since a sentence can have a number too. The place
 //! does: the runs of the paragraph are known one by one, and those of the line
 //! stand in its box.
-use super::{Furniture, Line, MIN_LETTERS, NOT_LARGER, Shown, cjk, holds, letters, squeeze};
+use super::{
+    Furniture, Line, MIN_LETTERS, NOT_LARGER, Shown, cjk, coded, fenced, holds, letters, squeeze,
+};
 use doctwill_pdf::geometry::Rect;
 
 /// The most pieces of running lines that one paragraph can lose.
@@ -262,6 +264,10 @@ impl Furniture {
         printed: &[(&str, Rect, f32)],
         key: fn(&str) -> String,
     ) -> Option<(String, Option<Rect>)> {
+        if let Some(lines) = coded(text) {
+            let (rest, at) = self.cut_out(lines, printed, key)?;
+            return Some((fenced(rest), at));
+        }
         // The text can be printed over a line.
         let keys: Vec<String> = self.lines.iter().map(|l| key(&l.text)).collect();
         let line = |(letters, r, size): &(&str, Rect, f32)| {
@@ -389,6 +395,8 @@ mod tests {
                 repeated: true,
                 used: false,
                 under: None,
+                sure: false,
+                doubt: false,
                 parts: Vec::new(),
                 first: None,
             });

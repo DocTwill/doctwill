@@ -797,8 +797,14 @@ impl Drawing<'_> {
             Err(_) => true,
         };
         let scene = self.scene.take().unwrap_or_default();
-        let (pieces, hidden) = scene.settle(self.budget);
+        let (pieces, hidden, whole) = scene.settle(self.budget);
+        // An equation without one of its runs is another one.
+        let fits = match whole && self.unread == 0 && !cut {
+            true => words::fits(&pieces),
+            false => Vec::new(),
+        };
         Ok(Words {
+            fits,
             lines: words::lines(pieces),
             unread: self.unread,
             cut,

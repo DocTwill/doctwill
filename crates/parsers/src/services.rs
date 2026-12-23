@@ -487,7 +487,8 @@ impl Services {
         notes: bool,
     ) -> Result<Read> {
         // The cache finds a document by the digest of its file.
-        let aside = self.cache_dir.is_none() && crate::office::reads(route.format);
+        let aside = self.cache_dir.is_none()
+            && (crate::office::reads(route.format) || route.format == doctwill_core::Format::Pdf);
         // The original container is the source of the digest and size.
         let (mut out, bytes, digest) = begun(path, route.format, bytes, options, aside)?;
         let bytes = workbook_input(&mut out, bytes, package);
@@ -759,6 +760,9 @@ pub(crate) struct Session<'a> {
     /// An Office package as it came, while its first pass may still ask for a second attempt.
     pub(crate) file: Option<bytes::Bytes>,
     pub services: &'a Services,
+    /// Which pictures OCR reads just now: those of the services, but for a picture that says what the
+    /// file has told already.
+    pub scope: Scope,
     pub options: Options,
     stats: Stats,
     memo: HashMap<String, Answer>,
@@ -795,6 +799,8 @@ pub(crate) struct Session<'a> {
     pub(crate) cut: Option<Option<crate::office_cut::Cut>>,
     /// The package that `cut` is looked up in, until then.
     pub(crate) package: Option<crate::office::joined::Joined<bytes::Bytes>>,
+    /// The metafiles whose words are read ahead.
+    pub(crate) drawings: Option<crate::office::held::Drawings>,
     /// The metafiles whose text is not read because parts of it may be hidden.
     pub(crate) drawn_hidden: std::collections::HashSet<String>,
     /// Repairs of a package are behind this pass. It reads what there is.
@@ -806,6 +812,7 @@ impl<'a> Session<'a> {
             recovered: None,
             file: None,
             services,
+            scope: services.scope,
             options,
             stats: Stats::default(),
             memo: HashMap::new(),
@@ -825,6 +832,7 @@ impl<'a> Session<'a> {
             drawn_left: DrawnLeft::default(),
             cut: None,
             package: None,
+            drawings: None,
             drawn_hidden: Default::default(),
             settled: false,
         }

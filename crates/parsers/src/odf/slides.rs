@@ -248,6 +248,8 @@ impl<'a> Scene<'a> {
         Some(Thing {
             frame,
             seen: frame,
+            letters: frame,
+            framed: false,
             words,
             picture: object || !words,
             title,

@@ -1421,6 +1421,10 @@ NOTES = {
         LABEL,
         ("/Subtype/Widget/FT/Btn/T(a)/V/Yes/Rect[320 640 340 660]", "0 g 0 0 228 20 re f"),
     ),
+    "a value drawn as lines": (
+        "",
+        (FIELD % "SEEN_lines" + "/DA(/F1 10 Tf 0 g)", "0 g 20 4 m 26 4 l 23 14 l h f 112 4 4 12 re f"),
+    ),
     "a note in two lines": (
         "",
         (

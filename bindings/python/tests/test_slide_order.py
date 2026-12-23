@@ -167,6 +167,38 @@ def test_the_drawn_order_stands_where_no_place_contradicts_it():
     assert lines(*steps) == ["Step 0", "Step 1", "Step 2", "Step 3"]
 
 
+def inset(markup, **sides):
+    """A text box that keeps so much of its frame free, in thousands of EMU, or anchors its words elsewhere."""
+    said = "".join(f' {key}="{side}"' for key, side in sides.items())
+    return markup.replace("<a:bodyPr/>", f"<a:bodyPr{said}/>")
+
+
+def test_the_letters_order_texts_that_lie_on_one_another():
+    # Heads drawn after their boxes, on the upper edge of each: half of a head stands above its box, or less.
+    for top in (1750, 1650, 1950):
+        rows = [
+            inset(box((500, top + 250 + 1500 * i, 8000, 1200), f"Text {i}", 11), tIns="450000")
+            + box((700, 1750 + 1500 * i, 5000, 500), f"Head {i}", 12)
+            for i in range(3)
+        ]
+        assert lines(*rows) == [f"{kind} {i}" for i in range(3) for kind in ("Head", "Text")]
+    # A number on the left end of a box.
+    tags = [
+        inset(box((500, 2000 + 1500 * i, 8000, 1000), f"Step {i}", 11), lIns="1000000")
+        + box((600, 2100 + 1500 * i, 600, 500), str(i), 12)
+        for i in range(3)
+    ]
+    assert lines(*tags) == [word for i in range(3) for word in (str(i), f"Step {i}")]
+    # A remark that is drawn last and stands below the words of the box.
+    assert lines(box(LEFT, "Box", 11), box((900, 4500, 2000, 500), "Remark", 12)) == ["Box", "Remark"]
+    # What holds several texts comes first, wherever its name stands.
+    room = inset(box((500, 1500, 8000, 4000), "Room", 11), anchor="b")
+    inner = [box((800 + 3800 * i, 2000, 3500, 1000), f"Table {i}", 12 + i) for i in range(2)]
+    assert lines(room, *inner) == ["Room", "Table 0", "Table 1"]
+    foot = shape("Foot", (500, 5600, 8000, 500))
+    assert lines(foot, room, *inner) == ["Room", "Table 0", "Table 1", "Foot"]
+
+
 def test_the_top_title_is_the_heading():
     text = shape("A long statement that someone set as a title", (500, 3000, 8000, 900), kind="title")
     title = shape("Title", HEAD, kind="title")

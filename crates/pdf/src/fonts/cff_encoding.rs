@@ -491,6 +491,68 @@ fn parse_index(data: &[u8], offset: usize) -> Option<(Vec<&[u8]>, usize)> {
     Some((entries, next_offset))
 }
 
+/// An INDEX of a CFF program whose entries are looked up one by one.
+struct Index<'a> {
+    data: &'a [u8],
+    /// Where the list of places begins, how many bytes a place has, and how many entries there are.
+    list: usize,
+    size: usize,
+    count: usize,
+}
+
+impl<'a> Index<'a> {
+    fn new(data: &'a [u8], offset: usize) -> Option<Self> {
+        let count = usize::try_from(read_index_count(data, offset)?).ok()?;
+        // An empty INDEX has nothing but its count.
+        let size = if count == 0 {
+            0
+        } else {
+            usize::from(*data.get(offset + 2)?)
+        };
+        (size <= 4).then_some(Self {
+            data,
+            list: offset + 3,
+            size,
+            count,
+        })
+    }
+
+    /// Where an entry begins. The one behind the last begins at the end.
+    fn place(&self, entry: usize) -> Option<usize> {
+        if self.size == 0 {
+            return (self.count == 0).then_some(self.list - 1);
+        }
+        let at = self.list + entry * self.size;
+        let bytes = self.data.get(at..at + self.size)?;
+        let place = bytes.iter().fold(0, |sum, b| sum << 8 | usize::from(*b));
+        // Places are counted from the byte before the first entry.
+        (self.list + (self.count + 1) * self.size - 1).checked_add(place)
+    }
+
+    fn get(&self, entry: usize) -> Option<&'a [u8]> {
+        (entry < self.count).then_some(())?;
+        self.data.get(self.place(entry)?..self.place(entry + 1)?)
+    }
+
+    fn end(&self) -> Option<usize> {
+        self.place(self.count)
+    }
+}
+
+/// The longest Top DICT that is read again for each glyph. One has about 100 bytes.
+const TOP_DICT: usize = 4096;
+
+/// The bytes that draw a glyph of a CFF program (operator 17 tells where they are). The
+/// others are not looked at.
+pub(super) fn glyph_program(cff: &[u8], glyph: u16) -> Option<&[u8]> {
+    let names = Index::new(cff, usize::from(*cff.get(2)?))?;
+    let top = Index::new(cff, names.end()?)?.get(0)?;
+    let entries = dict_entries(top.get(..TOP_DICT).unwrap_or(top))?;
+    let (_, numbers) = entries.iter().find(|(operator, _)| *operator == 17)?;
+    let glyphs = Index::new(cff, usize::try_from(*numbers.first()?).ok()?)?;
+    glyphs.get(glyph.into())
+}
+
 /// Parse a CFF DICT operand (integer or real).
 /// Returns (value, bytes consumed).
 fn parse_dict_operand(data: &[u8], pos: usize) -> Option<(i32, usize)> {

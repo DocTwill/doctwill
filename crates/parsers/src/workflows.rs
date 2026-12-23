@@ -28,6 +28,8 @@ use zip::ZipArchive;
 
 type Package<'a> = ZipArchive<Cursor<&'a [u8]>>;
 const MAX_PART: usize = 8 << 20;
+/// A project with the pictures of its forms. Only its code counts towards the bound of `project`.
+const MAX_PROJECT: usize = 64 << 20;
 static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\$?[a-z]{1,3}\$?[1-9][0-9]{0,6}(:\$?[a-z]{1,3}\$?[1-9][0-9]{0,6})?$").unwrap()
 });
@@ -41,13 +43,13 @@ fn bound(error: &Error) -> String {
     }
 }
 
-fn read_part(zip: &mut Package<'_>, path: &str) -> Result<Vec<u8>> {
+fn read_project(zip: &mut Package<'_>, path: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     zip.by_name(path)
         .map_err(invalid)?
-        .take(MAX_PART as u64 + 1)
+        .take(MAX_PROJECT as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_PART {
+    if bytes.len() > MAX_PROJECT {
         return Err(invalid("large workflow part"));
     }
     Ok(bytes)
@@ -481,7 +483,7 @@ pub(super) fn inspect(
                 .map(|_| "xl/vbaProject.bin".to_string())
         });
     if let Some(path) = project {
-        let loaded = read_part(&mut zip, &path)
+        let loaded = read_project(&mut zip, &path)
             .ok()
             .and_then(|bytes| quietly(|| project::read(bytes)).ok().flatten());
         if let Some(loaded) = &loaded {

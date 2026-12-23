@@ -9,6 +9,8 @@
 use crate::decoders::StreamDecoder;
 use crate::error::{Error, Result};
 use flate2::read::{DeflateDecoder, ZlibDecoder};
+use libdeflater::{DecompressionError, Decompressor};
+use std::cell::RefCell;
 use std::io::Read;
 
 /// Default cap for [`FlateDecoder`]: 256 MB per stream.
@@ -131,6 +133,60 @@ fn check_limit(output: &[u8], limit: u64) -> Result<()> {
     Ok(())
 }
 
+/// What is kept of the room, for each thread that unpacks streams. All but one
+/// in seventy streams of 1,246 public files fit into it.
+const KEPT: usize = 256 << 10;
+
+/// What a thread unpacks its streams with, from one stream to the next.
+struct Tools {
+    inflate: Decompressor,
+    room: Vec<u8>,
+}
+
+thread_local! {
+    static TOOLS: RefCell<Option<Tools>> = const { RefCell::new(None) };
+}
+
+/// A sound stream unpacked in one go, with nothing kept of what came before.
+/// That takes half the time of reading it piece by piece. Nothing for a stream
+/// that is damaged, cut short or larger than `limit`: how much is left of such
+/// a stream is for the reader by pieces to say.
+fn whole(input: &[u8], limit: u64) -> Option<Vec<u8>> {
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    TOOLS.with_borrow_mut(|tools| {
+        let Tools { inflate, room } = tools.get_or_insert_with(|| Tools {
+            inflate: Decompressor::new(),
+            room: Vec::new(),
+        });
+        // One stream in 180 grows to more than that.
+        let mut size = input.len().saturating_mul(6).max(4 << 10).min(limit);
+        loop {
+            let (done, large) = if size <= KEPT {
+                if room.len() < size {
+                    *room = vec![0; size.next_power_of_two()];
+                }
+                size = room.len().min(limit);
+                (inflate.zlib_decompress(input, &mut room[..size]), None)
+            } else {
+                let mut large = vec![0; size];
+                (inflate.zlib_decompress(input, &mut large), Some(large))
+            };
+            match (done, large) {
+                (Ok(length), None) => return Some(room[..length].to_vec()),
+                (Ok(length), Some(mut large)) => {
+                    large.truncate(length);
+                    large.shrink_to_fit();
+                    return Some(large);
+                }
+                (Err(DecompressionError::InsufficientSpace), _) if size < limit => {
+                    size = size.saturating_mul(4).min(limit);
+                }
+                (Err(_), _) => return None,
+            }
+        }
+    })
+}
+
 /// FlateDecode filter implementation.
 ///
 /// Decompresses data using the zlib/deflate algorithm. The decompression cap
@@ -173,6 +229,21 @@ impl StreamDecoder for FlateDecoder {
             return Ok(Vec::new());
         }
 
+        if let Some(output) = whole(input, self.max_decompressed_bytes) {
+            check_limit(&output, self.max_decompressed_bytes)?;
+            return Ok(output);
+        }
+        self.by_pieces(input)
+    }
+
+    fn name(&self) -> &str {
+        "FlateDecode"
+    }
+}
+
+impl FlateDecoder {
+    /// Whatever can be had of a stream, also of one that is damaged or cut short.
+    fn by_pieces(&self, input: &[u8]) -> Result<Vec<u8>> {
         let mut decoder = ZlibDecoder::new(input).take(self.max_decompressed_bytes);
         let mut output = Vec::new();
 
@@ -436,10 +507,6 @@ impl StreamDecoder for FlateDecoder {
             }
         }
     }
-
-    fn name(&self) -> &str {
-        "FlateDecode"
-    }
 }
 
 #[cfg(test)]
@@ -463,6 +530,61 @@ mod tests {
             !looks_like_real_stream(&garbage),
             "misaligned-deflate garbage must be rejected as a partial recovery"
         );
+    }
+
+    #[test]
+    fn a_stream_in_one_go_is_what_it_is_by_pieces() {
+        let mut seed = 7u64;
+        let mut next = move |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 33) as usize % below
+        };
+        let mut found = [0; 3];
+        for round in 0..162 {
+            // Text that packs well, bytes that do not, and long runs of one byte.
+            let size = [0, 1, 70, 3000, 20_000, KEPT - 1, KEPT, KEPT + 1, 2 * KEPT][round % 9];
+            let plain: Vec<u8> = match round / 9 % 3 {
+                0 => (0..size)
+                    .map(|_| b"BT /F1 12 Tf 0.5 ET "[next(20)])
+                    .collect(),
+                1 => (0..size).map(|_| next(256) as u8).collect(),
+                _ => vec![b' '; size],
+            };
+            let mut packed = ZlibEncoder::new(Vec::new(), Compression::new(next(10) as u32));
+            packed.write_all(&plain).unwrap();
+            let mut packed = packed.finish().unwrap();
+            let hurt = round / 27 % 6;
+            match hurt {
+                1 => packed.extend(b"\r\nendstream"),
+                2 => packed.truncate(1 + next(packed.len())),
+                3 => {
+                    let at = next(packed.len());
+                    packed[at] ^= 1 << next(8);
+                }
+                4 => drop(packed.drain(..1 + next(3))),
+                _ => (),
+            }
+            let limit = match hurt {
+                5 => (size as u64 + 2).saturating_sub(next(4) as u64).max(1),
+                _ => DEFAULT_MAX_DECOMPRESSED_BYTES,
+            };
+            let decoder = FlateDecoder::with_limit(limit);
+            let whole = whole(&packed, limit);
+            found[usize::from(whole.is_some())] += 1;
+            if hurt < 2 {
+                assert_eq!(whole.as_ref(), Some(&plain));
+            }
+            let decoded = decoder.decode(&packed).map_err(|e| e.to_string());
+            let pieces = decoder.by_pieces(&packed).map_err(|e| e.to_string());
+            found[2] += usize::from(pieces.is_err());
+            assert!(
+                decoded == pieces,
+                "round {round}, {size} bytes, damage {hurt}"
+            );
+        }
+        assert!(found.iter().all(|&n| n > 9), "{found:?}");
+        let kept = TOOLS.with_borrow(|tools| tools.as_ref().map(|t| t.room.len()));
+        assert!(kept.is_some_and(|n| n <= KEPT));
     }
 
     #[test]

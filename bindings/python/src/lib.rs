@@ -469,6 +469,10 @@ impl PyDocument {
             .map(|pair| (pair.shown, pair.title, pair.line))
             .collect()
     }
+    /// The block of each picture on a PDF page that has a title, with the block of the title.
+    fn _picture_titles(&self, py: Python<'_>) -> Vec<(usize, usize)> {
+        py.detach(|| doctwill::picture_titles(&self.0))
+    }
     fn _table_cells(&self, py: Python<'_>, index: usize) -> PyResult<Py<PyAny>> {
         let table = self
             .0
@@ -576,6 +580,9 @@ impl PyDocument {
         // Only a table that is part of a cell needs the titles of the whole document for this.
         let inner = (doc.tables.get(table)).is_some_and(|table| table.parent_cell.is_some());
         let inside = (inner).then(|| self.titles().inside(table)).flatten();
+        let sheet = (doc.tables.get(table))
+            .is_some_and(|table| matches!(table.source, doctwill::Source::Sheet { .. }));
+        let sheet = (sheet).then(|| self.titles().sheet(table));
         let pieces = py.detach(|| {
             let failed = Cell::new(None);
             let tokens = std::cell::RefCell::new(shared);
@@ -602,6 +609,7 @@ impl PyDocument {
                 caption,
                 inside,
                 names: names.as_deref(),
+                sheet: sheet.unwrap_or_default(),
             };
             let pieces = doctwill::titled_pieces(doc, table, &room, style);
             failed.take().map_or_else(|| pieces.map_err(exception), Err)
@@ -1365,6 +1373,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     memory::keep();
     stream::register(m)?;
     m.add_function(wrap_pyfunction!(json_size::_fits_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(json_size::_json_left, m)?)?;
     m.add_function(wrap_pyfunction!(json_size::_json, m)?)?;
     m.add_function(wrap_pyfunction!(json_size::_json_within, m)?)?;
     m.add_function(wrap_pyfunction!(_video_sample, m)?)?;

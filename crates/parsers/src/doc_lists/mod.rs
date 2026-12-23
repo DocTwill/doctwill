@@ -7,6 +7,7 @@ mod boxes;
 mod dense;
 mod forms;
 mod guesses;
+mod heads;
 mod levels;
 mod notes;
 mod old;
@@ -19,6 +20,7 @@ mod symbols;
 
 use super::notes::Marks;
 use super::numbering::{CLOSE, OPEN};
+use crate::looks::Run;
 use doctwill_core::Builder;
 use office_oxide::{
     DocumentIR,
@@ -26,7 +28,10 @@ use office_oxide::{
     ir::{Element, HeaderFooter, InlineContent, List, Paragraph, Section, TextSpan},
 };
 use records::{Part, long, word};
-use std::io::{Cursor, Write};
+use std::{
+    collections::HashMap,
+    io::{Cursor, Write},
+};
 
 const CONFLICT: &str = "Hidden DOC text could not be fully removed. The text may contain words that Word does not show.";
 
@@ -47,6 +52,8 @@ pub(super) struct Labels {
     boxes: boxes::Boxes,
     /// What the file says about each paragraph of the body with text, if that is known.
     said: Option<Vec<guesses::Said>>,
+    /// How the styles for each level of headings look.
+    heads: HashMap<u8, Run>,
     /// The shared reader does not read the styles of the file.
     unread: bool,
     /// Walk the text even if the file needs nothing else from it.
@@ -74,11 +81,16 @@ impl Labels {
                 boxes: labels.boxes,
                 even: labels.even,
                 title_pages: labels.title_pages,
+                heads: labels.heads,
                 skipped: true,
                 ..Self::default()
             };
         }
         labels
+    }
+
+    pub(super) fn heads(&mut self) -> HashMap<u8, Run> {
+        std::mem::take(&mut self.heads)
     }
 
     pub(super) fn even(&self) -> bool {
@@ -118,6 +130,7 @@ impl Labels {
             self.conflict = records::may_hide(&doc, &[]);
             return None;
         };
+        self.heads = heads::looks(&doc, &table).unwrap_or_default();
         let settled = scripts::settle(&mut doc, &table).unwrap_or(false);
         self.pages = dense::Pages::read(&doc, &table, name).unwrap_or_default();
         (self.even, self.title_pages) = records::margins(&doc, &table);

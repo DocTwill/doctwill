@@ -73,8 +73,9 @@ def test_drawings_keep_their_positions_and_leave_the_paragraphs_alone(tmp_path):
 
 def test_a_drawing_stands_in_its_own_column(tmp_path):
     line = b"the ice lay on the river until March and nobody"
-    left = [text(42, y, line) for y in (650, 636, 622, 590, 576, 562, 530, 516, 502)]
-    right = [text(320, y, line) for y in (530, 516, 502)]
+    lines = [line, line, line + b"."]
+    left = [text(42, y, line) for y, line in zip((650, 636, 622, 590, 576, 562, 530, 516, 502), lines * 3)]
+    right = [text(320, y, line) for y, line in zip((530, 516, 502), lines)]
     drawing = b"/PlacedPDF BMC\n" + text(340, 640, b"Snow in cm") + text(340, 600, b"2019") + b"EMC\n"
     path = write_page(tmp_path / "beside.pdf", b"".join(left) + drawing + b"".join(right))
     found = [p.split("\n")[0][:10] for p in paragraphs(doctwill.load(path))]

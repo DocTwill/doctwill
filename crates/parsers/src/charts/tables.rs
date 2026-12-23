@@ -8,33 +8,57 @@ use std::{
     borrow::Cow,
     cell::Cell,
     collections::{BTreeSet, HashMap, HashSet},
+    rc::Rc,
 };
 
 /// A full 13.33 inch slide is 960 points wide. A longer axis puts several
 /// categories on one point, so the drawing itself cannot tell them apart.
 /// Of a longer list the first and last rows stay, which keeps the start and the
 /// latest values of a time series.
-const MAX_ROWS: usize = 1_000;
+pub(super) const MAX_ROWS: usize = 1_000;
 /// Characters in the title of an axis, which names a column in every table. A longer
 /// one stands once in the note. Excel cuts a title that comes from a cell here.
 const MAX_TITLE: usize = 255;
 
-struct Column {
+struct Column<'c> {
     title: String,
-    cells: Cells,
+    cells: Cow<'c, Cells>,
     /// The numbers behind the cells whose text is another.
-    stored: Cells,
+    stored: Cow<'c, Cells>,
     /// A label of this column holds for the rows below it, up to the next label.
     spans: bool,
 }
 
-impl Column {
-    fn new(title: &str, cells: Cells) -> Self {
+impl<'c> Column<'c> {
+    fn new(title: &str, cells: Cow<'c, Cells>) -> Self {
         Self {
             title: title.into(),
             cells,
-            stored: Cells::new(),
+            stored: Cow::default(),
             spans: false,
+        }
+    }
+
+    /// The column on its own, without the cells that no row of the table asks for.
+    fn within(self, rows: &[usize]) -> Column<'static> {
+        let of_rows = |cells: Cow<'_, Cells>| {
+            if cells.len() <= rows.len() {
+                let mut cells = cells.into_owned();
+                cells.retain(|row, _| rows.binary_search(row).is_ok());
+                return cells;
+            }
+            let of_row = |row| cells.get_key_value(row);
+            let found = rows.iter().filter_map(of_row);
+            found.map(|(&row, text)| (row, text.clone())).collect()
+        };
+        Column {
+            title: self.title,
+            cells: Cow::Owned(match self.spans {
+                true => self.cells.into_owned(),
+                false => of_rows(self.cells),
+            }),
+            stored: Cow::Owned(of_rows(self.stored)),
+            spans: self.spans,
         }
     }
 
@@ -53,7 +77,7 @@ impl Column {
 }
 
 struct Table {
-    columns: Vec<Column>,
+    columns: Vec<Column<'static>>,
     rows: Vec<usize>,
     total: usize,
     /// Whether rows are missing in the middle.
@@ -63,10 +87,18 @@ struct Table {
 impl Table {
     /// The first `labels` columns name a row and the others hold its values. A table without a
     /// value says nothing, unless its rows are `named`: the names of categories stand on the axis.
-    fn new(mut columns: Vec<Column>, labels: usize, named: bool) -> Option<Self> {
-        let keys = |columns: &[Column]| -> BTreeSet<usize> {
-            let cells = columns.iter().flat_map(|c| c.cells.keys());
-            cells.copied().collect()
+    fn new(columns: Vec<Column<'_>>, labels: usize, named: bool) -> Option<Self> {
+        // Most columns have a cell in each row.
+        let keys = |columns: &[Column<'_>]| -> Vec<usize> {
+            let mut columns = columns.iter().map(|column| &*column.cells);
+            let first = columns.next().into_iter().flat_map(Cells::keys);
+            let others = columns.filter(|cells| !cells.keys().eq(first.clone()));
+            let mut others: BTreeSet<_> = others.flat_map(Cells::keys).copied().collect();
+            if others.is_empty() {
+                return first.copied().collect();
+            }
+            others.extend(first);
+            others.into_iter().collect()
         };
         let valued = keys(&columns[labels..]);
         let all = keys(&columns);
@@ -75,20 +107,17 @@ impl Table {
         }
         let total = all.len();
         // A category without a value is the first to go.
-        let rows = match total > MAX_ROWS && !valued.is_empty() {
+        let mut rows = match total > MAX_ROWS && !valued.is_empty() {
             true => valued,
             false => all,
         };
-        let mut rows: Vec<_> = rows.into_iter().collect();
         let gap = rows.len() > MAX_ROWS;
         if gap {
             rows.drain(MAX_ROWS / 2..rows.len() - MAX_ROWS / 2);
         }
-        for column in columns.iter_mut().filter(|c| !c.spans) {
-            column.cells.retain(|i, _| rows.binary_search(i).is_ok());
-        }
+        let columns = columns.into_iter().map(|column| column.within(&rows));
         Some(Self {
-            columns,
+            columns: columns.collect(),
             rows,
             total,
             gap,
@@ -145,22 +174,23 @@ fn wide(labels: &[Cells], title: &str, series: &[&Series], named: bool) -> Optio
         };
         columns.push(Column {
             spans: n + 1 < labels.len(),
-            ..Column::new(&title, level.clone())
+            ..Column::new(&title, Cow::Borrowed(level))
         });
     }
     if columns.is_empty() {
         let points = series.iter().flat_map(|s| s.values.keys());
         let cells = points.map(|&i| (i, number(i))).collect();
-        columns.push(Column::new("Point", cells));
+        columns.push(Column::new("Point", Cow::Owned(cells)));
     }
     let lead = columns.len();
     for s in series {
         columns.push(Column {
-            stored: s.stored[0].clone(),
-            ..Column::new(&s.name, s.values.clone())
+            stored: Cow::Borrowed(&s.stored[0]),
+            ..Column::new(&s.name, Cow::Borrowed(&s.values))
         });
         if !s.shown.is_empty() {
-            columns.push(Column::new(&format!("{} (label)", s.name), s.shown.clone()));
+            let title = format!("{} (label)", s.name);
+            columns.push(Column::new(&title, Cow::Borrowed(&s.shown)));
         }
     }
     Table::new(columns, lead, named)
@@ -169,11 +199,11 @@ fn wide(labels: &[Cells], title: &str, series: &[&Series], named: bool) -> Optio
 /// One row per point, for series that each have their own x values.
 fn long(series: &[&Series], x: &str, y: &str) -> Option<Table> {
     let titles = ["Series", x, y, "Size", "Label"];
-    let mut columns: Vec<_> = titles.map(|t| Column::new(t, Cells::new())).into();
+    let mut columns: Vec<_> = titles.map(|t| Column::new(t, Cow::default())).into();
     columns[0].spans = true;
     let mut row = 0;
     for s in series.iter().filter(|s| !s.values.is_empty()) {
-        columns[0].cells.insert(row, s.name.clone());
+        columns[0].cells.to_mut().insert(row, s.name.clone());
         for (i, value) in &s.values {
             let across = match s.labels.last() {
                 Some(labels) => labels.get(i).cloned(),
@@ -186,12 +216,13 @@ fn long(series: &[&Series], x: &str, y: &str) -> Option<Table> {
                 .enumerate()
             {
                 if let Some(text) = text {
-                    columns[n + 1].cells.insert(row, text);
+                    columns[n + 1].cells.to_mut().insert(row, text);
                 }
             }
             for (column, stored) in columns[2..].iter_mut().zip(&s.stored) {
                 let stored = stored.get(i).cloned();
-                column.stored.extend(stored.map(|number| (row, number)));
+                let stored = stored.map(|number| (row, number));
+                column.stored.to_mut().extend(stored);
             }
             row += 1;
         }
@@ -224,16 +255,29 @@ fn by_category(plan: &Plan<'_>) -> Vec<Table> {
     let mut known = HashMap::new();
     // The first group along each axis.
     let mut first = HashMap::new();
-    for s in series().filter(|s| !s.labels.is_empty()) {
-        let group = *known.entry((s.along, &s.labels)).or_insert_with(|| {
-            groups.push((s, Vec::new()));
-            groups.len() - 1
-        });
-        first.entry(s.along).or_insert(group);
-    }
+    let mut last: Option<(&Series, usize)> = None;
+    let mut own = Vec::new();
     for s in series() {
-        let group = match known.get(&(s.along, &s.labels)) {
-            Some(&group) => group,
+        if s.labels.is_empty() {
+            own.push(None);
+            continue;
+        }
+        // To look up a long list takes a while, and most series share the one of their neighbour.
+        let same = |other: &Series| other.along == s.along && Rc::ptr_eq(&other.labels, &s.labels);
+        let group = match last.filter(|(other, _)| same(other)) {
+            Some((_, group)) => group,
+            None => *known.entry((s.along, &*s.labels)).or_insert_with(|| {
+                groups.push((s, Vec::new()));
+                groups.len() - 1
+            }),
+        };
+        last = Some((s, group));
+        first.entry(s.along).or_insert(group);
+        own.push(Some(group));
+    }
+    for (s, own) in series().zip(own) {
+        let group = match own {
+            Some(group) => group,
             // Office draws a series without labels on those of its neighbours.
             None => *first.entry(s.along).or_insert_with(|| {
                 groups.push((s, Vec::new()));
@@ -333,7 +377,7 @@ fn sources(series: &[Series]) -> String {
 }
 
 /// A chart ready to be written, as often as the document places it.
-pub(super) struct Chart {
+pub(crate) struct Chart {
     /// The part a slide's graphic frame points to, for matching its bounds.
     pub slide_part: Option<String>,
     /// Whether its record tells which blocks it has, for a passage of its own.
@@ -345,8 +389,10 @@ pub(super) struct Chart {
     details: String,
     sources: String,
     tables: Vec<Table>,
-    /// Paragraphs of text boxes drawn on the chart.
+    /// Its trend lines, and paragraphs of text boxes drawn on the chart.
     pub notes: Vec<String>,
+    /// How many trend lines show their equation, or how well they fit, and the file does not hold it.
+    pub fitted: usize,
     /// Warnings about parts that were too large to read.
     pub skipped: Vec<String>,
     /// Names and ranges for the metadata, given out once for each chart part.
@@ -354,7 +400,7 @@ pub(super) struct Chart {
 }
 
 impl Chart {
-    pub fn new(mut plan: Plan<'_>) -> Self {
+    pub(super) fn new(mut plan: Plan<'_>) -> Self {
         let mut details = Vec::new();
         let named: Vec<_> = plan.series.iter().map(|s| s.name.as_str()).collect();
         let named = named.into_iter().filter(|n| !n.is_empty());
@@ -419,6 +465,24 @@ impl Chart {
         if plan.omitted_series > 0 {
             details.push(format!("Series left out: {}.", plan.omitted_series));
         }
+        let mut notes = Vec::new();
+        for s in &plan.series {
+            let lines = s.trends.iter().map(|line| {
+                let name = Some(&line.name).filter(|name| **name != s.name);
+                let parts = name.into_iter().chain([&line.kind, &line.label]);
+                let parts = parts.map(String::as_str).filter(|part| !part.is_empty());
+                parts.collect::<Vec<_>>().join(", ")
+            });
+            let lines: Vec<_> = lines.collect();
+            let what = match lines.len() {
+                0 => continue,
+                1 => "Trend line",
+                _ => "Trend lines",
+            };
+            notes.push(format!("{what} of {}: {}", s.name, lines.join("; ")));
+        }
+        let fitted = plan.series.iter().flat_map(|s| &s.trends);
+        let fitted = fitted.filter(|line| line.fitted).count();
         let series = plan.series.iter().map(|s| {
             let [categories, values, sizes] = ranges(s);
             json!({"name": scripts::plain(&s.name), "categories": categories, "values": values, "sizes": sizes,
@@ -434,9 +498,15 @@ impl Chart {
             kinds: plan.kinds.join(", "),
             title: plan.title,
             tables,
-            notes: Vec::new(),
+            notes,
+            fitted,
             skipped: Vec::new(),
         }
+    }
+
+    /// Whether it has values, or says at least what they are about.
+    pub fn tells(&self) -> bool {
+        !self.tables.is_empty()
     }
 
     /// Write the chart under a heading when it belongs to a sheet, where `place`

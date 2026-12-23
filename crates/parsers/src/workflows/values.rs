@@ -1,7 +1,7 @@
 //! Only export strings in a recognized role. Fold the entire expression before
 //! checking it. In particular a missing operand never exposes a quoted fragment.
 use super::{
-    lex::{Syntax, Words},
+    lex::{Syntax, Token, Words},
     paths,
 };
 use crate::folders::{
@@ -19,18 +19,72 @@ const TEXT: usize = 1024;
 /// Names of one project that are kept with their judgement.
 const NAMES: usize = 1 << 14;
 pub(super) const HOME: &str = "[workbook folder]";
+/// Words for a password, a key or a token without the blanks between them.
 static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r"(?i)pass(word|wd|phrase)|password|pwd|secret|token|bearer|privatekey|apikey|consumerkey|accesskey|authorization|connectionstring|clientid|credential|uid=|userid=|username=|user=|usr=|login=|logon=|pass=|psw=|pw=|signature=|server=|host=|provider=|driver=|catalog=|database=|datasource=|dsn=|key=|auth=|://|@|密[碼码]|口令|パスワード|kennwort|passwort|motdepasse|contraseña|пароль|senha|암호"
-).unwrap()
+    Regex::new(concat!(
+        r"(?i-u)pass(word|wd|phrase|code|key)|pwd|secret|token|bearer|privatekey|apikey|consumerkey|accesskey|accesscode|",
+        r"authorization|connectionstring|clientid|credential|uid=|userid=|username=|user=|usr=|login=|logon=|pass=|psw=|",
+        r"pw=|signature=|server=|host=|provider=|driver=|catalog=|database=|datasource=|dsn=|key=|auth=|://|@|",
+        r"kennwort|passwort|wachtwoord|adgangskode|kodeord|salasana|motdepasse|contrasen[ay]|senha|katasandi|matkhau|",
+        r"jelszo|lozink|sifre|passord|losenord|haslo|hasla|hasle|heslo|hesla|hesle|heslu|geslo|gesla|geslu|parola|parole"
+    ))
+    .unwrap()
 });
-
+/// The same in other letters. The Korean for a number of equipment ends like the short word for a
+/// password, `비번`. A code page can hold the marks of a letter as signs of their own.
+static FOREIGN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"密[碼码钥鑰]|秘[钥鑰]|金鑰|口令|通行[碼码]|授[权權][碼码]|令牌|",
+        r"パスワード|ﾊﾟｽﾜｰﾄﾞ|パスコード|暗証|合言葉|暗号(キー|ｷｰ)|((?i:api)|アクセス|認証|秘密)(キー|ｷｰ)|トークン|ﾄｰｸﾝ|",
+        r"비밀(번호|키)|비번([^호]|$)|패스워드|암호|((?i:api)|인증)키|토큰|",
+        r"(?i:contraseñ[ay]|jelszó|lösenord|m[aâậ]\x{323}?tkh[aâẩ]\x{309}?u|ş[iİ]\x{307}?fre|s(İ|i\x{307})fre|hasł[oaue]|parolă|",
+        r"парол|סיסמ|كلمة(ال)?(مرور|سر)|รหัสผ่าน|κωδικ(ός|ό|ού)πρόσβασης)"
+    ))
+    .unwrap()
+});
+/// What only may be such a word, since others hold it: `Closes if ready` does without its blanks,
+/// `hasLocation` with one more letter.
+static DOUBT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i-u)sifre|passord|losenord|hasl(o|a|u|e)|hesl(o|a|u|e)|gesl(o|a|u|e)|parol(a|e)")
+        .unwrap()
+});
+/// It is one where it stands alone, or in a name such as `yeniSifre`.
+static ALONE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?:\b|_)(?i:sifre|passord|losenord)|(?:\b|_)(?i:(?:hasl|hesl|gesl)(?:o|a|u|em|om)|parol(?:a|ei))(?:\b|[_\d])|",
+        r"(?:\b|_)(?i:parola)\p{Lu}|\p{Ll}(?:Sifre|(?:Haslo|Heslo|Geslo|Parola|Passord|Losenord)(?:\b|[_\d]))"
+    ))
+    .unwrap()
+});
 /// Words for a password in what a macro tells or asks people.
 static ASKS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r"(?i)pass[ _-]?(word|wd|phrase|code)|\b(pwd|pin|clave|log[ -]?[io]n)\b|credential|密[碼码]|口令|パスワード|kennwort|passwort|mot de passe|contraseña|пароль|\bsenha\b|암호"
-).unwrap()
+    Regex::new(concat!(
+        r"(?i-u:pass[ _-]?(word|wd|phrase|code|key)|access[ _-]?code|credential|kennwort|passwort|wachtwoord|adgangskode|",
+        r"kodeord|salasana|mot +de +passe|contrasen[ay]|kata +sandi|mat +khau|jelszo|lozink)|",
+        r"\b(?i:pwd|pin|clave|log[ -]?[io]n|senha)\b"
+    ))
+    .unwrap()
 });
+
+/// Whether a text speaks of a secret. `compact` is the text without blanks and some signs, which a macro
+/// can put between the parts of a word.
+fn speaks(text: &str, compact: &str) -> bool {
+    if foreign(compact) {
+        return true;
+    }
+    let mut doubt = false;
+    for word in SECRET.find_iter(compact) {
+        doubt = DOUBT.is_match(word.as_str());
+        if !doubt {
+            return true;
+        }
+    }
+    doubt && ALONE.is_match(text)
+}
+
+fn foreign(compact: &str) -> bool {
+    !compact.is_ascii() && FOREIGN.is_match(compact)
+}
 
 fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
@@ -39,6 +93,8 @@ fn digits(s: &str) -> bool {
 /// Whether a text speaks of a password.
 pub(super) fn asks(text: &str) -> bool {
     ASKS.is_match(text)
+        || DOUBT.is_match(text) && ALONE.is_match(text)
+        || !text.is_ascii() && foreign(&text.split_whitespace().collect::<String>())
 }
 
 /// From which argument on a call can take a user, a key or a password. Only its name is known, so
@@ -104,6 +160,7 @@ pub(super) fn guarded(t: &Words, values: &Values) -> bool {
     let mut quotes = String::new();
     for word in t.iter() {
         if word.key == "string literal" {
+            quotes.push(' ');
             quotes.push_str(&word.raw[1..word.raw.len() - 1]);
         } else if super::lex::identifier(word.raw)
             && (private(word.raw) || values.secret(&word.key))
@@ -112,7 +169,7 @@ pub(super) fn guarded(t: &Words, values: &Values) -> bool {
         }
     }
     let gaps = |c: &char| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\'');
-    !quotes.is_empty() && SECRET.is_match(&quotes.chars().filter(gaps).collect::<String>())
+    !quotes.is_empty() && speaks(&quotes, &quotes.chars().filter(gaps).collect::<String>())
 }
 /// Stands in joined texts for what the code puts between two of them.
 pub(super) const GAP: char = '\u{E000}';
@@ -137,9 +194,10 @@ pub(super) fn clean(s: &str) -> bool {
         .filter(|&c| !(alone && c == '@'))
         .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\'' | &GAP | &OWN))
         .collect();
-    let mut words = s.split(|c: char| c.is_whitespace() || matches!(c, GAP | OWN));
+    // A key or a token has no backslash, but a long path has some.
+    let mut words = s.split(|c: char| c.is_whitespace() || matches!(c, GAP | OWN | '\\'));
     !s.contains(odd)
-        && !SECRET.is_match(&compact)
+        && !speaks(s, &compact)
         && !words.any(|word| {
             word.len() >= 32 && word.is_ascii() && word.bytes().any(|b| b.is_ascii_digit())
         })
@@ -152,14 +210,20 @@ pub(crate) fn private(name: &str) -> bool {
         return true;
     }
     let mut words = vec![String::new()];
-    let mut small = false;
-    for c in name.chars() {
-        if matches!(c, '_' | '.') || c.is_ascii_digit() || c.is_uppercase() && small {
+    let (mut small, mut large) = (false, false);
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        // `userPin` has two words, and so has `SAPPin`.
+        let last = large && chars.peek().is_some_and(|c| c.is_lowercase());
+        if matches!(c, '_' | '.') || c.is_ascii_digit() || c.is_uppercase() && (small || last) {
             words.push(String::new());
         }
-        small = c.is_lowercase();
-        if c.is_alphabetic() {
-            words.last_mut().unwrap().extend(c.to_lowercase());
+        (small, large) = (c.is_lowercase(), c.is_uppercase());
+        match c {
+            // Its small form has a dot of its own.
+            'İ' => words.last_mut().unwrap().push('i'),
+            _ if c.is_alphabetic() => words.last_mut().unwrap().extend(c.to_lowercase()),
+            _ => (),
         }
     }
     // Names come here in small letters too, so that `strpin` has to fall apart without them.
@@ -167,7 +231,12 @@ pub(crate) fn private(name: &str) -> bool {
         matches!(
             word,
             "pw" | "pass" | "psw" | "pswd" | "pin" | "kw" | "mdp" | "clave" | "login"
-        )
+        ) || ["sifre", "şifre", "passord", "losenord", "parola"]
+            .iter()
+            .any(|kind| word.starts_with(kind) || word.ends_with(kind))
+            || ["haslo", "hasło", "heslo", "geslo"]
+                .iter()
+                .any(|kind| word.ends_with(kind))
     };
     let kinds = [
         "str", "txt", "my", "user", "usr", "new", "old", "db", "sql", "admin",
@@ -297,7 +366,7 @@ pub(super) fn safe_formula(s: &str) -> bool {
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\''))
         .collect();
-    if SECRET.is_match(&compact) {
+    if speaks(s, &compact) {
         return false;
     }
     let lower = s.to_ascii_lowercase();
@@ -354,6 +423,36 @@ pub(super) fn safe_formula(s: &str) -> bool {
         }
     }
     true
+}
+
+/// Whether an entry of a list, a field or a setting that has this name holds a password: `gmailPw`.
+/// What others have can as well be a user, a key, or that a test went well. A name such as `Token`
+/// is not told itself, and neither is the statement around it.
+pub(super) fn entry(name: &str) -> bool {
+    let mut rest = name.to_owned();
+    for word in [
+        "login", "Login", "LOGIN", "clave", "Clave", "CLAVE", "kw", "Kw", "KW",
+    ] {
+        rest = rest.replace(word, "_");
+    }
+    let small = rest.to_ascii_lowercase();
+    let passes = small.contains("pass") && (small.len() < 6 || !small.ends_with("pass"));
+    safe(name) && private(&rest) && !passes
+}
+
+/// Whether words show a text or a longer number of the code, which can be a password.
+pub(super) fn shows(text: &str) -> bool {
+    let long = |quote: &str| {
+        quote
+            .split('”')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .nth(2)
+            .is_some()
+    };
+    let number = |word: &str| word.len() > 2 && word.bytes().all(|c| c.is_ascii_digit());
+    text.split('“').skip(1).any(long) || text.split([' ', ',', '(', ')']).any(number)
 }
 
 #[derive(Default)]
@@ -526,7 +625,8 @@ impl Values {
             t = &t[1..];
         }
     }
-    pub fn assignment(&mut self, name: &str, t: &Words, constant: bool) {
+    pub fn assignment(&mut self, word: &Token, t: &Words, constant: bool) {
+        let name = word.key.as_ref();
         self.local.remove(name);
         if private(name) {
             return;
@@ -534,7 +634,10 @@ impl Values {
         self.learn(|values, routes| {
             paths::learn(values, t, Who::Name(name.to_owned()), routes);
         });
-        if let Some(value) = self.expression(t, true).filter(|s| safe(s)) {
+        let value = self.expression(t, true).filter(|s| safe(s));
+        // `gmailPw` holds one, which its small form does not say, and `passCount` a small number.
+        let shown = |s: &String| s.chars().nth(2).is_none() || !self.private(word.raw);
+        if let Some(value) = value.filter(shown) {
             if constant {
                 self.constants.insert(name.to_string(), value);
             } else {
