@@ -243,8 +243,8 @@ struct Positions<'a> {
 /// Occurrences of one span that are compared with each other.
 const MAX_PLACES: usize = 64;
 impl<'a> Positions<'a> {
-    fn new(spans: &'a [TextSpan], key: fn(&str) -> String) -> Self {
-        let (spans, keys): (Vec<_>, Vec<_>) = (spans.iter())
+    fn new(spans: impl IntoIterator<Item = &'a TextSpan>, key: fn(&str) -> String) -> Self {
+        let (spans, keys): (Vec<_>, Vec<_>) = (spans.into_iter())
             .map(|s| (s, key(&s.text)))
             .filter(|(_, key)| !key.is_empty())
             .unzip();
@@ -378,6 +378,16 @@ impl<'a> Positions<'a> {
     fn extent(&self) -> Option<Rect> {
         let boxes = self.matched.iter().map(|&i| self.spans[i].bbox);
         boxes.reduce(|a, b| a.union(&b))
+    }
+
+    /// Where each of the lines stands that the last paragraph becomes, among its own runs.
+    fn lines(&self, lines: &[String]) -> Vec<Option<Rect>> {
+        let runs = self.matched.iter().map(|&i| self.spans[i]);
+        let mut own = Self::new(runs, self.key);
+        lines
+            .iter()
+            .map(|line| own.locate(line, |_| false))
+            .collect()
     }
 
     /// Where a text starts: its first run that is half as long as the longest one. A short run, as the
@@ -689,8 +699,10 @@ fn paragraphs(
         let contents = (kind == Kind::Table)
             .then(|| gaps::table(&merged::fields(paragraph), known))
             .flatten();
+        let mut places = Vec::new();
         if let Some(lines) = contents {
             merged.pass(paragraph);
+            places = positions.lines(&lines);
             for line in lines {
                 out.block(&line, Kind::Text, Source::Page { page }, None)?;
             }
@@ -709,8 +721,10 @@ fn paragraphs(
                 _ => out.block(text, kind, Source::Page { page }, level)?,
             }
         }
-        if let Some(rect) = location {
-            for block in first..out.doc.blocks.len() {
+        // Each entry of contents has a place of its own.
+        let mut places = places.into_iter();
+        for block in first..out.doc.blocks.len() {
+            if let Some(rect) = places.next().flatten().or(location) {
                 bbox(boxes, block, rect, height);
             }
         }
