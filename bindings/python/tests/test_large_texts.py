@@ -119,8 +119,34 @@ def test_json_that_is_too_long_over_many_lines_stays_as_it_is(tmp_path):
     doc = doctwill.load(path, max_output_bytes=len(text) + 20)
     assert doc.content == f"```json\n{text}\n```"
     assert "without reformatting" in doc.warnings[0] and "incomplete" not in doc.metadata
+    doc = doctwill.load(path, max_output_bytes=len(text))
+    left = json.loads(doc.content[len("```json\n") : -len("\n```")])
+    assert left == {"type": "Polygon", "coordinates": [[[i, i]] for i in range(199)]}
+    assert doc.warnings == [
+        f"Left out the records from record 200 of coordinates on: max_output_bytes ({len(text)}) is reached."
+    ]
+    assert doc.metadata["incomplete"]
+
+
+def test_records_inside_of_an_object_end_at_one_of_them(tmp_path):
+    path = tmp_path / "orders.json"
+    orders = [{"id": f"SEEN-{i}", "of": {"part": "a" * 20, "count": i}} for i in range(1, 100)]
+    path.write_text(json.dumps({"about": "Orders", "result": {"orders": orders, "count": 99}, "next": None}))
+    assert not doctwill.load(path).warnings
+    for most in (6000, 3000, 1500):
+        doc = doctwill.load(path, max_output_bytes=most)
+        assert most - 100 < len(doc.content.encode()) <= most
+        left = json.loads(doc.content[len("```json\n") : -len("\n```")])
+        read = len(left["result"]["orders"])
+        assert left == {"about": "Orders", "result": {"orders": orders[:read]}}
+        assert doc.metadata["incomplete"] and doc.warnings == [
+            f"Left out the records from record {read + 1} of result.orders on: max_output_bytes ({most}) is reached."
+        ]
+        (item,) = doctwill.ingest(path, limits={"max_output_bytes": most})
+        text = "".join(passage["text"] for passage in item.chunks)
+        assert item.status == "partial" and f"SEEN-{read}" in text and f"SEEN-{read + 1}" not in text
     with pytest.raises(LimitError):
-        doctwill.load(path, max_output_bytes=len(text))
+        doctwill.load(path, max_output_bytes=25)
 
 
 def test_deep_json_does_not_grow_beyond_the_limit(tmp_path):

@@ -5,6 +5,7 @@ mod cad;
 mod captions;
 mod charts;
 mod data;
+mod data_cut;
 mod data_tables;
 mod digest;
 mod display;
