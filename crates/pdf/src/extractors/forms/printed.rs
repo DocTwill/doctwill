@@ -764,7 +764,7 @@ pub(super) fn boxes(
                     None => continue,
                 }
             }
-            let words = run.text.chars().any(char::is_alphabetic);
+            let words = run.text.chars().any(char::is_alphabetic) || is_sum(&run.text);
             let fits = (0.5 * size..=2.0 * size).contains(&place.height);
             let after = run.bbox.x > middle_x;
             if off.abs() > 0.5 * size {
@@ -881,6 +881,17 @@ enum Kind {
 
 /// How far from the square a run begins and ends, the size of its letters, and what it is.
 type InLine = (f32, f32, f32, Kind);
+
+/// Whether a run is a sum of money. A form can offer some to choose from: "☐ $25 ☐ $50".
+fn is_sum(text: &str) -> bool {
+    let coin = |c: char| {
+        matches!(
+            c,
+            '$' | '€' | '£' | '¥' | '￥' | '₩' | '₹' | '₺' | '₽' | '₫' | '₪'
+        )
+    };
+    text.contains(coin) && text.contains(|c: char| c.is_ascii_digit())
+}
 
 fn is_arrow(c: char) -> bool {
     matches!(c, '▶' | '►' | '▸' | '➤' | '➔' | '→') || c.is_whitespace()

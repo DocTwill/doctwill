@@ -998,6 +998,14 @@ def test_squares_for_another_reason_are_no_boxes(tmp_path):
         assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw)))
 
 
+def test_a_sum_of_money_is_the_label_of_its_box(tmp_path):
+    """The first box of such a row was missing, and each of the others stood behind the sum before it."""
+    draw = word(72, 720, "I wish to support the choir with a gift of:")
+    for x, name in ((72, "$100"), (150, "$250"), (228, "€ 1.000"), (320, "Other")):
+        draw += square(x, 699) + word(x + 16, 700, name)
+    assert drawn(tmp_path / "gift.pdf", draw)[-1] == "☐ $100 ☐ $250 ☐ € 1.000 ☐ Other"
+
+
 def test_the_only_square_of_a_page_is_a_box_if_nothing_else_hangs_on_it(tmp_path):
     alone = square(72, 699) + word(88, 700, "Nothing to report")
     assert drawn(tmp_path / "alone.pdf", alone) == ["☐ Nothing to report"]
