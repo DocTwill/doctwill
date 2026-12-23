@@ -204,6 +204,12 @@ def test_a_transpose_stands_raised(tmp_path):
     assert "the matrix M<sup>⊤</sup> has" in text
 
 
+def test_a_small_figure_is_not_raised_by_the_line_of_another_column(tmp_path):
+    line = t(72, 200, "a coat of Al") + t(132, 200, "2", 7) + t(136, 200, "O on the tool")
+    text = read(tmp_path, line + t(330, 202.5, "It holds for a year in the shop"))
+    assert "a coat of Al2O on the tool" in text
+
+
 def test_an_arrow_beside_formulas_is_no_ornament(tmp_path):
     lines = t(72, 200, "a(x) + b(x)") + t(300, 200, "⇒") + t(72, 214, "c(x) + d(x)")
     assert "⇒" in read(tmp_path, lines)

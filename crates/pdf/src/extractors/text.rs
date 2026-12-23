@@ -3930,6 +3930,9 @@ pub struct TextExtractor<'doc> {
     unnamed: HashMap<usize, u32>,
     /// The raised and lowered runs of the body, found before the snap.
     raised: Option<super::raised::Scripts>,
+    /// How far the figures that stand on the line of their word now were drawn
+    /// above it, by the number of the run.
+    figures: Vec<(usize, f32)>,
     /// Simple Arabic runs with increasing origins, by original span number.
     arabic_runs: HashMap<usize, bool>,
     /// Spans whose own glyphs proved shaped Arabic in visual order.
@@ -4046,6 +4049,7 @@ impl<'doc> TextExtractor<'doc> {
             painted_again: Vec::new(),
             unnamed: HashMap::new(),
             raised: None,
+            figures: Vec::new(),
             arabic_runs: HashMap::new(),
             arabic_proofs: HashSet::new(),
             marked_content_stack: Vec::new(), // Track marked content contexts
@@ -4908,6 +4912,12 @@ impl<'doc> TextExtractor<'doc> {
         self.raised.take()
     }
 
+    /// How far the raised and lowered figures of that body stood above the line
+    /// of their word, by the number of the run.
+    pub(crate) fn take_figures(&mut self) -> Vec<(usize, f32)> {
+        std::mem::take(&mut self.figures)
+    }
+
     /// The page reader lays out separately placed drawings as blocks. A
     /// caller asking for just spans still receives all the visible text.
     pub(crate) fn read_spans(
@@ -5044,6 +5054,7 @@ impl<'doc> TextExtractor<'doc> {
         // Merge adjacent spans on the same line to reconstruct complete words
         Self::settle_blanks(&mut self.spans);
         self.merge_adjacent_spans(has_rtl);
+        self.figures = scripts::figures(&self.spans, &heights);
 
         if !slanted.is_empty() {
             let mut body = std::mem::replace(&mut self.spans, slanted);
