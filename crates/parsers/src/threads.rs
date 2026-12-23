@@ -4,11 +4,12 @@
 //! result does not tell how many threads there were.
 use crate::pdf_ahead::Helpers;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     hash::Hash,
+    mem::replace,
     panic::resume_unwind,
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering::Relaxed},
     },
     thread::{self, Builder},
@@ -16,6 +17,8 @@ use std::{
 
 /// As much as the threads of a batch have.
 const STACK: usize = 8 << 20;
+/// So many pieces of a [`flow`] are taken at most before the caller has asked for the first of them.
+const AHEAD: usize = 8;
 
 /// How many of these threads would find room now beside the one of the caller.
 pub(crate) fn free(wanted: usize) -> usize {
@@ -109,6 +112,166 @@ pub fn beside<A, B: Send>(
     })
 }
 
+/// Something that can only be taken from its beginning on, such as a packed part, in pieces.
+struct Flow<C, P> {
+    /// The number of the next piece, and what gives it, unless there is no other.
+    source: Mutex<(usize, Option<C>)>,
+    state: Mutex<State<P>>,
+    changed: Condvar,
+}
+
+struct State<P> {
+    /// The piece that the caller asks for next.
+    needed: usize,
+    done: BTreeMap<usize, thread::Result<P>>,
+    /// Pieces that nobody needs. Their memory is used again.
+    spare: Vec<P>,
+    /// How many pieces there are, once this is known.
+    count: Option<usize>,
+    closed: bool,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<C: FnMut(&mut P) -> bool, P> Flow<C, P> {
+    /// Waits for as long as this holds.
+    fn wait(&self, holds: impl Fn(&mut State<P>) -> bool) -> MutexGuard<'_, State<P>> {
+        let state = self.changed.wait_while(lock(&self.state), holds);
+        state.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the next piece and works on it. Whether there was one. No more than [`AHEAD`] of them
+    /// may be on their way.
+    fn step(&self, mut source: MutexGuard<'_, (usize, Option<C>)>, work: &impl Fn(&mut P)) -> bool {
+        let at = source.0;
+        let Some(cut) = &mut source.1 else {
+            return false;
+        };
+        let Some(mut piece) = lock(&self.state).spare.pop() else {
+            return false;
+        };
+        let value = match doctwill_core::quietly(|| cut(&mut piece)) {
+            Ok(true) => {
+                source.0 += 1;
+                drop(source);
+                doctwill_core::quietly(|| work(&mut piece)).map(|()| piece)
+            }
+            Ok(false) => {
+                source.1 = None;
+                lock(&self.state).count = Some(at);
+                self.changed.notify_all();
+                return false;
+            }
+            // The caller hears of it in its turn.
+            Err(panic) => {
+                source.1 = None;
+                Err(panic)
+            }
+        };
+        lock(&self.state).done.insert(at, value);
+        self.changed.notify_all();
+        true
+    }
+
+    /// Exchanges a piece for the one that is next for the caller, who does the work of a helper before
+    /// it waits for one. Whether there was one.
+    fn next(&self, piece: &mut P, work: &impl Fn(&mut P)) -> bool {
+        loop {
+            let mut state = lock(&self.state);
+            let at = state.needed;
+            if let Some(value) = state.done.remove(&at) {
+                state.needed += 1;
+                let failed = value.map(|next| state.spare.push(replace(piece, next)));
+                drop(state);
+                self.changed.notify_all();
+                failed.unwrap_or_else(|panic| resume_unwind(panic));
+                return true;
+            }
+            if state.count == Some(at) {
+                return false;
+            }
+            drop(state);
+            if let Ok(source) = self.source.try_lock()
+                && source.0 < at + AHEAD
+                && self.step(source, work)
+            {
+                continue;
+            }
+            // A helper has this piece, or finds out that there is none.
+            drop(self.wait(|state| !state.done.contains_key(&at) && state.count != Some(at)));
+        }
+    }
+}
+
+/// Tells the helpers that nobody needs what is still to come, also if the caller fails.
+struct Close<'a, C, P>(&'a Flow<C, P>);
+
+impl<C, P> Drop for Close<'_, C, P> {
+    fn drop(&mut self) {
+        lock(&self.0.state).closed = true;
+        self.0.changed.notify_all();
+    }
+}
+
+/// Calls `work` for each piece that `cut` finds, on the thread of the caller and on up to `wanted`
+/// others. `cut` says whether there was one, and is never asked again after that. `take` exchanges a
+/// piece for the next one in their order, for as long as there is one, and need not ask for all.
+///
+/// The pieces go round: `cut` gets one of `new` or one that was used before. What the caller takes in
+/// one thread and frees in another one would leave much more memory behind.
+pub(crate) fn flow<P: Send, R>(
+    wanted: usize,
+    new: impl Fn() -> P,
+    cut: impl FnMut(&mut P) -> bool + Send,
+    work: impl Fn(&mut P) + Sync,
+    take: impl FnOnce(&mut dyn FnMut(&mut P) -> bool) -> R,
+) -> R {
+    let flow = Flow {
+        source: Mutex::new((0, Some(cut))),
+        state: Mutex::new(State {
+            needed: 0,
+            done: BTreeMap::new(),
+            spare: (0..AHEAD).map(|_| new()).collect(),
+            count: None,
+            closed: false,
+        }),
+        changed: Condvar::new(),
+    };
+    let help = || {
+        loop {
+            let source = lock(&flow.source);
+            let far = |state: &mut State<P>| !state.closed && source.0 >= state.needed + AHEAD;
+            if flow.wait(far).closed || !flow.step(source, &work) {
+                break;
+            }
+        }
+    };
+    thread::scope(|scope| {
+        let _close = Close(&flow);
+        for _ in 0..wanted {
+            let helper = Helpers::claim(1);
+            if helper.0 == 0 {
+                break;
+            }
+            let help = move || {
+                let _helper = helper;
+                help()
+            };
+            // Without a thread the others do its part.
+            if Builder::new()
+                .stack_size(STACK)
+                .spawn_scoped(scope, help)
+                .is_err()
+            {
+                break;
+            }
+        }
+        take(&mut |piece| flow.next(piece, &work))
+    })
+}
+
 /// What is worked out once for each key, whichever thread asks for it first. The others wait.
 pub(crate) struct Table<K, V>(Mutex<HashMap<K, Arc<OnceLock<V>>>>);
 
@@ -132,6 +295,7 @@ impl<K: Eq + Hash, V: Clone> Table<K, V> {
 mod tests {
     use super::*;
     use std::{
+        cell::Cell,
         panic::catch_unwind,
         time::{Duration, Instant},
     };
@@ -191,6 +355,115 @@ mod tests {
         assert!(doctwill_core::quietly(work).is_err());
         // A thread that failed does not keep its place.
         assert_eq!(helped(|| 7, || 8), (7, 8));
+    }
+
+    #[test]
+    fn a_flow_gives_its_pieces_in_order() {
+        for wanted in [0, 1, 3] {
+            // A piece, and what comes of it.
+            let slow = |piece: &mut (usize, usize)| {
+                thread::sleep(Duration::from_millis(piece.0 as u64 * 7 % 5));
+                piece.1 = piece.0 * 2;
+            };
+            for count in [0, 1, 7, 60] {
+                let run = |most: usize| {
+                    let (mut at, cuts, made) = (0, AtomicUsize::new(0), Cell::new(0));
+                    let new = || {
+                        made.set(made.get() + 1);
+                        (0, 0)
+                    };
+                    let cut = |piece: &mut (usize, usize)| {
+                        cuts.fetch_add(1, Relaxed);
+                        piece.0 = at;
+                        at += 1;
+                        piece.0 < count
+                    };
+                    let all: Vec<_> = flow(wanted, new, cut, slow, |next| {
+                        let mut piece = (0, 0);
+                        let next = || next(&mut piece).then_some(piece.1);
+                        std::iter::from_fn(next).take(most).collect()
+                    });
+                    assert_eq!(made.get(), AHEAD);
+                    (all, cuts.into_inner())
+                };
+                let twice = (0..count).map(|at| at * 2);
+                assert_eq!(run(usize::MAX), (twice.clone().collect(), count + 1));
+                // Nobody has to ask for all, and not much more is done then.
+                let (some, cuts) = run(3);
+                assert!(some.into_iter().eq(twice.take(3)));
+                assert!(cuts <= 3 + AHEAD, "{cuts}");
+            }
+            // After its end a flow gives nothing, and the last piece stays.
+            let mut left = 2;
+            let cut = |piece: &mut i32| {
+                left -= 1;
+                *piece = left;
+                left >= 0
+            };
+            let mut piece = 9;
+            let mut all = Vec::new();
+            flow(
+                wanted,
+                || 7,
+                cut,
+                |piece| *piece += 10,
+                |next| {
+                    for _ in 0..4 {
+                        all.push((next(&mut piece), piece));
+                    }
+                },
+            );
+            assert_eq!(all, [(true, 11), (true, 10), (false, 10), (false, 10)]);
+        }
+    }
+
+    #[test]
+    fn a_flow_that_fails_ends() {
+        for wanted in [0, 1, 3] {
+            let endless = || {
+                let mut next = 0;
+                move |piece: &mut usize| {
+                    *piece = next;
+                    next += 1;
+                    assert_ne!(next, 40, "the cut");
+                    true
+                }
+            };
+            let fails = |at: usize| {
+                move |piece: &mut usize| {
+                    assert_ne!(*piece, at, "the work");
+                }
+            };
+            for (at, said) in [(usize::MAX, "the cut"), (5, "the work")] {
+                let mut seen = 0;
+                let all = |next: &mut dyn FnMut(&mut usize) -> bool| {
+                    while next(&mut 0) {
+                        seen += 1;
+                    }
+                };
+                let run = catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    flow(wanted, || 0, endless(), fails(at), all)
+                }));
+                let panic = run.unwrap_err();
+                let text = panic.downcast_ref::<String>().unwrap();
+                assert!(text.contains(said), "{text}");
+                assert_eq!(seen, at.min(39));
+            }
+            // The helpers do not wait for a caller that has failed.
+            let run = catch_unwind(|| {
+                flow(
+                    wanted,
+                    || 0,
+                    endless(),
+                    fails(usize::MAX),
+                    |next| {
+                        next(&mut 0);
+                        panic!("the caller")
+                    },
+                )
+            });
+            assert_eq!(run.unwrap_err().downcast_ref(), Some(&"the caller"));
+        }
     }
 
     #[test]
