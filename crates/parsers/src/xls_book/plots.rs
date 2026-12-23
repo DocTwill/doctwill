@@ -20,7 +20,7 @@ pub(crate) use super::{Value, charts::Grid};
 /// Excel draws at most so many points of a series, and so many in one chart. Each has a value and
 /// most have a category, which may be a text.
 const SERIES: usize = 32_000;
-const CHART: usize = 2 * 256_000 * 2 * POINT_ROOM;
+pub(crate) const CHART: usize = 2 * 256_000 * 2 * POINT_ROOM;
 
 /// Why there is no chart: it has more points than Excel draws, or those before it take all the room.
 pub(crate) enum Full {
@@ -37,7 +37,7 @@ pub(crate) struct Plots {
     places: HashMap<usize, usize>,
     names: HashMap<String, usize>,
     /// What the charts may still take, see `spend`.
-    room: usize,
+    pub room: usize,
 }
 
 impl Plots {
@@ -67,15 +67,16 @@ impl Plots {
         })
     }
 
-    /// The part of the chart whose records begin at `start`, and the texts that stand on it.
-    /// `cells` finds the cells of a sheet by its place among the records.
+    /// The part of the chart whose records begin at `start`, and the texts that stand on it, with what
+    /// its points take of the `room` that it is given: that for all charts, or [`CHART`] if this is
+    /// more. `cells` finds the cells of a sheet by its place among the records.
     pub fn part<G: Grid>(
-        &mut self,
+        &self,
         records: &Records,
         start: usize,
         cells: impl Fn(usize) -> Option<G>,
-    ) -> std::result::Result<(String, Vec<String>), Full> {
-        let room = self.room.min(CHART);
+        room: usize,
+    ) -> (usize, std::result::Result<(String, Vec<String>), Full>) {
         let mut left = room;
         let mut chart = Chart::read(&self.stream, start, &self.globals, &mut left);
         for (entry, series) in chart.asks().collect::<Vec<_>>() {
@@ -92,13 +93,13 @@ impl Plots {
         }
         let mut part = Parts::new(usize::MAX);
         let written = chart.write(&mut part, &self.globals, &mut left);
-        self.room -= room - left;
         // Without the rest of its points a chart would read as if it were whole.
-        match String::from_utf8(part.alone()) {
+        let part = match String::from_utf8(part.alone()) {
             Ok(part) if left > 0 && written.is_ok() => Ok((part, chart.notes)),
             _ if room == CHART => Err(Full::Chart),
             _ => Err(Full::Workbook),
-        }
+        };
+        (room - left, part)
     }
 
     /// What the sheets hide that the series of a chart name.
