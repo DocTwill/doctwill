@@ -645,7 +645,7 @@ fn titles<'a>(
             parts.push(next);
         }
         let own: Vec<_> = parts.iter().map(|&i| lines[i].1.as_str()).collect();
-        if rest.is_empty() && parts.len() > 1 && !cut(&parts) && !glued(title, &own) {
+        if rest.is_empty() && parts.len() > 1 && !cut(&parts) && !glued(&[title], &own) {
             let first = parts.iter().min().copied();
             found.extend(parts.into_iter().map(|i| (i, "")));
             found.extend(first.map(|i| (i, *title)));
@@ -654,15 +654,17 @@ fn titles<'a>(
     found
 }
 
-/// Whether a title has words in one that its lines have apart, as the names of narrow columns in large
-/// type. A word can go on in the next line, and the letters of one can stand apart.
-fn glued(title: &str, lines: &[&str]) -> bool {
+/// Whether titles have words in one that their lines have apart, as the names of narrow columns in large
+/// type. A word can go on in the next line, and the letters of one can stand apart. Two titles can share
+/// a line, as those in two languages do.
+fn glued(titles: &[&str], lines: &[&str]) -> bool {
     let words = |line: &&str| {
         let words = line.split_whitespace();
         words.filter(|word| word.chars().nth(1).is_some()).count()
     };
     let shown: usize = lines.iter().map(words).sum();
-    shown > title.split_whitespace().count() + lines.len()
+    let own = titles.iter().flat_map(|title| title.split_whitespace());
+    shown > own.count() + lines.len()
 }
 
 /// The titles that stand beside each other on a line of the page, each of one cell or more of it. A
@@ -1839,8 +1841,7 @@ pub(super) fn recover(
             let title = title.or_else(|| Some((alone()?, 1)));
             let title = title.or_else(paragraphs).filter(|(found, count)| {
                 let own: Vec<_> = lines[at..at + count].iter().map(|l| l.1.as_str()).collect();
-                let mut titles = found.iter().filter(|text| text.starts_with('#'));
-                !titles.any(|title| glued(title, &own))
+                !found.iter().any(|text| text.starts_with('#')) || !glued(found, &own)
             });
             let (found, count) = title.unwrap_or_else(own);
             at += count;
@@ -2250,6 +2251,21 @@ mod tests {
             found(&parts, views),
             [whole(1, "# Who has no peace is not at home"), whole(2, "")]
         );
+    }
+
+    #[test]
+    fn titles_that_share_a_line_have_all_of_its_words() {
+        let lines = [
+            "The Free Harbour Town by the Lake",
+            "Office for the Higher Schools",
+            "College of the Lake 2 Hochschule am See 2",
+        ];
+        let (one, two) = lines[2].split_at(22);
+        let one = format!("# {} {} {}", lines[0], lines[1], one.trim_end());
+        assert!(!glued(&[&one, &format!("# {two}")], &lines));
+        // The names of three narrow columns are no title.
+        let names = ["Name Day of birth", "Town Street", "Mark of the school"];
+        assert!(glued(&["## NameDay TownStreet Markof"], &names));
     }
 
     #[test]
