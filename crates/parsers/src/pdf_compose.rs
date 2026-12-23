@@ -398,6 +398,30 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) ->
     !(b.x0 > a.x0 + 0.8 * em && b.x0 < a.x0 + 4. * em && ends_sentence(last) && item.is_none())
 }
 
+/// Whether line `b` holds the rest of a word that a hyphen cuts at the end of line `a`. No line ends
+/// inside a word on purpose, whatever its type and the room behind it: the recognised text of a scan
+/// gives each word a size of its own, and the caption of a picture is as narrow as that.
+fn cut(a: &Line, b: &Line) -> bool {
+    let em = a.em.min(b.em);
+    let mut end = a.last().chars().rev();
+    let hyphen = end
+        .next()
+        .is_some_and(|c| matches!(c, '-' | '\u{2010}' | '\u{ad}'));
+    let (last, first) = (end.next(), b.first().chars().next());
+    let small = first.is_some_and(char::is_lowercase);
+    // A number alone below a line is the number of a page.
+    let number = || {
+        let letters =
+            (b.pieces.iter().flat_map(|p| &p.bits)).any(|b| b.text.contains(char::is_alphabetic));
+        first.is_some_and(|c| c.is_ascii_digit()) && letters && !marker(b.first())
+    };
+    let word = last.is_some_and(char::is_alphanumeric) && small
+        || last.is_some_and(char::is_alphabetic) && number();
+    let centred = (a.x0 + a.x1 - b.x0 - b.x1).abs() < em;
+    let column = (b.x0 < a.x0 + 6. * em || centred) && b.x0 < a.x1 && a.x0 < b.x1;
+    hyphen && word && column && (0.45 * em..2.2 * em).contains(&(a.y - b.y))
+}
+
 // Left and right end of some lines.
 fn ends(lines: &[Line]) -> (f32, f32) {
     (
@@ -959,6 +983,7 @@ impl Composer<'_> {
                 if !entry && begins {
                     break;
                 }
+                let cut = cut(a, b);
                 let (left, right) = margins(&lines, end, all);
                 // Lists of short entries have no right margin to wrap at. A title in large type wraps in
                 // a narrow column too.
@@ -966,9 +991,9 @@ impl Composer<'_> {
                     || em >= 1.2 * self.body
                     || (b.first()).starts_with(|c: char| c.is_lowercase() || paint::cjk(c))
                     || a.last().ends_with('-');
-                close = entry || wide && continues(a, b, right, pitch, item);
+                close = entry || cut || wide && continues(a, b, right, pitch, item);
                 let goes_on = match turns[end] {
-                    _ if entry => true,
+                    _ if entry || cut => true,
                     Turn::Far | Turn::Edge | Turn::Entry => false,
                     Turn::On | Turn::Sure => true,
                     Turn::Open => close,
@@ -3632,6 +3657,24 @@ pub(super) mod tests {
     fn painted(lines: &[(&str, f32, f32)], width: f32) -> Vec<TextSpan> {
         let span = |(i, &(text, x, y)): (usize, &(&str, f32, f32))| run(text, x, y, width, i);
         lines.iter().enumerate().map(span).collect()
+    }
+
+    #[test]
+    fn a_word_that_a_hyphen_cuts_goes_on_whatever_its_type_says() {
+        // The recognised text of a scan gives each line a size of its own.
+        let read = |end: &str, next: &str| {
+            let mut spans = painted(&[(end, 72., 700.), (next, 72., 687.)], 5.);
+            (spans[1].font_size, spans[1].bbox.height) = (9., 9.);
+            bodies(&spans).1
+        };
+        assert_eq!(
+            read("The boats were consid-", "erably older than the pier"),
+            ["The boats were consid-erably older than the pier"]
+        );
+        // Near misses: a dash that stands apart, a value behind its label, the number of a page.
+        assert_eq!(read("The boats were old -", "erably older").len(), 2);
+        assert_eq!(read("The boats of 1920-", "Harbour office").len(), 2);
+        assert_eq!(read("The boats were consid-", "17").len(), 2);
     }
 
     #[test]
