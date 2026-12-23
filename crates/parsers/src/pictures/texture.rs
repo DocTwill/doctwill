@@ -20,6 +20,9 @@ enum Way {
 }
 
 pub(super) fn dds(bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
+    if bytes.len() < 128 {
+        return Err(invalid("short DDS header"));
+    }
     let field = |at: usize| le32(bytes, at).ok_or_else(|| invalid("short DDS header"));
     let (h, w) = (field(12)?, field(16)?);
     check(limits, w, h)?;

@@ -4,7 +4,7 @@ use super::{
     be16, check,
     jpeg::{Colours, Samples},
 };
-use doctwill_core::{Limits, Result, invalid};
+use doctwill_core::{Error, Limits, Result, invalid};
 
 /// Bits, where a zero bit follows each byte of ones.
 struct Bits<'a> {
@@ -373,6 +373,10 @@ pub(super) fn samples(bytes: &[u8], limits: &Limits) -> Result<Samples> {
                 Some(2) if body.get(2) == Some(&3) => palette = body[3..].to_vec(),
                 _ => (),
             },
+            // Hewlett-Packard's encoder can write differences between the colours.
+            0xe8 if body.starts_with(b"mrfx") && body.get(4).is_some_and(|&kind| kind != 0) => {
+                return Err(Error::Unsupported("JPEG-LS with mixed colours".into()));
+            }
             0xdd => interval = usize::from(be16(body, 0)?),
             0xda => {
                 let (w, h, top) = frame.ok_or_else(bad)?;
@@ -385,7 +389,7 @@ pub(super) fn samples(bytes: &[u8], limits: &Limits) -> Result<Samples> {
                     .collect();
                 let parts = parts.filter(|p| !p.is_empty()).ok_or_else(bad)?;
                 if count > 1 && tail[1] != 1 {
-                    return Err(invalid("JPEG-LS that mixes the samples of its colours"));
+                    return Err(Error::Unsupported("JPEG-LS with mixed samples".into()));
                 }
                 let near = i32::from(tail[0]);
                 let mut rules = Rules::usual(top, near);

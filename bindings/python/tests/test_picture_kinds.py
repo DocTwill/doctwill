@@ -12,7 +12,7 @@ from picture_kinds import files
 from PIL import Image
 
 FILES = files()
-KINDS = [name for name in FILES if not name.endswith(".png")]
+KINDS = [name for name in FILES if not name.endswith(".png") and not name.startswith("not-")]
 #: How far a color may be from the drawing, on average, where the format itself changes it
 FAR = {"half.phm": 1, "hold": 3, "lab": 1, "plain.pfm": 1, "steps": 2, "ten-bits": 1, "webp": 6, "whole": 6}
 
@@ -178,6 +178,8 @@ def test_what_is_not_read_is_named_with_its_place():
     for data, name in [
         (b"AT&TFORM\0\0\0\x20DJVUINFO" + bytes(40), "a DjVu document"),
         (b"gimp xcf file\0" + bytes(60), "an XCF picture of GIMP"),
+        (FILES["not-dwa.exr"], "an OpenEXR picture with dwaa compression"),
+        (b"\xff\xd8\xff\xe8\0\x07mrfx\x01" + FILES["near.jls"][2:], "JPEG-LS with mixed colours"),
         (b"II\x1a\0\0\0HEAPCCDR" + bytes(60), "the raw data of a camera"),
         (
             FILES["zstd.tif"].replace(
@@ -206,6 +208,7 @@ def test_a_program_that_holds_an_icon_stays_a_text():
     for text in [
         b"PF 3 open faults\n",
         b"SIMPLE  =  yes\n",
+        b"#?RADIANCE of the lamps\n\nNorth: 12\n",
         b"PG MLK 1968\n",
         b"qoif 12\n",
         b"FORM 7 ILBM\n",
