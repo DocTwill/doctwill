@@ -1137,7 +1137,7 @@ impl Records {
                 // FONT
                 0x0031 => {
                     fonts.push(word(data, 6).is_some_and(|weight| weight >= 700));
-                    raised.add(data);
+                    raised.add(data, None);
                 }
                 // SST
                 0x00fc if wide => {

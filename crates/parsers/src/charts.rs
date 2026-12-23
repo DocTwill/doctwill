@@ -17,6 +17,7 @@ pub(crate) use sheets::{Old, Sheets, old};
 use crate::{
     display::{self, Style, decoded},
     sheet_media::links,
+    symbol_fonts::{self, Font},
     visibility::flagged,
 };
 use calamine::DataRef;
@@ -27,6 +28,7 @@ use doctwill_core::{
 use ooxml_numfmt::{DateSystem, FormatOptions};
 use roxmltree::Node;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{Read, Seek},
 };
@@ -258,9 +260,10 @@ fn list<'a>(owner: Option<Node<'a, '_>>) -> Result<List<'a>> {
     })
 }
 
-/// Typed text, with paragraphs and line breaks as spaces, and with [marks](scripts) around what
-/// stands higher or lower than the rest. Office writes a placeholder such as `[VALUE]` for a field,
-/// which `resolve` may replace. Nothing is added once the text is longer than `room`.
+/// Typed text, with paragraphs and line breaks as spaces, with the signs of symbol fonts, and with
+/// [marks](scripts) around what stands higher or lower than the rest. Office writes a placeholder such
+/// as `[VALUE]` for a field, which `resolve` may replace. Nothing is added once the text is longer than
+/// `room`.
 fn typed<'s>(rich: Node<'_, '_>, room: usize, resolve: impl Fn(&str) -> Option<&'s str>) -> String {
     let mut text = String::new();
     for node in rich.descendants() {
@@ -275,9 +278,14 @@ fn typed<'s>(rich: Node<'_, '_>, room: usize, resolve: impl Fn(&str) -> Option<&
                 let value = field.and_then(|f| resolve(f.attribute("type")?));
                 let words = value.or(node.text()).unwrap_or("");
                 let look = run.and_then(|run| child(run, "rPr"));
+                let font = |name| Font::named(child(look?, name)?.attribute("typeface")?);
+                let words = match [font("latin"), font("sym")] {
+                    [None, None] => Cow::Borrowed(words),
+                    [letters, signs] => symbol_fonts::drawn(words, letters, signs).into(),
+                };
                 match look.and_then(raised).filter(|_| !words.trim().is_empty()) {
-                    Some(script) => text.push_str(&script.mark(words)),
-                    None => text.push_str(words),
+                    Some(script) => text.push_str(&script.mark(&words)),
+                    None => text.push_str(&words),
                 }
             }
             _ => (),

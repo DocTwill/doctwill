@@ -48,10 +48,10 @@ def trend(parent, kind, order=1, *, name=None, shows=(0, 0)):
     ]
 
 
-def words(about, said, number=0, *, flags=0, runs=()):
+def words(about, said, number=0, *, flags=0, font=None, runs=()):
     """A text of a chart: its title (1), that of an axis (2, 3) or what stands beside a series (4), which is counted
     from zero. 0x10 among the flags says that Excel writes it itself."""
-    looks = []
+    looks = [(0x1026, struct.pack("<H", font))] if font is not None else []
     if runs:
         own = b"".join(struct.pack("<HH", *run) for run in runs)
         looks.append((0x1050, struct.pack("<H", len(runs)) + own))
@@ -358,6 +358,23 @@ def test_a_trend_line_does_not_show_without_its_series(tmp_path):
     sheet = [hidden_column(2), *rows([["Part", "Price", "x"], *STOCK[1:]]), *placed(chart)]
     said = told(tmp_path, book(("Lager", 0, sheet), tail=places(0)))
     assert "| Nut | 0.5 |" in said and "Trend" not in said and "secret" not in said and "777123" not in said
+
+
+def test_the_texts_of_a_chart_show_the_signs_of_their_fonts():
+    """Letters in the font Symbol are Greek letters and signs."""
+    fonts = [
+        (0x0031, struct.pack("<5H4x", 200, 0, 0x7FFF, 400, look) + text(name, "<B"))
+        for look, name in ((0, "Arial"), (0, "Symbol"), (2, "Arial"))
+    ]
+    titles = [
+        *words(1, "Loss by DI (Amps)", runs=[(0, 0), (8, 1), (9, 0)]),
+        *words(2, "\xf2B3dl (T/m)", runs=[(0, 1), (1, 0), (2, 2), (3, 0)]),
+        *words(3, "m", font=1),
+    ]
+    data = book(("Lager", 0, [*rows(STOCK), *placed(prices(kept=titles))]), more=fonts, tail=places(0))
+    drawing = doctwill.load_bytes("lager.xls", data).content.split("## ")[1]
+    assert drawing.startswith("Column chart: Loss by ΔI (Amps)\n\n")
+    assert "Value axis: ∫B<sub>3</sub>dl (T/m)." in drawing and "| μ | Price | Count |" in drawing
 
 
 def test_charts_of_a_sheet_come_from_the_top_to_the_bottom():

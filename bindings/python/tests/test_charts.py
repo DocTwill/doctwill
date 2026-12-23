@@ -137,12 +137,13 @@ def test_a_chart_tells_its_trend_lines_below_the_table():
         for column, line in zip("BCDE", lines, strict=True):
             values = {"categories": "=Data!$A$2:$A$4", "values": f"=Data!${column}$2:${column}$4"}
             chart.add_series({"name": f"=Data!${column}$1", **values, "trendline": line})
+        chart.set_x_axis({"name": "m", "name_font": {"name": "Symbol"}})
         data.insert_chart("G2", chart)
     told = "| M3 | 3 | 2 | 9 |\n\nTrend line of Bolts: linear{}\n\n"
     told += "Trend line of Nuts: Two months, moving average of 2 points\n\n"
     told += "Trend line of Screws: polynomial of order 3"
     plain = doctwill.load_bytes("data.xlsx", f.getvalue()).content
-    assert plain.endswith(told.format("")) and "secret" not in plain
+    assert plain.endswith(told.format("")) and "secret" not in plain and "| μ | Bolts | Nuts |" in plain
     # Somebody typed a text in the place of the equation.
     part = "xl/charts/chart1.xml"
     xml = zipfile.ZipFile(f).read(part).decode()

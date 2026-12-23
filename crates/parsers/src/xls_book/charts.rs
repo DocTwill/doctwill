@@ -227,7 +227,8 @@ pub(super) struct Chart {
 struct Text {
     flags: u16,
     value: bool,
-    /// The fonts of its letters
+    /// The font of its letters, and those of some
+    font: Option<u16>,
     runs: Vec<Run>,
     string: Option<String>,
     format: Option<u16>,
@@ -297,6 +298,12 @@ impl Chart {
                 0x1050 if owner == Some(TEXT) => {
                     if let Some(text) = texts.last_mut() {
                         text.runs = runs(data);
+                    }
+                }
+                // FONTX
+                0x1026 if owner == Some(TEXT) => {
+                    if let Some(text) = texts.last_mut() {
+                        text.font = word(data, 0);
                     }
                 }
                 // BRAI
@@ -512,7 +519,7 @@ impl Chart {
     fn text(&mut self, text: Text, parent: u16, fonts: &Fonts) {
         let deleted = text.flags & 0x40 != 0;
         let string = text.string.filter(|string| !string.trim().is_empty());
-        let string = string.map(|string| fonts.marked(&string, &text.runs).unwrap_or(string));
+        let string = string.map(|string| fonts.drawn(string, text.font, &text.runs));
         match text.link {
             Some([1, ..]) => (self.title, self.untitled) = (string.filter(|_| !deleted), deleted),
             Some([kind @ (2 | 3 | 7), ..]) if !deleted => {
