@@ -94,3 +94,32 @@ def test_the_width_is_that_on_the_page(tmp_path):
         )
         title = b"q %f 0 0 %f 0 0 cm " % (scale, scale) + text + b" Q\n"
         assert (f"# {TITLE}\n" in page(tmp_path, around(title))) == bold
+
+
+CLAUSE = [
+    " The harbour opens at six in the morning and closes",
+    "when the last ferry has left. In winter the office is open on",
+    "working days only, and the crane can be used by all boats.",
+]
+
+
+@pytest.mark.parametrize("bold", [b"/B 13 Tf", b"/F 13 Tf 2 Tr 0.37 w"], ids=["font", "outline"])
+def test_a_bold_label_before_plain_text_is_no_heading(tmp_path, bold):
+    """In a text of 13 points, where bold letters of its size could be a title."""
+    parts = []
+    for n in range(5, 9):
+        first, *lines = (line.encode() for line in CLAUSE)
+        parts.append(b"BT 72 %d Td 16 TL %s (Article %d) Tj 0 Tr /F 13 Tf " % (1000 - 60 * n, bold, n))
+        parts.append(b"(%s) Tj %s ET\n" % (first, b" ".join(b"T* (%s) Tj" % line for line in lines)))
+    content = page(tmp_path, b"".join(parts))
+    assert "#" not in content
+    for n in range(5, 9):
+        assert f"**Article {n}**{' '.join(CLAUSE)}" in content
+
+
+def test_a_bold_line_above_the_text_stays_a_heading(tmp_path):
+    lines = b" ".join(b"T* (%s) Tj" % line.strip().encode() for line in CLAUSE * 3)
+    content = page(
+        tmp_path, b"BT 72 700 Td 16 TL /B 13 Tf (Article 5) Tj ( The harbour) Tj /F 13 Tf %s ET" % lines
+    )
+    assert "# Article 5 The harbour\n" in content
