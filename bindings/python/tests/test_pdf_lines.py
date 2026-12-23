@@ -320,3 +320,21 @@ def test_words_a_blank_apart_are_no_cells(tmp_path):
     assert "|" not in out, out
     for day in days:
         assert " ".join(day) in " ".join(re.sub("[#*]", "", out).split()), out
+
+
+@pytest.mark.parametrize(
+    ("shown", "words"),
+    [
+        ("(blue) Tj /F3 10 Tf (Asky) Tj", "blue sky"),
+        ("/F3 10 Tf (blueA) Tj /F1 10 Tf (sky) Tj", "blue sky"),
+        ("(12) Tj /F3 10 Tf (A34) Tj", "12 34"),
+        # Nothing stands before or behind these.
+        ("/F3 10 Tf (Ablue skyA) Tj", "blue sky"),
+    ],
+)
+def test_a_glyph_without_a_letter_at_the_end_of_a_run_parts_two_words(tmp_path, shown, words):
+    """The file has no text for the glyph between them. The warning counts it."""
+    content = f"BT /F1 10 Tf 72 700 Td {shown} ET".encode()
+    doc = doctwill.load(page(tmp_path / "unknown.pdf", content, (595, 842)))
+    assert doc.content.strip() == words
+    assert any("no Unicode mapping" in w for w in doc.warnings)

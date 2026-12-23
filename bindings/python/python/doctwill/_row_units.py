@@ -173,5 +173,6 @@ def _row_units(table, prefix, names, rows):
             units.append((index, table.start + start, table.start + at - 1, cited, heading + names))
         else:
             end = table.start + at - 1 + len(table.below)
-            units.append((index + table.below, table.start + start, end, last, heading + names))
+            below = table.below.replace("\n\n", "\n", 1)
+            units.append((index + below, table.start + start, end, last, heading + names))
     return units
