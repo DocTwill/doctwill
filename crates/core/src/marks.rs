@@ -1207,7 +1207,9 @@ pub fn rejoin(text: &mut String, at: usize, address: &str, more: impl Fn(&str) -
     let Some((words, mark)) = last(&text[..at]) else {
         return false;
     };
-    let own = mark.strip_prefix("](").and_then(|own| own.strip_suffix(')'));
+    let own = mark
+        .strip_prefix("](")
+        .and_then(|own| own.strip_suffix(')'));
     let same = own == Some(address) && more(words);
     if same {
         let place = words.len();

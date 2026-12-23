@@ -41,6 +41,7 @@ pub(super) fn register(builder: HtmlToMarkdownBuilder) -> HtmlToMarkdownBuilder 
         .add_handler(vec!["ol", "ul"], lists::list)
         .add_handler(vec!["li"], lists::entry)
         .add_handler(vec!["a"], link)
+        .add_handler(vec!["button"], button)
         .add_handler(vec!["area"], area)
         .add_handler(vec!["input", "select", "math", "svg"], field)
         .add_handler(vec!["pre"], preformatted)
@@ -334,6 +335,45 @@ fn link(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     linked(el, body)
 }
 
+/// A page with a blank between buttons that stand side by side. The converter reads two of them that look
+/// alike as one, and their words run together.
+pub(super) fn parted(page: Cow<'_, str>) -> Cow<'_, str> {
+    let mut page = page;
+    for (beside, apart) in [
+        ("</button><button", "</button> <button"),
+        ("</BUTTON><BUTTON", "</BUTTON> <BUTTON"),
+    ] {
+        if memchr::memmem::find(page.as_bytes(), beside.as_bytes()).is_some() {
+            page = page.replace(beside, apart).into();
+        }
+    }
+    page
+}
+
+/// A button in running text
+fn button(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    let text = handlers.fallback(el)?.content;
+    if text.trim().is_empty() || el.context.literal {
+        return Some(text.into());
+    }
+    let (before, after) = apart(el.node);
+    Some(format!("{before}{text}{after}").into())
+}
+
+/// The blanks around a button: it is a box, so its words stand apart from a word or a button right beside it.
+pub(super) fn apart(node: &Dom) -> (&'static str, &'static str) {
+    let is_button = |node: &Dom| node.tag_name() == Some("button");
+    let touches = |sign: Option<char>| sign.is_some_and(char::is_alphanumeric);
+    let last = node.prev_sibling();
+    let before =
+        last.is_some_and(|last| is_button(&last) || touches(said(&last).chars().next_back()));
+    let next = node.next_sibling();
+    // Of two buttons the second one has the blank.
+    let after = next.is_some_and(|next| !is_button(&next) && touches(said(&next).chars().next()));
+    let blank = |apart: bool| if apart { " " } else { "" };
+    (blank(before), blank(after))
+}
+
 /// Image-map hotspot labels, linked when they point to a destination.
 fn area(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     if !announced(el) {
@@ -392,7 +432,11 @@ pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
     let begin = body.len() - body.trim_start().len() + begin;
     let (before, after) = (&body[..begin], &body[begin + label.len()..]);
     let more = |last: Dom| cut(&last, el.node);
-    let open = if el.node.prev_sibling().is_some_and(more) { "" } else { "[" };
+    let open = if el.node.prev_sibling().is_some_and(more) {
+        ""
+    } else {
+        "["
+    };
     let more = |next: Dom| cut(el.node, &next);
     if el.node.next_sibling().is_some_and(more) {
         return Some(format!("{before}{open}{label}").into());
