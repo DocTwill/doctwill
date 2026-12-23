@@ -269,7 +269,7 @@ def test_bold_and_italic_letters_in_notes_and_comments(wide):
         # Blanks say nothing.
         note("comment", [("All", italic(ON)), (" of ", b""), ("it ", italic(ON)), ("is good.", italic(ON))], by=1),
         (" for all", b""),
-        note("comment", [("Not ", b""), ("one", bold(ON)), (" of them.", b"")]),
+        note("comment", [("Not ", b""), ("one", said(0x0837, ON)), (" two", said(0x2A53, ON)), (".", b"")]),
         (" with two stones", b""),
         note("endnote", area),
         (".\r", b""),
@@ -277,7 +277,7 @@ def test_bold_and_italic_letters_in_notes_and_comments(wide):
     text = doctwill.load_bytes("a.doc", noted(body, authors=["Ada", "Bob"], wide=wide)).content
     assert "[^1]: *See* First Report at 7, and **not** the last." in text
     assert "**Comment (Bob):** *All* of *it is good.*" in text
-    assert "**Comment (Ada):** Not **one** of them." in text
+    assert "**Comment (Ada):** Not ~~one two.~~" in text
     assert "[^i]: **5 km<sup>2</sup> of *land***" in text
 
 

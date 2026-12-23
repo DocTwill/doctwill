@@ -1,4 +1,4 @@
-//! Raised, lowered, bold and italic text in the notes, comments, headers, footers and text boxes of
+//! Raised, lowered, bold, italic and struck text in the notes, comments, headers, footers and boxes of
 //! Word 97 files. The shared reader gives these stories as lines without any look. So the lines that
 //! hold such text are kept from the stream, and found again in the finished document by what they say:
 //! there a header stands in each of its sections, and a box where it is anchored.
@@ -25,8 +25,8 @@ const ALIKE: usize = 16;
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Look {
     script: Option<Script>,
-    /// Bold, italic
-    strong: [bool; 2],
+    /// Bold, italic, struck out
+    strong: [bool; 3],
 }
 
 /// The characters of a line without its blanks, and where those with a look are among them.
@@ -34,8 +34,8 @@ struct Look {
 struct Line {
     signs: Vec<char>,
     scripts: Vec<(Range<usize>, Script)>,
-    /// The bold ones, the italic ones
-    strong: [Vec<Range<usize>>; 2],
+    /// The bold ones, the italic ones, those that are struck out
+    strong: [Vec<Range<usize>>; 3],
 }
 
 impl Line {
@@ -44,9 +44,17 @@ impl Line {
     }
 }
 
-/// The marks around bold and around italic text, until the notes have their places. As those of
-/// [`Script`], they are no text by the rules of Unicode.
-const STRONG: [[char; 2]; 2] = [['\u{fdd8}', '\u{fdd9}'], ['\u{fdda}', '\u{fddb}']];
+/// The marks around bold and italic text and around what is struck out, until the notes have their
+/// places. As those of [`Script`], they are no text by the rules of Unicode.
+const STRONG: [[char; 2]; 3] = [
+    ['\u{fdd8}', '\u{fdd9}'],
+    ['\u{fdda}', '\u{fddb}'],
+    ['\u{fddc}', '\u{fddd}'],
+];
+
+/// `sprmCFStrike` and `sprmCFDStrike`. The first one follows on [`BOLD`] and [`SLANTED`].
+const STRUCK: u16 = 0x0837;
+const STRUCK_TWICE: u16 = 0x2a53;
 
 /// The lines of all stories but the body, by [`key`]. Empty when none holds text with a look.
 #[derive(Default)]
@@ -275,7 +283,7 @@ fn aside_items(list: &mut List, f: &mut impl FnMut(&mut Vec<InlineContent>)) {
 /// The stretches of the stream in `place` whose own properties give them a look. What their styles say
 /// is among them since `scripts::settle` and `styled::settle`.
 fn runs(doc: &[u8], index: &[u8], place: Range<usize>) -> Option<Vec<(Range<usize>, Look)>> {
-    let codes = [SCRIPT, SHIFT, BOLD, SLANTED];
+    let codes = [SCRIPT, SHIFT, BOLD, SLANTED, STRUCK, STRUCK_TWICE];
     let finders = codes.map(|code| Finder::new(&code.to_le_bytes()).into_owned());
     let mut runs = Vec::new();
     for (i, page) in pages(doc, index).enumerate().take(doc.len() / 512) {
@@ -295,16 +303,18 @@ fn runs(doc: &[u8], index: &[u8], place: Range<usize>) -> Option<Vec<(Range<usiz
             let Some(record) = record(page, run, false).filter(|_| !stretch.is_empty()) else {
                 continue;
             };
-            let (mut kind, mut height, mut strong) = (0, 0, [false; 2]);
+            let (mut kind, mut height, mut strong, mut twice) = (0, 0, [false; 3], false);
             each(record, |code, value| match code {
                 SCRIPT => kind = record[value.start],
                 SHIFT => height = word(record, value.start).unwrap_or_default() as i16,
-                BOLD | SLANTED => {
+                BOLD..=STRUCK => {
                     let own = &mut strong[usize::from(code - BOLD)];
                     *own = switch(record[value.start], *own);
                 }
+                STRUCK_TWICE => twice = record[value.start] != 0,
                 _ => {}
             });
+            strong[2] |= twice;
             let script = match (kind, height.signum()) {
                 (1, _) | (0, 1) => Some(Script::Raised),
                 (2, _) | (0, -1) => Some(Script::Lowered),
@@ -399,7 +409,7 @@ fn meant(mark: char, look: &mut Look) -> bool {
 }
 
 fn is_mark(sign: char) -> bool {
-    ('\u{fdd2}'..='\u{fddb}').contains(&sign) && meant(sign, &mut Look::default())
+    ('\u{fdd2}'..='\u{fddd}').contains(&sign) && meant(sign, &mut Look::default())
 }
 
 /// Puts each piece of a span with marks into `out`, as a span of its own with its look.
@@ -415,6 +425,7 @@ fn shown(mut span: TextSpan, out: &mut Vec<InlineContent>) {
                 text: piece.into(),
                 bold: span.bold || look.strong[0],
                 italic: span.italic || look.strong[1],
+                strikethrough: span.strikethrough || look.strong[2],
                 vertical_align: match look.script {
                     Some(Script::Raised) => Some(VerticalAlign::Superscript),
                     Some(Script::Lowered) => Some(VerticalAlign::Subscript),
