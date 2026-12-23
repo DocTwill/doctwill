@@ -51,6 +51,7 @@ const PICTURES: [u16; 8] = [
 pub(crate) const FSP: u16 = 0xF00A;
 pub(crate) const CHILD_ANCHOR: u16 = 0xF00F;
 pub(crate) const CLIENT_ANCHOR: u16 = 0xF010;
+pub(crate) const GROUP_SPACE: u16 = 0xF009;
 pub(crate) const DRAWING: u16 = 0x040C;
 pub(crate) const DG_CONTAINER: u16 = 0xF002;
 const MAX_EDIT_CHAIN: usize = 4096;
@@ -716,6 +717,42 @@ fn cut_off(pictures: &mut HashMap<usize, Option<Crop>>, picture: usize, crop: Op
     (pictures.entry(picture).and_modify(|c| *c = both(*c, crop))).or_insert(crop);
 }
 
+/// The sides of a shape on its slide from its anchor: left, top, right and bottom. The short form holds
+/// 16 bits for each. LibreOffice writes it for every group and cuts what is larger, as for a table that
+/// is higher than seven slides. Then the `space` in which the members of the group count tells its size.
+pub(crate) fn sides_on_slide(anchor: &[u8], space: Option<&[u8]>) -> Option<[i32; 4]> {
+    let long = |data: &[u8], at: usize| {
+        let four = data.get(4 * at..4 * at + 4)?;
+        Some(i32::from_le_bytes(four.try_into().ok()?))
+    };
+    if anchor.len() >= 16 {
+        return Some([
+            long(anchor, 1)?,
+            long(anchor, 0)?,
+            long(anchor, 2)?,
+            long(anchor, 3)?,
+        ]);
+    }
+    let short = |at: usize| {
+        let two = anchor.get(2 * at..2 * at + 2)?;
+        Some(i16::from_le_bytes(two.try_into().ok()?))
+    };
+    let end = |from: i16, to: i16, axis: usize| {
+        let own = space.and_then(|space| long(space, axis + 2)?.checked_sub(long(space, axis)?));
+        // The two differ by a unit or so: 8 of them are a point.
+        let off = |own: i32| (own as i16).wrapping_sub(to.wrapping_sub(from));
+        let own = own.filter(|&own| own > i16::MAX.into() && off(own).unsigned_abs() <= 8);
+        own.map_or(to.into(), |own| i32::from(from).saturating_add(own))
+    };
+    let [top, left, right, bottom] = [short(0)?, short(1)?, short(2)?, short(3)?];
+    Some([
+        left.into(),
+        top.into(),
+        end(left, right, 0),
+        end(top, bottom, 1),
+    ])
+}
+
 /// Whether a non-patriarch shape's anchor has zero, negative, or sub-point (< 1 pt = 8 master units) width or height.
 pub(crate) fn shape_zero_size(body: &[u8]) -> bool {
     let patriarch = records(body)
@@ -736,21 +773,12 @@ pub(crate) fn shape_zero_size(body: &[u8]) -> bool {
                     return true;
                 }
             }
-            CLIENT_ANCHOR if data.len() == 8 => {
-                let top = i16::from_le_bytes([data[0], data[1]]);
-                let left = i16::from_le_bytes([data[2], data[3]]);
-                let right = i16::from_le_bytes([data[4], data[5]]);
-                let bottom = i16::from_le_bytes([data[6], data[7]]);
-                if right.saturating_sub(left) < 8 || bottom.saturating_sub(top) < 8 {
-                    return true;
-                }
-            }
-            CLIENT_ANCHOR if data.len() == 16 => {
-                let top = i32::from_le_bytes(data[0..4].try_into().unwrap());
-                let left = i32::from_le_bytes(data[4..8].try_into().unwrap());
-                let right = i32::from_le_bytes(data[8..12].try_into().unwrap());
-                let bottom = i32::from_le_bytes(data[12..16].try_into().unwrap());
-                if right.saturating_sub(left) < 8 || bottom.saturating_sub(top) < 8 {
+            CLIENT_ANCHOR if matches!(data.len(), 8 | 16) => {
+                let space = records(body).find(|record| record.2 == GROUP_SPACE);
+                let sides = sides_on_slide(data, space.map(|record| record.3));
+                if let Some([left, top, right, bottom]) = sides
+                    && (right.saturating_sub(left) < 8 || bottom.saturating_sub(top) < 8)
+                {
                     return true;
                 }
             }

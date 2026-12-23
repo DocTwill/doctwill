@@ -11756,6 +11756,7 @@ impl PdfDocument {
         if !spans.iter().any(|s| s.text.contains('\u{fffd}')) {
             return;
         }
+        crate::fonts::torn_text::leave_out(spans, fonts);
         // Only test visibility for the warning. Running the page crop early
         // would change how unrelated runs on this page are grouped.
         let visible = self.on_page(page_index);
@@ -11928,59 +11929,12 @@ impl PdfDocument {
             }
         }
 
-        // Tategaki (vertical writing) intercept. Pages whose majority of
-        // spans were emitted under WMode 1 (font /Encoding ends in -V or
-        // the CMap declares /WMode 1) need right-to-left, top-to-bottom
-        // ordering. Row-aware / XY-cut sorts assume horizontal flow and
-        // scramble vertical text; per-span wmode lets us route just those
-        // pages through a tategaki comparator while leaving every existing
-        // horizontal corpus untouched.
-        let vertical_count = spans.iter().filter(|s| s.wmode == 1).count();
-        if !spans.is_empty() && vertical_count * 2 >= spans.len() {
-            // See `crate::utils::sort_vertical_tategaki` for the
-            // column-clustering algorithm and the total-order rationale.
-            spans = crate::utils::sort_vertical_tategaki(spans, |s| &s.bbox);
-        } else if let Some(ordered) = Self::sidebar_body_reading_order(&spans) {
-            // RW-1: narrow-sidebar + wide-body first pages (full-width title band
-            // over a metadata sidebar + body). Handled before the XY-cut so the
-            // title is not sliced along the body gutter (§14.8.3).
-            spans = ordered;
-        } else if Self::is_multi_column_page(&spans) {
-            use crate::pipeline::reading_order::{
-                ReadingOrderContext as ROContext, ReadingOrderStrategy, XYCutStrategy,
-            };
-            let strategy = XYCutStrategy::new();
-            let context = ROContext::new().with_page(page_index as u32);
-            // Clone needed: apply() takes ownership, and the Err branch
-            // falls back to sorting the original vec in place.
-            match strategy.apply(spans.clone(), &context) {
-                Ok(ordered) => {
-                    spans = ordered.into_iter().map(|o| o.span).collect();
-                }
-                Err(e) => {
-                    log::debug!(
-                        "XY-cut reading order failed on page {page_index} ({e}), \
-                         falling back to row-aware sort"
-                    );
-                    Self::sort_spans_by_snapped_rows(&mut spans);
-                    Self::reorder_rowspan_labels(&mut spans);
-                }
-            }
-        } else {
-            // Row-aware sort: Y-band descending (top→bottom), X ascending
-            // within a row.
-            //
-            // The row key is `snap_baselines_to_rows`, not each span's own
-            // baseline. Banding a baseline on its own puts a row that mixes
-            // font sizes into two rows: the larger run's baseline sits below
-            // the smaller run's by the difference in their descent, which on a
-            // 5 pt label beside an 8 pt name is 3.3 pt — further than the row
-            // spacing itself, so the name banded with the row below the one it
-            // is printed on.
-            Self::sort_spans_by_snapped_rows(&mut spans);
-            // Lift multi-row-spanning labels to the top of their block.
-            Self::reorder_rowspan_labels(&mut spans);
-        }
+        // Modified by DocTwill: what stands above or below all words of the page
+        // itself does not decide how these are read.
+        let [above, below] = crate::extractors::forms::take_outside(&mut spans);
+        let mut spans = Self::in_reading_order(spans, page_index);
+        spans.splice(0..0, Self::in_reading_order(above, page_index));
+        spans.extend(Self::in_reading_order(below, page_index));
 
         // Per-span rotation firewall. Runs drawn with a rotated text matrix
         // (the vertical `arXiv:…` margin stamp, figure/axis labels, rotated
@@ -12268,7 +12222,7 @@ impl PdfDocument {
             // source span must not be trusted for this (possibly edited) text.
             span.char_x_offsets.clear();
             // Modified by DocTwill: the page has no glyphs for what a field shows.
-            if span.font_name == crate::extractors::forms::FIELD_FONT {
+            if crate::extractors::forms::is_field(span) {
                 continue;
             }
 
@@ -14956,6 +14910,68 @@ impl PdfDocument {
         multi_gap_lines * 2 <= eff_lines
     }
 
+    /// Put the runs of a page, or of a part of it, into reading order.
+    // Modified by DocTwill: a function, for the parts of a page.
+    fn in_reading_order(
+        mut spans: Vec<crate::layout::TextSpan>,
+        page_index: usize,
+    ) -> Vec<crate::layout::TextSpan> {
+        // Tategaki (vertical writing) intercept. Pages whose majority of
+        // spans were emitted under WMode 1 (font /Encoding ends in -V or
+        // the CMap declares /WMode 1) need right-to-left, top-to-bottom
+        // ordering. Row-aware / XY-cut sorts assume horizontal flow and
+        // scramble vertical text; per-span wmode lets us route just those
+        // pages through a tategaki comparator while leaving every existing
+        // horizontal corpus untouched.
+        let vertical_count = spans.iter().filter(|s| s.wmode == 1).count();
+        if !spans.is_empty() && vertical_count * 2 >= spans.len() {
+            // See `crate::utils::sort_vertical_tategaki` for the
+            // column-clustering algorithm and the total-order rationale.
+            spans = crate::utils::sort_vertical_tategaki(spans, |s| &s.bbox);
+        } else if let Some(ordered) = Self::sidebar_body_reading_order(&spans) {
+            // RW-1: narrow-sidebar + wide-body first pages (full-width title band
+            // over a metadata sidebar + body). Handled before the XY-cut so the
+            // title is not sliced along the body gutter (§14.8.3).
+            spans = ordered;
+        } else if Self::is_multi_column_page(&spans) {
+            use crate::pipeline::reading_order::{
+                ReadingOrderContext as ROContext, ReadingOrderStrategy, XYCutStrategy,
+            };
+            let strategy = XYCutStrategy::new();
+            let context = ROContext::new().with_page(page_index as u32);
+            // Clone needed: apply() takes ownership, and the Err branch
+            // falls back to sorting the original vec in place.
+            match strategy.apply(spans.clone(), &context) {
+                Ok(ordered) => {
+                    spans = ordered.into_iter().map(|o| o.span).collect();
+                }
+                Err(e) => {
+                    log::debug!(
+                        "XY-cut reading order failed on page {page_index} ({e}), \
+                         falling back to row-aware sort"
+                    );
+                    Self::sort_spans_by_snapped_rows(&mut spans);
+                    Self::reorder_rowspan_labels(&mut spans);
+                }
+            }
+        } else {
+            // Row-aware sort: Y-band descending (top→bottom), X ascending
+            // within a row.
+            //
+            // The row key is `snap_baselines_to_rows`, not each span's own
+            // baseline. Banding a baseline on its own puts a row that mixes
+            // font sizes into two rows: the larger run's baseline sits below
+            // the smaller run's by the difference in their descent, which on a
+            // 5 pt label beside an 8 pt name is 3.3 pt — further than the row
+            // spacing itself, so the name banded with the row below the one it
+            // is printed on.
+            Self::sort_spans_by_snapped_rows(&mut spans);
+            // Lift multi-row-spanning labels to the top of their block.
+            Self::reorder_rowspan_labels(&mut spans);
+        }
+        spans
+    }
+
     /// RW-1: reading order for a **narrow-sidebar + wide-body** page (the MDPI /
     /// academic first-page layout: a full-width title band on top, a narrow left
     /// metadata column — Citation / Editor / Received / copyright — beside a wide
@@ -14978,144 +14994,141 @@ impl PdfDocument {
         if spans.len() < 30 {
             return None;
         }
-        let x_min = spans.iter().map(|s| s.bbox.left()).fold(f32::MAX, f32::min);
-        let x_max = spans
-            .iter()
-            .map(|s| s.bbox.right())
-            .fold(f32::MIN, f32::max);
-        let y_min = spans.iter().map(|s| s.bbox.top()).fold(f32::MAX, f32::min);
-        let y_max = spans
-            .iter()
-            .map(|s| s.bbox.bottom())
-            .fold(f32::MIN, f32::max);
+        // Text that runs up the page, as on a strip at its edge, says nothing about
+        // its columns.
+        let upright = || spans.iter().filter(|s| s.rotation_degrees == 0.0);
+        let x_min = upright().map(|s| s.bbox.left()).fold(f32::MAX, f32::min);
+        let x_max = upright().map(|s| s.bbox.right()).fold(f32::MIN, f32::max);
+        let y_min = upright().map(|s| s.bbox.top()).fold(f32::MAX, f32::min);
+        let y_max = upright().map(|s| s.bbox.bottom()).fold(f32::MIN, f32::max);
         let width = (x_max - x_min).max(1.0);
         let height = (y_max - y_min).max(1.0);
         if !(width.is_finite() && height.is_finite()) {
             return None;
         }
 
-        // Cluster spans into baseline lines (top→bottom).
+        // Cluster spans into baseline lines (top→bottom). The baseline and not the
+        // upper edge, which is lower for the small number behind a name.
         let mut order: Vec<usize> = (0..spans.len()).collect();
+        order.retain(|&i| spans[i].rotation_degrees == 0.0);
         order.sort_by(|&a, &b| {
-            safe_float_cmp(spans[b].bbox.bottom(), spans[a].bbox.bottom())
+            safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y)
                 .then_with(|| safe_float_cmp(spans[a].bbox.left(), spans[b].bbox.left()))
         });
-        struct Line {
-            top_y: f32,
-            min_left: f32,
-            max_right: f32,
-            members: Vec<usize>,
-        }
-        let mut lines: Vec<Line> = Vec::new();
+        let mut lines: Vec<Vec<usize>> = Vec::new();
         for &i in &order {
             let s = &spans[i];
-            let h = (s.bbox.bottom() - s.bbox.top()).abs().max(1.0);
+            let h = s.bbox.height.abs().max(1.0);
             match lines.last_mut() {
-                Some(l) if (l.top_y - s.bbox.bottom()).abs() <= h * 0.6 => {
-                    l.min_left = l.min_left.min(s.bbox.left());
-                    l.max_right = l.max_right.max(s.bbox.right());
-                    l.members.push(i);
-                }
-                _ => lines.push(Line {
-                    top_y: s.bbox.bottom(),
-                    min_left: s.bbox.left(),
-                    max_right: s.bbox.right(),
-                    members: vec![i],
-                }),
+                Some(line) if spans[line[0]].bbox.y - s.bbox.y <= h * 0.6 => line.push(i),
+                _ => lines.push(vec![i]),
             }
         }
         if lines.len() < 12 {
             return None;
         }
 
-        // Find the body-column left edge: the most common line-start that sits
+        // The parts of a line that stand apart, each with its edges and the size of its
+        // letters: `wide` em from each other, or half an em if the letters differ in size,
+        // as those of a side column and of the body do.
+        struct Part {
+            left: f32,
+            right: f32,
+            em: f32,
+            /// Its place in the runs of the line.
+            runs: std::ops::Range<usize>,
+        }
+        let parts = |line: &[usize], wide: f32| {
+            let mut runs = line.to_vec();
+            runs.retain(|&i| !spans[i].text.trim().is_empty());
+            runs.sort_by(|&a, &b| safe_float_cmp(spans[a].bbox.left(), spans[b].bbox.left()));
+            let mut parts: Vec<Part> = Vec::new();
+            for (at, s) in runs.iter().map(|&i| &spans[i]).enumerate() {
+                let (left, right, em) = (s.bbox.left(), s.bbox.right(), s.font_size);
+                if let Some(last) = parts.last_mut() {
+                    let (gap, big) = (left - last.right, last.em.max(em));
+                    let alike = (last.em - em).abs() <= big * 0.1;
+                    if gap < big * wide && (alike || gap < big * 0.5) {
+                        (last.right, last.em) = (last.right.max(right), big);
+                        last.runs.end = at + 1;
+                        continue;
+                    }
+                }
+                let runs = at..at + 1;
+                parts.push(Part {
+                    left,
+                    right,
+                    em,
+                    runs,
+                });
+            }
+            (runs, parts)
+        };
+
+        // Find the body-column left edge: the most common start of a part that sits
         // well right of the page left margin (excludes the sidebar/title cluster
-        // anchored at x_min). The gutter is just left of it.
-        let body_left = {
-            const BIN: f32 = 5.0;
-            let nbins = ((width / BIN).ceil() as usize).clamp(1, 4096);
-            let mut hist = vec![0usize; nbins];
-            for l in &lines {
-                if l.min_left > x_min + width * 0.10 {
-                    let b = (((l.min_left - x_min) / BIN) as usize).min(nbins - 1);
-                    hist[b] += 1;
+        // anchored at x_min). A start with a part left of it counts twice: below the
+        // side column the text can begin further left. The gutter is just left of it.
+        const BIN: f32 = 5.0;
+        let nbins = ((width / BIN).ceil() as usize).clamp(1, 4096);
+        let mut hist = vec![(0usize, 0usize); nbins];
+        for line in &lines {
+            for (at, part) in parts(line, 0.75).1.iter().enumerate() {
+                if part.left > x_min + width * 0.10 {
+                    let bin = (((part.left - x_min) / BIN) as usize).min(nbins - 1);
+                    hist[bin] = (hist[bin].0 + 1, hist[bin].1 + 1 + usize::from(at > 0));
                 }
             }
-            let (peak, &cnt) = hist.iter().enumerate().max_by_key(|(_, &c)| c)?;
-            if cnt < 5 {
-                return None; // no consistent body-column start
-            }
-            x_min + peak as f32 * BIN
-        };
+        }
+        let (peak, &(count, weight)) = hist.iter().enumerate().max_by_key(|(_, bin)| bin.1)?;
+        if count < 5 {
+            return None; // no consistent body-column start
+        }
+        let body_left = x_min + peak as f32 * BIN;
         // Gutter must be left-of-centre (a narrow sidebar, not a centred 2-col).
         let gutter = body_left - width * 0.02;
         if !(gutter > x_min + width * 0.12 && gutter < x_min + width * 0.45) {
             return None;
         }
-
-        // A full-width TITLE/heading row is typeset as many narrow word spans, so
-        // no single span satisfies the per-span band test below; its leftmost words
-        // (right edge ≤ gutter) would be miswept into the SIDEBAR and emitted last,
-        // shattering the title (e.g. an MDPI first page where the title sits in a
-        // large font across the full width, above the metadata sidebar + body).
-        // Detect these per LINE: a baseline line whose member words FLOW
-        // CONTINUOUSLY across the gutter (collective extent crosses it, ≥40% of the
-        // page width, and no large internal gap straddling the gutter) is a true
-        // full-width band — its words are evenly spaced, unlike a sidebar-label +
-        // body-line that merely SHARE a baseline (e.g. "Accepted: 1 March 2021"
-        // next to "1. Introduction"), which leaves a wide empty gutter corridor
-        // between the two columns. Members of such band lines are forced into the
-        // BAND group so the whole title row stays together at its vertical slot.
-        // The straddling-gap gate keeps shared sidebar/body baselines split.
-        let mut band_line_members: std::collections::HashSet<usize> =
-            std::collections::HashSet::new();
-        const MAX_STRADDLE_GAP_FRAC: f32 = 0.06; // ≈ gutter-corridor width
-                                                 // The title/author band sits ABOVE the body column (the body starts at the
-                                                 // affiliations/abstract). Restrict band promotion to lines above the
-                                                 // topmost PURE-BODY line (a line whose words all begin at/right of the
-                                                 // gutter, with no left-of-gutter member). Below that Y the page is the
-                                                 // two-column sidebar+body region, where a wide crossing line is a
-                                                 // sidebar-label + body-line sharing a baseline (e.g. "Switzerland." next to
-                                                 // "cancer, atrial fibrillation…") whose tight gutter corridor would
-                                                 // otherwise pass the straddle-gap gate and wrongly glue the sidebar inline.
-                                                 // Larger bottom-y == higher on the page (PDF user space).
-        let body_top_y = lines
+        // The edge of its next column, if the body has columns of its own.
+        let later = hist
             .iter()
-            .filter(|l| l.min_left >= gutter)
-            .map(|l| l.top_y)
-            .fold(f32::NEG_INFINITY, f32::max);
-        for line in &lines {
-            if !(line.min_left < gutter
-                && line.max_right > gutter
-                && (line.max_right - line.min_left) > width * 0.40)
-            {
-                continue;
-            }
-            // Only the top-of-page title/author band, above the body column.
-            if body_top_y.is_finite() && line.top_y < body_top_y {
-                continue;
-            }
-            // Largest gap between consecutive members that straddles the gutter.
-            let mut xs: Vec<(f32, f32)> = line
-                .members
-                .iter()
-                .map(|&i| (spans[i].bbox.left(), spans[i].bbox.right()))
-                .collect();
-            xs.sort_by(|a, b| safe_float_cmp(a.0, b.0));
-            let mut max_straddle_gap = 0.0f32;
-            let mut prev_right = f32::NEG_INFINITY;
-            for &(l, r) in &xs {
-                if prev_right.is_finite() && prev_right < gutter && l > gutter {
-                    max_straddle_gap = max_straddle_gap.max(l - prev_right);
-                }
-                prev_right = prev_right.max(r);
-            }
-            if max_straddle_gap < width * MAX_STRADDLE_GAP_FRAC {
-                for &i in &line.members {
-                    band_line_members.insert(i);
-                }
-            }
+            .enumerate()
+            .skip(peak + (nbins * 3).div_ceil(20));
+        let later = later.max_by_key(|(_, bin)| bin.1);
+        let next = later.filter(|(_, bin)| bin.1 * 4 > weight);
+        let next = next.map(|(at, _)| x_min + at as f32 * BIN);
+
+        // The lines above a column: those above the first one that begins at its edge,
+        // and the last of them that goes on into it with no more space than between words.
+        let head = |rows: &[Vec<Part>], edge: f32| {
+            let begins = |part: &Part| (edge - 1.0..=edge + BIN + 1.0).contains(&part.left);
+            let across = |part: &Part| part.left < edge - width * 0.02 && part.right > edge;
+            let above = rows.iter().position(|row| row.iter().any(begins));
+            let above = above.unwrap_or(rows.len());
+            let last = rows[..above].iter().rposition(|row| row.iter().any(across));
+            (above, last.map_or(0, |last| last + 1))
+        };
+        // The title and the authors stand above the body over the full width, word by
+        // word, and their words left of the gutter are no side column. All that stands
+        // above such a line belongs to the title too, however short it is, and so does
+        // the last line of its paragraph, below it.
+        let rows: Vec<Vec<Part>> = lines.iter().map(|line| parts(line, 1.3).1).collect();
+        let (above, mut title) = head(&rows, body_left);
+        let goes_on = |at: usize| {
+            let first = |at: usize| rows[at].first();
+            let step = spans[lines[at - 1][0]].bbox.y - spans[lines[at][0]].bbox.y;
+            first(at - 1).zip(first(at)).is_some_and(|(a, b)| {
+                (a.left - b.left).abs() <= 2.0
+                    && (a.em - b.em).abs() <= a.em * 0.1
+                    && step <= a.em * 1.6
+            })
+        };
+        while (1..above).contains(&title) && goes_on(title) {
+            title += 1;
         }
+        let band_line_members: std::collections::HashSet<usize> =
+            lines[..title].iter().flatten().copied().collect();
 
         // Classify each SPAN by the gutter. A publisher-metadata sidebar and the
         // body usually SHARE baselines (the metadata column interleaves with body
@@ -15123,7 +15136,20 @@ impl PdfDocument {
         // line and hide the sidebar — classify per span instead. BAND = a span
         // genuinely spanning the gutter (a wide full-width title/heading), or a
         // member of a continuous full-width band LINE (above). SIDEBAR = a span
-        // entirely left of the gutter. BODY = everything at/right of it.
+        // entirely left of the gutter, or of a part of a line that begins there and
+        // ends before the body, however near. BODY = everything at/right of it.
+        let mut beside = vec![false; spans.len()];
+        for line in &lines {
+            let (runs, parts) = parts(line, 0.75);
+            for part in parts
+                .iter()
+                .filter(|p| p.left < gutter && p.right <= body_left)
+            {
+                runs[part.runs.clone()]
+                    .iter()
+                    .for_each(|&i| beside[i] = true);
+            }
+        }
         let mut band: Vec<usize> = Vec::new();
         let mut sidebar: Vec<usize> = Vec::new();
         let mut body: Vec<usize> = Vec::new();
@@ -15134,7 +15160,7 @@ impl PdfDocument {
                 || (l < gutter && r > gutter && (r - l) > width * 0.40)
             {
                 band.push(i);
-            } else if r <= gutter {
+            } else if r <= gutter || beside[i] {
                 sidebar.push(i);
             } else {
                 body.push(i);
@@ -15166,6 +15192,10 @@ impl PdfDocument {
         let bw = col_width(&body);
         if sw >= width * 0.45 || sw >= bw * 0.70 {
             return None; // left column not a narrow sidebar relative to the body
+        }
+        // A column about as wide as those of the body is one of them.
+        if next.is_some_and(|next| sw > (next - body_left) * 0.6) {
+            return None;
         }
         // ANTI-FORM discriminator. A bare narrow left column is geometrically
         // indistinguishable from a label:value form (Name:/Address:/Date:) or a
@@ -15203,28 +15233,38 @@ impl PdfDocument {
 
         // Emit: band + body merged top→bottom (title stays on top, body flows,
         // any mid-body full-width element keeps its vertical slot), then the
-        // sidebar furniture last. Spans within a line read left→right.
-        let mut main: Vec<usize> = band;
-        main.extend(body);
-        let key = |idx: &usize| {
-            let s = &spans[*idx];
-            (s.bbox.bottom(), s.bbox.left())
+        // sidebar furniture last. The runs of a line share its row, whatever
+        // their size: by their upper edges, the small numbers behind the names
+        // of the authors came after the whole line.
+        let in_rows = |runs: Vec<usize>| {
+            let mut runs: Vec<_> = runs.into_iter().map(|i| spans[i].clone()).collect();
+            Self::sort_spans_by_snapped_rows(&mut runs);
+            runs
         };
-        main.sort_by(|a, b| {
-            let (ay, ax) = key(a);
-            let (by, bx) = key(b);
-            safe_float_cmp(by, ay).then_with(|| safe_float_cmp(ax, bx))
-        });
-        sidebar.sort_by(|a, b| {
-            let (ay, ax) = key(a);
-            let (by, bx) = key(b);
-            safe_float_cmp(by, ay).then_with(|| safe_float_cmp(ax, bx))
-        });
-        let mut out: Vec<crate::layout::TextSpan> = Vec::with_capacity(spans.len());
-        for i in main.into_iter().chain(sidebar) {
-            out.push(spans[i].clone());
+        band.extend(body);
+        let mut below = Vec::new();
+        if let Some(next) = next {
+            // Below the lines above its next column, the body is read in columns.
+            let rows: Vec<Vec<Part>> = lines.iter().map(|line| parts(line, 0.75).1).collect();
+            let lines = lines[..head(&rows, next).1].iter().flatten();
+            let above: std::collections::HashSet<usize> = lines.copied().collect();
+            (band, below) = band.into_iter().partition(|i| above.contains(i));
         }
+        let mut out = in_rows(band);
+        out.extend(Self::in_columns(
+            below.iter().map(|&i| spans[i].clone()).collect(),
+        )?);
+        out.extend(in_rows(sidebar));
         Some(out)
+    }
+
+    /// The runs of a page in the order of its columns.
+    fn in_columns(spans: Vec<crate::layout::TextSpan>) -> Option<Vec<crate::layout::TextSpan>> {
+        use crate::pipeline::reading_order::{
+            ReadingOrderContext, ReadingOrderStrategy, XYCutStrategy,
+        };
+        let ordered = XYCutStrategy::new().apply(spans, &ReadingOrderContext::new());
+        Some(ordered.ok()?.into_iter().map(|run| run.span).collect())
     }
 
     /// Order spans by a topological sort over text BLOCKS (a precede relation),
@@ -19342,6 +19382,8 @@ impl PdfDocument {
             });
             !ruled && crate::pipeline::converters::listed(lines)
         };
+        // Modified by DocTwill: the bars that may be looked at on this page.
+        let bars = std::cell::Cell::new(100_usize);
         let mut tables: Vec<crate::structure::Table> = raw_tables
             .into_iter()
             .filter(|t| t.is_real_grid())
@@ -19353,6 +19395,7 @@ impl PdfDocument {
             // word x-alignment. Reject those before they reach the
             // converter. See `looks_like_prose_table` for the heuristic.
             .filter(|t| !looks_like_prose_table(t))
+            .filter(|t| !bars_deny(t, input_spans, &bars) && (ruled || !cuts_at_blanks(t)))
             .collect();
 
         if raw_count != tables.len() {
@@ -19511,6 +19554,7 @@ impl PdfDocument {
                 // most discriminating prose signal we have.
                 .filter(|t| !looks_like_prose_table(t))
                 .filter(|t| !listed(t))
+                .filter(|t| !bars_deny(t, input_spans, &bars) && (ruled || !cuts_at_blanks(t)))
                 .collect();
             if !text_tables.is_empty() {
                 log::debug!(
@@ -19666,15 +19710,6 @@ impl PdfDocument {
         } else {
             Vec::new()
         };
-        // A stand-alone rule can get merged into a table during layout.
-        // Signal an ambiguous page so the caller can use the text layer.
-        // Modified by DocTwill: only then. A bar beside no table, as between
-        // the names of a running foot, takes no layout from its page.
-        let mut cells = (tables.iter().flat_map(|t| &t.rows)).flat_map(|row| &row.cells);
-        if cells.any(|cell| cell.spans.iter().any(|span| span.text.trim() == "|")) {
-            return Err(Error::LayoutAnalysis("Isolated table delimiter".into()));
-        }
-
         let mut spans = base_spans;
         // The header that a page prints again stands in its table now.
         spans.retain(|span| !tables.iter().any(|table| table.repeats(span)));
@@ -20815,6 +20850,109 @@ fn first_in_use_uncompressed(xref: &crate::xref::CrossRefTable) -> Option<Object
         .filter_map(|n| xref.get(n).map(|e| (n, e)))
         .find(|(_, e)| e.in_use && e.entry_type == crate::xref::XRefEntryType::Uncompressed)
         .map(|(n, e)| ObjectRef::new(n, e.generation))
+}
+
+/// Whether the bars in the cells of a guessed table say that it is none.
+///
+/// A bar between two words belongs to a line of text, as in "Clutch upgrade! | Grizzly
+/// Cave". If words a blank apart lead from there out of the cell, the table cuts the line.
+/// A bar with a value on both sides in one cell, but far from one of them, is a line drawn
+/// between two columns that the table took for one. A bar that stands alone is a value (in
+/// a timetable the bus does not stop there), and "yes | no" is the text of its cell.
+///
+/// Modified by DocTwill: this function is new.
+fn bars_deny(
+    table: &crate::structure::Table,
+    words: &[TextSpan],
+    bars: &std::cell::Cell<usize>,
+) -> bool {
+    let ends = |word: &TextSpan| (word.bbox.x, word.bbox.right());
+    let denies = |cell: &crate::structure::TableCell, bar: &TextSpan| {
+        let level = |word: &&TextSpan| {
+            (word.bbox.y - bar.bbox.y).abs() <= 0.3 * bar.font_size && !word.text.trim().is_empty()
+        };
+        let mut line: Vec<_> = words.iter().filter(level).map(ends).collect();
+        let gap = |a: (f32, f32), b: (f32, f32)| (b.0 - a.1) / bar.font_size;
+        let bar_at = ends(bar);
+        // The words nearest to the bar.
+        let near = |line: &[(f32, f32)]| {
+            let left = line.iter().filter(|word| word.1 <= bar_at.0 + 0.1);
+            let right = line.iter().filter(|word| word.0 >= bar_at.1 - 0.1);
+            let left = left.map(|word| gap(*word, bar_at));
+            let right = right.map(|word| gap(bar_at, *word));
+            (
+                left.fold(f32::MAX, f32::min),
+                right.fold(f32::MAX, f32::min),
+            )
+        };
+        // A blank and a little more. Some parts of a line stand further from their bar, but
+        // then the bar is in the middle.
+        let (left, right) = near(&line);
+        let middle = left <= 2.0 && (left - right).abs() <= 0.1;
+        let reach = 0.7_f32.max(if middle { left + 0.1 } else { 0.0 });
+        let (mut from, mut to) = bar_at;
+        line.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for &word in line.iter().filter(|word| word.0 >= bar_at.0) {
+            if gap((from, to), word) <= reach {
+                to = to.max(word.1);
+            }
+        }
+        line.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for &word in line.iter().filter(|word| word.1 <= bar_at.1) {
+            if gap(word, (from, to)) <= reach {
+                from = from.min(word.0);
+            }
+        }
+        let own: Vec<_> = cell.spans.iter().filter(level).map(ends).collect();
+        let (first, last) = own
+            .iter()
+            .fold(bar_at, |at, word| (at.0.min(word.0), at.1.max(word.1)));
+        let (left, right) = near(&own);
+        from < first || to > last || left.max(right) < f32::MAX && left.max(right) > reach
+    };
+    table.rows.iter().flat_map(|row| &row.cells).any(|cell| {
+        let mut found = cell.spans.iter().filter(|word| word.text.trim() == "|");
+        found.any(|bar| {
+            let left = bars.get();
+            bars.set(left.saturating_sub(1));
+            left > 0 && denies(cell, bar)
+        })
+    })
+}
+
+/// Whether most neighbouring cells of a guessed table stand only a blank apart: then its
+/// columns are the words of lines of text, as in "Telefon: +49 40 5544" below each other.
+/// Two numbers side by side tell nothing: they are one number in groups, or two values.
+///
+/// Modified by DocTwill: this function is new.
+fn cuts_at_blanks(table: &crate::structure::Table) -> bool {
+    let word = |span: &TextSpan| span.text.contains(char::is_alphabetic);
+    let (mut pairs, mut cut) = (0, 0);
+    for row in &table.rows {
+        let filled = row.cells.iter().filter(|cell| !cell.spans.is_empty());
+        for (left, right) in filled.clone().zip(filled.skip(1)) {
+            let last = left
+                .spans
+                .iter()
+                .max_by(|a, b| a.bbox.right().total_cmp(&b.bbox.right()));
+            let first = right
+                .spans
+                .iter()
+                .min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+            if let (Some(last), Some(first)) = (last, first) {
+                if !word(last) && !word(first) {
+                    continue;
+                }
+                let size = last.font_size.max(first.font_size);
+                pairs += 1;
+                cut += usize::from(
+                    (last.bbox.y - first.bbox.y).abs() <= 0.3 * size
+                        && first.bbox.x - last.bbox.right() <= 0.4 * size,
+                );
+            }
+        }
+    }
+    2 * cut > pairs
 }
 
 /// Heuristic: does this candidate table actually look like wrapped prose
@@ -22877,5 +23015,61 @@ mod resolving_tests {
         assert!(broken.is_err());
         assert!(RESOLVING_STACK.with(|s| s.borrow().is_empty()));
         assert_eq!(RECURSION_DEPTH.with(|d| *d.borrow()), 0);
+    }
+}
+
+#[cfg(test)]
+mod plain_text_tests {
+    #[test]
+    fn the_slant_of_a_letter_is_no_blank_where_the_font_changes() {
+        // TeX adds the slant of f behind it, and half a point behind an index. Beside a word
+        // it is a blank. Each piece: the gap before it, its font and size, how high it stands.
+        let pieces = [
+            (0.0, "F1", 10.0, 0.0, "The map "),
+            (0.0, "F2", 10.0, 0.0, "f"),
+            (1.1, "F1", 10.0, 0.0, "["),
+            (0.0, "F2", 10.0, 0.0, "x"),
+            (0.0, "F2", 7.0, -1.5, "i"),
+            (0.9, "F1", 10.0, 0.0, ", 0] is k"),
+            (0.3, "F2", 7.0, -1.5, "j"),
+            (-1.554, "F1", 7.0, 3.6, "n"),
+            (0.9, "F1", 10.0, 0.0, "; the sin"),
+            (1.2, "F2", 10.0, 0.0, "mu"),
+            (2.5, "F1", 10.0, 0.0, "is odd"),
+        ];
+        let width = |letter: u8| match letter {
+            b'i' | b'j' | b'l' => 222.0,
+            b' ' | b'f' | b't' | b'r' => 278.0,
+            _ => 556.0,
+        };
+        let (mut content, mut x) = (String::new(), 72.0);
+        for (gap, font, size, rise, text) in pieces {
+            x += gap;
+            let y = 700.0 + rise;
+            content += &format!("BT /{font} {size} Tf {x:.2} {y:.2} Td ({text}) Tj ET\n");
+            x += text.bytes().map(width).sum::<f64>() * size / 1000.0;
+        }
+        let widths: String = (32..127).map(|c| format!("{} ", width(c))).collect();
+        let font = |name: &str| {
+            format!(
+                "<</Type/Font/Subtype/Type1/BaseFont/{name}/Encoding/WinAnsiEncoding\
+                 /FirstChar 32/LastChar 126/Widths[{widths}]>>"
+            )
+        };
+        let pdf = super::tree_tests::from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R\
+             /Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>"
+                .into(),
+            format!(
+                "<</Length {}>>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            font("Usual"),
+            font("Slanted"),
+        ]);
+        let text = pdf.body_text(0).unwrap();
+        assert_eq!(text.trim(), "The map f[xi, 0] is kjn; the sin mu is odd");
     }
 }

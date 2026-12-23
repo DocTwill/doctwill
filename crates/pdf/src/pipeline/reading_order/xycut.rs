@@ -2792,17 +2792,51 @@ struct ProjectionProfile {
 impl ReadingOrderStrategy for XYCutStrategy {
     fn apply(
         &self,
-        spans: Vec<TextSpan>,
+        mut spans: Vec<TextSpan>,
         _context: &ReadingOrderContext,
     ) -> Result<Vec<OrderedTextSpan>> {
+        // Modified by DocTwill: what was typed above or below all words of the page itself is in
+        // none of its columns. Each part is cut on its own.
+        let [above, below] = crate::extractors::forms::take_outside(&mut spans);
+        let mut ordered = Vec::with_capacity(above.len() + spans.len() + below.len());
+        let mut first = 0;
+        for part in [above, spans, below] {
+            if part.is_empty() {
+                continue;
+            }
+            let groups = self.groups_of(&part);
+            // Moves spans out by index (no extra clone)
+            let mut slots: Vec<Option<TextSpan>> = part.into_iter().map(Some).collect();
+            for (group_idx, group) in groups.iter().enumerate() {
+                for &i in group {
+                    if let Some(span) = slots[i].take() {
+                        let (order, info) = (ordered.len(), ReadingOrderInfo::xycut());
+                        let span = OrderedTextSpan::with_info(span, order, info);
+                        ordered.push(span.with_group(first + group_idx));
+                    }
+                }
+            }
+            first += groups.len();
+        }
+        Ok(ordered)
+    }
+
+    fn name(&self) -> &'static str {
+        "XYCutStrategy"
+    }
+}
+
+impl XYCutStrategy {
+    /// The groups of a region in reading order.
+    fn groups_of(&self, spans: &[TextSpan]) -> Vec<Vec<usize>> {
         // (#543): detect multi-line heading runs and route the
         // partition through synthetic-span space so the splitter treats
         // each wrapped heading as a single atomic block. When no
         // headings are found we use the original index-only path that
         // avoids span clones during recursion.
-        let mut heading_runs = self.find_heading_runs(&spans);
+        let mut heading_runs = self.find_heading_runs(spans);
         // Modified by DocTwill: no column begins between a label and its field.
-        let labelled = crate::extractors::forms::with_labels(&spans);
+        let labelled = crate::extractors::forms::with_labels(spans);
         if !labelled.is_empty() {
             let taken = heading_runs.iter().flat_map(|run| &run.span_indices);
             let taken: std::collections::HashSet<usize> = taken.copied().collect();
@@ -2812,18 +2846,17 @@ impl ReadingOrderStrategy for XYCutStrategy {
                     .into_iter()
                     .filter(free)
                     .map(|span_indices| HeadingRun {
-                        combined_bbox: union_bboxes(&spans, &span_indices),
+                        combined_bbox: union_bboxes(spans, &span_indices),
                         span_indices,
                     }),
             );
         }
 
-        let index_groups: Vec<Vec<usize>> = if heading_runs.is_empty() {
+        if heading_runs.is_empty() {
             let indices: Vec<usize> = (0..spans.len()).collect();
-            self.partition_indexed(&spans, &indices)
+            self.partition_indexed(spans, &indices)
         } else {
-            let (synthetic, synthetic_origin) =
-                self.synthesize_for_partition(&spans, &heading_runs);
+            let (synthetic, synthetic_origin) = self.synthesize_for_partition(spans, &heading_runs);
             let synth_indices: Vec<usize> = (0..synthetic.len()).collect();
             let synth_groups = self.partition_indexed(&synthetic, &synth_indices);
             // Project synthetic-space groups back to ORIGINAL-span
@@ -2838,31 +2871,7 @@ impl ReadingOrderStrategy for XYCutStrategy {
                     out
                 })
                 .collect()
-        };
-
-        // Build result — moves spans out by index (no extra clone)
-        let mut ordered = Vec::with_capacity(spans.len());
-        // Convert spans to indexable storage for O(1) moves
-        let mut span_slots: Vec<Option<TextSpan>> = spans.into_iter().map(Some).collect();
-        let mut order_index = 0usize;
-
-        for (group_idx, group) in index_groups.iter().enumerate() {
-            for &i in group {
-                if let Some(span) = span_slots[i].take() {
-                    ordered.push(
-                        OrderedTextSpan::with_info(span, order_index, ReadingOrderInfo::xycut())
-                            .with_group(group_idx),
-                    );
-                    order_index += 1;
-                }
-            }
         }
-
-        Ok(ordered)
-    }
-
-    fn name(&self) -> &'static str {
-        "XYCutStrategy"
     }
 }
 

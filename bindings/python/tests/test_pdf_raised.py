@@ -40,21 +40,27 @@ def down(text, size=7, rise=-2, gap=0):
     return (text, size, rise, gap)
 
 
-def load(tmp_path, *content, **options):
+LINK = b"<</Type/Annot/Subtype/Link/Rect[%g %g %g %g]/Border[0 0 0]/A<</S/URI/URI(%s)>>>>"
+
+
+def load(tmp_path, *content, links=(), **options):
+    """A page with these runs. Each link is (x0, y0, x1, y1, address)."""
+    notes = {7 + k: LINK % link for k, link in enumerate(links)}
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
         3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
-        b"/Resources<</Font<</F1 5 0 R>>>>>>",
+        b"/Resources<</Font<</F1 5 0 R>>>>/Annots[%s]>>" % b" ".join(b"%d 0 R" % n for n in notes),
         4: stream(b"\n".join(content)),
         5: FONT,
         6: DESCRIPTOR,
+        **notes,
     }
     return doctwill.load(str(write(tmp_path / "raised.pdf", objects)), **options)
 
 
-def read(tmp_path, *content):
-    return " ".join(load(tmp_path, *content).content.split())
+def read(tmp_path, *content, **options):
+    return " ".join(load(tmp_path, *content, **options).content.split())
 
 
 @pytest.mark.parametrize(
@@ -79,6 +85,10 @@ def read(tmp_path, *content):
         ([up(b"3"), body(b"Department of History, Example")], "<sup>3</sup> Department of History"),
         ([up(b"3"), body(b" Department of History, Example")], "<sup>3</sup> Department of History"),
         ([body(b"the loss V"), down(b"out"), body(b" is")], "the loss V<sub>out</sub> is"),
+        (
+            [body(b"the tRNA"), up(b"His"), body(b" and Kup"), down(b"DMR_40"), body(b" of")],
+            "the tRNA<sup>His</sup> and Kup<sub>DMR_40</sub> of",
+        ),
         # a word of its own keeps its blank
         ([body(b"Ann Smith"), up(b"Director", 8, 3), body(b" of")], "Ann Smith <sup>Director</sup> of"),
     ],
@@ -93,6 +103,7 @@ def read(tmp_path, *content):
         "before",
         "apart",
         "index",
+        "words",
         "title",
     ],
 )
@@ -119,6 +130,24 @@ def test_an_index_and_the_exponent_behind_it_are_two_runs(tmp_path):
         b"0 Ts /F1 12 Tf ( was found) Tj ET",
     )
     assert "SO<sub>4</sub><sup>2-</sup> was" in text, text
+
+
+@pytest.mark.parametrize(
+    "part, wanted",
+    [
+        (0, "[Anna One](https://example.org/a)<sup>1</sup>, Berta Two<sup>2</sup> and more"),
+        (1, "Anna One[<sup>1</sup>](https://example.org/a), Berta Two<sup>2</sup> and more"),
+        (2, "Anna One<sup>1</sup>[, Berta Two](https://example.org/a)<sup>2</sup> and more"),
+    ],
+)
+def test_a_run_beside_or_in_a_link(tmp_path, part, wanted):
+    """The address of a link stands between a name and its number in the text, and not
+    on the page."""
+    line = [body(b"Anna One"), up(b"1"), body(b", Berta Two"), up(b"2"), body(b" and more")]
+    start = [72 + sum(w(text, size) for text, size, *_ in line[:n]) for n in (part, part + 1)]
+    link = (start[0] + 0.5, 717, start[1] - 0.5, 731, b"https://example.org/a")
+    text = read(tmp_path, runs(72, 720, *line), links=[link])
+    assert wanted in text, text
 
 
 def test_a_mark_in_a_cell(tmp_path):
@@ -238,18 +267,19 @@ def test_a_raised_sign_is_no_ornament(tmp_path):
     assert "made of Corian\xae" in text, text
 
 
-def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path):
+@pytest.mark.parametrize("size, rise, star", [(11, 8, "<sup>*</sup>"), (20, 0, "*")])
+def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path, size, rise, star):
     path = tmp_path / "heading.pdf"
     page = canvas(path)
     text = page.beginText(72, 700)
     # Two looks in one line: the second run begins with a blank.
-    for font, size, rise, part in [
+    for font, points, off, part in [
         ("Helvetica-BoldOblique", 20, 0, "The Summer Book"),
         ("Helvetica-Bold", 20, 0, " by Ann Lee"),
-        ("Helvetica-Bold", 11, 8, "*"),
+        ("Helvetica-Bold", size, rise, "*"),
     ]:
-        text.setFont(font, size)
-        text.setRise(rise)
+        text.setFont(font, points)
+        text.setRise(off)
         text.textOut(part)
     text.setRise(0)
     page.drawText(text)
@@ -260,7 +290,7 @@ def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path):
         )
     page.save()
     content = doctwill.load(path).content
-    assert content.startswith("# The Summer Book by Ann Lee<sup>*</sup>\n"), content
+    assert content.startswith(f"# The Summer Book by Ann Lee{star}\n"), content
 
 
 def test_letters_that_the_page_also_shows_on_the_line_stay_plain(tmp_path):
