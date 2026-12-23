@@ -564,8 +564,12 @@ fn paragraphs(
         if let Some((_, at)) = &stuck {
             location = at.or(location);
         }
+        // What a cut leaves is the text's own, though the line can have all of its letters.
+        let rest = match stuck {
+            Some(_) => None,
+            None => desk.take(paragraph, location),
+        };
         let paragraph = stuck.as_ref().map_or(paragraph, |(rest, _)| rest);
-        let rest = desk.take(paragraph, location);
         let paragraph = match rest.as_deref().map(str::trim) {
             None => paragraph,
             Some("") => continue,
@@ -1843,7 +1847,7 @@ fn write<'p>(
                     |b| matches!(b.source, Source::Page { page: before } if before + 2 >= page),
                 );
                 let close = close.last().and_then(|b| out.doc.content.get(b.start..));
-                let found = Furniture::find(
+                let mut found = Furniture::find(
                     &spans,
                     (i, shown),
                     margins.as_ref(),
@@ -1852,6 +1856,7 @@ fn write<'p>(
                     sheet.as_ref(),
                     !drawings.is_empty(),
                 );
+                found.beside(&drawings);
                 desk.start(found, close.unwrap_or_default());
             }
             wrapped.read(&spans);

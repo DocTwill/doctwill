@@ -675,6 +675,36 @@ def test_a_tagged_head_that_one_page_has_stays(tmp_path):
     ]
 
 
+def test_a_year_that_ends_the_title_of_one_page_stays(tmp_path):
+    path = tmp_path / "report.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        if n == 4:
+            page.setFont("Helvetica-Bold", 20)
+            page.drawString(72, 745, "Financial Summary")
+            marked(page, "Header", lambda: page.drawString(72, 721, "2020"))
+        text(page, n, top=690)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert re.search(r"Financial Summary\W+2020", doc.content)
+    assert furniture(doc) == []
+
+
+def test_the_year_at_the_head_of_every_page_leaves(tmp_path):
+    path = tmp_path / "minutes.pdf"
+    page = canvas(path)
+    for n in range(1, 3):
+        page.setFont("Helvetica", 9)
+        marked(page, "Header", lambda: page.drawString(300, 760, "2021"))
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert [(p, words) for p, _, words in furniture(doc)] == [(1, "2021"), (2, "2021")]
+    assert "2021" not in doc.content
+
+
 def test_a_tagged_foot_set_by_hand_leaves(tmp_path):
     # It moves from slide to slide, and its name is larger than the words
     # beside it. The first slide keeps it.
@@ -1918,6 +1948,30 @@ def test_a_title_under_the_text_of_every_page_leaves(tmp_path, size):
     assert all(line in doc.content for line in lines)
 
 
+def test_a_word_printed_over_a_title_stays(tmp_path):
+    # The title has all the letters of the word, and the word is no part of it.
+    path = tmp_path / "course.pdf"
+    page = canvas(path, (420, 298))
+    title = ("Evolution For Teachers", "Trees And Kinds")
+    words = ("trade", "roads", "cases", "tides", "sails", "hands", "notes", "stars")
+    for n, word in enumerate(words):
+        page.setFillGray(0.78)
+        page.setFont("Helvetica-Bold", 16)
+        for i, line in enumerate(title):
+            page.drawString(42, 256 - 20 * i, line)
+        page.setFillGray(0)
+        page.setFont("Courier", 10)
+        page.drawString(44, 240, word)
+        for i in range(8):
+            page.drawString(44, 200 - 12 * i, f"boat {n}.{i} lay beside")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert [len(re.findall(rf"\b{word}\b", doc.content)) for word in words] == [1] * 8
+    kept = {n: " ".join(t for p, _, t in furniture(doc) if p == n) for n in range(1, 9)}
+    assert kept == {n: " ".join(title) if n > 1 else "" for n in range(1, 9)}
+
+
 def test_what_small_pages_repeat_in_their_text_stays(tmp_path):
     # The labels of a card, and the column heads of a table.
     path = tmp_path / "cards.pdf"
@@ -1952,3 +2006,137 @@ def test_what_small_pages_repeat_in_their_text_stays(tmp_path):
     doc = doctwill.load(path)
     assert doc.content.count("Length in feet") == 8
     assert furniture(doc) == []
+
+
+@pytest.mark.parametrize("top", [60, 720])
+@pytest.mark.parametrize("size", [12, 30])
+@pytest.mark.parametrize(
+    "label", ["Ticket No. {}", "Nr. {}", "Lot-{}", "Anlage {}", "SN{:04}", "#{}", "Inv-2024-{:03}"]
+)
+def test_a_page_that_holds_one_numbered_line_keeps_it(tmp_path, label, size, top):
+    path = tmp_path / "tickets.pdf"
+    page = canvas(path)
+    for n in range(1, 13):
+        page.setFont("Helvetica-Bold", size)
+        page.drawString(80, top, label.format(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    lines = [line.strip("#* ").removeprefix("\\") for line in doc.content.splitlines() if line.strip()]
+    assert lines == [label.format(n).lstrip("#") for n in range(1, 13)]
+    assert furniture(doc) == []
+
+
+def boat(n, i):
+    """Another name for each row of each page: two rows must not differ by their number alone."""
+    names = ("Heron", "Plover", "Curlew", "Gannet", "Osprey", "Merlin")
+    names += ("Petrel", "Dunlin", "Linnet", "Siskin", "Avocet", "Bittern")
+    return f"{names[(5 * n + i) % 12]} {names[(n + 7 * i) % 12]} {names[(3 * n + 5 * i) % 12]}"
+
+
+def printed(words, height, left=80, step=18):
+    return [(line, left, height - step * i) for i, line in enumerate(words)]
+
+
+HALL = "Concert in the Harbour"
+TERMS = [
+    HALL,
+    "Doors open at seven",
+    "Pier 4, Eastport",
+    "No refunds after the first of May",
+    "Please keep this part",
+]
+# What each page says: the text, how far from the left and how high.
+SMALL = {
+    "seats": lambda n: printed([HALL, f"Seat {n + 40}", f"No. {n}"], 720),
+    "stubs": lambda n: [(HALL, 80, 720), (f"Ticket No. {n}", 80, 60)],
+    "signs": lambda n: [(HALL, 80, 720), (f"#{n}", 80, 60)],
+    "terms": lambda n: [*printed(TERMS, 720), (f"Ticket No. {n}", 80, 60)],
+    "terms below": lambda n: [*printed(TERMS, 480), (f"Ticket No. {n}", 80, 750)],
+    "numbers apart": lambda n: [("Ticket No.", 80, 720), (f"{n:04}", 300, 720)],
+    "numbers apart below": lambda n: [(HALL, 80, 720), ("Ticket No.", 80, 60), (f"{n:04}", 300, 60)],
+    "badges": lambda n: [(boat(n, 3), 80, 420), (f"Badge {n:03}", 80, 60)],
+    "parcels": lambda n: [*printed([boat(n, i) for i in range(5)], 740), (f"Parcel {n}", 80, 60)],
+}
+
+
+@pytest.mark.parametrize("kind", SMALL)
+def test_pages_that_say_little_keep_their_numbers(tmp_path, kind):
+    path = tmp_path / "small.pdf"
+    page = canvas(path)
+    for n in range(1, 13):
+        page.setFont("Helvetica", 12)
+        for words, x, y in SMALL[kind](n):
+            page.drawString(x, y, words)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    for n in range(1, 13):
+        own = SMALL[kind](n)[-1][0]
+        assert re.search(rf"(?<!\w){re.escape(own)}(?!\w)", doc.content), (own, furniture(doc))
+    assert furniture(doc) == []
+
+
+@pytest.mark.parametrize("folio", ["{}", "Page {} of 12"])
+def test_a_number_beside_that_of_the_page_stays(tmp_path, folio):
+    path = tmp_path / "tickets.pdf"
+    page = canvas(path)
+    for n in range(1, 13):
+        page.setFont("Helvetica", 12)
+        page.drawString(80, 740, f"Ticket No. {n + 70}")
+        page.drawString(300, 40, folio.format(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert re.findall(r"Ticket No\. (\d+)", doc.content) == [str(n + 70) for n in range(1, 13)]
+    assert furniture(doc) == [(n, "footer", folio.format(n)) for n in range(1, 13)]
+
+
+def test_the_labels_of_scanned_pages_stay(tmp_path):
+    path = tmp_path / "annexes.pdf"
+    page = canvas(path)
+    for n in range(12):
+        page.rect(60, 90, 490, 640, stroke=0, fill=1)
+        page.setFont("Helvetica", 10)
+        page.drawString(80, 40, f"Item 7.2 Annex {3 + n // 4}")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert re.findall(r"Item 7\.2 Annex \d", doc.content) == [
+        f"Item 7.2 Annex {3 + n // 4}" for n in range(12)
+    ]
+    assert furniture(doc) == []
+
+
+def test_the_text_of_a_placed_graphic_is_that_of_its_page(tmp_path):
+    path = tmp_path / "placed.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        page.setFont("Helvetica-Bold", 14)
+        page.drawString(72, 200, boat(n, 4))
+        page._code.append("/PlacedPDF BMC")
+        text(page, n, count=16)
+        page._code.append("EMC")
+        page.setFont("Helvetica", 9)
+        page.drawString(72, 40, str(n + 30))
+        page.drawRightString(540, 40, "Harbour Office")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Harbour Office") == 1
+    assert [p for p, _, words in furniture(doc) if str(p + 30) in words] == list(range(2, 7))
+
+
+def test_a_page_with_a_picture_alone_loses_the_head_that_the_pages_of_text_have(tmp_path):
+    path = tmp_path / "plates.pdf"
+    page = canvas(path)
+    for n in range(1, 13):
+        if n not in (5, 9):
+            text(page, n)
+        page.setFont("Helvetica", 9)
+        page.drawString(72, 770, f"Birds of the Quay {n}")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Birds of the Quay") == 1
+    assert [p for p, _, _ in furniture(doc)] == list(range(2, 13))
