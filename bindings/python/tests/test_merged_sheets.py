@@ -370,6 +370,23 @@ def test_a_table_begins_behind_a_column_without_a_name(tmp_path):
     assert (names, lines[0], lines[-7]) == ("Yard | Tons | Tons", "Yard 0 | 0 | 20", "Buyer | Paid")
 
 
+def test_a_label_keeps_a_row_of_a_form_with_merged_names(tmp_path):
+    """Names above a number open a table of their own, but not beside a label that reaches down to them."""
+    rows = [
+        ["Group", "Choice", "Answers", "Place", None, "Now"],
+        ["Font", "Type", "Arial, Courier"],
+        [None, "Style", "Bold, Italic"],
+        [None, "Underline", "Single, Double"],
+        [None, "Colour", "any", "Column", None, "M"],
+        [None, "Effects", "none", "Row", None, 22],
+        [None, "Weight", "any", "First", None, "Cell A"],
+        [None, "Slant", "any", "Last", None, "Cell B"],
+    ]
+    merges = ["A2:A8", *(f"D{row}:E{row}" for row in (1, 5, 6, 7, 8))]
+    ((_, _, *lines),) = blocks(book(tmp_path / "a.xlsx", rows, merges, heads=5))
+    assert len(lines) == 7 and all("Font" in line for line in lines)
+
+
 def test_words_below_merged_headings_are_names(tmp_path):
     rows = [
         ["Crew", None, "Days off", None, None, None],

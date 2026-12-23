@@ -34,6 +34,8 @@ struct Run {
     right: u32,
     /// Nothing else stands in the line.
     whole: bool,
+    /// Only merged names fill the columns between two of them where words stand below the second one.
+    filled: bool,
 }
 
 struct Cutter<'a, 'b> {
@@ -241,12 +243,9 @@ impl<'a> Cutter<'a, '_> {
         column
     }
 
-    /// Whether a person sees a gap between two names of a line: a column that neither the first one covers
-    /// nor a name that reaches down from the lines above.
-    fn apart(&self, left: &Cell, right: &Cell) -> bool {
-        let last = self.onward(left.row, self.last(left), right.column);
-        let near = &self.block.neighbours;
-        right.column > last + 1 && near.binary_search(&(last, right.column)).is_err()
+    /// Whether a person sees a gap between two columns.
+    fn apart(&self, left: u32, right: u32) -> bool {
+        right > left + 1 && self.block.neighbours.binary_search(&(left, right)).is_err()
     }
 
     /// Whether numbers stand below one of these names.
@@ -302,6 +301,7 @@ impl<'a> Cutter<'a, '_> {
                     left: cells[0].column,
                     right: cells[cells.len() - 1].column,
                     whole: true,
+                    filled: false,
                 });
                 continue;
             }
@@ -314,14 +314,18 @@ impl<'a> Cutter<'a, '_> {
                     from += 1;
                     continue;
                 }
-                let mut to = from + 1;
+                let (mut to, mut filled) = (from + 1, false);
                 while to < cells.len() && self.proud(&cells[to]) {
-                    if self.apart(&cells[to - 1], &cells[to]) {
-                        // Behind a gap, labels begin a table of their own.
-                        let rest = &lines[i + 1..];
-                        let (words, all) = labels(rest, cells[to].column, BELOW);
+                    let (left, right) = (&cells[to - 1], cells[to].column);
+                    if self.apart(left.column, right) {
+                        // Behind a gap, labels begin a table of their own. The columns that a name covers,
+                        // from its left or from the lines above, are none.
+                        let (words, all) = labels(&lines[i + 1..], right, BELOW);
                         if all > 0 && 2 * words >= all {
-                            break;
+                            if self.apart(self.onward(line.row, self.last(left), right), right) {
+                                break;
+                            }
+                            filled = true;
                         }
                     }
                     to += 1;
@@ -341,6 +345,7 @@ impl<'a> Cutter<'a, '_> {
                         left,
                         right: self.onward(line.row, self.last(&names[names.len() - 1]), next),
                         whole: names.len() == cells.len(),
+                        filled,
                     });
                 }
                 from = to;
@@ -418,6 +423,28 @@ impl<'a> Cutter<'a, '_> {
             })
     }
 
+    /// The lines into which a text reaches down that is merged with cells of the line before.
+    fn held(&self, lines: &[Line<'a>]) -> Vec<bool> {
+        let mut held = vec![false; lines.len()];
+        let ends = |line: &Line<'_>| Some((line.cells.first()?.column, line.cells.last()?.column));
+        let ends = lines.iter().filter_map(ends);
+        let (left, right) = ends.fold((u32::MAX, 0), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let begins = |row| self.block.merges.partition_point(|m| m.start.0 < row);
+        let until = lines.last().map_or(0, |line| begins(line.row));
+        let from = lines.first().map_or(0, |line| begins(line.row));
+        let mut done = 0;
+        for merge in &self.block.merges[from..until] {
+            let ((top, first), (bottom, last)) = (merge.start, merge.end);
+            let inside = top < bottom && first <= right && last >= left;
+            if inside && self.sheet.at(top, first).is_some() {
+                let below = lines.partition_point(|line| line.row <= top).max(done);
+                done = lines.partition_point(|line| line.row <= bottom).max(done);
+                held[below.min(done)..done].fill(true);
+            }
+        }
+        held
+    }
+
     fn cut(&mut self, lines: Vec<Line<'a>>, titles: Vec<&'a Cell>, depth: usize) {
         if lines.is_empty() {
             return;
@@ -444,6 +471,11 @@ impl<'a> Cutter<'a, '_> {
             let tall = self.tall.get(from);
             tall.is_some_and(|&(row, column, _)| row == place.0 && column <= right)
         };
+        // Merged names beside a label that reaches down to them can be a row of a form.
+        let held = match runs.iter().any(|run| run.filled) {
+            true => self.held(&lines),
+            false => Vec::new(),
+        };
         for run in &runs {
             let i = run.line;
             let goes_on = last.is_some_and(|l| l + 1 >= i);
@@ -460,7 +492,7 @@ impl<'a> Cutter<'a, '_> {
             }
             let about = |up| self.is_title(&lines[up]) || is_note(&lines, up);
             let data = at > TITLE_ROWS || !(0..at).all(about);
-            let apart = run.whole || at < i || gap(at);
+            let apart = (run.whole || at < i || gap(at)) && !(run.filled && held[at]);
             if data && apart && !tied(at) && cuts.last().is_none_or(|&c| c < at) {
                 cuts.push(at);
             }
