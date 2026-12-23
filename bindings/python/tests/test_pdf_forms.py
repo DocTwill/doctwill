@@ -762,6 +762,17 @@ def test_a_high_box_stands_before_the_first_line_of_its_label(tmp_path, own):
     assert said_of(found) == " ".join(want)
 
 
+@pytest.mark.parametrize("own", [True, False])
+def test_a_label_painted_with_a_blank_before_it_keeps_its_words(tmp_path, own):
+    draw, fields, names = "", [], ("Depo-Provera", "YES, regularly", "MMWW, illicit")
+    for y, name in zip((700, 680, 660), names, strict=True):
+        draw += ("" if own else square(72, y - 1)) + word(84, y, f" {name}")
+        fields += [box(72, y - 1, "/AS/Off")] if own else []
+    head = "BT /F 14 Tf 72 740 Td (Application) Tj ET\n"
+    found = lines(form(tmp_path / "blank.pdf", [], fields, more={4: stream((head + draw).encode())}))[1:]
+    assert found == [f"☐ {name}" for name in names]
+
+
 def test_the_last_box_of_a_row_can_stand_farther_from_its_word(tmp_path):
     draw = word(77.2, 700, "Requested service: ", 9)
     for x, name, at in ((228, "Standard: ", 296), (330.8, "Priority: ", 399), (432, "Emergency: ", 507)):

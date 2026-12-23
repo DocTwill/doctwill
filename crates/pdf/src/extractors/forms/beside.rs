@@ -786,28 +786,29 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
     left
 }
 
-/// Put a sign before or behind the words of a run.
+/// Put a sign before or behind the words of a run. The blanks painted between the two become one.
 fn put(run: &mut TextSpan, sign: &TextSpan, before: bool) {
-    let edges = letters(run);
-    let widths = edges.windows(2).map(|e| e[1] - e[0]);
+    let (edges, text) = (letters(run), &run.text);
     let own = sign.bbox.width;
     let right = run.bbox.right().max(sign.bbox.right());
     if before {
-        let gap = (run.bbox.x - sign.bbox.right()).max(0.0);
+        let words = text.trim_start();
+        let edges = &edges[text.chars().count() - words.chars().count()..];
+        let widths = edges.windows(2).map(|e| e[1] - e[0]);
+        let gap = (edges[0] - sign.bbox.right()).max(0.0);
         run.char_widths = [own, gap].into_iter().chain(widths).collect();
-        run.text = format!("{} {}", sign.text, run.text.trim_start());
-        run.bbox.x = sign.bbox.x.min(run.bbox.x);
+        run.text = format!("{} {words}", sign.text);
+        run.bbox.x = sign.bbox.x.min(edges[0]);
     } else {
-        let gap = (sign.bbox.x - run.bbox.right()).max(0.0);
+        let words = text.trim_end();
+        let edges = &edges[..=words.chars().count()];
+        let widths = edges.windows(2).map(|e| e[1] - e[0]);
+        let gap = (sign.bbox.x - edges[edges.len() - 1]).max(0.0);
         run.char_widths = widths.chain([gap, own]).collect();
-        run.text = format!("{} {}", run.text.trim_end(), sign.text);
+        run.text = format!("{words} {}", sign.text);
     }
     run.char_x_offsets.clear();
     run.bbox.width = right - run.bbox.x;
-    let n = run.text.chars().count();
-    if run.char_widths.len() != n {
-        run.char_widths = vec![run.bbox.width / n as f32; n];
-    }
 }
 
 /// Leave out the blanks painted beside a run that lie within it since a sign was put to it. Read
@@ -904,4 +905,33 @@ fn piece(run: &TextSpan, edges: &[f32], from: usize, to: usize) -> Option<TextSp
         char_x_offsets: Vec::new(),
         ..run.clone()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each letter keeps its place when a box is put before or behind its run, whatever blanks the run
+    /// begins or ends with.
+    #[test]
+    fn a_sign_moves_no_letter() {
+        let run = TextSpan {
+            text: "  ilW ".into(),
+            bbox: Rect::new(20.0, 100.0, 30.0, 10.0),
+            char_widths: vec![3.0, 3.0, 2.0, 2.0, 17.0, 3.0],
+            ..TextSpan::default()
+        };
+        let sign = |x: f32| TextSpan {
+            text: "☐".into(),
+            bbox: Rect::new(x, 100.0, 8.0, 10.0),
+            ..TextSpan::default()
+        };
+        let (mut ahead, mut behind) = (run.clone(), run);
+        put(&mut ahead, &sign(10.0), true);
+        put(&mut behind, &sign(60.0), false);
+        assert_eq!((&*ahead.text, &*behind.text), ("☐ ilW ", "  ilW ☐"));
+        assert_eq!(letters(&ahead), [10.0, 18.0, 26.0, 28.0, 30.0, 47.0, 50.0]);
+        let edges = [20.0, 23.0, 26.0, 28.0, 30.0, 47.0, 60.0, 68.0];
+        assert_eq!(letters(&behind), edges);
+    }
 }
