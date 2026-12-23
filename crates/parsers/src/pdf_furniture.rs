@@ -27,7 +27,7 @@ use super::{
 use doctwill_core::letters::Letter;
 use doctwill_core::{Builder, Kind, Result, Source};
 use doctwill_pdf::{
-    BandRuns, QuickMap, QuickSet,
+    BandRuns, PdfDocument, QuickMap, QuickSet,
     extractors::forms::{is_field, is_note},
     extractors::text::{ArtifactType, PaginationSubtype},
     geometry::Rect,
@@ -40,14 +40,14 @@ use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 #[path = "pdf_edge_rows.rs"]
 mod edge_rows;
 #[path = "pdf_folios.rs"]
 mod folios;
 #[path = "pdf_page_numbers.rs"]
-mod numbers;
+pub(super) mod numbers;
 #[path = "pdf_stamps.rs"]
 mod stamps;
 #[path = "pdf_standing.rs"]
@@ -55,7 +55,7 @@ mod standing;
 #[path = "pdf_stuck.rs"]
 mod stuck;
 pub(super) use folios::Labels;
-use numbers::{alone, parted, phrase, single, value};
+use numbers::{alone, lone, parted, phrase, single, value, western, worded};
 pub(super) use stamps::Stamps;
 use standing::Standing;
 
@@ -328,7 +328,7 @@ impl<'a> Row<'a> {
     fn introduces(&self, next: &Row) -> bool {
         self.text.split_once(' ').is_some_and(|(word, n)| {
             word.chars().all(char::is_alphabetic)
-                && n.parse::<usize>().is_ok()
+                && lone(n).is_some()
                 && !alone(&self.text)
                 && self.numbered().is_none()
                 && self.rect.x <= next.rect.x + PLACE
@@ -425,8 +425,10 @@ impl<'a> Row<'a> {
     /// page stays there: a number that the file tags, or that counts one page.
     fn shared(&self, margins: &Margins, page: usize, only: bool) -> Leaves {
         let text = self.text.trim();
-        // The last line of a title can be a year.
-        if year(text, page) && !margins.goes_on(self, page) {
+        // The last line of a title can be a year, or a month.
+        if year(text, page) && !margins.goes_on(self, page)
+            || margins.issue(text, page) && !margins.shared(self, page)
+        {
             return Leaves::Never;
         }
         if alone(text) || brief(text) {
@@ -582,14 +584,27 @@ impl<'a> Row<'a> {
         })
     }
 
-    /// What each cell says and where it stands: a quad or more parts the cells.
-    fn cells(&self) -> impl Iterator<Item = (String, Rect)> {
-        let near = |a: &&TextSpan, b: &&TextSpan| b.bbox.x - a.bbox.right() < QUAD * self.size;
-        self.spans.chunk_by(near).filter_map(|runs| {
-            let area = runs.iter().map(|run| run.bbox).reduce(|a, b| a.union(&b))?;
-            let said: Vec<&str> = runs.iter().map(|run| run.text.trim()).collect();
-            Some((said.join(" "), area))
-        })
+    /// What each part says and where it stands: a quad or more parts them. With `blanks` several blanks of
+    /// a run do too, as in the lists of a line printer.
+    fn cells(&self, blanks: bool) -> impl Iterator<Item = (String, Rect)> {
+        let mut cells: Vec<(String, Rect)> = Vec::new();
+        for run in &self.spans {
+            let words = match blanks {
+                true => columns(run),
+                false => vec![(run.text.trim().to_owned(), run.bbox)],
+            };
+            for (n, (words, area)) in words.into_iter().enumerate() {
+                match cells.last_mut() {
+                    Some(last) if n == 0 && area.x - last.1.right() < QUAD * self.size => {
+                        last.0.push(' ');
+                        last.0.push_str(&words);
+                        last.1 = last.1.union(&area);
+                    }
+                    _ => cells.push((words, area)),
+                }
+            }
+        }
+        cells.into_iter()
     }
 
     /// The line has text on both sides of `x`.
@@ -849,6 +864,12 @@ struct Mark {
 }
 
 impl Mark {
+    /// Whether the line has a number that is `by` away from this one.
+    fn has(&self, number: usize, by: usize) -> bool {
+        let steps = |word: &String| word.parse().map(|n: usize| n.abs_diff(number));
+        self.words.iter().any(|word| steps(word) == Ok(by))
+    }
+
     /// Words without a place.
     fn of(words: Vec<String>) -> Self {
         Self {
@@ -982,7 +1003,7 @@ fn fenced(lines: String) -> String {
 fn words(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut last: Option<bool> = None;
-    for c in text.chars() {
+    for c in text.chars().map(western) {
         let digit = c.is_ascii_digit();
         if !(digit || c.is_letter_or_digit()) {
             last = None;
@@ -1006,9 +1027,37 @@ fn letters(text: &str) -> usize {
 fn brief(text: &str) -> bool {
     let numbers = text.split(|c: char| !c.is_numeric());
     let mut numbers = numbers.filter(|n| !n.is_empty());
-    let year = |n: &str| n.parse().is_ok_and(|n: usize| (1900..2100).contains(&n));
-    let short = |n: &str| n.len() < 5 && !year(n);
+    let year = |n: &str| lone(n).is_some_and(|n| (1900..2100).contains(&n));
+    let short = |n: &str| n.chars().count() < 5 && !year(n);
     letters(text) == 0 && numbers.by_ref().take(2).all(short) && numbers.next().is_none()
+}
+
+/// The words of a run that two blanks or more part, each with its place.
+fn columns(run: &TextSpan) -> Vec<(String, Rect)> {
+    let (text, b) = (run.text.as_str(), run.bbox);
+    if !text.trim().contains("  ") {
+        return vec![(text.trim().to_owned(), b)];
+    }
+    let letter = b.width / text.chars().count() as f32;
+    let mut cells: Vec<(String, Rect)> = Vec::new();
+    let mut blanks = 2;
+    for (i, c) in text.chars().enumerate() {
+        if c.is_whitespace() {
+            blanks += 1;
+            continue;
+        }
+        let x = b.x + letter * i as f32;
+        match cells.last_mut().filter(|_| blanks < 2) {
+            Some((words, area)) => {
+                words.extend((blanks == 1).then_some(' '));
+                words.push(c);
+                area.width = x + letter - area.x;
+            }
+            None => cells.push((c.to_string(), Rect::new(x, b.y, letter, b.height))),
+        }
+        blanks = 0;
+    }
+    cells
 }
 
 /// A cell with nothing but a number and the signs of money.
@@ -1019,8 +1068,7 @@ fn amount(text: &str) -> bool {
 
 /// A line with nothing but a year, unless that is the number of its page.
 fn year(text: &str, page: usize) -> bool {
-    let year = text.trim().parse::<usize>();
-    year.is_ok_and(|n| (1900..2100).contains(&n) && n != page + 1)
+    lone(text).is_some_and(|n| (1900..2100).contains(&n) && n != page + 1)
 }
 
 /// The letters of a key, or its numbers when it has no letter.
@@ -1038,7 +1086,7 @@ fn spell(out: &mut String, text: &str) {
         }
     };
     space(out);
-    for c in text.chars() {
+    for c in text.chars().map(western) {
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
             continue;
@@ -1175,28 +1223,28 @@ fn step_of(early: &[String], late: &[String], pages: usize, joined: bool) -> Opt
 /// pagination, each page read once.
 pub(super) struct Margins {
     runs: BandRuns,
-    marks: Vec<OnceCell<Vec<Mark>>>,
+    marks: Vec<OnceLock<Vec<Mark>>>,
     /// On how many pages a line stands, by its key and its place, and the
     /// same for keys without their digits.
-    pages: OnceCell<[QuickMap<(String, i32), usize>; 2]>,
+    pages: OnceLock<[QuickMap<(String, i32), usize>; 2]>,
     /// The same for the parts of the lines that have several.
-    parts: OnceCell<QuickMap<(String, i32), usize>>,
+    parts: OnceLock<QuickMap<(String, i32), usize>>,
     /// The words of their lines and of each run, and how tall they stand on
     /// the page with the tallest of them and on the others.
-    words: OnceCell<HashMap<String, Tallest>>,
-    stands: OnceCell<standing::Places>,
+    words: OnceLock<HashMap<String, Tallest>>,
+    stands: OnceLock<standing::Places>,
 }
 
 impl Margins {
     pub fn new(runs: BandRuns) -> Self {
-        let marks = runs.iter().map(|_| OnceCell::new()).collect();
+        let marks = runs.iter().map(|_| OnceLock::new()).collect();
         Self {
             runs,
             marks,
-            pages: OnceCell::new(),
-            parts: OnceCell::new(),
-            words: OnceCell::new(),
-            stands: OnceCell::new(),
+            pages: OnceLock::new(),
+            parts: OnceLock::new(),
+            words: OnceLock::new(),
+            stands: OnceLock::new(),
         }
     }
 
@@ -1208,25 +1256,42 @@ impl Margins {
     /// A lone number of four digits and more is a measure of a plan or an
     /// amount, unless it is that of its page or one close by counts on.
     fn odd(&self, text: &str, page: usize) -> bool {
-        let number = text.trim().parse::<usize>();
-        let Some(number) = number.ok().filter(|&n| n >= 1000 && n != page + 1) else {
-            return false;
-        };
+        let number = lone(text).filter(|&n| n >= 1000 && n != page + 1);
+        number.is_some_and(|n| !self.counts_on(n, page)) || self.issue(text, page)
+    }
+
+    /// So is a number with the count of another file: "05/2021" is a month,
+    /// and "1540/2014" a law.
+    fn issue(&self, text: &str, page: usize) -> bool {
+        let count = text.trim().split_once('/');
+        let count = count.and_then(|(number, all)| Some((lone(number)?, lone(all)?)));
+        count.is_some_and(|(number, all)| {
+            let pages = self.marks.len();
+            let known = pages > FEW || (1900..2100).contains(&all);
+            let same = |word: &String| word.parse() == Ok(all);
+            let next = |m: &Mark, by: usize| m.words.iter().any(same) && m.has(number, by);
+            known && all != pages && number != page + 1 && !self.around(page, next)
+        })
+    }
+
+    /// Whether a page close by has the number that is this one there.
+    fn counts_on(&self, number: usize, page: usize) -> bool {
+        self.around(page, |m, by| m.has(number, by))
+    }
+
+    /// Whether a line of a page close by is so, with the way to that page.
+    fn around(&self, page: usize, so: impl Fn(&Mark, usize) -> bool) -> bool {
         let mut around = page.saturating_sub(AROUND)..=page + AROUND;
-        !around.any(|j| {
-            let next = |word: &String| {
-                let steps = word.parse().map(|n: usize| n.abs_diff(number));
-                steps == Ok(page.abs_diff(j))
-            };
+        around.any(|j| {
             let marks = self.page(j).filter(|_| j != page).unwrap_or_default();
-            marks.iter().any(|m| m.words.iter().any(next))
+            marks.iter().any(|m| so(m, page.abs_diff(j)))
         })
     }
 
     /// Whether a page close by has this lone number in its place, or one that
     /// counts on from it.
     fn goes_on(&self, row: &Row, page: usize) -> bool {
-        let Ok(number) = row.text.trim().parse::<usize>() else {
+        let Some(number) = lone(&row.text) else {
             return false;
         };
         let mut around = page.saturating_sub(AROUND)..=page + AROUND;
@@ -1387,8 +1452,8 @@ impl Margins {
             for n in number.iter().filter(digit) {
                 let n: i64 = n.parse().ok()?;
                 let same = |n: i64| words.iter().position(|w| w.parse() == Ok(n));
-                let next = same(n + pages).or_else(|| same(n));
-                words.remove(next.or_else(|| same(n - pages))?);
+                let next = same(n.saturating_add(pages)).or_else(|| same(n));
+                words.remove(next.or_else(|| same(n.saturating_sub(pages)))?);
             }
             Some(Mark::of(words))
         };
@@ -1765,6 +1830,8 @@ struct Line {
     parts: Vec<String>,
     /// The line can be the first of its kind, which stays in the text.
     first: Option<First>,
+    /// A part of a line that stays. It leaves as a paragraph of its own only.
+    part: bool,
 }
 
 /// The first copy of a line of furniture.
@@ -1777,6 +1844,8 @@ struct First {
     whole: bool,
     /// The page number beside them.
     number: Option<folios::Printed>,
+    /// Its parts as the page shows them.
+    cells: Vec<(String, Rect)>,
 }
 
 /// Whether a box stands within the lines of furniture.
@@ -1937,6 +2006,62 @@ fn plain(text: &str) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
+/// What all pages of a document tell about the lines in their margins. Several threads can look at it.
+pub(super) struct Edges {
+    labels: Labels,
+    margins: Option<Margins>,
+    stamps: Option<Stamps>,
+}
+
+impl Edges {
+    pub fn new(pdf: &PdfDocument, pages: usize) -> Self {
+        let labels = Labels::new(pdf, pages);
+        let (margins, stamps) = (None, None);
+        let mut edges = Self {
+            labels,
+            margins,
+            stamps,
+        };
+        edges.look(pdf);
+        edges
+    }
+
+    /// The library has the margins of all pages once it has looked through them.
+    pub fn look(&mut self, pdf: &PdfDocument) {
+        if self.margins.is_none() {
+            self.margins = pdf.band_runs().map(Margins::new);
+            let known = self.margins.as_ref();
+            self.stamps = known.map(|_| Stamps::new(pdf.turned_lines()));
+        }
+    }
+
+    /// The furniture of a page of which a reader sees the part `shown`.
+    pub fn of(
+        &self,
+        pdf: &PdfDocument,
+        (page, shown): (usize, Rect),
+        spans: &[TextSpan],
+        sheet: Option<&Sheet>,
+        drawings: &[Vec<TextSpan>],
+    ) -> Furniture {
+        let size = pdf.text_size();
+        let mut found = Furniture::find(
+            spans,
+            (page, shown),
+            self.margins.as_ref(),
+            size,
+            &self.labels,
+            sheet,
+            !drawings.is_empty(),
+        );
+        found.beside(drawings);
+        if let Some(stamps) = &self.stamps {
+            found.stamped(stamps.of(page, spans, shown, size));
+        }
+        found
+    }
+}
+
 /// The page whose furniture is looked for; see `Furniture::find`.
 struct Place<'a> {
     page: usize,
@@ -2081,10 +2206,17 @@ impl Furniture {
             let (named, whole) = (leaves == Leaves::Named, leaves == Leaves::Whole);
             let some = named || whole || leaves == Leaves::Said;
             let mut parts = some.then(|| row.parts(page, whole))?;
-            // Beside a name, a number or a letter makes no other line.
+            // Beside a name, a number or a letter makes no other line. A date or a year says more.
             let name = |part: &String| letters(part) >= MIN_LETTERS;
+            let date = |part: &String| {
+                let numbers = || {
+                    part.split(|c: char| !c.is_ascii_digit())
+                        .filter(|n| !n.is_empty())
+                };
+                numbers().count() > 2 || numbers().any(|n| n.len() > 3)
+            };
             if (named || counts) && parts.iter().any(name) {
-                parts.retain(name);
+                parts.retain(|part| name(part) || !named && date(part));
             }
             parts.retain(|part| !rest(part));
             let number = folios::Printed::of(row, page, header, counts);
@@ -2093,6 +2225,7 @@ impl Furniture {
                 named,
                 whole,
                 number,
+                cells: row.cells(false).take(MAX_CELLS).collect(),
             })
         };
         let said = OnceCell::new();
@@ -2146,6 +2279,15 @@ impl Furniture {
                 })
                 .filter(|p| !(p.header && numbered && exercise(&p.text, p.size, body, page)))
                 .collect();
+            let said = folios::Printed::said(&rows, visible, (page, body), labels, margins);
+            let said = said.into_iter();
+            for said in
+                said.filter(|p| !(p.header && numbered && exercise(&p.text, p.size, body, page)))
+            {
+                if !found.printed.iter().any(|p| p.stands(&said)) {
+                    found.printed.push(said);
+                }
+            }
         }
         // A run without a letter or a digit draws a line, and is none.
         let rows: Vec<Row> = rows.into_iter().filter(|r| read(&r)).collect();
@@ -2247,7 +2389,7 @@ impl Furniture {
         // The years and the units of a report come again on each of its pages. Two cells are years or say the
         // same, and two have their middle or their right edge in common with the amounts of two rows below.
         let years = |a: &Row, b: &Row| {
-            let cells: Vec<(String, Rect)> = a.cells().take(NAMES).collect();
+            let cells: Vec<(String, Rect)> = a.cells(true).take(NAMES).collect();
             let unit = |c: char| c.is_alphanumeric() || "%$€£¥".contains(c);
             let twice = |i: usize| {
                 let said = &cells[i].0;
@@ -2258,7 +2400,11 @@ impl Furniture {
                 return false;
             }
             let named = |r: &&Row| {
-                let amounts: Vec<Rect> = r.cells().filter(|c| amount(&c.0)).map(|c| c.1).collect();
+                let amounts: Vec<Rect> = r
+                    .cells(true)
+                    .filter(|c| amount(&c.0))
+                    .map(|c| c.1)
+                    .collect();
                 let near = |a: f32, b: f32| (a - b).abs() <= PLACE;
                 let there = |a: &Rect, b: &Rect| {
                     near(a.center().x, b.center().x) || near(a.right(), b.right())
@@ -2277,7 +2423,8 @@ impl Furniture {
                     a.rect.x >= next.rect.x - more && a.rect.right() <= next.rect.right() + more;
                 sides && a.y - next.y <= APART * pitch
             };
-            !a.whole() && after(a).filter(above).is_some_and(|next| years(next, b))
+            a.cells(true).nth(1).is_some()
+                && after(a).filter(above).is_some_and(|next| years(next, b))
         };
         let joined =
             |a: &Row, b: &Row, last: bool| joined(a, b, last) || years(a, b) || group(a, b);
@@ -2286,13 +2433,15 @@ impl Furniture {
         // The title of a form stands right over what is written there, that of
         // a table over its cells, a head over a full line of the text. A line
         // of a longer note that each page repeats does not leave without it.
+        // The line of a printer is one run with blanks between its columns.
+        let piece = |r: &Row| r.whole() && r.cells(true).nth(1).is_none();
         let full = |r: &Row| {
             let wide = 2. * r.rect.width >= visible.width;
-            wide && (r.size - body).abs() <= 0.15 * body && r.whole() && text(r)
+            wide && (r.size - body).abs() <= 0.15 * body && piece(r) && text(r)
         };
         let head = |r: &Row| (top - r.y) / height;
         // Two full lines are no rows of a table, so that a line with parts over them has no names of columns.
-        let lines = |r: &Row| full(r) && after(r).is_some_and(|next| next.whole() && text(next));
+        let lines = |r: &Row| full(r) && after(r).is_some_and(|next| piece(next) && text(next));
         let all = ALL
             .0
             .max((ALL.1 * margins.marks.len() as f32).ceil() as usize);
@@ -2301,21 +2450,57 @@ impl Furniture {
             r.size <= NOT_LARGER * wide && copies.any(|c| margins.pages(c.mark, true) >= all)
         };
         let over = |r: &Row, next: &Row| {
-            r.whole() && full(next) && most(r, true)
-                || !r.whole() && lines(next) && most(r, true)
-                || r.whole() && everywhere(r) && text(next) && !margins.labels(next, page)
+            // A browser prints the date and the title of the page over a table too. One date alone is no name
+            // of a column.
+            let dates = || {
+                r.cells(true)
+                    .filter(|(text, _)| DATE.is_match(text))
+                    .count()
+            };
+            piece(r) && full(next) && most(r, true)
+                || !piece(r)
+                    && r.size < NOT_LARGER * body
+                    && dates() == 1
+                    && everywhere(r)
+                    && text(next)
+                || !piece(r) && lines(next) && most(r, true)
+                || piece(r) && everywhere(r) && text(next) && !margins.labels(next, page)
         };
-        let mut head = edge(&rows, &order, pitch, head, cue, joined, over);
+        // The title of a page can stand over lines that all pages have. One with a number begins another paper,
+        // which has these lines of its own. A single line can be the title of the same part on each page.
+        let steady = |r: &Row| {
+            let mut copies = again.iter().filter(|c| c.mark.under(r));
+            let small = r.size < CHAPTERED.0 * wide;
+            small && piece(r) && copies.any(|c| margins.pages(c.mark, true) >= all)
+        };
+        let named = |i: &usize| !rows[*i].text.contains(char::is_numeric);
+        let two = |n: usize| {
+            order[n..]
+                .iter()
+                .take(2)
+                .filter(|&&i| steady(&rows[i]))
+                .count()
+                == 2
+        };
+        let own = order
+            .iter()
+            .take(FEW + 1)
+            .position(|&i| cue(&rows[i]).is_some());
+        let own = own
+            .filter(|&n| order[..n].iter().all(named) && two(n))
+            .unwrap_or(0);
+        let below = |r: &Row| cue(r).filter(|_| own == 0 || steady(r));
+        let mut head = edge(&rows, &order[own..], pitch, head, below, joined, over);
         // Under the title of a chapter, which not most pages have, a line with cells over two rows with as many
         // of them is the head of a table.
         let chapter = |r: &Row| r.size > NOT_LARGER * wide && !most(r, true);
         if let Some(title) = head.iter().position(|(i, _)| chapter(&rows[*i])) {
             let last = head.last().map_or(title, |(i, _)| *i);
             let table = |r: &Row| {
-                let cells = r.cells().count();
+                let cells = r.cells(true).count();
                 let mut below = rows[last + 1..]
                     .iter()
-                    .filter(|row| row.cells().count() >= cells);
+                    .filter(|row| row.cells(true).count() >= cells);
                 cells > 1 && below.nth(FEW - 1).is_some()
             };
             let names =
@@ -2510,6 +2695,37 @@ impl Furniture {
         for line in &mut self.lines {
             line.repeated |= line.first.as_ref().is_some_and(|f| known(line, f));
         }
+        // The title of a book stands beside that of each chapter. Of a line that stays, what a page before
+        // says leaves, but a label stays with its value.
+        let stay = self.lines.iter().zip(&stays).filter(|(_, stays)| **stays);
+        let cells = stay.filter_map(|(line, _)| Some((line, line.first.as_ref()?)));
+        let cells =
+            cells.flat_map(|(line, first)| first.cells.iter().map(move |c| (line, first, c)));
+        let old = cells.filter(|(_, first, (text, _))| {
+            let mut words = String::new();
+            spell(&mut words, text);
+            let label = text.ends_with([':', '：']);
+            first.cells.len() > 1
+                && letters(text) >= MIN_LETTERS
+                && !label
+                && said(first.named, &words)
+        });
+        let old: Vec<Line> = old
+            .map(|(line, _, (text, rect))| Line {
+                rect: *rect,
+                text: text.clone(),
+                key: squeeze(text),
+                header: line.header,
+                repeated: true,
+                used: false,
+                under: None,
+                sure: false,
+                doubt: false,
+                parts: Vec::new(),
+                first: None,
+                part: true,
+            })
+            .collect();
         let mut stays = stays.into_iter();
         self.lines.retain_mut(|line| {
             // What the line says, and what names it whatever its numbers. Another
@@ -2529,6 +2745,7 @@ impl Furniture {
             }
             false
         });
+        self.lines.extend(old);
     }
 
     /// Add a line, which a page before can have `repeated`.
@@ -2556,6 +2773,7 @@ impl Furniture {
             doubt: false,
             parts: row.parts(page, first.as_ref().is_some_and(|f| f.whole)),
             first,
+            part: false,
         });
         self.lines.last_mut()
     }
@@ -2750,7 +2968,7 @@ impl Furniture {
         // list: "- 5 -" looks like an item of it.
         for i in 0..self.lines.len() {
             let line = &self.lines[i];
-            if line.used || !rect.is_some_and(|r| holds(&r, &line.rect)) {
+            if line.used || line.part || !rect.is_some_and(|r| holds(&r, &line.rect)) {
                 continue;
             }
             let says = |text: &str| free(line) && Shown::of(text).key() == line.key;
@@ -2771,7 +2989,8 @@ impl Furniture {
             let line = &self.lines[i];
             let letters = line.key.chars().filter(|c| c.is_letter()).count();
             let near = rect.is_none_or(|r| r.intersects(&line.rect) || holds(&r, &line.rect));
-            if line.used || letters < MIN_LETTERS || line.key.len() >= key.len() || !near {
+            let short = letters < MIN_LETTERS || line.key.len() >= key.len();
+            if line.used || line.part || short || !near {
                 continue;
             }
             let count = line.key.chars().count();
@@ -3547,6 +3766,7 @@ mod tests {
                 doubt: false,
                 parts: Vec::new(),
                 first: None,
+                part: false,
             });
         }
         page

@@ -223,6 +223,19 @@ pub fn entry(text: &str) -> bool {
     page(text).is_some()
 }
 
+/// The title of an entry without the few points that lead to its number. `brief` cuts off a row of them,
+/// and one point, an ellipsis or both belong to the last word.
+pub fn unled(title: &str) -> &str {
+    let words = title.trim_end_matches(|c: char| c.is_whitespace() || sign(c).is_some());
+    let row = title[words.len()..].trim();
+    let points: usize = row.chars().filter_map(sign).map(|sign| sign.0).sum();
+    let ellipsis = points > 2 && !row.contains(char::is_whitespace);
+    match (2..ROW).contains(&points) && !ellipsis {
+        true => words,
+        false => title,
+    }
+}
+
 /// Whether a text is an entry as it is written out: a tab stands before the number of its page.
 pub fn written(text: &str) -> bool {
     (text.rsplit_once('\t')).is_some_and(|(title, page)| {

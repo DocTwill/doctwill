@@ -12,7 +12,7 @@ use super::unseen::{displays, uncomment};
 use doctwill_core::scripts::Script;
 use htmd::node::{Node as Dom, NodeAttrs};
 use memchr::{memchr2, memchr3, memmem};
-use std::{borrow::Cow, cell::Cell, collections::HashMap};
+use std::{borrow::Cow, cell::Cell, cmp::Reverse, collections::HashMap};
 
 /// Most checks of a rule for one page. Past them, what a rule may hide is hidden.
 const CHECKS: usize = 1 << 22;
@@ -168,6 +168,11 @@ impl Rules {
 
     /// The rules that may fit an element. A rule can come twice.
     fn near<'a>(&'a self, tag: &str, attrs: &'a NodeAttrs) -> impl Iterator<Item = &'a Rule> {
+        self.lists(tag, attrs).flatten().map(|&at| &self.all[at])
+    }
+
+    /// Their places, name by name.
+    fn lists<'a>(&'a self, tag: &str, attrs: &'a NodeAttrs) -> impl Iterator<Item = &'a [usize]> {
         let id = attrs
             .get("id")
             .map_or(&[][..], |id| self.ids.get(id.trim()));
@@ -175,7 +180,16 @@ impl Rules {
         let classes = classes.split_ascii_whitespace();
         let classes = classes.map(|class| self.classes.get(class));
         let found = [id, self.tags.get(tag), &self.any].into_iter();
-        found.chain(classes).flatten().map(|&at| &self.all[at])
+        found.chain(classes)
+    }
+
+    /// Put the strongest rules for each name first.
+    fn sort(&mut self) {
+        let named = [&mut self.ids, &mut self.classes, &mut self.tags].into_iter();
+        let named = named.flat_map(|named| named.rules.values_mut());
+        for list in named.chain([&mut self.any]) {
+            list.sort_unstable_by_key(|&at| Reverse(self.all[at].strength));
+        }
     }
 }
 
@@ -679,6 +693,7 @@ impl Sheets {
             let add = |list: &str, body: &str, group| sheets.add(list, body, group);
             rules(css, small, "display", stands, add);
         });
+        sheets.hiding.sort();
         (!sheets.hiding.all.is_empty()).then_some(sheets)
     }
 
@@ -707,13 +722,18 @@ impl Sheets {
     /// stronger than most rules.
     pub(super) fn hides(&self, node: &Dom, tag: &str, attrs: &NodeAttrs) -> bool {
         let mut best: Option<Strength> = None;
-        for rule in self.hiding.near(tag, attrs) {
-            if best.is_none_or(|best| best < rule.strength) && fits(&rule.parts, node, &self.checks)
-            {
-                best = Some(rule.strength);
-            }
-            if self.checks.get() > CHECKS {
-                return true;
+        for list in self.hiding.lists(tag, attrs) {
+            // None is stronger than those before it: a page can have thousands of them for each element.
+            for rule in list.iter().map(|&at| &self.hiding.all[at]) {
+                if best.is_some_and(|best| rule.strength <= best) {
+                    break;
+                }
+                if fits(&rule.parts, node, &self.checks) {
+                    best = Some(rule.strength);
+                }
+                if self.checks.get() > CHECKS {
+                    return true;
+                }
             }
         }
         let Some(best) = best else {

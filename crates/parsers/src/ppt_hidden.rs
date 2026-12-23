@@ -1,15 +1,20 @@
 //! The words that a binary deck hides.
 //!
 //! The shared reader takes the text of every shape, also of one that a flag of its own or of a group
-//! around it hides ([MS-ODRAW] 2.3.4.44, `fHidden`). `ppt_pictures` walks the shapes of a deck and tells
-//! the hidden ones here. They lose their words in place, so that every offset of the deck stays.
+//! around it hides ([MS-ODRAW] 2.3.4.44, `fHidden`), and of one that stands wholly beside the slide.
+//! `ppt_pictures` walks the shapes of a deck and tells these here. They lose their words in place, so that
+//! every offset of the deck stays.
 //!
 //! A text becomes blank and does not go away. Where the shared reader finds no text on the slides, it
 //! takes the outline and all slides of earlier saves for the deck: hidden words would come back, deleted
 //! ones would appear, and all pictures would stand on one slide. So a deck without a text gets a blank one.
-use crate::ppt_pictures::{DeckStreams, FLAGS, is_table, properties, record, records, tables};
+use crate::ppt_pictures::{
+    CLIENT_ANCHOR, DeckStreams, FLAGS, FSP, GROUP_SPACE, is_table, properties, record, records,
+    sides_on_slide, tables,
+};
 use doctwill_core::Builder;
 use std::{
+    cell::OnceCell,
     collections::{HashMap, HashSet},
     ops::Range,
 };
@@ -28,6 +33,103 @@ const CLIENT_DATA: u16 = 0xF011;
 const WORDED: [u16; 2] = [0x00C0, 0x03A9];
 /// What hides a shape whose flags cannot be read.
 pub(crate) const UNREAD: usize = usize::MAX - 1;
+
+const TEXT_BOX: u16 = 0xF00D;
+/// What makes a shape move: in its own data, and the one that an animation of its page names.
+const ANIMATION: u16 = 0x1014;
+const MOVED: u16 = 0x2AFB;
+/// Records of a page that hold others without saying so.
+const TAGGED: u16 = 0x138B;
+/// The placeholders for titles, on masters and on slides.
+const TITLES: [u8; 5] = [0x01, 0x03, 0x0D, 0x0F, 0x11];
+/// How wide a letter is and how high a line, in units of a slide, of which 576 are an inch: those of letters of
+/// 18 points.
+const LETTER: i64 = 72;
+const LINE: i64 = 173;
+
+/// A slide or a master with the size of all slides, to tell which shapes stand beside it.
+pub(crate) struct Page<'a> {
+    records: &'a [u8],
+    size: [i32; 2],
+    /// The shapes that its animations name.
+    moving: OnceCell<HashSet<u32>>,
+}
+
+impl<'a> Page<'a> {
+    pub(crate) fn new(records: &'a [u8], size: [i32; 2]) -> Self {
+        Self {
+            records,
+            size,
+            moving: OnceCell::new(),
+        }
+    }
+
+    /// Whether a shape stands wholly beside the page, and so do its words. People name a slide with a title
+    /// that does not show, and what an animation names can come to show.
+    pub(crate) fn beside(&self, shape: &[u8]) -> bool {
+        let part = |kind| {
+            let mut parts = records(shape);
+            parts.find(|record| record.2 == kind).map(|own| own.3)
+        };
+        let anchor = part(CLIENT_ANCHOR);
+        let sides = anchor.and_then(|anchor| sides_on_slide(anchor, part(GROUP_SPACE)));
+        let Some([left, top, right, bottom]) = sides.map(|sides| sides.map(i64::from)) else {
+            return false;
+        };
+        // Words that a frame is too small for show above it or below it.
+        let mut letters = 0;
+        for (_, _, kind, body) in records(part(TEXT_BOX).unwrap_or_default()) {
+            letters += match kind {
+                TEXT_CHARS => body.len() as i64 / 2,
+                TEXT_BYTES => body.len() as i64,
+                // They stand in the outline.
+                OUTLINE_REFERENCE => return false,
+                _ => 0,
+            };
+        }
+        let rows = letters * LETTER / (right - left).max(LETTER) + 1;
+        let more = (rows * LINE - (bottom - top)).max(0);
+        let [width, height] = self.size.map(i64::from);
+        let beside = left >= width
+            || right <= 0 && left < 0
+            || top - more >= height
+            || bottom + more <= 0 && top < 0;
+        let data = part(CLIENT_DATA).unwrap_or_default();
+        let titled = |(_, _, kind, body): (u16, u16, u16, &[u8])| {
+            kind == PLACEHOLDER && body.get(4).is_some_and(|own| TITLES.contains(own))
+        };
+        beside
+            && !records(data).any(|own| own.2 == ANIMATION || titled(own))
+            && !part(FSP)
+                .and_then(number)
+                .is_some_and(|own| self.moving().contains(&own))
+    }
+
+    fn moving(&self) -> &HashSet<u32> {
+        self.moving.get_or_init(|| {
+            let (mut named, mut open) = (HashSet::new(), vec![self.records]);
+            while let Some(data) = open.pop() {
+                for (version, _, kind, body) in records(data) {
+                    match kind {
+                        MOVED => named.extend(body.get(8..).and_then(number)),
+                        _ if version == 0xF || kind == TAGGED => open.push(body),
+                        _ => {}
+                    }
+                }
+            }
+            named
+        })
+    }
+}
+
+/// Whether a shape has a text box.
+pub(crate) fn worded(shape: &[u8]) -> bool {
+    records(shape).any(|record| record.2 == TEXT_BOX)
+}
+
+fn number(data: &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(data.get(..4)?.try_into().ok()?))
+}
 
 /// Where a shape stands.
 #[derive(Clone, Copy, PartialEq)]

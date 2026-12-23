@@ -9,7 +9,9 @@ use memchr::memchr_iter;
 use std::mem;
 
 /// The size of a page of runs ([MS-DOC] §2.9.33 and §2.9.174).
-const PAGE: usize = 512;
+pub(super) const PAGE: usize = 512;
+/// The number of a page, and the page as it was.
+pub(super) type Old = (usize, [u8; PAGE]);
 /// A page of the stream as it was, and as it is now.
 pub(super) type Change = [[u8; PAGE]; 2];
 /// The shared reader skips a page with as many runs as this.
@@ -70,11 +72,43 @@ impl Kind {
     }
 }
 
+/// The numbers of the pages that a list holds, for characters (`0xfa`) or paragraphs (`0x102`). They
+/// stand behind the offsets where the runs of each begin.
+fn numbers(doc: &[u8], table: &[u8], pair: usize) -> Option<Vec<usize>> {
+    let index = part(doc, table, pair)?;
+    let count = index.len().checked_sub(4)? / 8;
+    let numbers = index.get(4 * (count + 1)..)?.as_chunks().0.iter();
+    let numbers = numbers.take(count.min(doc.len() / PAGE));
+    let number = |&number: &[u8; 4]| (u32::from_le_bytes(number) & 0x3f_ffff) as usize;
+    Some(numbers.map(number).collect())
+}
+
+/// The pages of the stream that are one thing only. In a damaged file they can be more.
+pub(super) fn single(doc: &[u8], table: &[u8]) -> Option<Vec<bool>> {
+    let mut uses = uses(doc.len() / PAGE, &Text::read(doc, table)?);
+    for pair in [0xfa, 0x102] {
+        for number in numbers(doc, table, pair)? {
+            *uses.get_mut(number)? += 1;
+        }
+    }
+    Some(uses.into_iter().map(|uses| uses == 1).collect())
+}
+
+/// The changes of the stream, by its pages as they were. Of a page that changed twice, the first
+/// counts.
+pub(super) fn changes(doc: &[u8], old: impl IntoIterator<Item = Old>) -> Option<Vec<Change>> {
+    let mut old: Vec<_> = old.into_iter().collect();
+    old.sort_by_key(|(number, _)| *number);
+    old.dedup_by_key(|(number, _)| *number);
+    let change = |(number, old): Old| Some([old, *doc.get(number * PAGE..)?.first_chunk()?]);
+    old.into_iter().map(change).collect()
+}
+
 /// Make the runs of the stream fewer. `dense` tells that pages with too many runs are divided for
 /// the shared reader. Gives the pages that changed. The stream stays as it is unless every page is
 /// sound and its runs follow those of the page before: in a damaged file the runs of one page can
 /// cover those of others, and then it counts how many there are.
-pub(super) fn lighten(doc: &mut [u8], table: &[u8], dense: bool) -> Option<Vec<Change>> {
+pub(super) fn lighten(doc: &mut [u8], table: &[u8], dense: bool) -> Option<Vec<Old>> {
     let text = Text::read(doc, table)?;
     // The shared reader draws only these characters in the font of their run.
     let signs = text.pieces.iter().any(|piece| {
@@ -83,15 +117,7 @@ pub(super) fn lighten(doc: &mut [u8], table: &[u8], dense: bool) -> Option<Vec<C
         piece.width == 2 && memchr_iter(0xf0, bytes).any(sign)
     });
     let fonts = !signs && VERSIONS.contains(&word(doc, 2)?) && long(doc, 0x116)? != 0;
-    // The numbers of the pages stand behind the offsets where their runs begin.
-    let numbers = |pair| {
-        let index = part(doc, table, pair)?;
-        let count = index.len().checked_sub(4)? / 8;
-        let numbers = index.get(4 * (count + 1)..)?.as_chunks().0.iter();
-        let numbers = numbers.take(count.min(doc.len() / PAGE));
-        let number = |&number: &[u8; 4]| (u32::from_le_bytes(number) & 0x3f_ffff) as usize;
-        Some(numbers.map(number).collect::<Vec<_>>())
-    };
+    let numbers = |pair| numbers(doc, table, pair);
     let (characters, paragraphs) = (numbers(0xfa)?, numbers(0x102)?);
     // In a damaged file a page can be more than one thing.
     let mut uses = uses(doc.len() / PAGE, &text);
@@ -131,7 +157,7 @@ pub(super) fn lighten(doc: &mut [u8], table: &[u8], dense: bool) -> Option<Vec<C
     }
     let change = |(number, page): (usize, [u8; PAGE])| {
         let old = doc.get_mut(number * PAGE..)?.first_chunk_mut()?;
-        Some([mem::replace(old, page), page])
+        Some((number, mem::replace(old, page)))
     };
     lighter.into_iter().map(change).collect()
 }

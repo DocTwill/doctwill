@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from itertools import accumulate
 from typing import Literal, TypedDict
 
-from ._index import passage, projections, shared, signs, table, unlinked
+from ._index import passage, pictured, projections, shared, signs, table, unlinked
 from ._native import _typed_scripts, _typed_signs, count_tokens
 from ._units import UNIT, counter, heads, told, units, widen
 
@@ -226,6 +226,7 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         return _unique([key for key in evidence if key in near or key in sources] + sources)
 
     def add(kind: LayerKind, text, sources, span=None, names=""):
+        text = pictured(text)
         key = " ".join(text.split())
         # A unit is dropped only for another one that gives the same words too: a search may embed the units alone, and
         # they must cover the passage even where the scope layer repeats one of them, as the column names of a table

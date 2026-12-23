@@ -486,7 +486,9 @@ class DocumentGraph:
 
                 def cut(table, size):
                     native = self._native is not None and tables.get(table.id)
-                    if table.kind != "table" or not (native or all(map(_ROW.match, table.text.split("\n")))):
+                    # A table in the header of a page has that for its kind.
+                    rows = table.kind == "table" or native and table.kind in {"header", "footer"}
+                    if not rows or not (native or all(map(_ROW.match, table.text.split("\n")))):
                         return None
                     return self._cut_table(table, "", lookup, size, measure, None, None, numbers)
 
@@ -790,9 +792,12 @@ _LONGEST_LINK = 4096
 # Raised or lowered text with the number or the letters before it, such as `10<sup>12</sup>` or `1,234<sup>2</sup>`
 _SCRIPT = re.compile(r"(?:[^\W_]|(?<=\d)[.,](?=\d))*<(su[bp])>[^<\n]*</\1>")
 _LONGEST_SCRIPT = 256
+# LaTeX between dollar signs, as a PDF has it that was read with math="latex". An amount is none.
+_FORMULA = re.compile(r"\$\$[^$]+\$\$|\$(?![\s$])[^$\n]*(?<!\s)\$(?!\d)")
+_LONGEST_FORMULA = 4096
 
 
-def _boundary(text, end):
+def _boundary(text, end, formulas=False):
     """Where to cut `text` so that at most `end` characters stand before the cut: behind the last word or line of a
     cell there, but before a link and not inside it. The cut stays in the second half, so a longer link is cut. An
     exponent stays with its number: `10<sup>1` says neither 10 nor 10¹²."""
@@ -809,6 +814,12 @@ def _boundary(text, end):
                 break
             if link.end() > end and link.start():
                 return link.start()
+    if formulas:
+        for formula in _FORMULA.finditer(text, 0, end + _LONGEST_FORMULA):
+            if formula.start() >= end:
+                break
+            if formula.end() > end and formula.start():
+                return formula.start()
     # Its tag can be cut in two as well.
     if text.find("<su", max(0, end - _LONGEST_SCRIPT), end + 2) >= 0:
         for script in _SCRIPT.finditer(text, max(0, end - _LONGEST_SCRIPT), end + _LONGEST_SCRIPT):
@@ -824,6 +835,7 @@ def _split(text, prefix, budget, measure, sentences=False):
     A measure that tells where its tokens end (`measure.token_ends`) places each cut from them, and one exact
     measurement usually confirms it. Any other measure is searched by halving."""
     ends = getattr(measure, "token_ends", None)
+    formulas = getattr(measure, "formulas", False)
     stops = ends(text) if ends else None
     room = budget - measure(prefix) if stops and prefix else budget
     done = 0
@@ -843,7 +855,7 @@ def _split(text, prefix, budget, measure, sentences=False):
                     continue
                 raise ValueError("One character exceeds max_size")
             if low < len(text):
-                at = _boundary(text, low)
+                at = _boundary(text, low, formulas)
                 if measure(prefix + text[:at]) <= budget:
                     low = at
         if sentences and low < len(text):
@@ -867,7 +879,7 @@ def _by_tokens(text, prefix, budget, measure, stops, done, room):
             return 0
         end = len(text) if at >= len(stops) - 1 else min(len(text), stops[at] - done)
         if end < len(text):
-            end = _boundary(text, end)
+            end = _boundary(text, end, getattr(measure, "formulas", False))
         over = measure(prefix + text[:end]) - budget
         if over <= 0:
             return end
@@ -973,7 +985,11 @@ def _native_graph(graph, path, ocr, native=None, notes=(), meta=None):
         from doctwill import Loader
 
         try:
-            native = Loader(ocr=ocr).load(path)
+            if path.suffix.lower() in {".ods", ".xls"}:
+                # As in passages, the links on the cells of a worksheet give their words alone.
+                native, _ = Loader(ocr=ocr)._noted(path.name, _held(path), False)
+            else:
+                native = Loader(ocr=ocr).load(path)
         except UnsupportedFormatError as exc:
             raise UnsupportedFormatError(f"No layout reader for {path.suffix}") from exc
     doc = native

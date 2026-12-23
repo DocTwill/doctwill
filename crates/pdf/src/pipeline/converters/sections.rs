@@ -26,6 +26,9 @@ const SPANS: &str = "間间前後后以目末初頃中号年";
 /// "100 Domain Drive". Hardly a document has as many chapters.
 const CHAPTERS: usize = 99;
 
+/// The first letter in the number of a clause. The numbers there have three digits at most.
+const LETTER: u16 = 1000;
+
 /// The number at the start of a line, and what stands behind it.
 struct Number<'a> {
     /// How many numbers it has: "2.1.3" has three.
@@ -85,6 +88,47 @@ fn number(text: &str) -> Option<Number<'_>> {
         closed: behind.is_some(),
         title: dashed.unwrap_or(after).trim_start(),
     })
+}
+
+/// The parts of the number before a clause: 2, 2 and 1 for "2.2.1". A letter in it, as in "2.b.1" and
+/// "A.1", is no number, and letters alone are the initials of a name. "0.7" is a value, and so is
+/// "1.E-01", but a word can follow the last stop without a space: "2.2.The buyer".
+pub fn clause(text: &str) -> Option<Vec<u16>> {
+    let part = |part: &str| match part.as_bytes() {
+        [letter] if letter.is_ascii_alphabetic() => {
+            Some(LETTER + u16::from(letter.to_ascii_lowercase() - b'a'))
+        }
+        digits if digits.len() <= 3 && digits.iter().all(u8::is_ascii_digit) => part.parse().ok(),
+        _ => None,
+    };
+    let digits = text
+        .bytes()
+        .take_while(|c| c.is_ascii_digit() || *c == b'.')
+        .count();
+    let (number, title) = text.split_at(digits);
+    let word = title.chars().nth(1).is_some_and(char::is_alphabetic);
+    let joined = number.ends_with('.') && title.starts_with(char::is_uppercase) && word;
+    let text = if joined { number } else { text };
+    let text = text.strip_suffix(['.', ')', ':']).unwrap_or(text);
+    if text.len() > 16 || text.starts_with("0.") {
+        return None;
+    }
+    let parts: Vec<u16> = text.split('.').map(part).collect::<Option<_>>()?;
+    parts.iter().any(|part| *part < LETTER).then_some(parts)
+}
+
+/// Whether the number of a clause counts on from another one: "3.7" to "3.8", "3.7.1" or "4".
+pub fn counts_on(a: &[u16], b: &[u16]) -> bool {
+    let Some((&last, front)) = b.split_last() else {
+        return false;
+    };
+    let first = front == a && matches!(last, 1 | LETTER);
+    first || a.starts_with(front) && a.get(front.len()).is_some_and(|&n| last == n + 1)
+}
+
+/// Whether two words are the numbers of clauses that follow each other, one of them of several parts.
+pub fn clauses(a: &str, b: &str) -> bool {
+    (clause(a).zip(clause(b))).is_some_and(|(a, b)| a.len() + b.len() > 2 && counts_on(&a, &b))
 }
 
 /// Whether a text is set in capitals.
@@ -517,6 +561,22 @@ fn lines(spans: &[&OrderedTextSpan]) -> Vec<Line> {
     lines
 }
 
+/// Whether a line stands right below another one in its column.
+fn below(a: &Line, b: &Line) -> bool {
+    let drop = a.y - b.y;
+    let shared = a.right.min(b.right) - a.left.max(b.left);
+    drop > 0.5 * b.em && drop < 2.5 * a.em.max(b.em) && shared > 0.
+}
+
+/// The runs of bold lines that stand in a row of more than a title has, with no other line between them: a poem,
+/// an address, words set apart in a frame. A title stands above plain text.
+pub(super) fn bold_rows(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
+    let lines = lines(spans);
+    let rows = lines.chunk_by(|a, b| a.bold && b.bold && below(a, b));
+    let rows = rows.filter(|row| row.len() > TITLE_LINES);
+    rows.flatten().flat_map(|line| line.from..line.to).collect()
+}
+
 /// The runs that begin a paragraph because a title in bold type stands on a line of its own above
 /// them, and the first runs of such titles.
 ///
@@ -530,11 +590,6 @@ pub(super) fn own_lines(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
         return out;
     }
     let lines = lines(spans);
-    let below = |a: &Line, b: &Line| {
-        let drop = a.y - b.y;
-        let shared = a.right.min(b.right) - a.left.max(b.left);
-        drop > 0.5 * b.em && drop < 2.5 * a.em.max(b.em) && shared > 0.
-    };
     let alike = |a: &Line, b: &Line| a.bold == b.bold && (a.em - b.em).abs() < 0.05 * a.em;
     let words = |line: &Line| {
         let mut runs = spans[line.from..line.to].iter();

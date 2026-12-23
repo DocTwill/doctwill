@@ -737,6 +737,183 @@ def test_a_box_can_have_round_corners_or_edges_of_light_and_shadow(tmp_path, dra
     assert said_of(drawn(tmp_path / "shape.pdf", draw)) == "☐ Cats ☒ Birds ☐ Dogs"
 
 
+def sided(x, y, side=10):
+    """Each side is a line of its own, and the lowest one goes on to the end of the page."""
+    ways = [(0, side, side, side), (0, 0, 0, side), (side, 0, side, side), (0, 0, 500 - x, 0)]
+    return "".join(f"{x + a} {y + b} m {x + c} {y + d} l S\n" for a, b, c, d in ways)
+
+
+def bordered(x, y, side=10, high=None):
+    """A text program paints a border as thin rectangles, and each corner apart."""
+    high = high or side
+    ways = [(0, 0, side, 0.5), (0, high, side, 0.5), (0, 0, 0.5, high), (side, 0, 0.5, high)]
+    ways += [(a, b, 0.5, 0.5) for a in (0, side) for b in (0, high)]
+    return "".join(f"{x + a} {y + b} {c} {d} re f\n" for a, b, c, d in ways)
+
+
+def cut_out(x, y, side=10):
+    """A black square with a hole in it, whose line goes around the other way."""
+    return f"{x} {y} {side} {side} re {x + 1} {y + side - 1} {side - 2} {2 - side} re f\n"
+
+
+def thick(x, y, side=10):
+    return f"2.4 w {square(x, y, side)}1 w\n"
+
+
+def white(x, y, side=10):
+    return f"0.8 0.9 0.7 rg {x - 6} {y - 6} 100 {side + 12} re f 1 g {square(x, y, side, 'f')}0 g\n"
+
+
+@pytest.mark.parametrize("draw_box", [sided, bordered, cut_out, thick, white])
+def test_a_box_can_be_drawn_in_many_ways(tmp_path, draw_box):
+    places = [("Cats", 72, 700), ("Birds", 172, 700)]
+    places += [(name, 72, 680 - 20 * n) for n, name in enumerate(("Dogs", "Fish", "Hens", "Cows"))]
+    draw = ""
+    for name, x, y in places:
+        draw += draw_box(x, y - 1) + word(x + 16, y, name)
+        if name in ("Birds", "Fish", "Hens"):
+            draw += CROSS.format(x=x + 3, y=y + 2, r=x + 7, t=y + 6)
+    read = said_of(drawn(tmp_path / "way.pdf", draw))
+    assert read == "☐ Cats ☒ Birds ☐ Dogs ☒ Fish ☒ Hens ☐ Cows"
+
+
+def test_what_looks_like_such_a_box_is_none(tmp_path):
+    """The corners of a printed code, the white points of a list on a colour, and the cells of three tables: with long
+    lines, with lines painted piece by piece, and with a white ground for each cell besides."""
+    code = "".join(cut_out(x, y, 9) + square(x + 2.7, y + 2.7, 3.6, "f") for x, y in ((72, 699), (92, 699)))
+    code += word(106, 700, "www.example.org")
+    points = "0.4 0.7 0.2 rg 40 600 400 140 re f 1 g "
+    points += "".join(square(72, 702 - 20 * n, 5, "f") + word(88, 700 - 20 * n, "Item") for n in range(4))
+    rows = "".join(f"72 {700 - 12 * n} m 400 {700 - 12 * n} l S\n" for n in range(6))
+    rows += "".join(f"{x} 640 m {x} 700 l S\n" for x in (72, 84, 400))
+    rows += "".join(word(90, 691 - 12 * n, "Value", 9) for n in range(5))
+    pieces, y = "", 700
+    for name, high in (("Gain", 18), ("Loss", 30), ("Cost", 18), ("Rent", 30), ("Food", 18)):
+        y -= high
+        pieces += bordered(72, y, 18, high) + bordered(90, y, 200, high) + word(96, y + 5, name)
+    white = "1 g " + "".join(
+        f"{x} {y} {wide} 18 re f\n" for y in (682, 634, 586) for x, wide in ((72, 18), (90, 200))
+    )
+    for n, draw in enumerate((code, points, rows, pieces, white + "0 g " + pieces)):
+        assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw))), n
+
+
+def test_a_square_of_four_lines_is_a_box_only_where_there_is_a_choice(tmp_path):
+    """The end of a proof stands alone, the keys of a device have one word, and two squares of a plan share theirs."""
+    proof = (
+        word(72, 700, "This gives the claim for every number.")
+        + sided(290, 699)
+        + word(306, 700, "and so on for the rest")
+    )
+    keys = "".join(sided(x, 699) + word(x + 14, 700, "Config") for x in (72, 142, 212, 282))
+    plan = (
+        "".join(sided(x, y) for x in (72, 86) for y in (699, 659))
+        + word(102, 700, "pixel")
+        + word(102, 660, "three")
+    )
+    for n, draw in enumerate((proof, keys, plan)):
+        assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw))), n
+    # Two answers are a choice, wherever they stand.
+    answers = sided(72, 699) + word(88, 700, "Yes") + sided(172, 699) + word(188, 700, "No")
+    assert said_of(drawn(tmp_path / "answers.pdf", answers)) == "☐ Yes ☐ No"
+
+
+def test_the_cell_around_a_box_is_none(tmp_path):
+    """A form is a table, and each of its boxes stands in a cell that is nearly square."""
+    draw = ""
+    for n, name in enumerate(("Inspected", "Received", "Accepted")):
+        x = 72 + 120 * n
+        draw += (
+            sided(x, 696, 16)
+            + f"1 g {square(x + 3, 699, 10, 'f')}0 g "
+            + square(x + 3, 699)
+            + word(x + 20, 700, name)
+        )
+    assert said_of(drawn(tmp_path / "cells.pdf", draw)) == "☐ Inspected ☐ Received ☐ Accepted"
+
+
+def test_boxes_with_a_white_ground_and_four_lines_can_stand_in_a_table(tmp_path):
+    """They have no words of their own, only the names of their columns far above them. The ground tells that they are boxes."""
+    draw = word(398, 720, "YES") + word(438, 720, "NO")
+    asked = (
+        "Have you served before?",
+        "Were you hurt then?",
+        "Do you get a pension?",
+        "Is a claim still open?",
+    )
+    for n, name in enumerate(asked):
+        y = 700 - 24 * n
+        draw += word(72, y, name)
+        for x in (400, 440):
+            draw += f"1 g {square(x, y - 1, 10, 'f')}0 g " + sided(x, y - 1)
+        draw += CROSS.format(x=403 + 40 * (n % 2), y=y + 2, r=407 + 40 * (n % 2), t=y + 6)
+    read = said_of(drawn(tmp_path / "ground.pdf", draw))
+    assert read.count("☒") == 4 and read.count("☐") == 4, read
+    assert "Have you served before? ☒ ☐" in read and "Were you hurt then? ☐ ☒" in read, read
+
+
+def test_an_icon_in_a_white_square_is_no_tick(tmp_path):
+    icon = (
+        "0.8 0.5 0.2 rg 60 690 300 24 re f 1 g "
+        + square(300, 696, 12, "f")
+        + "0 g "
+        + word(303, 699, "<", 12)
+    )
+    icon += "1 g " + word(200, 698, "LIVE CASES", 12) + "0 g "
+    assert not {"☐", "☒"} & set("".join(drawn(tmp_path / "icon.pdf", icon)))
+
+
+def circle(x, y, side=9, paint="S"):
+    """Four bows, as nearly every program draws a circle."""
+    r = side / 2
+    a, b, k = x + r, y + r, 0.5523 * r
+    bows = f"{a + r} {b} m {a + r} {b + k} {a + k} {b + r} {a} {b + r} c {a - k} {b + r} {a - r} {b + k} {a - r} {b} c "
+    bows += f"{a - r} {b - k} {a - k} {b - r} {a} {b - r} c {a + k} {b - r} {a + r} {b - k} {a + r} {b} c h "
+    return bows + paint + "\n"
+
+
+def test_a_round_button_that_a_page_draws_says_whether_it_is_chosen(tmp_path):
+    draw = word(72, 720, "Do you have a cat?") + word(72, 660, "Do you have a dog?")
+    for n, y in enumerate((700, 640)):
+        for m, (x, name) in enumerate(((72, "Yes"), (122, "No"))):
+            draw += circle(x, y - 1) + word(x + 16, y, name)
+            # A raised button has two more bows, one light and one dark.
+            half = f"{x + 2} {y + 5} m {x + 2} {y + 7} {x + 4} {y + 7} {x + 7} {y + 6} c S 0 G\n"
+            draw += "0.5 G " + half
+            if n == m:
+                draw += circle(x + 2.5, y + 1.5, 4, "f")
+    read = said_of(drawn(tmp_path / "round.pdf", draw))
+    assert read == "Do you have a cat? ☒ Yes ☐ No Do you have a dog? ☐ Yes ☒ No"
+
+
+def test_a_circle_can_be_something_else(tmp_path):
+    """The numbers of steps, the points of a diagram, a sign that stands alone, circles of several sizes, and the ends of wires
+    in a plan. Where no choice was made nothing tells a button from these."""
+    names = [("Cats", 700), ("Dogs", 680), ("Fish", 660)]
+    labels = "".join(word(88, y, name) for name, y in names)
+    steps = labels + "".join(circle(72, y - 1) + word(74, y, str(n + 1), 8) for n, (_, y) in enumerate(names))
+    points = labels + "".join(circle(72, y - 1) + circle(74.5, y + 1.5, 4, "f") for _, y in names)
+    alone = labels + circle(72, 699)
+    sizes = labels + "".join(circle(72, y - 1, 8 + n) for n, (_, y) in enumerate(names))
+    wires = labels + "".join(circle(72, y - 1) for _, y in names)
+    for n, draw in enumerate((steps, points, alone, sizes, wires)):
+        assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw))), n
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_box_can_stand_a_little_lower_than_its_only_line(tmp_path, whole):
+    places = [(72, "$10"), (136, "$20"), (200, "$50")]
+    draw = "".join(square(x, 693) for x, _ in places)
+    if whole:
+        draw += word(72, 700, "     $10               $20               $50")
+    else:
+        draw += "".join(word(x + 15, 700, name) for x, name in places)
+    # The line of another column stands as high as the boxes.
+    aside = "".join(word(330, y, "Our thanks go to all of you.") for y in (720, 707, 694, 681, 668))
+    read = drawn(tmp_path / "lower.pdf", word(72, 726, "Here is my gift:") + draw + aside)
+    assert "☐ $10 ☐ $20 ☐ $50" in read, read
+
+
 def test_points_or_a_number_can_stand_between_a_box_and_its_word(tmp_path):
     points = "".join(word(x, 700, ".") for x in range(202, 480, 12)) + word(482, 700, "\\267")
     lead = word(72, 700, "Check here if you moved") + points + square(492, 699)
@@ -1107,6 +1284,9 @@ def test_a_box_with_an_unknown_sign_in_it_is_told_as_unreadable(tmp_path, told):
         read = lettered(path, {1: FRAMES[1], 2: (width, [outer, hole, sign]), 3: FRAMES[2]}, told)
         assert " ".join(read.split()).endswith("Yes □ No Later ☒"), read
         assert "unreadable text" in str(doctwill.load(path).warnings)
+        # An icon can have a frame too, and nobody misses it.
+        lettered(path, {1: FRAMES[1], 2: (width, [outer, hole, sign]), 3: FRAMES[2]}, "\ue905")
+        assert not doctwill.load(path).warnings
 
 
 def compact(glyphs):

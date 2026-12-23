@@ -30,6 +30,7 @@ from ._native import (
     route,
     token_ends,
 )
+from ._pictures import given
 from ._row_units import separate_tables
 from ._slide_blocks import aside
 from ._title import lead, title
@@ -49,6 +50,10 @@ class IngestedDocument:
     With OCR or recordings, `readings` holds what was read, refused or left out, and `reading` in the evidence of
     a packet counts in it from zero. `metadata` then has the counts of OCR and the tokens, or all that a recording
     adds.
+
+    With `extract_images=True`, `images` holds the pictures as OCR would get them, each once: its `id`, the PNG
+    file in base64 (`data`), the `places` that show it and the ids of the `passages` with its sign. Such a packet
+    names them in `packet["images"]`.
     """
 
     path: str
@@ -61,6 +66,7 @@ class IngestedDocument:
     hidden_content: dict[str, int] = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
     readings: list[dict] = field(default_factory=list)
+    images: list[dict] = field(default_factory=list)
 
     def layered_records(self) -> Iterator[LayeredRecord]:
         """Yield one JSON-ready group of embedding inputs and its unchanged evidence packet."""
@@ -234,6 +240,8 @@ def _packets(doc, graph, size, kinds=None, meta=None):
     cost.token_ends = token_ends
     # JSON records are counted line by line with the same measure, so that one keeps the document's lines.
     cost.lines = tokens
+    # A document with formulas as LaTeX: no passage ends within one.
+    cost.formulas = "math" in meta
     # The title takes the first line of an index text, so each passage leaves room for it.
     # A page heading belongs to one report page. Joining adjacent pages,
     # model entries or expressions would also give them a shared citation.
@@ -428,6 +436,7 @@ def _workbook(name, reader_name, size, notices, doc, packets, lost):
         hidden_content=meta.get("hidden_content", {}),
         metadata=_told(meta),
         readings=doc.readings,
+        images=given(doc, chunks),
     )
 
 
@@ -441,6 +450,9 @@ def _one(
     max_video_calls=32,
     include_macro_source=False,
     limits=None,
+    extract_images=False,
+    readings=None,
+    math="text",
 ):
     path = Path(name)
     # The content decides the format, the name only helps: the same routing as load().
@@ -449,9 +461,12 @@ def _one(
     reader_name = path if keep else Path(path.parent, f"{path.stem or 'document'}.{fmt}")
     notices = [notice] if notice else []
     options = {
+        "math": math,
         "include_table_cells": fmt != "pbix",
         "include_formulas": True,
-        "image_references": fmt == "pdf",
+        "image_references": fmt == "pdf" and not extract_images,
+        "extract_images": extract_images,
+        "readings": readings,
         "ocr": ocr,
         "video": video,
         "max_video_seconds": max_video_seconds,
@@ -468,6 +483,8 @@ def _one(
             max_video_seconds=max_video_seconds,
             max_video_calls=max_video_calls,
             include_macro_source=include_macro_source,
+            extract_images=extract_images,
+            readings=readings,
             **(limits or {}),
         )
         doc, packets, lost = loader._workbook(reader_name.name, data, size)
@@ -475,7 +492,8 @@ def _one(
     if fmt == "xls":
         options["include_workflows"] = True
         options["include_macro_source"] = include_macro_source
-    if fmt in ("pptx", "ppt", "pps", "xls"):
+    if fmt in ("pptx", "ppt", "pps", "xls", "ods"):
+        # Read so, the links on the cells of a worksheet give their words alone.
         doc, notes = Loader(**options)._noted(reader_name.name, data)
     else:
         doc, notes = Loader(**options).load_bytes(reader_name.name, data), []
@@ -500,6 +518,7 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
     if doc._is_picture() and not any(b.get("reading") is not None for b in doc.blocks):
         result.status = "needs_ocr"
         result.warnings.append("No usable image transcription.")
+        result.images = given(doc, ())
         return result
     linked = []
     try:
@@ -543,6 +562,7 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         result.status = "partial"
         if not result.warnings:
             result.warnings.append("Review incomplete context or packet limitations.")
+    result.images = given(doc, result.chunks, graph)
     if linked:
         result.chunks.extend(linked)
     if result.chunks and (unread := doc._unread_pictures()):
@@ -564,6 +584,9 @@ def ingest(
     workers: int | None = None,
     max_batch_bytes: int | None = None,
     include_macro_source: bool = False,
+    extract_images: bool = False,
+    readings: dict[str, str | dict] | None = None,
+    math: Literal["text", "latex"] = "text",
     limits: Mapping[str, int] | None = None,
 ) -> Iterator[IngestedDocument]:
     """Yield one IngestedDocument per input, in order.
@@ -577,6 +600,9 @@ def ingest(
     numbers, behind the description of each macro. Source code can hold
     passwords, server names and paths, so it is off by default.
 
+    math="latex" writes the formulas of a PDF as LaTeX between dollar signs
+    where the reader is sure of them. By default they are the text of the page.
+
     OCR and video readings are off by default. The optional recording limits
     are per document (600 seconds, 32 calls). Collections use 1 to 64 workers,
     normally four or one for a supplied recognizer object or video callback.
@@ -585,6 +611,14 @@ def ingest(
 
     limits changes reading limits by the names that Loader gives them, for
     example limits={"max_blocks": 3_000_000}. Larger ones take more memory.
+
+    extract_images gives the pictures of each document in `images`, as OCR
+    would get them, for a reader of your own. The passages then have a sign
+    such as ![a pump](img-3f9c2a81b04d.png) where a picture stands.
+
+    readings gives back what you have read in these pictures, as a string or a
+    dictionary with `text` for each id. The text stands where its picture does,
+    like that of OCR. One dictionary can serve many documents.
     """
     chunk_size = _least(chunk_size, "chunk_size")
     workers = _workers(ocr, workers, video)
@@ -598,6 +632,9 @@ def ingest(
                 max_video_seconds=max_video_seconds,
                 max_video_calls=max_video_calls,
                 include_macro_source=include_macro_source,
+                extract_images=extract_images,
+                readings=readings,
+                math=math,
                 **limits,
             ),
             workers,

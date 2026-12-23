@@ -180,10 +180,30 @@ enum Part {
     /// The lines above a page, or below it
     Margin {
         above: bool,
+        pages: Pages,
     },
     Frame,
     /// The table syntax survived, but the shape text destination did not.
     RecoveredTable,
+}
+
+/// The pages of a section that a header or a footer is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Pages {
+    /// All, or those on the right
+    Most,
+    Left,
+    First,
+}
+
+/// A header or a footer that only some pages show.
+struct Side {
+    above: bool,
+    pages: Pages,
+    /// The number of its section
+    section: usize,
+    /// Its blocks among those above and below all pages
+    blocks: Range<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -233,6 +253,8 @@ struct ShapeProps {
     gtext: Option<String>,
     gtext_off: bool,
     has_textbox: bool,
+    /// What somebody wrote about it.
+    words: Option<String>,
 }
 
 impl ShapeProps {
@@ -281,6 +303,7 @@ struct PictureBuf {
     metafile: bool,
     cut: bool,
     hidden: bool,
+    words: Option<String>,
 }
 
 enum Block {
@@ -290,6 +313,8 @@ enum Block {
     Picture {
         bytes: Vec<u8>,
         cut: bool,
+        /// What somebody wrote about it. Only its sign has these words.
+        words: Option<String>,
     },
     Text {
         text: String,
@@ -399,6 +424,14 @@ struct Reader<'a> {
     math: Vec<Math>,
     margins: Vec<Block>,
     heads: Vec<Head>,
+    sides: Vec<Side>,
+    /// The document has other headers on the left than on the right.
+    facing: bool,
+    /// Whether each section has another header on its first page, and the one that is being read
+    first_pages: Vec<bool>,
+    first_page: bool,
+    /// Nothing was said yet about the section that is being read.
+    new_section: bool,
     title: String,
     /// The table of colors, and the entry of it that is being read.
     colors: Vec<Option<[u8; 3]>>,
@@ -483,6 +516,11 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         math: Vec::new(),
         margins: vec![],
         heads: vec![],
+        sides: vec![],
+        facing: false,
+        first_pages: vec![],
+        first_page: false,
+        new_section: true,
         title: String::new(),
         colors: vec![],
         color: None,
@@ -490,7 +528,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         picture: None,
         property: (String::new(), String::new()),
         shape_props: vec![],
-        reading: session.ocr(),
+        reading: session.media(),
         metafiles: !session.ocr()
             && (memchr::memmem::find(bytes, b"emfblip").is_some()
                 || memchr::memmem::find(bytes, b"wmetafile").is_some()),
@@ -535,7 +573,11 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         blocks
     });
     let mut seen = HashSet::new();
+    let idle = reader.idle();
     let mut margins: Vec<_> = reader.margins.into_iter().map(Some).collect();
+    for blocks in idle {
+        margins[blocks].fill_with(|| None);
+    }
     let mut body = above::join(
         body.unwrap_or_default(),
         &mut margins,
@@ -557,7 +599,10 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         let mut cut = HashSet::new();
         for part in &parts {
             for block in part {
-                if let Block::Picture { bytes, cut: true } = block {
+                if let Block::Picture {
+                    bytes, cut: true, ..
+                } = block
+                {
                     cut.insert(doctwill_core::sha256(bytes));
                 }
             }
@@ -573,7 +618,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
     }
     // With OCR its pictures were read, and their readings say what they gave.
     if reader.pictures
-        && !reader.reading
+        && !session.ocr()
         && !had_hidden
         && crate::without_text::silent(&out.doc.content)
     {
@@ -636,6 +681,11 @@ fn heading_of(level: u8, text: &str) -> String {
     marks::own(&("#".repeat(level.into()) + " ")) + &text.replace('\n', " ")
 }
 
+/// What somebody wrote about a picture, unless a program did.
+fn described(text: &str) -> Option<String> {
+    crate::office::pictures::written(text).then(|| text.to_owned())
+}
+
 /// A label that counts, as it stands before its text. The bullet of the second level in Word is the
 /// letter o of a font like Courier New.
 fn counted(label: &str) -> Option<String> {
@@ -654,15 +704,16 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
                 above = None;
                 continue;
             }
-            Block::Picture { bytes, .. } => {
+            Block::Picture { bytes, words, .. } => {
                 let source = Source::Element {
                     element: out.doc.blocks.len() + 1,
                 };
-                if session.ocr() {
-                    crate::media::embedded(out, session, source, &bytes)?;
-                } else {
-                    crate::media::drawn(out, session, source, &bytes)?;
+                if session.media() {
+                    session.handed.words = words;
+                    crate::media::embedded(out, session, source.clone(), &bytes)?;
+                    session.handed.words = None;
                 }
+                crate::media::drawn(out, session, source, &bytes)?;
                 above = None;
                 continue;
             }
@@ -775,10 +826,14 @@ impl Reader<'_> {
                         flow.frames.truncate(start);
                         dropped_frames = true;
                     }
-                } else if shape.cropped || shape.zero_box() {
+                } else {
+                    let gone = shape.cropped || shape.zero_box();
                     for block in &mut flow.frames[start..] {
-                        if let Block::Picture { cut, .. } = block {
-                            *cut = true;
+                        if let Block::Picture { cut, words, .. } = block {
+                            *cut |= gone;
+                            if words.is_none() {
+                                words.clone_from(&shape.words);
+                            }
                         }
                     }
                 }
@@ -838,6 +893,8 @@ impl Reader<'_> {
                         }
                     } else if is_crop && val.parse::<i64>() != Ok(0) {
                         pic.cut = true;
+                    } else if name == "wzDescription" {
+                        pic.words = described(val);
                     }
                 } else if name == "fHidden" {
                     hides = val.parse::<i64>().is_ok_and(|value| value != 0);
@@ -847,6 +904,10 @@ impl Reader<'_> {
                 } else if is_crop && val.parse::<i64>() != Ok(0) {
                     if let Some(shape) = self.shape_props.last_mut() {
                         shape.cropped = true;
+                    }
+                } else if name == "wzDescription" {
+                    if let Some(shape) = self.shape_props.last_mut() {
+                        shape.words = described(val);
                     }
                 } else if name == "fGtext" {
                     if val.parse::<i64>().is_ok_and(|value| value == 0)
@@ -883,6 +944,7 @@ impl Reader<'_> {
                     self.flow().frames.push(Block::Picture {
                         bytes: pic.bytes,
                         cut: pic.cut,
+                        words: pic.words,
                     });
                 }
             }
@@ -1664,6 +1726,16 @@ impl Reader<'_> {
                     self.author.clear();
                 }
                 self.paragraph(self.depth())?;
+                if word == "sect" && self.flows.len() == 1 {
+                    self.first_pages.push(self.first_page);
+                    self.new_section = true;
+                }
+            }
+            "facingp" => self.facing = true,
+            "titlepg" => (self.first_page, self.new_section) = (true, false),
+            // Word also writes this behind a field, and inside of a header, where it says less.
+            "sectd" if self.new_section && self.flows.len() == 1 => {
+                (self.first_page, self.new_section) = (false, false);
             }
             "cell" => self.cell(1)?,
             "nestcell" => self.cell(self.depth().max(2))?,
@@ -1887,7 +1959,12 @@ impl Reader<'_> {
             | "footerf" => {
                 if body {
                     let above = word.starts_with("header");
-                    self.enter(Part::Margin { above });
+                    let pages = match word.as_bytes().last() {
+                        Some(b'l') => Pages::Left,
+                        Some(b'f') => Pages::First,
+                        _ => Pages::Most,
+                    };
+                    self.enter(Part::Margin { above, pages });
                 } else {
                     self.state.place = Place::Skip;
                 }
@@ -2106,11 +2183,24 @@ impl Reader<'_> {
                     self.comments.append(&mut blocks);
                 }
             }
-            Part::Margin { above } => {
+            Part::Margin { above, pages } => {
                 let start = self.margins.len();
                 self.margins.append(&mut blocks);
                 let blocks = start..self.margins.len();
-                if !above || self.flows.len() > 1 {
+                let shows = match pages {
+                    Pages::Most => true,
+                    Pages::Left => self.facing,
+                    Pages::First => self.first_page,
+                };
+                if pages != Pages::Most {
+                    self.sides.push(Side {
+                        above,
+                        pages,
+                        section: self.first_pages.len(),
+                        blocks: blocks.clone(),
+                    });
+                }
+                if !above || !shows || self.flows.len() > 1 {
                     return Ok(());
                 }
                 // The names above a table do not name the rows of a section with another header, which
@@ -2144,6 +2234,40 @@ impl Reader<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The headers and footers that no page shows, by their blocks. Those for the left need a document with
+    /// `\facingp`, and those for the first page a section with `\titlepg`: their own one, or one behind
+    /// it that has none of its own.
+    fn idle(&mut self) -> Vec<Range<usize>> {
+        self.first_pages.push(self.first_page);
+        // The next section with a first page of its own, from each one on.
+        let mut next = vec![usize::MAX; self.first_pages.len() + 1];
+        for section in (0..self.first_pages.len()).rev() {
+            next[section] = if self.first_pages[section] {
+                section
+            } else {
+                next[section + 1]
+            };
+        }
+        // Where the next header and footer for a first page stand.
+        let mut ends = [usize::MAX; 2];
+        let mut idle = Vec::new();
+        for side in self.sides.iter().rev() {
+            let shows = match side.pages {
+                Pages::Most => true,
+                Pages::Left => self.facing,
+                Pages::First => {
+                    let end = &mut ends[usize::from(side.above)];
+                    let end = std::mem::replace(end, side.section);
+                    next[side.section] < end
+                }
+            };
+            if !shows {
+                idle.push(side.blocks.clone());
+            }
+        }
+        idle
     }
 
     /// Show what a field without a result stands for.

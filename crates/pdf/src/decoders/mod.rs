@@ -33,7 +33,7 @@ pub(crate) use picture_limits::SCAN_PIXELS;
 mod predictor;
 pub(crate) mod raster_limits;
 #[doc(hidden)]
-pub use raster_limits::{jpeg_dimensions, jpeg_ends_early};
+pub use raster_limits::{jpeg_dimensions, jpeg_ends_early, Jbig2File};
 mod runlength;
 
 pub use ascii85::Ascii85Decoder;

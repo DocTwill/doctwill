@@ -8,7 +8,7 @@ use doctwill_core::titles::caption;
 use office_oxide::ir::{Element, Heading, InlineContent, Paragraph};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ops::Range,
+    ops::{Range, RangeInclusive},
 };
 
 /// The most words and rows of a heading.
@@ -16,14 +16,26 @@ const WORDS: usize = 12;
 const ROWS: f64 = 3.5;
 /// How many words a slide with headings says beside its title.
 pub(crate) const SPEAKS: usize = 40;
-/// How many headings of a slide look alike.
+/// How many of them the title page of a deck says that is more than one. Others name the people who speak
+/// there, each above an office.
+const OPENS: usize = 120;
+/// The most slides of a deck without a title page.
+pub(crate) const SLIDES: usize = 3;
+/// How many headings of a slide look alike, and the fewest words below most of them. Fewer are enough if
+/// half of the words of the slide stand there, as in a list of people by their offices.
 const MANY: usize = 3;
+const FEW: usize = 5;
+/// How many are enough if both hold: half of the words of the slide stand there, and so many below each.
+const PAIR: usize = 2;
+const LONG: usize = 10;
 /// How many times as many words as the heading the text below it has. A name below a name is no text.
 const MORE: usize = 2;
 /// How far below a heading its text begins at most, as a share of the height of the slide.
 const NEAR: f64 = 0.12;
-/// How much of the narrower one a heading and its text have in common, from side to side.
+/// How much of the narrower one a heading and its text have in common, from side to side, and how much it
+/// has in common with a text beside that if it stands above both.
 const COLUMN: f64 = 0.5;
+const PART: f64 = 0.25;
 /// Of how many words of a table one at most may be read behind a wrong heading.
 const LOST: usize = 3;
 /// The most texts of a slide that are looked at. One with more of them is a drawing.
@@ -35,8 +47,9 @@ pub(crate) struct Head {
     /// The text that it stands in, and its lines there.
     pub text: usize,
     pub lines: Range<usize>,
-    /// The text or the table below that it names, if that is one of its own.
-    pub names: Option<usize>,
+    /// The text or the table below that it names, if that is one of its own, and what stands beside that
+    /// and below it as well.
+    pub names: Vec<usize>,
 }
 
 /// Lines that may be a heading.
@@ -49,12 +62,13 @@ struct Found {
 }
 
 /// The headings within a slide of this `height`. The first `titled` lines of each text are the title, and
-/// `shows` are the frames of its pictures and charts.
+/// `shows` are the frames of its pictures and charts. `opens` tells whether it is the title page of a deck.
 pub(crate) fn heads(
     texts: &[Text],
     titled: &[usize],
     shows: &[[f64; 4]],
     height: f64,
+    opens: impl FnOnce() -> bool,
 ) -> Vec<Head> {
     let own = |at: usize| titled[at]..texts[at].lines.len();
     let mut said = 0;
@@ -101,7 +115,10 @@ pub(crate) fn heads(
                 if let Some(next) = below.first() {
                     if stands_out(&head[0], next) {
                         let more = &below[..alike(below)];
-                        add(None, count(more) >= MORE * many && spoken(more) >= many);
+                        add(
+                            Vec::new(),
+                            count(more) >= MORE * many && spoken(more) >= many,
+                        );
                     }
                 } else if from == all.start {
                     let others = (texts.iter().enumerate())
@@ -110,20 +127,30 @@ pub(crate) fn heads(
                         })
                         .map(|(other, text)| (other, text.seen));
                     let shows = shows.iter().copied().enumerate();
-                    match below_it(text.seen, others, height) {
-                        Some(next) if texts[next].lines.is_empty() => {
-                            add((!beside(texts, at, next)).then_some(next), false);
-                        }
+                    match below_it(text.seen, others.clone(), height) {
                         Some(next) => {
                             let lines = &texts[next].lines;
-                            if stands_out(&head[0], &lines[0])
-                                && count(lines) >= MORE * many
-                                && !beside(texts, at, next)
+                            let good = !beside(texts, at, next);
+                            if lines.is_empty()
+                                || good && {
+                                    stands_out(&head[0], &lines[0]) && count(lines) >= MORE * many
+                                }
                             {
-                                add(Some(next), spoken(lines) >= many);
+                                let own = texts[next].seen;
+                                let shares = |(_, other): &(usize, [f64; 4])| {
+                                    abreast(own, *other)
+                                        && !in_part(own, *other)
+                                        && in_part(text.seen, *other)
+                                };
+                                let more = others.filter(|other| other.0 != next && shares(other));
+                                let names = std::iter::once(next).chain(more.map(|other| other.0));
+                                let names = names.filter(|_| good).collect();
+                                add(names, spoken(lines) >= many);
                             }
                         }
-                        None if below_it(text.seen, shows, height).is_some() => add(None, false),
+                        None if below_it(text.seen, shows, height).is_some() => {
+                            add(Vec::new(), false);
+                        }
                         None => {}
                     }
                 }
@@ -131,27 +158,80 @@ pub(crate) fn heads(
             from = to;
         }
     }
+    let heads = several(&found, texts.len(), PAIR);
+    if heads.is_empty() {
+        return heads;
+    }
+    let all: usize = (0..texts.len())
+        .map(|at| count(&texts[at].lines[own(at)]))
+        .sum();
+    if all < OPENS && opens() {
+        return Vec::new();
+    }
+    let most = |stand: usize| 2 * stand >= all;
+    let (stand, below) = weigh(texts, &heads);
+    if most(stand) && below >= LONG {
+        return heads;
+    }
+    let mut heads = several(&found, texts.len(), MANY);
+    let (stand, below) = weigh(texts, &heads);
+    if below < FEW && !most(stand) {
+        heads.clear();
+    }
+    heads
+}
+
+/// Those of them that look like so `many` that one surely sees.
+fn several(found: &[Found], texts: usize, many: usize) -> Vec<Head> {
     // A text has one heading. Several above it are names in a picture.
-    let alone = |found: &[Found]| {
-        let mut named = vec![0; texts.len()];
-        (found.iter().filter_map(|own| own.head.names)).for_each(|text| named[text] += 1);
-        move |own: &Found| own.head.names.is_none_or(|text| named[text] < 2)
-    };
-    let sole = alone(&found);
-    // A text that shrinks to its frame draws the same letters a little smaller.
-    let mut looks: Vec<_> = (found.iter().filter(|own| own.sure && sole(own)))
-        .map(|own| own.look)
-        .collect();
+    fn alone(found: Vec<&Found>, texts: usize) -> Vec<&Found> {
+        let mut named = vec![0; texts];
+        let first = |own: &Found| own.head.names.first().copied();
+        (found.iter().filter_map(|own| first(own))).for_each(|text| named[text] += 1);
+        let alone = |own: &&Found| first(own).is_none_or(|text| named[text] < 2);
+        found.into_iter().filter(alone).collect()
+    }
+    let sure = alone(found.iter().collect(), texts).into_iter();
+    let mut looks: Vec<_> = sure.filter(|own| own.sure).map(|own| own.look).collect();
     looks.sort_unstable();
-    found.retain(|Found { look, .. }| {
-        let (bold, size) = *look;
-        let from = looks.partition_point(|own| *own < (bold, size - size / 10));
-        let to = looks.partition_point(|own| *own <= (bold, size + size / 9));
-        to - from >= MANY
+    let alike = found.iter().filter(|own| {
+        let (bold, size) = own.look;
+        let sizes = like(size);
+        let from = looks.partition_point(|own| *own < (bold, *sizes.start()));
+        let to = looks.partition_point(|own| *own <= (bold, *sizes.end()));
+        to - from >= many
     });
-    let sole = alone(&found);
-    found.retain(sole);
-    found.into_iter().map(|own| own.head).collect()
+    let heads = alone(alike.collect(), texts).into_iter();
+    heads.map(|own| own.head.clone()).collect()
+}
+
+/// The sizes of letters that look like these. A text that shrinks to its frame draws them a little smaller.
+fn like(size: u32) -> RangeInclusive<u32> {
+    size - size / 10..=size + size / 9
+}
+
+/// How many words these headings have together with all that stands below them, and how many stand below
+/// most of them.
+fn weigh(texts: &[Text], heads: &[Head]) -> (usize, usize) {
+    let columns = columns(texts, heads);
+    let (mut all, mut below) = (0, Vec::new());
+    for (at, head) in heads.iter().enumerate() {
+        let lines = &texts[head.text].lines;
+        let many = if !head.names.is_empty() {
+            let own = columns.get(&at).into_iter().flatten();
+            own.map(|text| count(&texts[*text].lines)).sum()
+        } else {
+            let next = heads.get(at + 1).filter(|next| next.text == head.text);
+            let end = next.map_or(lines.len(), |next| next.lines.start);
+            count(&lines[head.lines.end..end])
+        };
+        all += count(&lines[head.lines.clone()]) + many;
+        if many > 0 {
+            below.push(many);
+        }
+    }
+    below.sort_unstable();
+    (all, below.get(below.len() / 2).copied().unwrap_or(0))
 }
 
 fn same(line: &Line, other: &Line) -> bool {
@@ -240,6 +320,12 @@ fn shared([left, _, right, _]: [f64; 4], [from, _, to, _]: [f64; 4]) -> f64 {
     (right.min(to) - left.max(from)).max(0.0)
 }
 
+/// Whether two frames have a part of the narrower one in common, from side to side.
+fn in_part(one: [f64; 4], other: [f64; 4]) -> bool {
+    let width = |[left, _, right, _]: [f64; 4]| right - left;
+    shared(one, other) >= PART * width(one).min(width(other))
+}
+
 /// Whether two frames stand side by side.
 fn abreast(one: [f64; 4], other: [f64; 4]) -> bool {
     let within = |[_, above, _, below]: [f64; 4], [_, top, _, bottom]: [f64; 4]| {
@@ -252,7 +338,7 @@ fn abreast(one: [f64; 4], other: [f64; 4]) -> bool {
 /// texts in it from above, down to the next heading there or to what stands in several columns.
 fn columns(texts: &[Text], heads: &[Head]) -> BTreeMap<usize, Vec<usize>> {
     let named: BTreeMap<usize, (usize, usize)> = (heads.iter().enumerate())
-        .filter_map(|(at, head)| Some((head.text, (at, head.names?))))
+        .filter_map(|(at, head)| Some((head.text, (at, *head.names.first()?))))
         .collect();
     let mut down: Vec<usize> = (0..texts.len()).collect();
     down.sort_by(|&one, &other| texts[one].seen[1].total_cmp(&texts[other].seen[1]));
@@ -279,17 +365,48 @@ fn columns(texts: &[Text], heads: &[Head]) -> BTreeMap<usize, Vec<usize>> {
 }
 
 /// Whether the columns of these headings are those of a table without lines: the headings stand in a row,
-/// and below each of them there are several texts, one more or less than below the others.
+/// and below each of them there are several texts, one more or less than below the others. None of these is
+/// a heading of the next one, and between them stands no other line that looks like the headings.
 fn table(texts: &[Text], heads: &[Head], columns: &BTreeMap<usize, Vec<usize>>) -> bool {
-    let seen = |at: &usize| texts[heads[*at].text].seen;
-    let mut row = columns.keys().map(seen);
-    let first = row.next();
+    let row = || columns.keys().map(|at| texts[heads[*at].text].seen);
+    let first = row().next();
     let many = || columns.values().map(Vec::len);
     let (least, most) = (many().min().unwrap_or(0), many().max().unwrap_or(0));
+    let heads_next = |own: &[usize]| {
+        let [head, next] = [own[0], own[1]].map(|at| &texts[at].lines);
+        let (Some(first), Some(next)) = (head.first(), next.first()) else {
+            return false;
+        };
+        alike(head) == head.len() && stands_out(first, next)
+    };
+    let side = |at: usize, all: fn(f64, f64) -> f64| {
+        let below = columns.values().flatten().map(|text| texts[*text].seen);
+        row().chain(below).map(|seen| seen[at]).reduce(all)
+    };
+    let [left, right, end] =
+        [side(0, f64::min), side(2, f64::max), side(3, f64::max)].map(|side| side.unwrap_or(0.0));
+    let top = row().map(|seen| seen[3]).fold(0.0, f64::max);
+    let line = |head: &Head| &texts[head.text].lines[head.lines.start];
+    let inside: BTreeSet<usize> = columns.values().flatten().copied().collect();
+    let between = |(at, text): (usize, &Text)| {
+        let [from, begins, to, ends] = text.seen;
+        let looks = |own: &Line| {
+            heads.iter().any(|head| {
+                line(head).bold == own.bold && like(line(head).size).contains(&own.size)
+            })
+        };
+        !inside.contains(&at)
+            && (left..right).contains(&((from + to) / 2.0))
+            && (top..end).contains(&((begins + ends) / 2.0))
+            && text.lines.first().is_some_and(looks)
+            && alike(&text.lines) == text.lines.len()
+    };
     columns.len() > 1
         && least > 1
         && most <= least + 1
-        && first.is_some_and(|first| row.all(|own| abreast(first, own)))
+        && first.is_some_and(|first| row().all(|own| abreast(first, own)))
+        && !columns.values().any(|own| own.windows(2).any(heads_next))
+        && !texts.iter().enumerate().any(between)
 }
 
 /// Read a slide with these headings, and tell which of them stand there above what they name. `order` reads
@@ -304,8 +421,12 @@ pub(crate) fn settle<Read>(
     mut heads: Vec<Head>,
     mut order: impl FnMut(&[(usize, usize)]) -> (Read, Vec<usize>),
 ) -> (Read, Vec<Head>) {
+    let tied = |head: &Head| match head.names[..] {
+        [text] => Some(text),
+        _ => None,
+    };
     let mut pairs: Vec<(usize, usize)> = (heads.iter())
-        .filter_map(|head| Some((shape(head.text), shape(head.names?))))
+        .filter_map(|head| Some((shape(head.text), shape(tied(head)?))))
         .collect();
     let (mut read, shapes) = order(&pairs);
     if pairs.is_empty() {
@@ -331,7 +452,7 @@ pub(crate) fn settle<Read>(
         let (mut above, mut astray, mut all) = (None, 0, 0);
         for at in listed {
             if let Some(head) = headed.get(at) {
-                above = heads[*head].names.map(|_| *head);
+                above = (!heads[*head].names.is_empty()).then_some(*head);
             } else if let Some(own) = column.get(at) {
                 let many = count(&texts[*at].lines);
                 all += many;
@@ -359,7 +480,7 @@ pub(crate) fn settle<Read>(
     let (lost, all) = astray(&found);
     if good && lost > 0 && table(texts, &heads, &columns) {
         for (head, own) in &columns {
-            let first = heads[*head].names.map(&shape);
+            let first = tied(&heads[*head]).map(&shape);
             let next = own
                 .iter()
                 .map(|&text| shape(text))
@@ -379,14 +500,17 @@ pub(crate) fn settle<Read>(
         let (plain, shapes) = order(&[]);
         // Where the slide is read no better without them, they are not to blame.
         if !mixed(&listed(&shapes)) {
-            heads.retain(|head| head.names.is_none());
+            heads.retain(|head| head.names.is_empty());
             return (plain, heads);
         }
     }
     let next: BTreeSet<(usize, usize)> = (found.iter().copied())
         .zip(found.iter().copied().skip(1))
         .collect();
-    heads.retain(|head| (head.names).is_none_or(|text| next.contains(&(head.text, text))));
+    heads.retain(|head| {
+        let mut names = head.names.iter();
+        head.names.is_empty() || names.any(|text| next.contains(&(head.text, *text)))
+    });
     (read, heads)
 }
 
@@ -505,8 +629,9 @@ mod tests {
     }
 
     fn found(texts: &[Text], shows: &[[f64; 4]]) -> Vec<(usize, Option<usize>)> {
-        let heads = heads(texts, &vec![0; texts.len()], shows, HEIGHT);
-        heads.iter().map(|head| (head.text, head.names)).collect()
+        let heads = heads(texts, &vec![0; texts.len()], shows, HEIGHT, || false);
+        let names = |head: &Head| head.names.first().copied();
+        heads.iter().map(|head| (head.text, names(head))).collect()
     }
 
     #[test]
@@ -514,15 +639,73 @@ mod tests {
         let bold = (180, true);
         let all = vec![(0, Some(1)), (2, Some(3)), (4, Some(5))];
         assert_eq!(found(&columns(&[bold; 3]), &[]), all);
-        assert_eq!(found(&columns(&[bold; 2]), &[]), []);
+        assert_eq!(found(&columns(&[bold; 1]), &[]), []);
         // Larger by a seventh, or as large and not bold.
         assert_eq!(found(&columns(&[(207, false); 3]), &[]), all);
         assert_eq!(found(&columns(&[(206, false); 3]), &[]), []);
         // A tenth smaller or larger is alike, a fifth is not.
         let sizes = |last| columns(&[bold, (190, true), (last, true)]);
         assert_eq!(found(&sizes(200), &[]), all);
-        assert_eq!(found(&sizes(216), &[]), []);
-        assert_eq!(found(&columns(&[bold, bold, (180, false)]), &[]), []);
+        assert_eq!(found(&sizes(216), &[]), all[..2]);
+        assert_eq!(found(&columns(&[bold, bold, (180, false)]), &[]), all[..2]);
+    }
+
+    /// A text that names nothing, below all others.
+    fn rest(words: usize) -> Text {
+        text(
+            [0.0, 80.0, 380.0, 90.0],
+            vec![line(&"word ".repeat(words), 180, false)],
+        )
+    }
+
+    #[test]
+    fn two_are_headings_if_most_words_stand_below_them() {
+        let of = |below: usize, beside: usize| {
+            let mut texts = columns(&[(180, true); 2]);
+            for at in [1, 3] {
+                texts[at].lines[0].text = "word ".repeat(below);
+            }
+            texts.push(rest(beside));
+            found(&texts, &[]).len()
+        };
+        // Two names and forty words, or forty-two others.
+        assert_eq!([of(20, 0), of(20, 42), of(20, 43)], [2, 2, 0]);
+        // Nine words are too few, whatever else the slide says.
+        assert_eq!([of(10, 20), of(9, 20)], [2, 0]);
+    }
+
+    #[test]
+    fn names_above_a_few_words_are_labels_of_a_drawing() {
+        let of = |below: usize, beside: usize| {
+            let mut texts = columns(&[(180, true); 3]);
+            for at in [1, 3, 5] {
+                texts[at].lines[0].text = "word ".repeat(below);
+            }
+            texts.push(rest(beside));
+            found(&texts, &[]).len()
+        };
+        assert_eq!([of(5, 400), of(4, 400)], [3, 0]);
+        // Unless most of the slide is made so: three names and twelve words, or fifteen others.
+        let many = |beside: usize| {
+            let mut texts = columns(&[(180, true); 9]);
+            for at in 0..9 {
+                texts[2 * at + 1].lines[0].text = "word ".repeat(4);
+            }
+            texts.push(rest(beside));
+            found(&texts, &[]).len()
+        };
+        assert_eq!([many(45), many(46)], [9, 0]);
+    }
+
+    #[test]
+    fn the_title_page_of_a_deck_has_none() {
+        let page = |words: usize, opens: bool| {
+            let mut texts = columns(&[(180, true); 3]);
+            texts.push(rest(words));
+            heads(&texts, &[0; 7], &[], HEIGHT, || opens).len()
+        };
+        // Three names and sixty words
+        assert_eq!([page(56, false), page(56, true), page(57, true)], [3, 0, 3]);
     }
 
     #[test]
@@ -530,9 +713,7 @@ mod tests {
         let mut texts = columns(&[(180, true); 4]);
         // The second one stands above the first text too.
         texts[2].seen = [40.0, 10.0, 80.0, 15.0];
-        assert_eq!(found(&texts, &[]), []);
-        texts[2].seen[2] = 59.0;
-        texts[2].seen[0] = 60.0;
+        assert_eq!(found(&texts, &[]), [(4, Some(5)), (6, Some(7))]);
         let mut five = columns(&[(180, true); 5]);
         five[2].seen = [40.0, 10.0, 80.0, 15.0];
         assert_eq!(
@@ -594,12 +775,13 @@ mod tests {
     #[test]
     fn the_title_and_what_is_turned_are_no_headings() {
         let mut texts = columns(&[(180, true); 4]);
-        let all = heads(&texts, &[1, 0, 0, 0, 0, 0, 0, 0], &[], HEIGHT);
+        let all = heads(&texts, &[1, 0, 0, 0, 0, 0, 0, 0], &[], HEIGHT, || false);
         assert_eq!(all.len(), 3);
         assert_eq!(all[0].text, 2);
         texts[2].level = false;
         assert_eq!(found(&texts, &[]).len(), 3);
-        assert_eq!(heads(&texts, &[1, 0, 0, 0, 0, 0, 0, 0], &[], HEIGHT), []);
+        let titled = [1, 0, 0, 0, 1, 0, 0, 0];
+        assert_eq!(heads(&texts, &titled, &[], HEIGHT, || false), []);
     }
 
     /// Three headings in a row, with so many rows of texts below them.
@@ -616,7 +798,7 @@ mod tests {
             let seen = [place(at), top, place(at) + 80.0, top + 15.0];
             text(seen, vec![line(SAYS, 180, false)])
         }));
-        let heads = heads(&texts, &vec![0; texts.len()], &[], HEIGHT);
+        let heads = heads(&texts, &vec![0; texts.len()], &[], HEIGHT, || false);
         assert_eq!(heads.len(), 3);
         (texts, heads)
     }
@@ -661,6 +843,81 @@ mod tests {
         let (texts, heads) = table_of(2);
         let (_, kept) = settle(&texts, |at| at, heads, |_| ((), rows[..9].to_vec()));
         assert_eq!(kept.len(), 3);
+    }
+
+    #[test]
+    fn a_table_without_lines_has_no_other_headings_and_nothing_between_its_columns() {
+        // Whether it is asked for by its columns: with more than each heading and its text.
+        let columns = |change: &dyn Fn(&mut Vec<Text>)| {
+            let (mut texts, heads) = table_of(3);
+            change(&mut texts);
+            let mut columns = false;
+            settle(
+                &texts,
+                |at| at,
+                heads,
+                |pairs| {
+                    columns |= pairs.len() > 3;
+                    ((), vec![0, 3, 1, 4, 2, 5, 6, 7, 8, 9, 10, 11])
+                },
+            );
+            columns
+        };
+        assert!(columns(&|_| {}));
+        // The second row has headings of its own.
+        let bold = |many: usize| {
+            move |texts: &mut Vec<Text>| {
+                for text in &mut texts[6..6 + many] {
+                    text.lines = vec![line("Variables", 180, true)];
+                }
+            }
+        };
+        assert!(!columns(&bold(1)) && !columns(&bold(3)));
+        // The last row has none below it.
+        assert!(columns(&|texts| {
+            texts[9].lines = vec![line("Sum", 180, true)];
+        }));
+        let more = |seen: [f64; 4]| {
+            move |texts: &mut Vec<Text>| texts.push(text(seen, vec![line("How", 180, true)]))
+        };
+        assert!(!columns(&more([84.0, 36.0, 96.0, 39.0])));
+        // The names of the rows stand at the side.
+        assert!(columns(&more([-40.0, 40.0, -5.0, 45.0])));
+    }
+
+    #[test]
+    fn a_heading_above_two_texts_names_both() {
+        let mut texts = columns(&[(180, true); 3]);
+        texts[0].seen = [0.0, 10.0, 180.0, 15.0];
+        texts[2].lines = vec![line(SAYS, 180, false)];
+        texts[2].seen = [100.0, 20.0, 180.0, 60.0];
+        texts[3].seen = [0.0, 70.0, 80.0, 90.0];
+        let found = |texts: &[Text]| heads(texts, &[0; 6], &[], HEIGHT, || false);
+        let names = |heads: &[Head]| {
+            heads
+                .iter()
+                .map(|own| own.names.clone())
+                .collect::<Vec<_>>()
+        };
+        let all = found(&texts);
+        assert_eq!(names(&all), [vec![1, 2], vec![5]]);
+        let kept = |order: [usize; 6]| {
+            let mut tied = Vec::new();
+            let read = |pairs: &[(usize, usize)]| {
+                tied = pairs.to_vec();
+                ((), order.to_vec())
+            };
+            let (_, kept) = settle(&texts, |at| at, all.clone(), read);
+            (kept.len(), tied)
+        };
+        assert_eq!(kept([0, 1, 2, 3, 4, 5]), (2, vec![(4, 5)]));
+        assert_eq!(kept([0, 2, 1, 3, 4, 5]).0, 2);
+        assert_eq!(kept([0, 3, 1, 2, 4, 5]).0, 1);
+        // Less than a quarter of the narrower one is below it.
+        texts[0].seen[2] = 119.0;
+        assert_eq!(names(&found(&texts)), [[1], [5]]);
+        texts[0].seen[2] = 120.0;
+        assert_eq!(names(&found(&texts)), [vec![1, 2], vec![5]]);
     }
 
     #[test]

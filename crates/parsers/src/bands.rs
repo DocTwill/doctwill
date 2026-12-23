@@ -46,6 +46,9 @@ const SPACERS: usize = 6;
 /// memory.
 const NAMES: (usize, usize) = (1 << 16, 64);
 
+/// A line of names alone is at most this many rows above the table that it names, as a title is.
+const NEAR: u32 = 4;
+
 /// Empty rows lower than this and empty columns narrower than this, in points, look like a line and
 /// not like a gap: the smallest print does not fit in. All of those side by side count together.
 pub(super) const LINE: f32 = 6.0;
@@ -167,7 +170,7 @@ pub(crate) const NUMBER: u8 = 2;
 pub(crate) const DATE: u8 = 4;
 /// A whole number that can be a year, or one of several that count up from column to column.
 /// Headers often hold years and dates.
-const YEAR: u8 = 8;
+pub(crate) const YEAR: u8 = 8;
 pub(crate) const OTHER: u8 = 16;
 const LABELS: u8 = TEXT | DATE | YEAR;
 pub(crate) const VALUES: u8 = NUMBER | DATE | YEAR;
@@ -2353,10 +2356,12 @@ pub(super) fn attach(bands: &mut [Band], hidden: &impl Hiding, limit: usize, spa
 ///
 /// Blank rows part the groups of a table, or its rows from their names. Rows without a header of
 /// their own belong to the nearest header above that names each column of their values and has the
-/// same kind of values below it.
+/// same kind of values below it, or to a line of names right above them that nothing else stands below.
 #[derive(Default)]
 pub(crate) struct Names {
     columns: BTreeMap<u32, Named>,
+    /// Lines of names that nothing stands below yet, by their first column. None is over another one.
+    alone: BTreeMap<u32, Alone>,
     /// The bytes that repeated names take so far, and the columns of all tables so far.
     repeated: usize,
     seen: usize,
@@ -2372,7 +2377,77 @@ struct Named {
     kinds: u8,
 }
 
+/// The names of a table that holds nothing else.
+struct Alone {
+    table: usize,
+    row: u32,
+    /// Whether one of them is a text. Years and dates alone can be values as well.
+    text: bool,
+    /// In the order of their columns.
+    names: Vec<(u32, String)>,
+}
+
+impl Alone {
+    fn name(&self, column: u32) -> Option<&str> {
+        let at = (self.names).binary_search_by_key(&column, |(column, _)| *column);
+        Some(&self.names[at.ok()?].1)
+    }
+
+    /// Whether these are the names of a table with these columns. Each column of values has one, but the
+    /// first one can hold the years or the numbers of the rows. Most of the names are for this table.
+    fn name_all(&self, columns: &[(u32, u8)]) -> bool {
+        let named = |column: &(u32, u8)| self.name(column.0).is_some();
+        let known = columns.iter().filter(|column| named(column)).count();
+        let holds = |kind: u8| move |(_, kinds): &&(u32, u8)| kinds & kind != 0;
+        let mut values = columns.iter().skip(1).filter(holds(VALUES)).peekable();
+        known > 1
+            && 2 * known >= self.names.len()
+            && (self.text || columns.iter().any(|column| holds(NUMBER)(&column)))
+            && values.peek().is_some()
+            && values.all(named)
+    }
+}
+
 impl Names {
+    /// Notes the names of a table that holds nothing else, in the order of their columns, and its last
+    /// row. An empty row can part them from the table that they are for. `text` says whether one of them
+    /// is a text.
+    pub fn alone<'n>(
+        &mut self,
+        table: usize,
+        row: u32,
+        text: bool,
+        names: impl Iterator<Item = (u32, &'n str)>,
+    ) {
+        let names: Vec<_> = names
+            .map(|(column, name)| (column, name.to_owned()))
+            .collect();
+        if let (Some(&(first, _)), Some(&(last, _))) = (names.first(), names.last()) {
+            self.take(first, last);
+            let line = Alone {
+                table,
+                row,
+                text,
+                names,
+            };
+            self.alone.insert(first, line);
+        }
+    }
+
+    /// The only line of names over these columns that nothing stands below yet. Now something does.
+    fn take(&mut self, first: u32, last: u32) -> Option<Alone> {
+        let mut found = Vec::new();
+        while let Some((&at, line)) = self.alone.range(..=last).next_back()
+            && line
+                .names
+                .last()
+                .is_some_and(|&(column, _)| column >= first)
+        {
+            found.extend(self.alone.remove(&at));
+        }
+        found.pop().filter(|_| found.is_empty())
+    }
+
     /// Notes the names of a table with a header of its own: the column, what it holds and its name.
     /// Returns whether one of them stands above values.
     pub fn add<'n>(
@@ -2382,9 +2457,13 @@ impl Names {
     ) -> bool {
         self.seen += columns.clone().count();
         let left = columns.clone().next().map(|(column, ..)| column);
+        let right = columns.clone().last().map(|(column, ..)| column);
         let named = columns.filter(|(.., name)| !name.trim().is_empty());
         let values = named.clone().any(|(_, kinds, _)| kinds & VALUES != 0);
         if values {
+            if let (Some(left), Some(right)) = (left, right) {
+                self.take(left, right);
+            }
             let width = named.clone().count();
             self.columns.extend(named.map(|(column, kinds, name)| {
                 let named = Named {
@@ -2400,22 +2479,45 @@ impl Names {
         values
     }
 
-    /// The table whose header names the columns of one without, and the names. `columns` says what
-    /// each column holds, and `text` whether it begins with a text.
+    /// The table whose header names the columns of one without, and the names. `rows` are the first and
+    /// the last one of that table, `columns` says what each column holds, and `text` whether it begins
+    /// with a text.
     pub fn over(
         &mut self,
+        rows: [u32; 2],
         columns: &[(u32, u8)],
         text: impl Fn(u32) -> bool,
     ) -> Option<(usize, Vec<String>)> {
         self.seen += columns.len();
         let values = || columns.iter().filter(|(_, kinds)| kinds & VALUES != 0);
+        // A title between a line of names and their table leaves both as they are.
+        let alone = match columns {
+            [] | [(_, TEXT)] => None,
+            [(first, _), ..] => self.take(*first, columns[columns.len() - 1].0),
+        };
         let (first, _) = values().next()?;
+        // Texts above values name them, also where they make no header.
+        let headed = values().filter(|(column, _)| text(*column)).count() * 2 > values().count();
+        // Two lines of a label and its value look like names above a single row.
+        let near = |line: &Alone| {
+            rows[0] < rows[1] && rows[0].saturating_sub(line.row) <= NEAR && line.name_all(columns)
+        };
+        if let Some(line) = alone.filter(|line| !headed && near(line)) {
+            let names: Vec<_> = columns
+                .iter()
+                .map(|&(column, _)| line.name(column))
+                .collect();
+            let names: Vec<_> = names.into_iter().map(Option::unwrap_or_default).collect();
+            let own = columns.iter().zip(&names);
+            self.add(
+                line.table,
+                own.map(|(&(column, kinds), &name)| (column, kinds, name)),
+            );
+        }
         let header = (self.columns.get(first)).map(|named| (named.table, named.width));
         let table = header.map(|(table, _)| table);
         let known =
             |column: &u32| (self.columns.get(column)).filter(|named| Some(named.table) == table);
-        // Texts above values name them, also where they make no header.
-        let headed = values().filter(|(column, _)| text(*column)).count() * 2 > values().count();
         let fit = |(column, kinds): &(u32, u8)| {
             known(column).is_some_and(|named| fits(*kinds, named.kinds))
         };
@@ -2490,6 +2592,7 @@ fn store(out: &mut Builder, values: Vec<(usize, usize, String)>) {
 
 /// Names the columns of the table that was written last, where only a header above it does.
 fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
+    let [first, last] = [region.rows.start, region.rows.end - 1].map(|at| band.rows[at]);
     let band = region.own.as_deref().unwrap_or(band);
     let at = out.doc.tables.len() - 1;
     let table = &out.doc.tables[at];
@@ -2502,14 +2605,25 @@ fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
         return;
     }
     let text = |c| (band.head.as_ref()).is_some_and(|head| head.kind(c) & TEXT != 0);
-    if let Some((from, found)) = names.over(&columns, text)
-        && let Some(mut table) = out.doc.tables.pop()
-    {
+    if let Some((from, found)) = names.over([first, last], &columns, text) {
+        let Some(mut table) = out.doc.tables.pop() else {
+            return;
+        };
         let last = std::mem::take(&mut table.header_rows).last().copied();
         doctwill_renderers::mark_headings(&mut out.doc, &table, 1..=last.unwrap_or(0));
         table.headers = found;
         table.header_table = Some(from);
         out.doc.tables.push(table);
+    } else if table.header_rows.last() == Some(&region.rows.len())
+        && columns.iter().all(|(_, kinds)| kinds & !LABELS == 0)
+    {
+        let own = columns.iter().zip(&table.headers);
+        let own = own.map(|(&(c, _), name)| (c, &**name));
+        let own = own.filter(|(_, name)| !name.trim().is_empty());
+        if own.clone().all(|(_, name)| !name.trim_end().ends_with(':')) && own.clone().count() > 1 {
+            let text = columns.iter().any(|(_, kinds)| kinds & TEXT != 0);
+            names.alone(at, last, text, own);
+        }
     }
 }
 
@@ -2959,7 +3073,7 @@ mod tests {
             let mut names = Names::default();
             let header = columns.iter().map(|&(column, kinds)| (column, kinds, name));
             assert!(names.add(0, header));
-            let mut parts = (0..most).map(|_| names.over(&columns, |_| false));
+            let mut parts = (0..most).map(|_| names.over([1, 2], &columns, |_| false));
             parts.by_ref().take_while(Option::is_some).count()
         };
         assert_eq!(repeats("Net weight of the goods", 10_000), 10_000);

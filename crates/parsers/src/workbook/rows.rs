@@ -437,7 +437,9 @@ pub(super) fn passages<'a, 'm>(
             .collect(),
         cost: maker.count(name),
         sought: vec![OnceLock::new(); table.columns.len()],
-        paired: !table.headers().is_empty() && table.columns.len() > BY_PLACE,
+        paired: !table.headers().is_empty()
+            && table.columns.len() > BY_PLACE
+            && table.body < table.lines.len(),
         placed: match table.headers().is_empty() {
             true if is_grid(table) => Some(0),
             true => spread.merges.first().map(|&(row, _)| row),
@@ -1256,9 +1258,10 @@ impl<'a> Frame<'a> {
             let about = self.about(&rows[0], under);
             return self.long(maker, group, &about, &rows[0], top);
         }
-        let mut text = match (rows.first(), rows.last()) {
-            (Some(upper), Some(lower)) => self.placed(above, group, upper.row, lower.row),
-            _ => above.to_owned(),
+        let shown = rows.first().zip(rows.last()).map(|(a, b)| (a.row, b.row));
+        let mut text = match shown.or_else(|| self.unfilled()) {
+            Some((upper, lower)) => self.placed(above, group, upper, lower),
+            None => above.to_owned(),
         };
         // Where each row starts.
         let mut starts = Vec::with_capacity(rows.len());
@@ -1383,6 +1386,15 @@ impl<'a> Frame<'a> {
             })
             .collect();
         packet.program = Some(json!({"mode": "static", "executed": false, "formulas": formulas}));
+    }
+
+    /// The first and the last row of the names in a table that nobody has filled in yet.
+    fn unfilled(&self) -> Option<(u32, u32)> {
+        let (header, lines) = (&self.table.header, &self.table.lines);
+        let names = &lines[header.clone()];
+        let ends = names.first().zip(names.last());
+        ends.map(|(a, b)| (a.row, b.row))
+            .filter(|_| header.end == lines.len())
     }
 
     /// The cells stand in the text, so that an answer can name them.
@@ -1559,6 +1571,12 @@ impl<'a> Frame<'a> {
                 place["columns"] = json!(columns);
             }
             evidence.push(place);
+        } else if let Some((upper, lower)) = self.unfilled() {
+            let [first, last] = self.area(group, upper, lower);
+            evidence.push(
+                json!({"id": maker.id(), "sheet": sheet, "range": range(first, last),
+                "table": self.range, "header_rows": header}),
+            );
         }
         let titles = if top.titles {
             table.titles.as_slice()

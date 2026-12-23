@@ -1,4 +1,8 @@
 //! Optional OCR boundary. The parser owns routing and accounting.
+#[path = "doubts.rs"]
+mod doubts;
+#[path = "figures.rs"]
+mod figures;
 #[path = "reading.rs"]
 pub(crate) mod reading;
 #[path = "together.rs"]
@@ -7,10 +11,10 @@ use crate::{
     digest::Digest,
     workbook::{Count, Measure},
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use doctwill_core::{
-    Builder, Document, Error, Options, Picture, Result, Source, callback, invalid, silent::clear_in,
+    Builder, ChartValue, Document, Doubt, Error, Link, Options, ReadStatus, Reading, Result,
+    Source, TickBox, callback, invalid, silent::clear_in,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -38,6 +42,32 @@ pub struct Answer {
     pub cut: bool,
     /// The model that answered, as the provider names it.
     pub model: Option<String>,
+    /// The recognizer has looked and says that there is no text: an answer, not a failure.
+    #[serde(deserialize_with = "lenient")]
+    pub empty: bool,
+    /// What it says about the picture beside its text, as [`doctwill_core::Found`] explains. An answer that
+    /// calls itself `partly` or `poor` in `legibility` is asked for a second time, in another size.
+    #[serde(deserialize_with = "lenient")]
+    pub kind: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    pub legibility: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    pub unsure: Vec<Doubt>,
+    #[serde(deserialize_with = "lenient")]
+    pub values: Vec<ChartValue>,
+    #[serde(deserialize_with = "lenient")]
+    pub links: Vec<Link>,
+    #[serde(deserialize_with = "lenient")]
+    pub boxes: Vec<TickBox>,
+}
+
+/// A recognizer of a caller can use one of these names for something else. That is no reason to lose
+/// the text.
+fn lenient<'de, D: serde::Deserializer<'de>, T: DeserializeOwned + Default>(
+    value: D,
+) -> std::result::Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(value)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 pub trait Recognizer: Send + Sync {
@@ -302,6 +332,9 @@ impl std::str::FromStr for Scope {
 pub struct Services {
     /// Recognizer for selected pages and pictures. It receives the image bytes.
     pub ocr: Option<Arc<dyn Recognizer>>,
+    /// What the caller has read in pictures, by their ids in [`Document::images`]. Each text stands
+    /// where its picture does, like the answer of a recognizer, and nobody else is asked for it.
+    pub readings: Option<Arc<HashMap<String, Answer>>>,
     /// Optional reader for embedded recordings. Credentials alone do not enable it.
     pub video: Option<Arc<dyn crate::VideoReader>>,
     /// Maximum duration sent per document. Defaults to ten minutes.
@@ -469,7 +502,8 @@ impl Services {
         // Guard the whole read, outside Office's retry of a damaged ZIP.
         // A panic must unwind past that retry before becoming an error.
         doctwill_core::reading(crate::route::label(route.format), || {
-            self.load_as(path, bytes.into(), options, route, package, [false, asks])
+            let asks = [false, asks, false];
+            self.load_as(path, bytes.into(), options, route, package, asks)
         })
     }
 
@@ -482,6 +516,7 @@ impl Services {
         path: &Path,
         bytes: Bytes,
         options: Options,
+        notes: bool,
     ) -> Result<(Document, Option<Vec<u8>>, Vec<(Beside, String)>)> {
         if bytes.len() > options.limits.max_input_bytes {
             return Err(Error::Limit(
@@ -493,15 +528,15 @@ impl Services {
             return Err(Error::Option("context_pages cannot exceed 4".into()));
         }
         let (route, package) = crate::route::input(path, &bytes, options.limits)?;
-        let notes = Beside::format(route.format);
+        let notes = notes && Beside::format(route.format);
         let read = doctwill_core::reading(crate::route::label(route.format), || {
-            self.load_as(path, bytes, options, route, package, [notes, true])
+            self.load_as(path, bytes, options, route, package, [notes, true, true])
         });
         let read = read?.settled();
         Ok((read.doc, read.package, read.notes))
     }
 
-    /// The caller can want the `notes`, and it can be sure to ask for the digest.
+    /// The caller can want the `notes`, it can be sure to ask for the digest, and it can read the file for passages.
     fn load_as(
         &self,
         path: &Path,
@@ -509,7 +544,7 @@ impl Services {
         options: Options,
         route: crate::Route,
         package: Option<Vec<u8>>,
-        [notes, asks]: [bool; 2],
+        [notes, asks, passages]: [bool; 3],
     ) -> Result<Read> {
         // The cache finds a document by the digest of its file.
         let later = self.cache_dir.is_none().then_some(asks);
@@ -521,9 +556,12 @@ impl Services {
         }
         out.table_style = options.table_style;
         out.include_table_cells = options.include_table_cells;
+        out.plain_cells = passages;
         // The operator's external converter can change independently of DocTwill, and the cache
-        // keeps no notes.
+        // keeps no notes, and no text without the links of its cells.
         let key = if notes
+            || self.readings.is_some()
+            || passages
             || (out.doc.metadata.format == doctwill_core::Format::Dwg
                 && super::legacy_cad::pre_r10(&bytes))
         {
@@ -762,14 +800,27 @@ struct Stats {
     cut: u64,
     no_text: u64,
     repeats: u64,
+    /// Pieces that were asked for a second time, because the first answer was not sure.
+    twice: u64,
     /// Pictures past `max_entries` readings, not read.
     over: u64,
     /// Pictures that are files of their own, which a document only links to.
     skipped: u64,
     /// Pictures a page shows from an address, which are never downloaded.
     linked: u64,
+    /// Pictures whose text the caller gives.
+    supplied: u64,
     images: usize,
     bytes: usize,
+}
+
+impl Stats {
+    /// What the metadata of a document says of its pictures and who read them.
+    fn told(&self, who: &str, model: &str) -> serde_json::Value {
+        json!({"calls":self.calls,"cached":self.hits,"failed":self.failed,"refused":self.refused,
+            "empty":self.empty,"cut":self.cut,"no_text":self.no_text,"repeats":self.repeats,
+            "skipped":self.skipped,"linked":self.linked,"read_twice":self.twice,"provider":who,"model":model})
+    }
 }
 
 /// Runs of text that metafile pictures left out, and the pictures that had such runs.
@@ -847,6 +898,8 @@ pub(crate) struct Session<'a> {
     pub(crate) drawn_hidden: std::collections::HashSet<String>,
     /// Whether the picture in hand surely stands on a dark ground.
     pub(crate) dark: bool,
+    /// The pictures that the caller gets, until all of the text is written.
+    pub(crate) handed: crate::handed::Handed,
     /// Repairs of a package are behind this pass. It reads what there is.
     pub settled: bool,
 }
@@ -884,6 +937,7 @@ impl<'a> Session<'a> {
             drawings: None,
             drawn_hidden: Default::default(),
             dark: false,
+            handed: Default::default(),
             settled: false,
         }
     }
@@ -891,7 +945,7 @@ impl<'a> Session<'a> {
         self.services.ocr.is_some()
     }
     pub fn media(&self) -> bool {
-        self.ocr() || self.options.extract_images
+        self.ocr() || self.options.extract_images || self.services.readings.is_some()
     }
     /// A picture that could not be decoded. With OCR it is a failed reading
     /// at its place, which the report names, up to `max_entries` readings;
@@ -932,6 +986,7 @@ impl<'a> Session<'a> {
             frame: None,
             same_as: None,
             reason: Some(reason.to_string()),
+            found: Default::default(),
         });
     }
 
@@ -957,6 +1012,13 @@ impl<'a> Session<'a> {
     /// file that a drawing links to, named by its place.
     pub fn not_read(&mut self, out: &mut Builder, source: &Source, reason: impl std::fmt::Display) {
         let Some(provider) = &self.services.ocr else {
+            if self.hands() {
+                self.handed.left.0 += 1;
+                if self.handed.left.1.len() < PLACES {
+                    let place = format!("{} ({reason})", source.place());
+                    self.handed.left.1.push(place);
+                }
+            }
             return;
         };
         if out.doc.readings.len() >= out.limits.max_entries {
@@ -981,6 +1043,7 @@ impl<'a> Session<'a> {
             frame: None,
             same_as: None,
             reason: Some(reason.to_string()),
+            found: Default::default(),
         });
     }
 
@@ -991,51 +1054,27 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Count a decoded picture against the media budget, and keep its data
-    /// when the caller asked for picture data. OCR reads pictures apart.
-    /// False where the budget has no room for it.
-    pub fn keep(
-        &mut self,
-        out: &mut Builder,
-        png: &[u8],
-        dims: (u32, u32),
-        source: Source,
-    ) -> bool {
-        let room = self.room(out, png.len(), &source);
-        if room && self.options.extract_images {
-            out.doc.images.push(Picture {
-                source,
-                media_type: "image/png".into(),
-                data: STANDARD.encode(png),
-                sha256: digest(png),
-                width: dims.0,
-                height: dims.1,
-            });
-        }
-        room
+    /// Whether the caller gets the pictures, or has read some of them. The pass that only gathers what OCR
+    /// is asked for gives none.
+    pub(crate) fn hands(&self) -> bool {
+        let wanted = self.options.extract_images || self.services.readings.is_some();
+        wanted && self.gathered.is_none()
     }
-    /// A kept picture at one more place, without its file.
-    pub(crate) fn keep_again(&mut self, out: &mut Builder, first: usize, source: Source) -> bool {
-        let data = out.doc.images[first].data.trim_end_matches('=');
-        let size = data.len() * 3 / 4;
-        let room = self.room(out, size, &source);
-        if room {
-            let kept = &out.doc.images[first];
-            let picture = Picture {
-                source,
-                media_type: kept.media_type.clone(),
-                data: kept.data.clone(),
-                sha256: kept.sha256.clone(),
-                width: kept.width,
-                height: kept.height,
-            };
-            out.doc.images.push(picture);
+
+    /// Whether small pictures are asked for too.
+    pub(crate) fn wants_all(&self) -> bool {
+        self.options.force_ocr || self.services.scope == Scope::All
+    }
+
+    /// Counts a picture that nobody reads or asks for.
+    pub(crate) fn count(&mut self) {
+        if self.services.ocr.is_none() {
+            self.stats.images += 1;
         }
-        room
     }
     /// Counts the bytes of one more picture. False where the document goes on
     /// without keeping them.
-    fn room(&mut self, out: &mut Builder, size: usize, source: &Source) -> bool {
+    pub(crate) fn room(&mut self, out: &mut Builder, size: usize, source: &Source) -> bool {
         if self.full() {
             return false;
         }
@@ -1058,9 +1097,7 @@ impl<'a> Session<'a> {
             }
             return false;
         }
-        if self.services.ocr.is_none() {
-            self.stats.images += 1;
-        }
+        self.count();
         self.stats.bytes = bytes;
         true
     }
@@ -1070,7 +1107,9 @@ impl<'a> Session<'a> {
         self.stats.output = self.stats.output.saturating_add(output);
     }
 
-    fn report(&self, out: &mut Builder) {
+    fn report(&mut self, out: &mut Builder) {
+        let left = std::mem::take(&mut self.handed.left);
+        self.hand_over(out);
         let s = &self.stats;
         if s.images > 0 {
             out.field("image_count", s.images);
@@ -1080,13 +1119,13 @@ impl<'a> Session<'a> {
                 out.field("ocr_review_count", s.needs_review);
             }
             let (who, model) = callback(|| provider.reader());
-            out.field(
-                "ocr",
-                json!({"calls":s.calls,"cached":s.hits,"failed":s.failed,"refused":s.refused,
-                "empty":s.empty,"cut":s.cut,"no_text":s.no_text,"repeats":s.repeats,
-                "skipped":s.skipped,"linked":s.linked,"provider":who,"model":model}),
-            );
+            let mut told = s.told(&who, &model);
+            if self.services.readings.is_some() {
+                told["supplied"] = s.supplied.into();
+            }
+            out.field("ocr", told);
             unread(out);
+            unsure(out);
             if s.linked > 0 {
                 out.warn(format!(
                     "{} pictures are shown from addresses outside of the file; they are never downloaded, so they were not read.",
@@ -1103,10 +1142,23 @@ impl<'a> Session<'a> {
                 out.warn("OCR cache write failed".into());
             }
         }
+        if self.services.ocr.is_none() && s.supplied > 0 {
+            let mut told = s.told(reading::CALLER, "");
+            told["supplied"] = s.supplied.into();
+            out.field("ocr", told);
+        }
         let pictures = |count| match count {
             1 => "1 picture".into(),
             _ => format!("{count} pictures"),
         };
+        if left.0 > 0 {
+            let more = match left.0 - left.1.len() {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            let (count, places) = (pictures(left.0), left.1.join(", "));
+            out.warn(format!("Left out {count}: {places}{more}."));
+        }
         for ((limit, most), (count, places)) in &self.too_large {
             let more = match count - places.len() {
                 0 => String::new(),
@@ -1142,6 +1194,93 @@ impl<'a> Session<'a> {
 
 /// So many places does one warning name.
 const PLACES: usize = 20;
+/// So many words of one picture.
+const WORDS: usize = 3;
+
+/// One warning for the words that can be read in another way, and one for those that nobody can read.
+fn unsure(out: &mut Builder) {
+    let (mut places, mut count) = (Vec::new(), 0);
+    let (mut gone, mut missing) = (Vec::new(), 0);
+    for reading in (out.doc.readings.iter()).filter(|r| r.status == ReadStatus::Read) {
+        let doubts = &reading.found.unsure;
+        if !doubts.is_empty() {
+            count += doubts.len();
+            let mut words: Vec<String> = (doubts.iter().take(WORDS))
+                .map(|d| {
+                    match (
+                        d.read.is_empty(),
+                        d.instead.is_empty() || d.instead == doubts::GAP,
+                    ) {
+                        (true, _) => format!("perhaps also \"{}\"", d.instead),
+                        (_, true) => format!("\"{}\"", d.read),
+                        _ => format!("\"{}\", perhaps \"{}\"", d.read, d.instead),
+                    }
+                })
+                .collect();
+            if doubts.len() > WORDS {
+                words.push(format!("{} more", doubts.len() - WORDS));
+            }
+            places.push(format!("{} ({})", place(reading), words.join("; ")));
+        }
+        let text = |block: &doctwill_core::Block| out.doc.block_text(block).unwrap_or_default();
+        let blocks = out.doc.blocks.get(reading.start_block..reading.end_block);
+        let gaps: usize = (blocks.into_iter().flatten())
+            .map(|block| text(block).matches(doubts::GAP).count())
+            .sum();
+        if gaps > 0 {
+            missing += gaps;
+            gone.push(place(reading));
+        }
+    }
+    let words = |n: usize| {
+        if n == 1 {
+            "1 word".into()
+        } else {
+            format!("{n} words")
+        }
+    };
+    if count > 0 {
+        let named = named(&places, "; ");
+        out.warn(format!("OCR is not sure of {}: {named}.", words(count)));
+    }
+    if missing > 0 {
+        let named = named(&gone, ", ");
+        let words = words(missing);
+        out.warn(format!(
+            "OCR could not read {words}, marked {} in the text: {named}.",
+            doubts::GAP
+        ));
+    }
+}
+
+/// The first places of a warning, and how many more there are.
+fn named(places: &[String], between: &str) -> String {
+    let mut named = places[..places.len().min(PLACES)].join(between);
+    if places.len() > PLACES {
+        named.push_str(&format!(" and {} more", places.len() - PLACES));
+    }
+    named
+}
+
+/// Where a picture stands, for a warning.
+fn place(r: &Reading) -> String {
+    match (r.frame, r.object.as_str()) {
+        (Some(frame), _) => format!("page {frame}"),
+        (None, "file") => "the picture".into(),
+        // Nothing says where in the document it stands.
+        (None, "picture") if r.source == Source::Document => "a picture".into(),
+        (None, "picture")
+            if r.status == ReadStatus::Skipped
+                && matches!(
+                    r.source,
+                    Source::Slide { .. } | Source::Sheet { row: None, .. }
+                ) =>
+        {
+            format!("a picture on {}", r.source.place())
+        }
+        _ => r.source.place(),
+    }
+}
 
 /// One warning for each way pictures went unread, naming their places.
 fn unread(out: &mut Builder) {
@@ -1163,39 +1302,19 @@ fn unread(out: &mut Builder) {
             .readings
             .iter()
             .filter(|r| r.status == status && !crate::media_files::is_media(r))
-            .map(|r| {
-                let place = match (r.frame, r.object.as_str()) {
-                    (Some(frame), _) => format!("page {frame}"),
-                    (None, "file") => "the picture".into(),
-                    // Nothing says where in the document it stands.
-                    (None, "picture") if r.source == Source::Document => "a picture".into(),
-                    (None, "picture")
-                        if status == Skipped && matches!(r.source, Source::Slide { .. }) =>
-                    {
-                        format!("a picture on {}", r.source.place())
-                    }
-                    _ => r.source.place(),
-                };
-                match &r.reason {
-                    Some(reason) if matches!(status, Failed | Skipped) => {
-                        format!("{place} ({reason})")
-                    }
-                    _ => place,
+            // A photo in a document that the recognizer has looked at, and that has no text.
+            .filter(|r| !(status == Empty && r.object == "picture" && r.reason.is_some()))
+            .map(|r| match &r.reason {
+                Some(reason) if matches!(status, Failed | Skipped) => {
+                    format!("{} ({reason})", place(r))
                 }
+                _ => place(r),
             })
             .collect();
         if places.is_empty() {
             continue;
         }
-        let mut named = places
-            .iter()
-            .take(PLACES)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        if places.len() > PLACES {
-            named.push_str(&format!(" and {} more", places.len() - PLACES));
-        }
+        let named = named(&places, ", ");
         let advice = if status == LowConfidence {
             " Review the picture or choose another language or provider."
         } else {

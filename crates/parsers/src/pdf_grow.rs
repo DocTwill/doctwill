@@ -54,7 +54,15 @@ pub(super) fn value(text: &str) -> bool {
         && (figure(first) && second.chars().count() <= 4 || code(first) && figure(second));
     let few = count(char::is_numeric) > 2 * count(char::is_alphabetic);
     Shown::of(text) != Shown::Text
+        || entry(text)
         || text.len() <= 40 && (measured || few && (letters(first) <= 1 || code(first)))
+}
+
+/// Whether a field is the amount of a credit or a debit, whose sign touches it: "108,613.14CR".
+fn entry(text: &str) -> bool {
+    let mut signs = ["CR", "DR", "Cr", "Dr"].iter();
+    let amount = signs.find_map(|sign| text.strip_suffix(sign));
+    amount.is_some_and(|a| a.ends_with(|c: char| c.is_ascii_digit()) && Shown::of(a) != Shown::Text)
 }
 
 /// Whether a field can name a row or a column: words, a code, a year or a day, also with the sign of a
@@ -62,6 +70,7 @@ pub(super) fn value(text: &str) -> bool {
 pub(super) fn label(text: &str) -> bool {
     let period = |text: &str| matches!(Shown::of(text), Shown::Year | Shown::Date);
     match Shown::of(text) {
+        Shown::Text if entry(text) => false,
         Shown::Text => text.contains(char::is_alphabetic) || unsigned(text).is_some_and(period),
         _ => period(text),
     }
@@ -904,6 +913,16 @@ mod tests {
         &["Boats ........", "1,204", "988"],
         &["Crews ........", "77", "—"],
     ];
+
+    #[test]
+    fn the_sign_of_a_credit_or_a_debit_belongs_to_its_amount() {
+        for amount in ["108,613.14CR", "15,000.00DR", "0.00Cr", "2,057Dr"] {
+            assert!(value(amount) && !label(amount), "{amount}");
+        }
+        for name in ["CR", "Total CR", "A7CR x", "MCR"] {
+            assert!(!value(name) && label(name), "{name}");
+        }
+    }
 
     #[test]
     fn a_table_takes_the_place_of_its_own_lines() {

@@ -13,8 +13,9 @@
 //! is read where it shows.
 use crate::office_cut::{Crop, Cut, both};
 use crate::ppt_hidden::{
-    COLOR_SCHEME, Covered, Place, TEXT_BYTES, TEXT_CHARS, UNREAD, speaks, whole,
+    COLOR_SCHEME, Covered, Page, Place, TEXT_BYTES, TEXT_CHARS, UNREAD, speaks, whole, worded,
 };
+use crate::ppt_tables::read_i32;
 use bytes::Bytes;
 use doctwill_core::Builder;
 use office_oxide::{
@@ -29,6 +30,7 @@ use std::{
 };
 
 const DOCUMENT: u16 = 0x03E8;
+const DOCUMENT_ATOM: u16 = 0x03E9;
 const SLIDE: u16 = 0x03EE;
 const SLIDE_ATOM: u16 = 0x03EF;
 const NOTES: u16 = 0x03F0;
@@ -1186,6 +1188,8 @@ struct Frame<'a> {
     at: usize,
     /// The group that hides its words: a hidden one, or one whose flags cannot be read.
     covers: Option<usize>,
+    /// The group that stands beside the slide with its words.
+    aside: Option<usize>,
     /// The hidden group or slide that hides what it holds.
     hidden: Option<usize>,
     /// The slide it stands on, by its place among the slides of the stream.
@@ -1198,11 +1202,13 @@ struct Frame<'a> {
     allow_shown: bool,
 }
 
-struct WalkCtx {
+struct WalkCtx<'a> {
     hidden: Option<usize>,
     slide: Option<usize>,
     drawing: bool,
     allow_shown: bool,
+    /// The slide or the master, if the size of the slides is known.
+    page: Option<Page<'a>>,
 }
 
 fn walk_container(
@@ -1211,13 +1217,15 @@ fn walk_container(
     stored: &mut Stored,
     data: &[u8],
     base: usize,
-    ctx: WalkCtx,
+    ctx: WalkCtx<'_>,
 ) {
+    let page = ctx.page.as_ref();
     let mut stack = vec![Frame {
         data,
         base,
         at: 0,
         covers: None,
+        aside: None,
         hidden: ctx.hidden,
         slide: ctx.slide,
         zero_size: false,
@@ -1243,7 +1251,7 @@ fn walk_container(
             shapes.drawing_complete = false;
         }
         let own_range = top.base + top.at..top.base + next;
-        let (base, mut covers) = (own_range.start + 8, top.covers);
+        let (base, mut covers, mut aside) = (own_range.start + 8, top.covers, top.aside);
         top.at = next;
         let (hidden, slide, zero_size, drawing, allow_shown) = (
             top.hidden,
@@ -1282,6 +1290,10 @@ fn walk_container(
                     .is_some_and(|record| !whole(apart(record.3).0))
                     .then_some(UNREAD);
                 covers = covers.or(if own { hides } else { unread });
+                if aside.is_none() {
+                    let beside = |page: &Page<'_>| head.is_some_and(|head| page.beside(head.3));
+                    aside = page.is_some_and(beside).then(|| unit(units));
+                }
                 (hides, slide, zero, true, allow_shown)
             }
             SHAPE => {
@@ -1290,7 +1302,14 @@ fn walk_container(
                 let hides = hidden.or_else(|| own.then(|| unit(units)));
                 let cut = cut && neighbours.is_empty();
                 let unread = (cut || !whole(body)).then_some(UNREAD);
-                if let Some(unit) = covers.or(if own { hides } else { unread }) {
+                let mut covered = covers.or(if own { hides } else { unread });
+                // An object beside the slide keeps its sign.
+                if covered.is_none() && hidden.is_none() && worded(body) {
+                    let beside = |page: &Page<'_>| page.beside(body);
+                    let own = || page.is_some_and(beside).then(|| unit(units));
+                    covered = aside.or_else(own);
+                }
+                if let Some(unit) = covered {
                     let place = match (allow_shown && hidden != Some(SLIDE_HIDES), slide) {
                         (true, Some(_)) => Place::Slide,
                         (true, None) => Place::Master,
@@ -1329,6 +1348,7 @@ fn walk_container(
                         base: base + body.len(),
                         at: 0,
                         covers,
+                        aside,
                         hidden,
                         slide,
                         zero_size,
@@ -1350,6 +1370,7 @@ fn walk_container(
             base,
             at: 0,
             covers,
+            aside,
             hidden,
             slide,
             zero_size,
@@ -1442,6 +1463,10 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
             Some((off, named_record(stream, off)?))
         };
 
+        let atom = records(doc_body).find(|record| record.2 == DOCUMENT_ATOM);
+        let size = atom.and_then(|atom| Some([read_i32(atom.3, 0)?, read_i32(atom.3, 4)?]));
+        let size = size.filter(|size| size.iter().all(|side| *side > 0));
+
         let mut live_offsets = HashSet::new();
         live_offsets.insert(doc_off);
         // The masters whose shapes a slide shows, and those whose background.
@@ -1482,6 +1507,7 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
                     slide: Some(idx),
                     drawing: true,
                     allow_shown: true,
+                    page: size.map(|size| Page::new(sbody, size)),
                 },
             );
         }
@@ -1534,6 +1560,7 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
                     slide: None,
                     drawing: true,
                     allow_shown: active,
+                    page: size.map(|size| Page::new(mbody, size)),
                 },
             );
         }
@@ -1556,6 +1583,7 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
                         slide: None,
                         drawing: true,
                         allow_shown: false,
+                        page: None,
                     },
                 );
             }
@@ -1580,6 +1608,7 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
                         slide: None,
                         drawing: false,
                         allow_shown: false,
+                        page: None,
                     },
                 );
             }
@@ -1604,6 +1633,7 @@ fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&
             slide: None,
             drawing: false,
             allow_shown: false,
+            page: None,
         },
     );
     shapes

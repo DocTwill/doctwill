@@ -4,7 +4,7 @@
 use super::{
     old_lists::{Looks, Marks},
     records::{Fields, Piece, Props, Runs, State, Withheld, blank, long, styles, take, uses, word},
-    turns::{Place, calm_places},
+    turns::{Calmed, Place, calm_places},
 };
 use doctwill_core::Result;
 use std::ops::Range;
@@ -263,9 +263,9 @@ pub(super) fn expand(doc: &mut [u8]) -> bool {
 
 /// Takes the fields out of a text that has too many of them for the shared reader, which knows no
 /// looks of letters here. Gives what there is to say then.
-pub(super) fn calm(doc: &mut [u8]) -> Result<Vec<String>> {
+pub(super) fn calm(doc: &mut [u8]) -> Result<Calmed> {
     let Some((pieces, width)) = pieces(doc, |_| Props::default()).zip(width(doc)) else {
-        return Ok(Vec::new());
+        return Ok(Calmed::default());
     };
     let places = pieces.into_iter().map(|(start, len, _)| Place {
         at: start..start.saturating_add(len.saturating_mul(width)),
@@ -276,7 +276,7 @@ pub(super) fn calm(doc: &mut [u8]) -> Result<Vec<String>> {
     // No character of a sound file is read twice.
     let sum = places.iter().map(|place| place.at.len());
     let shared = sum.fold(0, usize::saturating_add) > doc.len();
-    calm_places(doc, &[], places, shared, false)
+    calm_places(doc, &[], places, shared, false, |_, _| ())
 }
 
 /// The places of the text in the stream.

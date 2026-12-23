@@ -270,8 +270,12 @@ def test_a_style_for_headings_that_serves_for_text():
 
 
 def test_a_file_that_states_its_headings_gives_the_level_of_the_others():
+    own = style("One", f"{BOLD} {LARGE}") + style("Two", f'{BOLD} {LARGE} fo:font-style="italic"')
+    rows = [h("Quay", "One"), MORE, p("Piles", "B"), TEXT, h("Roads", "Two", 2), MORE, p("Gates", "B"), TEXT]
+    assert headings(*rows, own=own) == ["# Quay", "## Piles", "## Roads", "### Gates"]
+    # Headings that look like the text say nothing about what stands above what.
     rows = [h("Quay"), MORE, p("Piles", "B"), TEXT, h("Roads", level=2), MORE, p("Gates", "B"), TEXT]
-    assert headings(*rows) == ["# Quay", "## Piles", "## Roads", "### Gates"]
+    assert headings(*rows) == ["# Quay", "# Piles", "## Roads", "# Gates"]
 
 
 def test_a_line_that_looks_like_the_headings_of_the_file_has_their_level():
@@ -282,7 +286,8 @@ def test_a_line_that_looks_like_the_headings_of_the_file_has_their_level():
     )
     rows = [h("Quay", "One"), h("Piles", "Two", 2), p("Cranes", "Two"), p("Roads", "Copy"), p("Gates", "B")]
     rows = [part for row in rows for part in (row, TEXT)]
-    assert headings(*rows, own=own) == ["# Quay", "## Piles", "## Cranes", "# Roads", "### Gates"]
+    # `Gates` is as loud as those of level 2.
+    assert headings(*rows, own=own) == ["# Quay", "## Piles", "## Cranes", "# Roads", "## Gates"]
     # The title of the document is none of its headings, whatever else looks like it.
     title = style("Title", f"{BOLD} {LARGE}")
     common = COMMON.replace(style("Title"), title)

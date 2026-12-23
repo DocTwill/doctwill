@@ -517,6 +517,8 @@ pub struct FontInfo {
     pub(super) glyph_order: std::sync::OnceLock<Option<super::glyph_order::GlyphOrder>>,
     /// The signs of a Type 3 font that names its glyphs by their characters.
     signs_by_name: std::sync::OnceLock<HashMap<u8, String>>,
+    /// Whether these are the signs of formulas.
+    is_of_formulas: bool,
     /// The letters that the font tells, by their pictures.
     pub(super) pictures: std::sync::OnceLock<Option<super::letter_pictures::Pictures>>,
     /// Whether the name is that of a font of signs.
@@ -573,6 +575,8 @@ pub struct FontInfo {
     /// Type3 with `FontMatrix [1 0 0 1 0 0]`: 1.0 (widths already in text-space units).
     /// `advance_in_text_space = width × font_matrix_a × font_size`
     pub font_matrix_a: f32,
+    /// Whether the matrix of a bitmap font turns its glyphs over.
+    pub(crate) turns_over: bool,
     /// Character widths in 1000ths of em (PDF units)
     /// For simple fonts (Type1, TrueType): array indexed by (char_code - first_char)
     /// PDF Spec: ISO 32000-1:2008, Section 9.7.4
@@ -978,6 +982,26 @@ fn tex_text_slots(
     Some(text)
 }
 
+/// Modified by DocTwill: whether the matrix of a bitmap font turns its glyphs over, as the sign of its
+/// determinant tells. The unit of such a Type 3 font is a pixel, not a thousandth of its size.
+fn turns_over(doc: &PdfDocument, font_dict: &HashMap<String, Object>) -> bool {
+    let resolve = |object: &Object| match object.as_reference() {
+        Some(id) => doc.load_object(id).ok(),
+        None => Some(object.clone()),
+    };
+    let number = |object: &Object| {
+        let object = resolve(object)?;
+        let whole = object.as_integer().map(|number| number as f64);
+        object.as_real().or(whole)
+    };
+    let matrix = font_dict.get("FontMatrix").and_then(resolve);
+    let numbers = matrix.as_ref().and_then(|matrix| {
+        let numbers = matrix.as_array()?.iter().take(4);
+        numbers.map(number).collect::<Option<Vec<f64>>>()
+    });
+    matches!(numbers.as_deref(), Some(&[a, b, c, d]) if a * d < b * c && a.abs() >= 0.01)
+}
+
 fn defined_simple_encoding(name: &str) -> bool {
     matches!(
         name,
@@ -1254,6 +1278,8 @@ impl FontInfo {
         } else {
             0.001
         };
+
+        let turns_over = subtype == "Type3" && turns_over(doc, font_dict);
 
         let (mut program_ref, mut cff_ref) = (None, None);
         // Parse FontDescriptor FIRST to get font flags (needed for encoding decision)
@@ -2190,11 +2216,15 @@ impl FontInfo {
         } else {
             Vec::new()
         };
-        let drawn_glyphs = if subtype == "Type3" && tex_slots.is_none() && to_unicode.is_none() {
+        let is_unknown = subtype == "Type3" && tex_slots.is_none() && to_unicode.is_none();
+        let drawn_glyphs = if is_unknown {
             super::shown_glyphs::drawn_forms(doc, font_dict, &diff_glyph_names, &widths, first_char)
         } else {
             HashMap::new()
         };
+        let names = &diff_glyph_names;
+        let is_of_formulas = is_unknown
+            && super::shown_glyphs::is_of_formulas(doc, font_dict, names, &widths, first_char);
         substituted |= simple
             && !has_font_program
             && !symbolic
@@ -2216,6 +2246,7 @@ impl FontInfo {
             drawn_glyphs,
             glyph_order: std::sync::OnceLock::new(),
             signs_by_name: std::sync::OnceLock::new(),
+            is_of_formulas,
             pictures: std::sync::OnceLock::new(),
             is_pictures: super::glyph_order::is_pictures(&base_font),
             glyph_steps: doc.glyph_steps.clone(),
@@ -2247,6 +2278,7 @@ impl FontInfo {
             cid_system_info,
             cid_font_type,
             font_matrix_a,
+            turns_over,
             widths,
             first_char,
             last_char,
@@ -5324,7 +5356,8 @@ impl FontInfo {
                         let place = u32::from(code).checked_sub(self.first_char?)?;
                         self.widths.as_ref()?.get(place as usize).copied()
                     };
-                    super::tex::signs_by_name(&self.diff_glyph_names, width)
+                    let names = &self.diff_glyph_names;
+                    super::tex::signs_by_name(names, width, self.is_of_formulas)
                 };
                 return super::character_mapper::glyph_name_to_unicode(name)
                     .or_else(|| self.signs_by_name.get_or_init(signs).get(&byte).cloned());
@@ -5466,6 +5499,14 @@ impl FontInfo {
         // Identity-H/V maps code to CID. Both registry and ordering
         // identify the collection (§9.7.3).
         self.cid_text(u16::try_from(code).ok()?)
+    }
+
+    /// The glyph of the embedded program that a byte of a simple font selects.
+    pub(crate) fn glyph_of(&self, byte: u8) -> Option<u16> {
+        match &self.cff_gid_map {
+            Some(map) => map.get(&byte).copied(),
+            None => self.truetype_cmap()?.code_to_gid(byte.into()),
+        }
     }
 
     pub(crate) fn uses_substitute(&self, byte: u8) -> bool {

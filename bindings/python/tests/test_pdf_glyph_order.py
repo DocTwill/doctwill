@@ -11,6 +11,7 @@ from test_pdf_characters import stream
 from test_pdf_mapping import composite, page
 
 TEXT = "The quick brown fox jumps over the lazy dog"
+FOX = "The quick brown fox jumps"
 RUSSIAN = "Съешь же ещё этих мягких французских булок"
 
 
@@ -350,7 +351,75 @@ def test_a_place_with_the_form_of_another_letter(tmp_path):
     assert any("Page 1" in w and "Orchid" in w for w in warnings)
 
 
-FOX = "The quick brown fox jumps"
+def by_alphabet(runs, figures):
+    """The places of letters in a font that has them by the alphabet, and of the figures in one row."""
+    letters = {c: first + n for first, run in runs.items() for n, c in enumerate(run)}
+    return letters | {c: figures + n for n, c in enumerate("0123456789")}
+
+
+# Each letter stands before the same with an accent, so that no shift leads to them.
+CALIBRI = by_alphabet(
+    {
+        100: "T",
+        258: "a",
+        271: "bc",
+        282: "d",
+        286: "eèé",
+        296: "f",
+        336: "g",
+        346: "h",
+        349: "i",
+        361: "j",
+        364: "k",
+    }
+    | {367: "l", 373: "mn", 381: "o", 393: "p", 395: "qr", 400: "s", 410: "t", 437: "u", 448: "vw", 454: "xy"}
+    | {460: "z", 856: ".", 859: "’", 884: "–"},
+    1004,
+)
+
+
+@pytest.mark.parametrize(
+    "name", [b"BCDEFG+Calibri", b"BCDEFG+Calibri-Bold", b"Calibri,Italic", b"ABCDEF+Calibri-Light"]
+)
+@pytest.mark.parametrize("text", ["over the lazy dog", "2019 4100 56738", "é è – ’"])
+def test_a_font_with_an_order_of_its_own(tmp_path, name, text):
+    found, warnings = by_cid(tmp_path / "calibri.pdf", f"{FOX} {text}", CALIBRI, name=name)
+    assert found == f"{FOX} {text}"
+    assert not warnings
+
+
+def test_letters_that_share_a_glyph(tmp_path):
+    # Calibri has one glyph for "ti" and one for "tt". Here they are drawn like an m, and are as wide.
+    words, places = f"{FOX} m", CALIBRI | {"m": 373}
+    pair = {"ti": 415, "tt": 425, "ft": 332}
+    for letters, place in pair.items():
+        found, warnings = by_cid(tmp_path / "pair.pdf", words, places | {"m": place}, name=b"BCDEFG+Calibri")
+        assert found == f"{FOX} {letters}".replace("jumps", f"ju{letters}ps")
+        assert not warnings
+
+
+def test_the_order_of_a_font_counts_for_no_other_one(tmp_path):
+    for name in (b"BCDEFG+Orchid", b"BCDEFG+CalibriOrchid"):
+        found, warnings = by_cid(tmp_path / "other.pdf", TEXT, CALIBRI, name=name)
+        assert not found
+        assert any("Page 1" in w and "Orchid" in w for w in warnings)
+
+
+def test_the_name_of_a_font_proves_no_letters(tmp_path):
+    letters = sorted(set(TEXT) - {" "})
+    draws = dict(zip(letters, random.Random(3).sample(letters, len(letters)), strict=True))
+    found, warnings = by_cid(tmp_path / "other.pdf", TEXT, CALIBRI, draws=draws, name=b"BCDEFG+Calibri")
+    assert not found
+    assert any("Page 1" in w and "Calibri" in w for w in warnings)
+
+
+@pytest.mark.parametrize("figures", [882, 886])
+@pytest.mark.parametrize("more", ["2019 4100 56738", "4100", "26", "100", "4"])
+def test_two_versions_of_a_font_with_the_figures_in_other_places(tmp_path, figures, more):
+    cambria = by_alphabet({4: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", 131: "abcdefghijklmnopqrstuvwxyz"}, figures)
+    found, warnings = by_cid(tmp_path / "cambria.pdf", f"{FOX} {more}", cambria, name=b"BCDEFG+Cambria")
+    # A few figures alone can fit both. Then they stay out, and the warning says so.
+    assert found == f"{FOX} {more}" or warnings and found == FOX
 
 
 @pytest.mark.parametrize("shift", [0, 28, 29, 30, 31])

@@ -37,8 +37,13 @@ pub(crate) struct Words {
     /// Runs that were left out because the drawing may hide them: a clip does not surely
     /// show them, they stand on their own colour, or something is painted over them.
     pub hidden: usize,
-    /// A clip does not simply hold the whole drawing.
+    /// Something of the drawing may not show: a crop or a clip leaves out what nobody can tell, or it
+    /// cuts off a part of what the records fill.
     pub doubt: bool,
+    /// A clip does not simply hold the whole drawing.
+    pub clipped: bool,
+    /// How many shapes the records fill. Letters that they draw as outlines are such shapes.
+    pub filled: usize,
 }
 
 /// Angles closer than this, in degrees, are one direction of reading.

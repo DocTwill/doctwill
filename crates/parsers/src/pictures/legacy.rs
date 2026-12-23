@@ -19,6 +19,7 @@ pub(super) fn icon(bytes: &[u8], limits: &Limits) -> Result<Page> {
     if count > limits.max_entries {
         return Err(Error::Limit("max_entries", limits.max_entries));
     }
+    let pointer = bytes[2] == 2;
     let dimension = |n: u8| if n == 0 { 256 } else { u32::from(n) };
     let entry = bytes
         .get(6..6 + count * 16)
@@ -29,7 +30,11 @@ pub(super) fn icon(bytes: &[u8], limits: &Limits) -> Result<Page> {
         // max_by_key keeps the last equal key. Prefer the earliest
         // entry in the file when both area and colour depth agree.
         .rev()
-        .max_by_key(|e| (dimension(e[0]) * dimension(e[1]), le16(*e, 6)))
+        .max_by_key(|e| {
+            // A pointer has the place of its point there.
+            let depth = if pointer { None } else { le16(*e, 6) };
+            (dimension(e[0]) * dimension(e[1]), depth)
+        })
         .ok_or_else(|| invalid("empty directory"))?;
     check(limits, dimension(entry[0]), dimension(entry[1]))?;
     let (start, len) = (
@@ -46,6 +51,9 @@ pub(super) fn icon(bytes: &[u8], limits: &Limits) -> Result<Page> {
     // Keep the icon mask with the DIB. The image crate consumes one entry.
     let mut one = b"\0\0\x01\0\x01\0".to_vec();
     one.extend_from_slice(&entry[..12]);
+    if pointer {
+        one[10..14].fill(0);
+    }
     one.extend_from_slice(&22u32.to_le_bytes());
     one.extend_from_slice(data);
     super::raster(&one, ImageFormat::Ico, limits)
@@ -175,12 +183,21 @@ pub(super) fn psd(mut bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
         0..=2 => 1,
         3 => 3,
         4 => 4,
+        // Two inks are kept as one grey, and the rule for them is not public.
+        8 => 1,
+        9 => 3,
         _ => return Err(invalid("unsupported Photoshop colour mode")),
     };
-    if be16(head, 4)? != 1
+    // Large documents, PSB, have longer numbers in two places.
+    let version = be16(head, 4)?;
+    let large = version == 2;
+    if !matches!(version, 1 | 2)
         || channels < used
         || channels > 56
-        || !matches!((mode, bits), (0, 1) | (1 | 3 | 4, 8 | 16) | (2, 8))
+        || !matches!(
+            (mode, bits),
+            (0, 1) | (1 | 3 | 4 | 8 | 9, 8 | 16) | (1 | 3, 32) | (2, 8)
+        )
     {
         return Err(invalid("unsupported Photoshop header"));
     }
@@ -190,10 +207,13 @@ pub(super) fn psd(mut bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
     if mode == 2 && colors.len() < 768 {
         return Err(invalid("short PSD palette"));
     }
-    for _ in 0..2 {
-        let len = section(&mut bytes)?;
-        take(&mut bytes, len)?;
+    let resources = section(&mut bytes)?;
+    take(&mut bytes, resources)?;
+    if large && section(&mut bytes)? != 0 {
+        return Err(invalid("short picture data"));
     }
+    let layers = section(&mut bytes)?;
+    take(&mut bytes, layers)?;
     let method = be16(take(&mut bytes, 2)?, 0)?;
     let stride = (w as usize * bits).div_ceil(8);
     let plane = stride * h as usize;
@@ -202,10 +222,16 @@ pub(super) fn psd(mut bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
     let data = match method {
         0 => take(&mut bytes, size)?,
         1 => {
-            let counts = take(&mut bytes, 2 * channels * h as usize)?;
+            let each = if large { 4 } else { 2 };
+            let counts = take(&mut bytes, each * channels * h as usize)?;
             decoded = vec![0; size];
             for (i, row) in decoded.chunks_exact_mut(stride).enumerate() {
-                unpack(take(&mut bytes, usize::from(be16(counts, i * 2)?))?, row, 1)?;
+                let count = if large {
+                    be32(counts, i * 4)? as usize
+                } else {
+                    usize::from(be16(counts, i * 2)?)
+                };
+                unpack(take(&mut bytes, count)?, row, 1)?;
             }
             &decoded
         }
@@ -230,9 +256,25 @@ pub(super) fn psd(mut bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
         let row = y as usize * stride;
         let index = row + x as usize * bits / 8;
         let v = data[index];
+        if bits == 32 {
+            // Amounts of light, not steps
+            let light = |plane: usize| {
+                let part = data[index + plane..].first_chunk().copied();
+                super::light::shown(part.map_or(0., f32::from_be_bytes))
+            };
+            return Rgb(if mode == 1 {
+                [light(0); 3]
+            } else {
+                [0, 1, 2].map(|i| light(i * plane))
+            });
+        }
         Rgb(match mode {
             0 => [255 - 255 * sample(&data[row..], x as usize, 1) as u8; 3],
-            1 => [v; 3],
+            1 | 8 => [v; 3],
+            9 => {
+                let side = |i: usize| f32::from(data[index + plane * i]) - 128.;
+                super::tiff::lab([f32::from(v) * 100. / 255., side(1), side(2)], false)
+            }
             2 => [0, 256, 512].map(|base| colors[base + usize::from(v)]),
             3 => [v, data[index + plane], data[index + plane * 2]],
             _ => [0, 1, 2].map(|i| {
@@ -362,6 +404,15 @@ pub(super) fn pict(data: &[u8], limits: &Limits) -> Result<DynamicImage> {
             0x90 | 0x98 | 0x9a if result.is_none() => {
                 result = Some(quickdraw(&mut bytes, op, limits)?);
                 continue;
+            }
+            // What QuickTime packed. The words that follow are for computers without it.
+            0x8200 | 0x8201 if result.is_none() => {
+                let size = be32(take(&mut bytes, 4)?, 0)? as usize;
+                let data = take(&mut bytes, size)?;
+                let start = memchr::memmem::find(data, b"\xff\xd8\xff").ok_or_else(|| {
+                    Error::Unsupported("a PICT picture that QuickTime packed".into())
+                })?;
+                return super::raster(&data[start..], ImageFormat::Jpeg, limits).map(|p| p.image);
             }
             0xff => return result.ok_or_else(|| invalid("no bitmap in PICT")),
             _ => return Err(invalid(format!("unsupported PICT opcode {op:#x}"))),

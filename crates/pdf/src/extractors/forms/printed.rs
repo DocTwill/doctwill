@@ -10,6 +10,7 @@ use crate::elements::{PathContent, PathOperation};
 use crate::geometry::{Point, Rect};
 use crate::layout::{Color, TextSpan};
 use crate::utils::safe_float_cmp;
+use std::collections::HashMap;
 
 /// The bits of `Square::sides`.
 const ALL_SIDES: u8 = 0b1111;
@@ -51,8 +52,19 @@ pub(super) struct Square {
     sides: u8,
     /// Whether it is no drawing but the sign of a box in the text of the page.
     printed: bool,
+    /// Whether it has no line and is only seen on the colour around it.
+    bare: bool,
+    /// Whether each of its sides is a line of its own, as in every drawing.
+    apart: bool,
+    /// Whether it is a circle. Of such buttons one is chosen, so a form has two or more.
+    pub round: bool,
+    /// How much is drawn into it, and how much of that is a colour without a line around it.
+    things: u8,
+    shapes: u8,
     /// Whether its word stands right above or below it, in a row of such boxes.
     pub named: bool,
+    /// How much higher its line stands, if that is the only one beside it and not level with it.
+    pub lift: f32,
 }
 
 impl Square {
@@ -76,49 +88,51 @@ fn fill(path: &PathContent) -> Option<Color> {
     path.fill_color.or(unnamed)
 }
 
+/// Some steps of a path as a path of their own. What is larger than a box is none, and nothing in one.
+fn part(path: &PathContent, own: &[PathOperation]) -> Option<PathContent> {
+    let mut size = None::<(f32, f32, f32, f32)>;
+    let mut see = |x: f32, y: f32| {
+        let (a, b, c, d) = size.unwrap_or((x, y, x, y));
+        size = Some((a.min(x), b.min(y), c.max(x), d.max(y)));
+    };
+    for step in own {
+        match *step {
+            PathOperation::MoveTo(x, y) | PathOperation::LineTo(x, y) => see(x, y),
+            PathOperation::CurveTo(a, b, c, d, x, y) => {
+                see(a, b);
+                see(c, d);
+                see(x, y);
+            }
+            PathOperation::Rectangle(x, y, w, h) => {
+                see(x, y);
+                see(x + w, y + h);
+            }
+            PathOperation::ClosePath => {}
+        }
+    }
+    let (a, b, c, d) = size?;
+    ((c - a).max(d - b) <= 2.0 * MOST).then(|| PathContent {
+        bbox: Rect::new(a, b, c - a, d - b),
+        operations: own.to_vec(),
+        ..path.clone()
+    })
+}
+
+fn begins(step: &PathOperation) -> bool {
+    matches!(
+        step,
+        PathOperation::MoveTo(..) | PathOperation::Rectangle(..)
+    )
+}
+
 /// Paths of which one draws several things: the boxes of a page can all be drawn at once. Such a
 /// path is parted if one of its parts is a box and there is more beside it. Gives back nothing where
 /// no path has to be parted.
 fn in_parts(paths: &[PathContent]) -> Option<Vec<PathContent>> {
     let starts = |path: &PathContent| -> Vec<usize> {
-        let begins = |step: &PathOperation| {
-            matches!(
-                step,
-                PathOperation::MoveTo(..) | PathOperation::Rectangle(..)
-            )
-        };
         let steps = path.operations.iter().enumerate();
         let found = steps.filter(|(_, step)| begins(step)).map(|(i, _)| i);
         found.take(MAX_SQUARES + 1).collect()
-    };
-    let part = |path: &PathContent, own: &[PathOperation]| -> Option<PathContent> {
-        let mut size = None::<(f32, f32, f32, f32)>;
-        let mut see = |x: f32, y: f32| {
-            let (a, b, c, d) = size.unwrap_or((x, y, x, y));
-            size = Some((a.min(x), b.min(y), c.max(x), d.max(y)));
-        };
-        for step in own {
-            match *step {
-                PathOperation::MoveTo(x, y) | PathOperation::LineTo(x, y) => see(x, y),
-                PathOperation::CurveTo(a, b, c, d, x, y) => {
-                    see(a, b);
-                    see(c, d);
-                    see(x, y);
-                }
-                PathOperation::Rectangle(x, y, w, h) => {
-                    see(x, y);
-                    see(x + w, y + h);
-                }
-                PathOperation::ClosePath => {}
-            }
-        }
-        let (a, b, c, d) = size?;
-        // What is larger is no box, and nothing in one.
-        ((c - a).max(d - b) <= 2.0 * MOST).then(|| PathContent {
-            bbox: Rect::new(a, b, c - a, d - b),
-            operations: own.to_vec(),
-            ..path.clone()
-        })
     };
     let mut found: Vec<(usize, Vec<PathContent>)> = Vec::new();
     let mut left = MAX_SQUARES * 4;
@@ -128,7 +142,7 @@ fn in_parts(paths: &[PathContent]) -> Option<Vec<PathContent>> {
             continue;
         }
         let from = starts(path);
-        if from.len() < 2 || from.len() > MAX_SQUARES || from.len() > left {
+        if from.len() < 2 || from.len() > MAX_SQUARES || from.len() > left || is_ring(path) {
             continue;
         }
         left -= from.len();
@@ -161,11 +175,16 @@ fn in_parts(paths: &[PathContent]) -> Option<Vec<PathContent>> {
 /// Whether a path is the four sides of a square with the size of a box to tick. Its corners can be
 /// round or cut. Some forms have boxes twice as wide as they are high.
 fn outline(path: &PathContent) -> bool {
+    (LEAST..=MOST).contains(&path.bbox.width.max(path.bbox.height)) && goes_around(path)
+}
+
+/// Whether a path is the four sides of a square of any size, or of a box that is wide.
+fn goes_around(path: &PathContent) -> bool {
     let b = &path.bbox;
     let (least, most) = (b.width.min(b.height), b.width.max(b.height));
     let square = least >= 0.8 * most;
     let wide = b.width == most && least >= LEAST.max(0.45 * most);
-    if !(LEAST..=MOST).contains(&most) || !square && !wide {
+    if !square && !wide {
         return false;
     }
     use PathOperation::{ClosePath, Rectangle};
@@ -214,6 +233,196 @@ fn outline(path: &PathContent) -> bool {
     (3..=5).contains(&sides)
 }
 
+/// Whether a path is a circle with the size of a button to choose.
+fn is_circle(path: &PathContent) -> bool {
+    use PathOperation::{ClosePath, CurveTo, LineTo, MoveTo};
+    let size = path.bbox.width.max(path.bbox.height);
+    let is_even = path.bbox.width.min(path.bbox.height) >= 0.95 * size;
+    if !(LEAST..=MOST).contains(&size) || !is_even || path.operations.len() > 18 {
+        return false;
+    }
+    let middle = path.bbox.center();
+    let on = |(x, y): (f32, f32)| {
+        let far = (x - middle.x).hypot(y - middle.y) / (0.5 * size);
+        (far - 1.0).abs() < 0.06
+    };
+    let (mut last, mut bows) = (None::<(f32, f32)>, 0);
+    for step in &path.operations {
+        let next = match (*step, last) {
+            (MoveTo(x, y), None) => (x, y),
+            (LineTo(x, y), Some(last)) if (x - last.0).hypot(y - last.1) < 0.05 * size => (x, y),
+            (CurveTo(a, b, c, d, x, y), Some(last)) => {
+                // A curve goes through this point half way.
+                let half = |from: f32, a: f32, b: f32, to: f32| (from + 3.0 * (a + b) + to) / 8.0;
+                if !on((half(last.0, a, c, x), half(last.1, b, d, y))) {
+                    return false;
+                }
+                bows += 1;
+                (x, y)
+            }
+            (ClosePath, _) => continue,
+            _ => return false,
+        };
+        if !on(next) {
+            return false;
+        }
+        last = Some(next);
+    }
+    bows >= 4
+}
+
+/// Whether a path is a frame that a colour fills: a square with a square hole, as far from it as a line is broad.
+fn is_ring(path: &PathContent) -> bool {
+    let steps = &path.operations;
+    if path.stroke_color.is_some() || !(2..=14).contains(&steps.len()) || !dark(&fill(path), 0.8) {
+        return false;
+    }
+    let Some(second) = steps.iter().skip(1).position(begins) else {
+        return false;
+    };
+    let (outer, hole) = steps.split_at(second + 1);
+    let (Some(outer), Some(hole)) = (part(path, outer), part(path, hole)) else {
+        return false;
+    };
+    let (a, b) = (&outer.bbox, &hole.bbox);
+    let line = 0.25 * a.width.min(a.height);
+    let gaps = [
+        b.x - a.x,
+        a.right() - b.right(),
+        b.y - a.y,
+        a.y + a.height - b.y - b.height,
+    ];
+    // A hole goes round the other way.
+    gaps.iter().all(|gap| *gap > 0.0 && *gap <= line)
+        && outline(&outer)
+        && outline(&hole)
+        && turn(&outer) * turn(&hole) < 0.0
+}
+
+/// Twice the area that the lines of a path go around, below zero if they go round to the right.
+fn turn(path: &PathContent) -> f32 {
+    let ends = path.operations.iter().filter_map(|step| match *step {
+        PathOperation::MoveTo(x, y) | PathOperation::LineTo(x, y) => Some((x, y)),
+        PathOperation::CurveTo(.., x, y) => Some((x, y)),
+        _ => None,
+    });
+    let ends: Vec<(f32, f32)> = ends.collect();
+    let after = ends.iter().cycle().skip(1);
+    let area = ends.iter().zip(after).map(|(a, b)| a.0 * b.1 - b.0 * a.1);
+    match path.operations[..] {
+        [PathOperation::Rectangle(_, _, w, h), ..] => w * h,
+        _ => area.sum(),
+    }
+}
+
+/// Where a line lies that goes along an axis, where it begins and how long it is.
+type Way = (f32, f32, f32);
+
+/// The level and the upright lines of a page, each kind from below or from the left. A rectangle without breadth is one, and a
+/// path with other lines draws something else. `None` for a page with too many.
+fn ways(paths: &[PathContent]) -> Option<[Vec<Way>; 2]> {
+    let mut found = [Vec::new(), Vec::new()];
+    for path in paths.iter().filter(|path| !path.unseen) {
+        let b = &path.bbox;
+        let (breadth, long) = (b.width.min(b.height), b.width.max(b.height));
+        if !dark(&path.stroke_color, 0.9) {
+            if long > LEAST && breadth <= 0.1 * MOST.min(long) && dark(&fill(path), 0.9) {
+                match b.width > b.height {
+                    true => found[0].push((b.y + b.height / 2.0, b.x, b.width)),
+                    false => found[1].push((b.x + b.width / 2.0, b.y, b.height)),
+                }
+            }
+        } else if path.stroke_width <= 0.2 * MOST {
+            let near = |a: f32, b: f32| (a - b).abs() < 0.3;
+            for [a, b] in lines(path) {
+                match (near(a.1, b.1), near(a.0, b.0)) {
+                    (true, _) => found[0].push((a.1, a.0.min(b.0), (a.0 - b.0).abs())),
+                    (_, true) => found[1].push((a.0, a.1.min(b.1), (a.1 - b.1).abs())),
+                    _ => break,
+                }
+            }
+        }
+        if found[0].len().max(found[1].len()) > 8 * MAX_SQUARES {
+            return None;
+        }
+    }
+    for kind in &mut found {
+        kind.sort_by(|a, b| safe_float_cmp(a.0, b.0));
+    }
+    Some(found)
+}
+
+/// Whether a line of a page goes on beyond one of these ends of a side, as a whole or with the next piece.
+fn goes_on(kind: &[Way], at: f32, from: f32, to: f32) -> bool {
+    let first = kind.partition_point(|way| way.0 < at - 1.0);
+    let near = kind[first..].iter().take(MAX_NEAR);
+    let mut near = near.take_while(|way| way.0 <= at + 1.0);
+    near.any(|way| {
+        let end = way.1 + way.2;
+        way.1 < from - 1.5 && end > from - 1.5 || end > to + 1.5 && way.1 < to + 1.5
+    })
+}
+
+/// Whether a square is a cell of a table. Its sides go on in the cells beside it, though a text program draws them piece by
+/// piece. Two sides of a box can be parts of longer lines, such as those of a frame.
+fn is_cell([level, upright]: &[Vec<Way>; 2], square: &Rect) -> bool {
+    let (right, top) = (square.x + square.width, square.y + square.height);
+    let across = [square.y, top].map(|at| goes_on(level, at, square.x, right));
+    let up = [square.x, right].map(|at| goes_on(upright, at, square.y, top));
+    across.iter().chain(&up).filter(|longer| **longer).count() > 2
+}
+
+/// The squares whose four sides a page draws one by one.
+fn of_ways([level, upright]: &[Vec<Way>; 2]) -> Vec<Rect> {
+    let mut found = Vec::new();
+    for (own, other, is_level) in [(level, upright, true), (upright, level, false)] {
+        for (i, &(at, from, long)) in own.iter().enumerate() {
+            if !(LEAST..=MOST).contains(&long) {
+                continue;
+            }
+            let like = |way: &&Way| (way.1 - from).abs() <= 1.0 && (way.2 - long).abs() <= 1.0;
+            let next = own[i + 1..].iter().take(MAX_NEAR);
+            let near = next.take_while(|way| way.0 - at <= 1.25 * long);
+            let Some(end) = near.skip_while(|way| way.0 - at < 0.8 * long).find(like) else {
+                continue;
+            };
+            // Whether a line goes from one of the two to the other here, and whether it ends at them.
+            let high = end.0 - at;
+            let side = |place: f32| {
+                let first = other.partition_point(|way| way.0 < place - 1.0);
+                let near = other[first..].iter().take(MAX_NEAR);
+                let near = near.take_while(|way| way.0 <= place + 1.0);
+                let over = near.filter(|way| way.1 <= at + 1.0 && way.1 + way.2 >= end.0 - 1.0);
+                over.map(|way| way.2 <= high + 2.0).reduce(|a, b| a || b)
+            };
+            if let (Some(a), Some(b)) = (side(from), side(from + long)) {
+                if a || b {
+                    found.push(match is_level {
+                        true => Rect::new(from, at, long, high),
+                        false => Rect::new(at, from, high, long),
+                    });
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Whether a path is a rectangle that a colour fills, around a square and beyond it.
+fn lies_under(path: &PathContent, square: &Rect) -> bool {
+    use PathOperation::{ClosePath, Rectangle};
+    let b = &path.bbox;
+    let around = b.x <= square.x - 1.0
+        && b.y <= square.y - 1.0
+        && b.right() >= square.right() + 1.0
+        && b.y + b.height >= square.y + square.height + 1.0;
+    let is_plain = matches!(
+        path.operations[..],
+        [Rectangle(..)] | [Rectangle(..), ClosePath]
+    );
+    around && is_plain && !path.unseen && fill(path).is_some()
+}
+
 /// The sides of a square that a path runs along and does nothing else, as the light and the dark edge
 /// of a raised field do. Such an edge has its place within the line of the field, and goes along two
 /// sides that meet. A path that goes along all four that far within is a small square, a mark.
@@ -256,9 +465,13 @@ fn along(path: &PathContent, square: &Rect) -> u8 {
                 true
             }
             PathOperation::LineTo(x, y) => step(std::mem::replace(&mut last, (x, y)), (x, y)),
-            // A line can be drawn as a rectangle without breadth.
+            // A line can be drawn as a rectangle that is no broader than one.
             PathOperation::Rectangle(x, y, w, h) => {
-                w.abs().min(h.abs()) <= ON_SIDE * side && step((x, y), (x + w, y + h))
+                let (from, to) = match w.abs() > h.abs() {
+                    true => ((x, y + h / 2.0), (x + w, y + h / 2.0)),
+                    false => ((x + w / 2.0, y), (x + w / 2.0, y + h)),
+                };
+                w.abs().min(h.abs()) <= ON_SIDE * side && step(from, to)
             }
             PathOperation::ClosePath => first.is_none_or(|first| step(last, first)),
             PathOperation::CurveTo(..) => false,
@@ -526,7 +739,7 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
     let parts = in_parts(paths);
     let paths = parts.as_deref().unwrap_or(paths);
     let thin = |path: &PathContent| {
-        dark(&path.stroke_color, 0.9) && path.stroke_width <= 0.2 * path.bbox.width
+        dark(&path.stroke_color, 0.9) && path.stroke_width <= 0.25 * path.bbox.width
     };
     // A form that was filled and made flat has a white ground for each box, and four lines on it.
     let ground = |path: &PathContent| path.stroke_color.is_none() && !dark(&path.fill_color, 0.95);
@@ -543,11 +756,46 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
     if found.len() > MAX_SQUARES {
         return Vec::new();
     }
+    let circles = paths.iter().enumerate();
+    let circles = circles.filter(|(_, path)| thin(path) && !path.unseen && is_circle(path));
+    let circles: Vec<usize> = circles.map(|(i, _)| i).take(MAX_SQUARES + 1).collect();
     let grounds = find(&ground, 0);
-    if grounds.len() <= MAX_SQUARES {
-        found.extend(grounds);
+    let white: Vec<usize> = grounds.iter().map(|(i, ..)| *i).collect();
+    // A white square without a line can be seen where it lies on a colour.
+    let (mut left, mut bare) = (MAX_LINES, Vec::new());
+    for (i, place, _) in &grounds {
+        left = left.saturating_sub(*i);
+        if left == 0 {
+            break;
+        }
+        let mut under = paths[..*i].iter().rev();
+        let under = under.find(|path| lies_under(path, place));
+        if under.is_some_and(|path| dark(&fill(path), 0.93)) {
+            bare.push(*i);
+        }
     }
-    let drawn = paths.len();
+    let rings = paths
+        .iter()
+        .enumerate()
+        .filter(|(_, path)| !path.unseen && is_ring(path));
+    let rings: Vec<usize> = rings.map(|(i, _)| i).take(MAX_SQUARES + 1).collect();
+    let whole = |found: &[usize]| {
+        let places = found.iter().map(|i| (*i, paths[*i].bbox, ALL_SIDES));
+        places.collect::<Vec<_>>()
+    };
+    let (drawn, apart, ways) = (paths.len(), paths.len() + 1, ways(paths));
+    let mut more = [
+        grounds,
+        whole(&rings),
+        whole(&circles),
+        ways.iter()
+            .flat_map(of_ways)
+            .map(|place| (apart, place, ALL_SIDES))
+            .collect(),
+    ];
+    for more in more.iter_mut().filter(|more| more.len() <= MAX_SQUARES) {
+        found.append(more);
+    }
     found.extend(printed.iter().map(|place| (drawn, *place, ALL_SIDES)));
     if found.is_empty() {
         return Vec::new();
@@ -568,19 +816,26 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
             drawing: false,
             sides,
             printed: i == drawn,
+            bare: bare.binary_search(&i).is_ok(),
+            apart: false,
+            round: circles.binary_search(&i).is_ok(),
+            things: 0,
+            shapes: 0,
             named: false,
+            lift: 0.0,
         };
         match same {
-            // Its place stays the first one, for the others are sorted by it.
-            Some((own, other)) if other.sides == 0 && sides > 0 => {
-                *own = i;
-                other.sides = sides;
+            // Its place stays the first one, for the others are sorted by it. A ground of its own says more than lines do.
+            Some((own, other)) => {
+                if other.sides == 0 && sides > 0 && i != apart || *own == apart {
+                    *own = i;
+                }
+                other.sides |= sides;
+                other.bare |= square.bare;
             }
-            Some(_) => {}
             None => all.push((i, square)),
         }
     }
-    let mut things = vec![[0_u8; 2]; paths.len() + 1];
     let mut mark = |x: f32, y: f32, look: &mut dyn FnMut(usize, &mut Square)| {
         let from = all.partition_point(|(_, square)| square.place.x + MOST + 1.0 < x);
         for (i, square) in all[from..]
@@ -596,7 +851,7 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
     };
     for (n, path) in paths.iter().enumerate() {
         let b = &path.bbox;
-        if path.unseen {
+        if path.unseen || rings.binary_search(&n).is_ok() {
             continue;
         }
         if dark(&path.stroke_color, 0.9) {
@@ -620,8 +875,8 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
                     let side = square.place.width.min(square.place.height);
                     let sized = (0.05 * side..=0.85 * side).contains(&b.width.max(b.height));
                     if n != i && sized && inside(&square.place, middle.0, middle.1) {
-                        things[i][1] = things[i][1].saturating_add(1);
-                        square.full |= things[i][1] > 3 && !square.printed;
+                        square.things = square.things.saturating_add(1);
+                        square.full |= square.things > 3 && !square.printed;
                     }
                 });
             }
@@ -635,14 +890,31 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
             };
             square.sides |= edges;
             let (stroked, filled) = (dark(&path.stroke_color, 0.8), dark(&ground, 0.85));
-            if n != i && edges > 0
+            // The edges of a raised button are bows.
+            let is_bow = |step: &PathOperation| !matches!(step, PathOperation::LineTo(..));
+            let is_edge = square.round && !filled && path.operations.iter().all(is_bow);
+            if n != i && (edges > 0 || is_edge)
                 || !stroked && !filled
                 || !inside(&square.place, middle.0, middle.1)
             {
                 return;
             }
             let side = square.place.width.min(square.place.height);
-            if b.width.min(b.height) > 0.85 * side && outline(path) {
+            // A text program paints the corners of a border by themselves.
+            let ends = |v: f32, from: f32, long: f32| {
+                (v - from).abs().min((v - from - long).abs()) < 0.1 * side
+            };
+            let at_corner = ends(middle.0, square.place.x, square.place.width)
+                && ends(middle.1, square.place.y, square.place.height);
+            if at_corner && b.width.max(b.height) <= 0.1 * side {
+                return;
+            }
+            // The marks in the corners of a printed code are such frames, with a black square in each.
+            if rings.binary_search(&i).is_ok() && filled && goes_around(path) {
+                square.full = true;
+                return;
+            }
+            if b.width.min(b.height) > 0.85 * side && (outline(path) || is_circle(path)) {
                 // The ground of the square, or a second line around it. A light colour under its
                 // lines is that of the field.
                 square.full |= dark(&ground, if n < i { 0.4 } else { 0.8 });
@@ -665,9 +937,9 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
             let seen = stroked || dark(&ground, 0.8);
             square.marked |= seen && sized(b.width) && sized(b.height);
             // A tick is one shape and a cross at most two. More of them are a picture.
-            things[i][0] = things[i][0].saturating_add(u8::from(filled && !stroked));
-            things[i][1] = things[i][1].saturating_add(1);
-            square.full |= (things[i][0] > 2 || things[i][1] > 3) && !square.printed;
+            square.shapes = square.shapes.saturating_add(u8::from(filled && !stroked));
+            square.things = square.things.saturating_add(1);
+            square.full |= (square.shapes > 2 || square.things > 3) && !square.printed;
         });
     }
     for sign in signs {
@@ -675,7 +947,15 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
             square.marked |= inside(&square.place, sign.x, sign.y);
         });
     }
-    all.retain(|(_, square)| square.sides.count_ones() >= 3);
+    all.retain_mut(|(i, square)| {
+        let is_drawn = square.sides.count_ones() >= 3;
+        square.bare &= !is_drawn;
+        square.apart = *i == apart;
+        // The sides of these are lines of their own, which can be those of a table.
+        let in_pieces = is_drawn && (*i == apart || white.binary_search(i).is_ok());
+        let is_cell = |ways: &[Vec<Way>; 2]| is_cell(ways, &square.place);
+        (is_drawn || square.bare) && !(in_pieces && ways.as_ref().is_none_or(is_cell))
+    });
     // Some letters are squares, in a text that is drawn: those beside them have their height.
     let mut between = vec![0_u8; all.len()];
     for path in paths.iter().filter(|path| !path.unseen && is_letter(path)) {
@@ -824,6 +1104,17 @@ pub(super) fn boxes(
         }
         square.marked
     });
+    // A cell of a table around a box is none.
+    let places: Vec<Rect> = squares.iter().map(|square| square.place).collect();
+    let around = |own: &Rect| {
+        let from = places.partition_point(|other| other.x < own.x - NEAR);
+        let mut near = places[from..].iter().take(MAX_NEAR);
+        near.any(|other| {
+            let middle = other.center();
+            other.width < 0.95 * own.width && inside(own, middle.x, middle.y)
+        })
+    };
+    squares.retain(|square| !square.apart || !around(&square.place));
     let level = |a: &Rect, b: &Rect| (a.y - b.y).abs() < NEAR && (a.height - b.height).abs() < NEAR;
     // The cells for the letters of a name stand side by side, and those of a frame touch each other.
     let cells = alike(&squares, |a, b| {
@@ -842,8 +1133,9 @@ pub(super) fn boxes(
         let mut line = false;
         // The runs of its line before it and behind it: how near they begin and end, and what they are.
         let mut beside: [Vec<InLine>; 2] = [Vec::new(), Vec::new()];
-        // The lines right behind it, one above its middle and one below.
+        // The lines right behind it, one above its middle and one below, and whether there are others on that side.
         let mut two = [None::<f32>; 2];
+        let (mut nearest, mut others) = (None::<f32>, [false; 2]);
         for run in runs[from..].iter().take(MAX_NEAR) {
             if run.bbox.y > place.y + place.height {
                 break;
@@ -865,25 +1157,49 @@ pub(super) fn boxes(
                 {
                     return false;
                 }
-                square.marked |= signs.any(|c| !is_box(c));
+                square.marked |= signs.any(|c| !is_box(c) && !matches!(c, '○' | '◯'));
                 match rest {
                     Some(rest) => (gap, far) = rest,
                     None => continue,
                 }
             }
             let words = run.text.chars().any(char::is_alphabetic) || is_sum(&run.text);
-            let fits = (0.5 * size..=2.0 * size).contains(&place.height);
+            // A white square or a circle that is smaller than the letters is the point of an item.
+            let least = if square.bare || square.round {
+                0.7
+            } else {
+                0.5
+            };
+            let fits = (least * size..=2.0 * size).contains(&place.height);
             let after = run.bbox.x > middle_x;
             if off.abs() > 0.5 * size {
-                if words && fits && after && off.abs() <= size && gap <= LABEL * size {
-                    two[usize::from(off < 0.0)].get_or_insert(run.bbox.x);
+                let mut from = run.bbox.x;
+                if gap < 0.0 {
+                    // The words of a line can be one run, with blanks where the boxes stand.
+                    let Some((rest, _)) = parts(run, &place).1 else {
+                        continue;
+                    };
+                    (gap, from) = (rest, place.right() + rest);
+                }
+                if words && off.abs() <= size && gap <= LABEL * size {
+                    if turned(run) {
+                        return false;
+                    }
+                    let below = usize::from(off < 0.0);
+                    if fits && from > middle_x {
+                        two[below].get_or_insert(from);
+                        if off.abs() <= 0.8 * size && nearest.is_none_or(|n| off.abs() < n.abs()) {
+                            nearest = Some(off);
+                        }
+                    }
+                    others[below] = true;
                 }
                 continue;
             }
             if turned(run) {
                 return false;
             }
-            line |= words;
+            line |= words && (fits || !square.bare);
             let way = run.bbox.width.max(0.0);
             let kind = match () {
                 () if words => Kind::Word { fits, far },
@@ -893,7 +1209,11 @@ pub(super) fn boxes(
             beside[usize::from(after)].push((gap, gap + way, size, kind));
         }
         let [before, behind] = beside.map(walk);
-        let both = matches!(two, [Some(a), Some(b)] if (a - b).abs() < 0.5 * place.height);
+        // It can also stand a little higher or lower than its only line.
+        let is_only = !before.1 && !behind.1 && others[0] != others[1];
+        square.lift = nearest.filter(|_| is_only).unwrap_or(0.0);
+        let alone = square.lift != 0.0;
+        let both = matches!(two, [Some(a), Some(b)] if (a - b).abs() < 0.5 * place.height) || alone;
         square.drawing |= !both && !square.named && !before.0 && !behind.0;
         // A cell for a number stands before a word now and then. Several alike are boxes.
         let label = both || square.named || behind.1 || before.1 && !square.is_wide();
@@ -904,8 +1224,9 @@ pub(super) fn boxes(
     let in_line = |square: &Square, other: &Square| (other.place.y - square.place.y).abs() < NEAR;
     let in_column = |square: &Square, other: &Square| (other.place.x - square.place.x).abs() < NEAR;
     let like = |a: &Square, b: &Square| {
-        (a.place.width - b.place.width).abs() < 1.0
-            && (a.place.height - b.place.height).abs() < 1.0
+        let most = if a.round { 0.3 } else { 1.0 };
+        (a.place.width - b.place.width).abs() < most
+            && (a.place.height - b.place.height).abs() < most
             && a.place != b.place
     };
     let equal = |square: &Square| {
@@ -920,6 +1241,14 @@ pub(super) fn boxes(
         !square.is_wide() || places.iter().zip(&sides).filter(own).count() >= 4
     };
     let heads: Vec<Option<usize>> = places.iter().map(|s| head(&runs, &s.place)).collect();
+    // The words behind squares that are no box by themselves, and those of their likes.
+    let key = |square: &Square| (square.place.x.to_bits(), square.place.y.to_bits());
+    let asks = places
+        .iter()
+        .any(|square| square.apart || square.bare || square.round);
+    let words = places.iter().filter(|_| asks);
+    let words = words.filter_map(|s| Some((key(s), word_behind(&runs, &s.place)?)));
+    let words: HashMap<(u32, u32), (f32, &str)> = words.collect();
     let kept = |((square, (label, line)), own): ((&Square, &(bool, bool)), &Option<usize>)| {
         // The keys of a legend stand in one line or in one column, and most of them are filled.
         let legend =
@@ -943,7 +1272,50 @@ pub(super) fn boxes(
             own.is_some() && places.iter().zip(&heads).any(other)
         };
         let beside = *label || *line && (table() || row() || headed());
-        !square.full && beside && several(square) && !equal(square).any(legend)
+        // A drawing is full of squares that are made of lines or of a colour, and one can stand at the end of a proof. A choice
+        // has others beside it or below it, or two of them elsewhere, and nothing stands between each and its word.
+        let is_choice = || {
+            let near = |a: f32, b: f32| (a - b).abs() < 1.25;
+            let equal = |(other, _): &(&Square, &(bool, bool))| {
+                near(square.place.width, other.place.width)
+                    && near(square.place.height, other.place.height)
+                    && square.place != other.place
+            };
+            let others: Vec<_> = places.iter().zip(&sides).filter(equal).collect();
+            let labelled = || {
+                others
+                    .iter()
+                    .filter(|(_, side)| side.0)
+                    .map(|(other, _)| *other)
+            };
+            let own = |other: &Square| words.get(&key(other)).copied();
+            let word = own(square);
+            let is_between = |other: &Square| {
+                let gap = other.place.x - square.place.right();
+                in_line(square, other)
+                    && (0.0..1.5 * square.place.width).contains(&gap)
+                    && word.is_none_or(|(left, _)| left > other.place.x)
+            };
+            let line = places
+                .iter()
+                .filter(|other| in_line(square, other))
+                .take(MAX_NEAR);
+            let again = |other: &&Square| own(other).zip(word).is_some_and(|(a, b)| a.1 == b.1);
+            *label
+                && (labelled().any(|other| in_line(square, other) || in_column(square, other))
+                    || labelled().nth(1).is_some())
+                && others.iter().all(|(other, side)| side.0 || !in_line(square, other))
+                && !others.iter().any(|(other, _)| is_between(other))
+                && (!square.bare || !square.marked || others.iter().any(|(other, _)| !other.marked))
+                // The keys of a device have the same word each.
+                && line.filter(again).nth(2).is_none()
+        };
+        let is_drawn = !square.apart && !square.bare && !square.round;
+        !square.full
+            && beside
+            && (is_drawn || is_choice())
+            && several(square)
+            && !equal(square).any(legend)
     };
     let kept: Vec<bool> = places.iter().zip(&sides).zip(&heads).map(kept).collect();
     // The points of a diagram can stand beside a word by chance.
@@ -959,6 +1331,13 @@ pub(super) fn boxes(
         let mut seen = paths.iter().filter(|path| !path.unseen);
         square.marked || left == 0 || !seen.any(|path| leaves(path, &square.place))
     });
+    // A circle can be anything: the end of a wire, the point of a map, a sign for the care of cloth. Buttons are told by a choice
+    // that was made: of those in one line, or below each other, exactly one has a point.
+    if squares.iter().any(|square| square.round) {
+        let made = squares.iter().find(|square| is_made(square, &squares));
+        let size = made.map(|square| square.place.width);
+        squares.retain(|square| size.is_some_and(|size| (square.place.width - size).abs() < 0.3));
+    }
     // So can a picture, the end of a wire, the button of a field or the ornament beside a page number.
     // One square of a page can be anything, and more of the same are there for a reason.
     if matches!(&squares[..], [only] if only.drawing || beside(only)) {
@@ -966,6 +1345,50 @@ pub(super) fn boxes(
     }
     squares.extend(printed);
     squares
+}
+
+/// Whether a round button is the chosen one of several in its line, or of those below each other in its column.
+fn is_made(button: &Square, all: &[Square]) -> bool {
+    let near = |a: f32, b: f32| (a - b).abs() < NEAR;
+    let own = &button.place;
+    let line = || all.iter().filter(|other| near(other.place.y, own.y));
+    let column = || {
+        let beside = |other: &&Square| {
+            near(other.place.x, own.x) && (other.place.y - own.y).abs() < 2.5 * own.height
+        };
+        all.iter().filter(beside)
+    };
+    let one_of = |count: usize, chosen: usize| count > 1 && chosen == 1;
+    let chosen = |square: &&Square| square.marked;
+    button.marked
+        && (one_of(line().count(), line().filter(chosen).count())
+            || one_of(column().count(), column().filter(chosen).count()))
+}
+
+/// The first word behind a square in its line and where it begins, if one stands near it.
+fn word_behind<'a>(runs: &[&'a TextSpan], square: &Rect) -> Option<(f32, &'a str)> {
+    let middle = square.y + square.height / 2.0;
+    let from = runs.partition_point(|run| run.bbox.y < square.y - MOST);
+    let near = runs[from..].iter().take(MAX_NEAR);
+    let near = near.take_while(|run| run.bbox.y <= square.y + square.height);
+    let mut first: Option<(f32, &str)> = None;
+    for run in near {
+        let size = run.font_size;
+        if (run.bbox.y + 0.35 * size - middle).abs() > 0.5 * size || run.bbox.right() < square.x {
+            continue;
+        }
+        let edges = letters(run);
+        let mut at = 0;
+        for word in run.text.split_inclusive(char::is_whitespace) {
+            let left = edges[at];
+            at += word.chars().count();
+            let is_near = (-1.0..=LABEL * size).contains(&(left - square.right()));
+            if is_near && !word.trim().is_empty() && first.is_none_or(|(x, _)| left < x) {
+                first = Some((left, word.trim()));
+            }
+        }
+    }
+    first
 }
 
 /// The run right above a square that can be the name of its column.

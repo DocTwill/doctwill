@@ -36,7 +36,8 @@ A part that the text can do without costs only what it held, with a warning that
 | Text, records, markup and mail | TXT, MD, CSV, TSV, JSON, JSONL, HTML, XML, EML |
 | Power BI | PBIX, PBIT, PBIP with its report and model folders, PBIR, BIM, TMDL ([guide](powerbi.md)) |
 | CAD drawings | DXF (text or binary), DWG |
-| Image files | PNG, JPEG, BMP, WebP, TIFF, GIF, HEIC, AVIF, DIB, ICO, PNM, TGA, PCX, PSD, PICT, JPEG 2000, JPEG XL, JPEG XR |
+| Image files | PNG, JPEG, BMP, WebP, TIFF, GIF, HEIC, AVIF, DIB, ICO, CUR, PNM, PFM, TGA, PCX, DCX, PSD, PSB, PICT, JPEG 2000, JPEG XL, JPEG XR, JPEG-LS, QOI |
+| Images of cameras, scanners, games and older systems | HDR, EXR, DPX, Cineon, FITS, DICOM, DDS, JBIG2, CALS, SGI, Sun raster, XBM, XPM, XWD, WBMP, IFF, GEM, PIX, PGX, PC Paint, Photo CD, MNG, JNG ([what is read](ocr.md#image-formats)) |
 | Images with limited support | EPS (embedded preview), EMF, WMF, static SVG and the compressed forms EMZ, WMZ and SVGZ |
 
 Templates, add-ins and flat XML files count as the documents that they hold:
@@ -62,6 +63,8 @@ Aliases such as `.jpg`, `.tif`, `.heif`, `.ndjson`, `.markdown` and `.xhtml` sha
 In Markdown a sign of the file that a reader would take for a mark has a backslash: `(12)\*(13)\*(14)`, `\# 5`, `\<draft>`. Every other sign stays as it is, as in `5 * 3`, `snake_case`, `R&D` and `p < 0.05`. A viewer counts the items of a list by itself, so it would show the item `5.` behind `2.` as 3. Such a number has a backslash too, `5\. five`, and stands in a paragraph of its own. A comment in a Markdown file, `<!-- so -->`, stays in its Markdown, and the page, the plain text and the XML leave it out. So do the lines `[label]: https://example.org` that only give a link `[words][label]` its address.
 
 A line that ends in the document ends with `<br>` in HTML and `<br/>` in XML too, as in an address or below a greeting. Where the end of a line only wraps the text, in the source of a Markdown or XML file, the text goes on.
+
+`math="latex"` writes the formulas of a PDF as LaTeX in Markdown and in passages, `$x_i \leq 5$`, where the reader is sure of them. By default, and in every other output, they are text. [Formulas in PDF files](formulas.md)
 
 Raised and lowered text has tags in Markdown, HTML and XML and in passages: `10<sup>3</sup>`, `H<sub>2</sub>O`. Plain text has the signs of Unicode, `10³` and `H₂O`, or `x^(ab)` and `y_(max)` where there are none. The search text of a passage has `10^3` and `H2O`.
 
@@ -120,6 +123,8 @@ DocTwill can read PDFs that only restrict printing or copying. It can open suppo
 OCR is off unless asked. For a standalone image file without OCR, `convert` suggests `ocr="tesseract"` and `convert_all` reports `needs_ocr`. `ocr` means what it means for `doctwill.Loader`, and is handed to it unchanged: `True` or `"tesseract"` (`"tesseract:eng+chi_tra"` for other languages) for local Tesseract, a hosted provider as `"name"` or `"name:model"` (`openai`, `openai-compatible`, `gemini`, `anthropic`, `vertex-gemini`, `vertex-anthropic`), `doctwill.OCR(...)` for every setting of one, an `OCRAgent`, or an object with a `recognize()` method. A setting that cannot work, such as an unknown provider, a missing extra or a missing key, raises `doctwill.OCRSettingError` before any file is read, also in `convert_all`. An API key in the environment never starts a provider by itself. A hosted provider receives the images it reads. [OCR](ocr.md) says more.
 
 All outputs include recognized text. Structured outputs also identify the source picture. The JSON lists picture readings under `readings` (where it stands, the provider and model, the status, the confidence, what was sent and why it was not read), and each block of its text has `reading`, the index of its entry. The XML writes the same entries as `<reading>` elements and gives each element of picture text a `reading` attribute. The HTML marks those elements with `data-reading` and lists the readings at the end of the page. A chunk names them in `source.readings`. Text read from pictures has the kinds of any other text: headings, paragraphs, tables and code.
+
+Without OCR, `extract_images=True` gives the pictures themselves, for `json` under `images` and for `chunks` as the attribute `images` of the list. Each chunk names its pictures in `packet["images"]`. [Pictures without OCR](ocr.md#pictures-without-ocr) says what an entry holds.
 
 ## Embedded recordings
 

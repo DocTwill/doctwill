@@ -239,7 +239,8 @@ fn complete<'a>(texts: &[String], shown: impl Iterator<Item = &'a str>) -> bool 
 /// The order of paragraphs and tables on a page: the paragraphs by their number, the tables behind them.
 /// A table without a run beside it parts the page: what stands above it comes before it, in the order of
 /// the view, and the rest behind. A table in a column stands where the fewest paragraphs of that column
-/// are on the wrong side of it.
+/// are on the wrong side of it. If only another table stands beside it, it is in a column where the view has all
+/// paragraphs of that one in order.
 fn order(paragraphs: &[Rect], runs: &[Rect], areas: &[Rect]) -> Vec<usize> {
     let top = |r: &Rect| r.y + r.height;
     let middle = |r: &Rect| r.y + 0.5 * r.height;
@@ -251,8 +252,22 @@ fn order(paragraphs: &[Rect], runs: &[Rect], areas: &[Rect]) -> Vec<usize> {
         let (a, b) = (&areas[a], &areas[b]);
         middle(b).total_cmp(&middle(a)).then(a.x.total_cmp(&b.x))
     });
+    let next = |a: &Rect, b: &Rect| level(a, b) && (a.x >= b.x + b.width || b.x >= a.x + a.width);
+    let above = |r: &Rect, table: &Rect| top(r) > middle(table);
+    let sorted = |table: &Rect| {
+        let own = paragraphs
+            .iter()
+            .filter(|r| r.x < table.x + table.width && table.x < r.x + r.width);
+        own.skip_while(|r| above(r, table))
+            .all(|r| !above(r, table))
+    };
+    let beside = |i: usize| {
+        let table = &areas[i];
+        runs.iter().any(|r| level(r, table))
+            || areas.iter().any(|other| next(other, table)) && sorted(table)
+    };
     let (parting, inner): (Vec<usize>, Vec<usize>) =
-        (tables.into_iter()).partition(|&i| !runs.iter().any(|r| level(r, &areas[i])));
+        (tables.into_iter()).partition(|&i| !beside(i));
     let band = |r: &Rect| parting.partition_point(|&i| middle(&areas[i]) > top(r));
     let mut bands: Vec<Vec<usize>> = vec![Vec::new(); parting.len() + 1];
     for (at, r) in paragraphs.iter().enumerate() {
@@ -271,7 +286,7 @@ fn order(paragraphs: &[Rect], runs: &[Rect], areas: &[Rect]) -> Vec<usize> {
                 continue;
             }
             first = first.or(Some(at));
-            wrong += if top(r) <= middle(table) { 1 } else { -1 };
+            wrong += if above(r, table) { -1 } else { 1 };
             if wrong < fewest {
                 (fewest, best) = (wrong, Some(at + 1));
             }
@@ -306,6 +321,19 @@ mod tests {
         let texts = [left.to_vec(), right[1..].to_vec()].concat();
         assert_eq!(order(&texts, &texts, &table), [0, 1, 3, 2]);
         assert_eq!(order(&left, &left, &table), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_table_beside_another_one_stands_in_its_column() {
+        // Nothing but the other table stands beside each of them.
+        let left = [at(50., 700., 200., 12.), at(50., 450., 200., 12.)];
+        let right = [at(300., 700., 200., 12.)];
+        let texts = [&left[..], &right].concat();
+        let tables = [at(50., 500., 200., 100.), at(300., 480., 200., 150.)];
+        assert_eq!(order(&texts, &texts, &tables), [0, 3, 1, 2, 4]);
+        // The first view has the line below the left one first, so the places decide.
+        let texts = [left[1], left[0], right[0]];
+        assert_eq!(order(&texts, &texts, &tables), [1, 2, 4, 3, 0]);
     }
 
     #[test]

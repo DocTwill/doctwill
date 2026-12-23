@@ -69,7 +69,16 @@ fn identify(
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| !n.is_empty());
     let mut package = None;
-    let content = match signature(data, named) {
+    let found = match signature(data, named) {
+        // A C program that holds an icon is a picture only by its name.
+        Content::Proven(Format::Xbm | Format::Xpm)
+            if file.is_some() && !named.is_some_and(Format::is_picture) =>
+        {
+            Content::Text
+        }
+        found => found,
+    };
+    let content = match found {
         Content::Encrypted if matches!(named, Some(Format::Pbix | Format::Pbit)) => {
             return Err(crate::powerbi::protected());
         }
@@ -307,6 +316,28 @@ pub fn label(format: Format) -> &'static str {
         Emf => "emf",
         Wmf => "wmf",
         Svg => "svg",
+        Sgi => "sgi",
+        Ras => "ras",
+        Xbm => "xbm",
+        Xpm => "xpm",
+        Xwd => "xwd",
+        Wbmp => "wbmp",
+        Qoi => "qoi",
+        Hdr => "hdr",
+        Exr => "exr",
+        Dpx => "dpx",
+        Cin => "cin",
+        Fits => "fits",
+        Dds => "dds",
+        Iff => "iff",
+        Gem => "gem",
+        Pix => "pix",
+        Pgx => "pgx",
+        Pic => "pic",
+        Pcd => "pcd",
+        Cals => "cals",
+        Jbig2 => "jbig2",
+        Dcm => "dcm",
     }
 }
 
@@ -369,6 +400,28 @@ pub fn describe(format: Format) -> &'static str {
         Emf => "an EMF picture",
         Wmf => "a WMF picture",
         Svg => "an SVG drawing",
+        Sgi => "an SGI picture",
+        Ras => "a Sun raster picture",
+        Xbm => "an XBM picture",
+        Xpm => "an XPM picture",
+        Xwd => "an XWD screen dump",
+        Wbmp => "a WBMP picture",
+        Qoi => "a QOI picture",
+        Hdr => "a Radiance HDR picture",
+        Exr => "an OpenEXR picture",
+        Dpx => "a DPX film scan",
+        Cin => "a Cineon film scan",
+        Fits => "a FITS picture",
+        Dds => "a DDS picture",
+        Iff => "an IFF picture",
+        Gem => "a GEM picture",
+        Pix => "an Alias PIX picture",
+        Pgx => "a PGX picture",
+        Pic => "a PC Paint picture",
+        Pcd => "a Kodak Photo CD picture",
+        Cals => "a CALS raster",
+        Jbig2 => "a JBIG2 picture",
+        Dcm => "a DICOM picture",
     }
 }
 
@@ -407,7 +460,10 @@ fn signature(data: &[u8], named: Option<Format>) -> Content {
     let picture =
         crate::pictures::identify(data).filter(|f| *f != Svg || data.starts_with(&[0x1f, 0x8b]));
     if let Some(format) = picture
-        && !matches!(format, Pnm | Pict | Tga | Jxl)
+        && !matches!(
+            format,
+            Pnm | Pict | Tga | Jxl | Wbmp | Xbm | Xpm | Gem | Pix | Pic
+        )
     {
         return Content::Proven(format);
     }
@@ -440,7 +496,7 @@ fn signature(data: &[u8], named: Option<Format>) -> Content {
     // Short or offset signatures cannot displace an archive, a PDF
     // with a prefix, or a text file that starts with a Netpbm-like label.
     if let Some(format) = picture
-        && !(format == Pnm && named.is_some_and(textual))
+        && !(matches!(format, Pnm | Wbmp | Gem | Pix | Pic) && named.is_some_and(textual))
     {
         return Content::Proven(format);
     }
@@ -462,6 +518,12 @@ fn signature(data: &[u8], named: Option<Format>) -> Content {
     // No signature contradicts a name that says text, and its reader takes any text.
     if named.is_some_and(textual) {
         return Content::Text;
+    }
+    if named.is_none_or(Format::is_picture)
+        && let Some(kind) = crate::pictures::foreign(data)
+        && !data.starts_with(b"%!PS")
+    {
+        return Content::Foreign(kind);
     }
     // The first line of StarWriter for DOS is text, so a name that says text keeps the file.
     if data.starts_with(br".\\\ WRITER ") {
@@ -1252,7 +1314,7 @@ fn page(head: &str) -> bool {
 /// RFC 5322 header fields from the first line. Every message has at least the
 /// two that RFC 5322 requires (the date and the originator), and at least one
 /// field must be one that only mail uses.
-fn mail(head: &str) -> bool {
+pub(super) fn mail(head: &str) -> bool {
     const KNOWN: [&str; 18] = [
         "from",
         "to",
