@@ -5654,10 +5654,12 @@ impl<'doc> TextExtractor<'doc> {
                     if rc.in_text(i) {
                         // Text recognition gives each word the size and the
                         // place of its box. The box of a word with a letter
-                        // that reaches below the line is larger and lower.
+                        // that reaches below the line is larger and lower, by
+                        // a tenth of its size at least: a word that is nearer
+                        // stands on the line already.
                         let line = rc.span_line[j];
                         if bfs <= sfs * 1.5
-                            && y_offset > 0.0
+                            && y_offset >= bfs * 0.1
                             && y_offset <= bfs * WORD_SHIFT
                             && dx <= bfs * 0.5
                             && written(j)

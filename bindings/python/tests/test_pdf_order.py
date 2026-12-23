@@ -773,6 +773,23 @@ def test_a_letter_that_reaches_below_a_scanned_line_stays_in_it(tmp_path):
     assert text.strip() == "http://our.eu/the-meeting last"
 
 
+def test_the_words_of_a_scanned_line_keep_their_order_at_uneven_heights(tmp_path):
+    """Each word has a baseline of its own. One that is larger and hardly lower than the next word went up to it, and
+    a word behind both stood ahead of them."""
+    boxes = [
+        (179.28, 347.28, 9.0, "The founders "),
+        (238.80, 345.60, 8.5, "of the bank "),
+        (227.52, 314.16, 10.5, "notice, "),
+        (270.80, 314.40, 8.5, "served on "),
+        (315.20, 314.64, 9.0, "the debtor "),
+        (367.70, 314.64, 10.5, "and/or "),
+        (404.90, 314.88, 11.0, "others "),
+    ]
+    content = b"".join(t(x, H - y, word, size=size) for x, y, size, word in boxes)
+    text, _ = read(tmp_path / "scan.pdf", content)
+    assert " ".join(text.split()) == "".join(box[-1] for box in boxes).strip()
+
+
 def table_of_numbers(x, top, seed, rows):
     """Labels of different lengths with two numbers each, painted one column after the other."""
     told, painted = [], [b"", b"", b""]
