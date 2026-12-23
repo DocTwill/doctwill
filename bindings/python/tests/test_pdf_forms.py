@@ -1437,6 +1437,19 @@ def test_a_sign_that_nobody_knows_is_a_tick_only_in_the_box(tmp_path, told):
     assert " ".join(read.split()) == "Yes □ No ☒"
 
 
+@pytest.mark.parametrize("high", [0, 2, 4])
+def test_a_blank_that_stands_higher_than_its_line_tears_nothing(tmp_path, high):
+    """Word sets the blank behind a box a little higher than the label. It stood alone, behind the label, and
+    the next box began a paragraph of its own."""
+    draw = word(60, 720, "The title of the property is held by the society that asks for the exemption.")
+    draw += word(60, 700, "Property was acquired by")
+    for x, name, more in ((186, "Deed", ""), (236, "Contract", " on the day that the deed of the county shows")):
+        draw += square(x, 698, 9) + word(x + 10, 700 + high, " ") + word(x + 14, 700, name + more)
+    draw += word(60, 686, "or by an instrument in the office of the recorder of the county.")
+    found = doctwill.load(form(tmp_path / "deed.pdf", [], [], more={4: stream(draw.encode())})).content
+    assert "Property was acquired by ☐ Deed ☐ Contract on the day that the deed of the county shows or" in found
+
+
 def test_a_word_printed_inside_a_box_is_its_label(tmp_path):
     words = [HEAD, (72, 700, 8, "Title:")]
     words += [

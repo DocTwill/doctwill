@@ -74,13 +74,17 @@ struct Covered {
 
 impl Beside {
     pub fn of(spans: &[TextSpan]) -> Self {
+        Self::index(spans, |s| !s.text.trim().is_empty())
+    }
+
+    fn index(spans: &[TextSpan], wanted: impl Fn(&TextSpan) -> bool) -> Self {
         let upright = |(_, s): &(usize, &TextSpan)| {
             s.rotation_degrees == 0.0
                 && s.wmode == 0
                 && s.artifact_type.is_none()
                 && s.bbox.y.is_finite()
                 && s.bbox.x.is_finite()
-                && !s.text.trim().is_empty()
+                && wanted(s)
         };
         let runs = spans.iter().enumerate().filter(upright);
         let mut lines: Vec<_> = runs.map(|(i, s)| (s.bbox.y, i)).collect();
@@ -683,6 +687,7 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
         return Vec::new();
     }
     let (words, boxes) = (Beside::of(spans), Beside::of(&signs));
+    let blanks = Beside::index(spans, |s| s.text.trim().is_empty());
     let leads: Vec<bool> = spans.iter().map(|s| is_leader(&s.text)).collect();
     let rtl = |s: &TextSpan| s.text.chars().any(crate::text::bidi::rtl_letter);
     let rtl: Vec<bool> = spans.iter().map(rtl).collect();
@@ -789,7 +794,7 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
                     }
                 }
                 put(&mut spans[run], &sign, side == 1);
-                drop_blanks(spans, run);
+                drop_blanks(spans, run, &blanks);
             }
             _ => left.push((sign, anchor)),
         }
@@ -822,23 +827,16 @@ fn put(run: &mut TextSpan, sign: &TextSpan, before: bool) {
     run.bbox.width = right - run.bbox.x;
 }
 
-/// Leave out the blanks painted beside a run that lie within it since a sign was put to it. Read
-/// from the left to the right they would stand behind it, far before the next words of the line.
-fn drop_blanks(spans: &mut [TextSpan], run: usize) {
-    let (before, rest) = spans.split_at_mut(run);
-    let Some((own, after)) = rest.split_first_mut() else {
-        return;
-    };
-    let blank = |s: &TextSpan| {
-        let level = (s.bbox.y - own.bbox.y).abs() <= 0.5 * own.font_size;
-        let within = s.bbox.x >= own.bbox.x && s.bbox.right() <= own.bbox.right();
-        s.text.trim().is_empty() && level && within
-    };
-    for run in before.iter_mut().rev().take_while(|s| blank(s)) {
-        run.text.clear();
-    }
-    for run in after.iter_mut().take_while(|s| blank(s)) {
-        run.text.clear();
+/// Leave out the blanks that lie within a run since a sign was put to it. Read from the left to the right they
+/// would stand behind it, far before the next words of the line. They can stand a little higher than the words.
+fn drop_blanks(spans: &mut [TextSpan], run: usize, blanks: &Beside) {
+    let (place, half) = (spans[run].bbox, 0.5 * spans[run].font_size);
+    for j in blanks.near(place.y - half, place.y + half) {
+        let own = &spans[j].bbox;
+        let level = (own.y - place.y).abs() <= half;
+        if level && own.x >= place.x && own.right() <= place.right() {
+            spans[j].text.clear();
+        }
     }
 }
 
