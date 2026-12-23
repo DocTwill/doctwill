@@ -18,6 +18,8 @@ use std::{
 
 /// The most characters of a title, a label or a name that passages repeat.
 pub(super) const LABEL: usize = 120;
+/// Repeats of at most so many bytes in a table cost less than its reader gains by them.
+const CHEAP: usize = 1000;
 /// So many rows show how much room the columns need.
 const SAMPLE: usize = 64;
 /// At most so many columns tell the rows apart.
@@ -194,7 +196,7 @@ pub fn titled_pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Re
         _ => 0..0,
     };
     let mut filler = Filler::new(doc, at, &texts, head.clone(), room, style, above);
-    let mut rows = Rows::new(table);
+    let mut rows = Rows::new(table).once(filler.grid.once);
     let mut filled = false;
     for (i, text) in texts.iter().enumerate() {
         if i > 0 && !same_area(&blocks[i - 1].source, &blocks[i].source) {
@@ -253,7 +255,7 @@ impl Row<'_> {
         cells.filter(|cell| cell.filled())
     }
 
-    /// Whether a cell reaches down into this row with a text that is too long to be repeated.
+    /// Whether a cell reaches down into this row with a text that is not repeated.
     fn below(&self, cell: &Cell) -> bool {
         cell.row < self.number && cell.long
     }
@@ -283,7 +285,7 @@ impl Row<'_> {
 
 /// The cell with no more than the start of a long text.
 fn brief<'r>(cell: &'r Cell) -> Cell<'r> {
-    match cell.long {
+    match cell.long && !short(&cell.text) {
         true => cell.with(index::escape(&shorten(
             &index::plain(&cell.text),
             LABEL - 1,
@@ -590,6 +592,9 @@ struct Grid {
     /// cells, their borders only stand at different places, and each cell belongs to one name. The
     /// columns of a worksheet are its own, not made of borders.
     spread: bool,
+    /// Whether a text that reaches down stands only in the first row of its cell and of a passage. So it
+    /// is where the rows below would get more of such texts than the table has text.
+    once: bool,
     /// Whether `←` and `↑` stand where a merged cell reaches and its text is not repeated, so that an
     /// empty cell is always one without a text. Where only the borders of the rows stand at other
     /// places, no cell is merged.
@@ -603,11 +608,13 @@ impl Grid {
     /// `head` is the number of rows up to the names. `sheet` is true for a table of a worksheet.
     fn read(table: &Table, texts: &[&str], head: usize, sheet: bool) -> Self {
         let mut places: Vec<_> = (0..table.columns).collect();
+        let once = Self::repeats(table, texts, head);
         if places.len() < 2 || !table.merges.iter().any(|merge| merge.colspan > 1) {
             return Self {
                 named: places.clone(),
                 places,
                 spread: false,
+                once,
                 signs: !table.merges.is_empty(),
                 blank: "",
             };
@@ -620,7 +627,7 @@ impl Grid {
         let (mut own, mut more) = (0, vec![0_isize; table.columns + 1]);
         let mut even = !sheet && table.merges.iter().all(|merge| merge.rowspan < 2);
         let mut count = None;
-        let mut rows = Rows::new(table);
+        let mut rows = Rows::new(table).once(once);
         for (i, text) in texts.iter().enumerate() {
             let cells = rows.read(text);
             if cells.len() > 1 {
@@ -674,9 +681,32 @@ impl Grid {
             places,
             named,
             spread: all <= own && !even,
+            once,
             signs: !even,
             blank: if titled { "  |" } else { "" },
         }
+    }
+
+    /// Whether the texts that reach down take more in the rows below their first one than all texts of
+    /// these rows do once. In a small table they cost little, and each row tells its labels.
+    fn repeats(table: &Table, texts: &[&str], head: usize) -> bool {
+        if table.merges.iter().all(|merge| merge.rowspan < 2) {
+            return false;
+        }
+        let (mut own, mut again) = (0, 0);
+        let mut rows = Rows::new(table);
+        for (i, text) in texts.iter().enumerate() {
+            let cells = rows.read(text);
+            for cell in cells.iter().filter(|cell| i >= head && cell.filled()) {
+                let size = cell.text.len() + 3;
+                match cell.row < i {
+                    true if cell.long => {}
+                    true => again += size,
+                    false => own += size,
+                }
+            }
+        }
+        again > own.max(CHEAP)
     }
 
     /// Whether a cell is as wide as the table, which has several columns. One without any text at the
@@ -761,7 +791,7 @@ impl<'a> Filler<'a> {
         };
         let (mut own, mut whole) = (Vec::new(), true);
         let mut tagged = Tagged::default();
-        let mut rows = Rows::new(table);
+        let mut rows = Rows::new(table).once(grid.once);
         for (i, text) in texts.iter().enumerate().take(head.end + SAMPLE) {
             let mut cells = rows.read(text);
             if i < head.start {
@@ -775,7 +805,10 @@ impl<'a> Filler<'a> {
                 continue;
             }
             for cell in cells.iter().filter(|cell| cell.filled()) {
-                let chars = cell.text.chars().count();
+                let chars = match cell.row < i && cell.long {
+                    true => 1,
+                    false => cell.text.chars().count(),
+                };
                 if grid.spread && !cell.long {
                     for c in (cell.column + 1..=cell.right).filter(|&c| grid.own(c)) {
                         sample.columns[c].chars += chars;
