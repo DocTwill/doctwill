@@ -1617,8 +1617,29 @@ impl Titles {
 }
 
 impl Composer<'_> {
+    /// Whether each field of a row is a heading of the first view, and they stand far apart: the titles of
+    /// tables beside each other, painted in one line. Elsewhere such a line can be the names of columns or
+    /// the marks of a chart.
+    fn titles(&self, row: &Row) -> bool {
+        let known = |c| self.headings.contains_key(&clean_key(&paint::cell_text(c)));
+        let mut pairs = row.cells.windows(2);
+        self.evidence.paired
+            && (2..=4).contains(&row.cells.len())
+            && pairs.all(|pair| pair[1].x0 - pair[0].x1 > 2.5 * row.em())
+            && row.cells.iter().all(known)
+    }
+
     fn text(&mut self, rows: &[Row]) {
         if rows.is_empty() {
+            return;
+        }
+        if let [row] = rows
+            && self.titles(row)
+        {
+            for cell in &row.cells {
+                let cells = vec![cell.clone()];
+                self.text(&[Row { cells }]);
+            }
             return;
         }
         // The lines of captions side by side belong together, however short they are.

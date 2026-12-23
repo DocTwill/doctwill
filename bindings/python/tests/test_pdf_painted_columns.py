@@ -326,6 +326,47 @@ def test_figures_of_a_lower_group_stay_out_of_the_row_above(tmp_path):
     ), text
 
 
+def test_the_title_of_a_page_is_no_row_of_the_right_one_of_two_tables(tmp_path):
+    """The title is painted right before the names of the right table. As a row of it that table would reach over the
+    left one, and come first."""
+    east = [
+        ("Tugs", "26", "15"),
+        ("Ferries", "373", "319"),
+        ("Barges", "42", "34"),
+        ("Trawlers", "213", "193"),
+    ]
+    west = [
+        ("Yachts", "16", "10"),
+        ("Dredgers", "24", "18"),
+        ("Tankers", "377", "287"),
+        ("Cutters", "81", "250"),
+    ]
+    titles = t(83, 69, "Ships in the east", 12, b"F2") + t(330, 69, "Ships in the west", 12, b"F2")
+    heads = b"".join(
+        t(x, 91, text)
+        for x, text in (
+            (42, "Kind"),
+            (233, "2019"),
+            (272, "2020"),
+            (322, "Class"),
+            (497, "2019"),
+            (550, "2020"),
+        )
+    )
+    # The rows of the two do not stand on one line.
+    left = by_column(east * 3, [42, 252, 291], 114)
+    names = b"".join(t(322, 107 + 16 * i, name) for i, (name, *_) in enumerate(west * 4))
+    figures = b"".join(
+        right(x, 107 + 16 * i, row[c]) for c, x in ((1, 517), (2, 570)) for i, row in enumerate(west * 4)
+    )
+    content = left + t(255, 47, "Harbour report", 14, b"F2") + names + figures + heads + titles
+    text = load(tmp_path, content)
+    found = rows(text)
+    assert ["Ferries", "373", "319"] in found and ["Tankers", "377", "287"] in found, text
+    order = [text.find(word) for word in ("# Harbour report", "# Ships in the east", "Tugs", "Yachts")]
+    assert -1 < order[0] < order[1] < order[2] < order[3], text
+
+
 def test_a_plot_does_not_change_the_order_of_the_columns_below_it(tmp_path):
     """The text of the page is painted first, then a plot above both columns and the axis of another one in the left
     column. No order of the paint and no order by place fits, so the page keeps the one that it had."""
