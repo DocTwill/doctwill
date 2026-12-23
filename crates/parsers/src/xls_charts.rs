@@ -61,11 +61,15 @@ impl Sheets<'_> {
             let Some(start) = drawn.chart else {
                 continue;
             };
+            // Each of the others could name as many cells as the one that found no room.
+            if let Some((count, _)) = &mut full {
+                *count += 1;
+                continue;
+            }
             let (part, notes) = match plots.part(&self.records, start, cells) {
                 Ok(found) => found,
                 Err(Full::Workbook) => {
-                    let limit = ("max_cells", out.limits.max_cells);
-                    full.get_or_insert((0, limit)).0 += 1;
+                    full = Some((1, ("max_cells", out.limits.max_cells)));
                     continue;
                 }
                 Err(Full::Chart) => {
@@ -80,9 +84,7 @@ impl Sheets<'_> {
                 description: drawn.description,
             };
             let mut lines = plots.lines(&self.records);
-            if let Some(limit) = old(out, name, chart, dates, &mut lines)? {
-                full.get_or_insert((0, limit)).0 += 1;
-            }
+            full = old(out, name, chart, dates, &mut lines)?.map(|limit| (1, limit));
         }
         if let Some((count, limit)) = full {
             room::missing(out, "chart", &format!("sheet {name}"), count, limit);
