@@ -445,6 +445,60 @@ fn is_letter(path: &PathContent) -> bool {
         && !outline(path)
 }
 
+/// How many empty frames a page has that somebody can write a line into: names, dates and numbers of a form.
+pub(super) fn frames(paths: &[PathContent], spans: &[TextSpan]) -> usize {
+    use PathOperation::{ClosePath, LineTo, MoveTo, Rectangle};
+    let mut found: Vec<Rect> = Vec::new();
+    let drawn = paths.iter().filter(|path| {
+        !path.unseen && dark(&path.stroke_color, 0.9) && !dark(&path.fill_color, 0.8)
+    });
+    for path in drawn {
+        let whole = matches!(
+            path.operations[..],
+            [MoveTo(..), LineTo(..), LineTo(..), LineTo(..), ClosePath]
+                | [MoveTo(..), LineTo(..), LineTo(..), LineTo(..), LineTo(..)]
+                | [
+                    MoveTo(..),
+                    LineTo(..),
+                    LineTo(..),
+                    LineTo(..),
+                    LineTo(..),
+                    ClosePath
+                ]
+        );
+        let whole = whole.then_some(path.bbox);
+        let parts = path.operations.iter().filter_map(|step| match *step {
+            Rectangle(x, y, w, h) => Some(Rect::new(x.min(x + w), y.min(y + h), w.abs(), h.abs())),
+            _ => None,
+        });
+        for place in whole.into_iter().chain(parts) {
+            let sized = place.width >= 30.0 && (9.0..=45.0).contains(&place.height);
+            let near = |a: f32, b: f32| (a - b).abs() < NEAR;
+            let again = |other: &Rect| near(other.x, place.x) && near(other.y, place.y);
+            if sized && !found.iter().any(again) {
+                found.push(place);
+            }
+        }
+        if found.len() > MAX_NEAR {
+            break;
+        }
+    }
+    let mut left = MAX_LINES;
+    let mut is_free = |place: &&Rect| {
+        left = left.saturating_sub(spans.len());
+        let holds = |run: &TextSpan| {
+            let (b, middle) = (&run.bbox, run.bbox.y + 0.3 * run.font_size);
+            let across = b.right().min(place.right()) - b.x.max(place.x);
+            across > 1.0 && (place.y..place.y + place.height).contains(&middle)
+        };
+        left > 0
+            && !spans
+                .iter()
+                .any(|run| !run.text.trim().is_empty() && holds(run))
+    };
+    found.iter().filter(|place| is_free(place)).count()
+}
+
 /// The places of the signs of boxes in the text of a page. Somebody can have drawn a tick into them.
 pub(super) fn printed_boxes(spans: &[TextSpan]) -> Vec<Rect> {
     let mut found = Vec::new();

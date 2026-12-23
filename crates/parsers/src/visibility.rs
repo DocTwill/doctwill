@@ -145,6 +145,8 @@ pub(crate) struct Hidden {
     pub frozen: u32,
     /// The part after the cells: filters, validation, controls and links to other parts.
     pub rest: String,
+    /// The relations of a sheet that has links in that part
+    pub relations: String,
     /// What follows the cells is too long to keep.
     pub cut: bool,
     /// The member ended with an unfinished worksheet, or the tail
@@ -1515,7 +1517,13 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
             .filter(|rels_part| crate::sheet_media::find(&archive, rels_part).is_some())
             .is_some_and(
                 |rels_part| match crate::tree::text(&mut archive, &rels_part) {
-                    Ok(xml) => xml.contains("/comments") || xml.contains("/threadedComment"),
+                    Ok(xml) => {
+                        let notes = xml.contains("/comments") || xml.contains("/threadedComment");
+                        if crate::sheet_links::names_links(&info.rest) {
+                            info.relations = xml;
+                        }
+                        notes
+                    }
                     Err(_) => info.cut || info.rest.contains("legacyDrawing"),
                 },
             );

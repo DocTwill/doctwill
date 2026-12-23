@@ -3,6 +3,7 @@
 //! builder and table renderer, and each block names the picture, reader and
 //! model it came from. Text inside a picture is data: nothing in an answer
 //! changes what is read next.
+use super::together::{self, Given};
 use super::{Answer, MIN_CONFIDENCE, Recognizer, Services, Session, digest};
 use crate::picture::{self, Piece};
 use doctwill_core::{
@@ -45,6 +46,36 @@ impl Place {
     }
 }
 
+/// One piece as the recognizer is asked for it.
+#[derive(Clone)]
+pub(crate) struct Ask {
+    /// The digest of its bytes, and of the pages beside it.
+    pub id: String,
+    pub sent: Sent,
+    /// Empty where its answer is there already.
+    pub bytes: Vec<u8>,
+}
+
+impl Ask {
+    fn new(piece: Piece, neighbors: &[Vec<u8>]) -> Self {
+        let mut id = digest(&piece.bytes);
+        for page in neighbors {
+            id.push_str(&digest(page));
+        }
+        let sent = Sent {
+            media_type: piece.media_type.into(),
+            width: piece.width,
+            height: piece.height,
+            bytes: piece.bytes.len(),
+        };
+        Self {
+            id,
+            sent,
+            bytes: piece.bytes,
+        }
+    }
+}
+
 /// What one answer amounts to.
 enum Verdict {
     Text(String, Option<f64>),
@@ -52,6 +83,13 @@ enum Verdict {
     Refused,
     Cut,
     Unsure(f64),
+}
+
+/// A picture, or what is known of a page whose answer is there.
+#[derive(Clone, Copy)]
+pub(crate) enum Look<'a> {
+    Pixels(&'a RgbImage),
+    Drawn(&'a together::Drawn),
 }
 
 impl Session<'_> {
@@ -96,7 +134,7 @@ impl Session<'_> {
     pub(crate) fn read(
         &mut self,
         out: &mut Builder,
-        image: &RgbImage,
+        look: Look,
         place: Place,
     ) -> Result<Option<String>> {
         let Some(provider) = self.services.ocr.clone() else {
@@ -107,8 +145,14 @@ impl Session<'_> {
             self.incomplete = true;
             return Ok(None);
         }
+        if let Some(gathered) = &mut self.gathered {
+            gathered.seen = true;
+        }
         let (who, model) = callback(|| provider.reader());
-        let sha = picture::digest(image);
+        let (width, height, sha) = match look {
+            Look::Pixels(image) => (image.width(), image.height(), picture::digest(image)),
+            Look::Drawn(drawn) => (drawn.width, drawn.height, drawn.sha256.clone()),
+        };
         let index = out.doc.readings.len();
         let start = out.doc.blocks.len();
         let mut reading = Reading {
@@ -120,8 +164,8 @@ impl Session<'_> {
             provider: who,
             model,
             confidence: None,
-            width: image.width(),
-            height: image.height(),
+            width,
+            height,
             sha256: sha.clone(),
             sent: Vec::new(),
             frame: place.frame,
@@ -136,8 +180,12 @@ impl Session<'_> {
             out.doc.readings.push(reading);
             return Ok(None);
         }
-        self.seen.insert(sha, index);
-        if let Some(reason) = place.skip.or_else(|| picture::no_text(image)) {
+        self.seen.insert(sha.clone(), index);
+        let no_text = || match look {
+            Look::Pixels(image) => picture::no_text(image),
+            Look::Drawn(_) => None,
+        };
+        if let Some(reason) = place.skip.or_else(no_text) {
             reading.status = ReadStatus::NoText;
             reading.reason = Some(format!("Not sent: {reason}."));
             self.stats.no_text += 1;
@@ -148,38 +196,47 @@ impl Session<'_> {
             reading.reason = Some(sentence.clone());
             return self.unread(out, reading);
         }
-        let profile = picture::profile(callback(|| provider.profile()));
-        let pieces = match picture::prepared(
-            image,
-            // Only enlargement and tiling use the estimated letter height.
-            place.line.or_else(|| {
-                (profile.enlarge
-                    || image.width().min(image.height()) < profile.min_side
-                    || image.width().max(image.height())
-                        > profile.useful_side.min(profile.max_side)
-                    || u64::from(image.width()) * u64::from(image.height()) > profile.useful_pixels)
-                    .then(|| picture::line_height(image))
-                    .flatten()
-            }),
-            profile,
-            &out.limits,
-            place.png,
-        ) {
-            Ok(pieces) => pieces,
-            Err(error) => {
-                reading.reason = Some(error.to_string());
-                return self.unread(out, reading);
+        // What was sent for the whole file at once needs no second scaling and encoding.
+        let pieces = match self.given.pieces(&sha, &self.memo) {
+            Some(pieces) => pieces,
+            None => {
+                let Look::Pixels(image) = look else {
+                    reading.reason = Some("the page was not drawn again".into());
+                    return self.unread(out, reading);
+                };
+                let profile = picture::profile(callback(|| provider.profile()));
+                let pieces = picture::prepared(
+                    image,
+                    // Only enlargement and tiling use the estimated letter height.
+                    place.line.or_else(|| {
+                        (profile.enlarge
+                            || image.width().min(image.height()) < profile.min_side
+                            || image.width().max(image.height())
+                                > profile.useful_side.min(profile.max_side)
+                            || u64::from(image.width()) * u64::from(image.height())
+                                > profile.useful_pixels)
+                            .then(|| picture::line_height(image))
+                            .flatten()
+                    }),
+                    profile,
+                    &out.limits,
+                    place.png,
+                );
+                match pieces {
+                    Ok(pieces) => (pieces.into_iter())
+                        .map(|piece| Ask::new(piece, &place.neighbors))
+                        .collect(),
+                    Err(error) => {
+                        reading.reason = Some(error.to_string());
+                        return self.unread(out, reading);
+                    }
+                }
             }
         };
-        reading.sent = pieces
-            .iter()
-            .map(|p| Sent {
-                media_type: p.media_type.into(),
-                width: p.width,
-                height: p.height,
-                bytes: p.bytes.len(),
-            })
-            .collect();
+        if let Some(gathered) = &mut self.gathered {
+            gathered.made(sha, &pieces);
+        }
+        reading.sent = pieces.iter().map(|piece| piece.sent.clone()).collect();
         let mut texts = Vec::new();
         let mut lowest: Option<f64> = None;
         let mut status = ReadStatus::Read;
@@ -273,13 +330,10 @@ impl Session<'_> {
     fn ask(
         &mut self,
         provider: &Arc<dyn Recognizer>,
-        piece: &Piece,
+        piece: &Ask,
         neighbors: &[Vec<u8>],
     ) -> Result<std::result::Result<Answer, String>> {
-        let mut id = digest(&piece.bytes);
-        for page in neighbors {
-            id.push_str(&digest(page));
-        }
+        let id = piece.id.clone();
         let key = self.services.cache("ocr", &id);
         if let Some(answer) = self
             .memo
@@ -289,16 +343,32 @@ impl Session<'_> {
             .filter(|a| matches!(verdict(a), Verdict::Text(..)))
         {
             self.stats.hits += 1;
+            if let Some(gathered) = &mut self.gathered {
+                gathered.kept(id, &answer);
+            }
             return Ok(Ok(answer));
         }
-        self.stats.calls += 1;
-        let answer = match callback(|| provider.recognize(&piece.bytes, neighbors)) {
+        if let Some(gathered) = &mut self.gathered {
+            gathered.add(id, &piece.bytes, neighbors, provider.as_ref())?;
+            return Ok(Ok(together::stand_in()));
+        }
+        let given = self.given.take(&id);
+        let together = given.is_some();
+        let answer = given.unwrap_or_else(|| {
+            let answer = callback(|| provider.recognize(&piece.bytes, neighbors));
+            Given::asked(answer)
+        });
+        self.stats.calls += u64::from(answer.asked);
+        let answer = match answer.answer {
             Ok(answer) => answer,
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
                 return Err(Error::Io(error));
             }
             Err(Error::Option(sentence)) if self.answered => {
-                self.stopped = Some(sentence.clone());
+                // The other pictures of the file have their answers, or the same sentence.
+                if !together {
+                    self.stopped = Some(sentence.clone());
+                }
                 return Ok(Err(sentence));
             }
             Err(error @ Error::Option(_)) => return Err(error),

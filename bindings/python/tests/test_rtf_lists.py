@@ -15,7 +15,7 @@ def test_the_letter_that_stands_for_a_bullet(tmp_path):
         + entry(2, r"\f0 o.", "Lettered")
         + entry(0, r"\f3\'b7", "Valves")
     )
-    text = "- Pumps\n    - Two old ones\n        o. Lettered\n- Valves"
+    text = "- Pumps\n    - Two old ones\n        - o. Lettered\n- Valves"
     path = tmp_path / "text.rtf"
     path.write_text(r"{\rtf1\ansi{\fonttbl{\f0 Arial;}{\f1 Courier New;}{\f3 Symbol;}}" + body + "}")
     assert doctwill.load(path).content == text
