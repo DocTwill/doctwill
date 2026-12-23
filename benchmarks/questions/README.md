@@ -1,8 +1,8 @@
 # The questions of the benchmark
 
-DocTwill and five other readers were asked these questions about real files ([results](../../docs/results.md)). Here
-are the questions, their answers and the list of the files, so that anybody can repeat the test or take it with
-another reader.
+DocTwill and five other readers were asked these questions about real files ([results](../../docs/results.md);
+[right or wrong, question by question](graded-0.4.0/README.md)). Here are the questions, their answers and the list of
+the files, so that anybody can repeat the test or take it with another reader.
 
 | Set | Its files | Questions | The file answers | On files | Files searched | For DocTwill 0.4.0 |
 |---|---|---:|---:|---:|---:|---|
