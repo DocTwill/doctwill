@@ -786,6 +786,41 @@ def test_what_stands_between_the_halves_of_a_paragraph(tmp_path, others):
     assert sorted(outside.split()) == sorted(" ".join(text[name] for name in others).split())
 
 
+@pytest.mark.parametrize("gap", [16, 30, 48])
+def test_two_lists_below_titles_of_their_own_are_two(tmp_path, gap):
+    """Their entries begin in small letters and end without a stop."""
+    entries = ["a plan for the winter road", "a new bridge over the river", "a small harbour in the north"]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    for x, title in ((60, "What the town needs"), (240, "What the river gives")):
+        canvas.setFont("Times-Bold", 12)
+        canvas.drawString(x, 660, title)
+        canvas.setFont(FONT, 10)
+        for i, entry in enumerate(entries):
+            canvas.drawString(x, 660 - gap - 20 * i, entry)
+    canvas.save()
+    found = [block.strip("#* ") for block in blocks(tmp_path)]
+    second = found.index("What the river gives")
+    assert found[0] == "What the town needs"
+    assert " ".join(found[1:second]) == " ".join(found[second + 1 :]) == " ".join(entries)
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_two_heads_of_a_page_are_no_titles_of_two_lists(tmp_path, first):
+    """Another title stands between them and the text, which goes on in the next column."""
+    left, right = [*broken(WORDS), *broken(MORE)[:3]], [*broken(MORE)[3:], *broken(THIRD)]
+    heads = [(60, 790, "The river and the town"), (320, 790, "The winter of the flood")]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    texts = [(60, 764, ["What to read"], 12), (60, 740, left, 10), (320, 764, right, 10)]
+    heads = [(x, y, [head], 12) for x, y, head in heads]
+    for x, y, lines, size in [*heads, *texts] if first else [*texts, *heads]:
+        canvas.setFont(FONT, size)
+        for i, line in enumerate(lines):
+            canvas.drawString(x, y - 12 * i, line)
+    canvas.save()
+    found = [block.strip("#* ") for block in blocks(tmp_path)]
+    assert [text for text in found if text in (WORDS, MORE, THIRD)] == [WORDS, MORE, THIRD]
+
+
 def test_a_running_head_is_no_half_of_a_sentence(tmp_path):
     """The line before it ends in a small word, behind which a name can follow."""
     for room in range(230, 170, -1):
