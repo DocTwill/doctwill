@@ -18,12 +18,21 @@ const NEAR: f32 = 0.5;
 /// in neither of them.
 pub(super) fn tables(rows: &[Row]) -> Vec<Range<usize>> {
     let whole = std::iter::once(0..rows.len()).collect();
-    let mut parts = parts(rows);
+    let parts = parts(rows);
     if parts.len() < 2 {
         return whole;
     }
     let count = |part: &Range<usize>| columns::count(&rows[part.clone()]);
     let named = |part: &Range<usize>| complete(&rows[part.clone()]);
+    // Rows that go on in the columns of a part behind a line between them belong to it, if it is a table
+    // with them. Its first names can stand over no column.
+    let longer = |(part, end): (Range<usize>, usize)| {
+        let names = values(&rows[part.clone()]).is_some_and(|first| first > 0);
+        let table = |from: usize| end > part.end && count(&(from..end)).is_some();
+        let more = table(part.start) || names && table(part.start + 1);
+        part.start..if more { end } else { part.end }
+    };
+    let mut parts: Vec<Range<usize>> = parts.into_iter().map(longer).collect();
     let mut counts: Vec<Option<usize>> = parts.iter().map(count).collect();
     // Names of groups that do not stand over their columns are not in the table.
     for (part, own) in parts.iter_mut().zip(&mut counts).skip(1) {
@@ -123,8 +132,9 @@ fn bold(row: &Row) -> bool {
     lines.all(|line| line.bits.iter().all(bold))
 }
 
-/// The rows from each head to the last values below it, and the rows of words that go on below these.
-fn parts(rows: &[Row]) -> Vec<Range<usize>> {
+/// The rows from each head to the last values below it, and the rows of words that go on below these. With
+/// each of them, where the last row with figures ends that stands in its columns above the next head.
+fn parts(rows: &[Row]) -> Vec<(Range<usize>, usize)> {
     let texts: Vec<Vec<String>> = (rows.iter())
         .map(|r| r.cells.iter().map(cell_text).collect())
         .collect();
@@ -167,11 +177,20 @@ fn parts(rows: &[Row]) -> Vec<Range<usize>> {
         }
         Some(top)
     };
-    // A row with as many fields as the last values, each below its own, is of the same table.
-    let follows = |n: usize, last: usize| {
+    // A row with as many fields as the last values, each below its own, is of the same table. So is a
+    // second line behind the labels, if a row above has one there too. A title can stand anywhere.
+    let follows = |n: usize, from: usize, last: usize| {
         let (own, values) = (&rows[n].cells, &rows[last].cells);
         let below = |(c, v): (&Cell, &Cell)| v.x0 < c.x1 && c.x0 < v.x1;
+        let same = |(c, o): (&Cell, &Cell)| (c.x0 - o.x0).abs() < NEAR * c.em();
+        let line = |r: &Row| r.cells.len() == own.len() && own.iter().zip(&r.cells).all(same);
+        let second = n == last + 1 && own.len() < values.len() && own[0].x0 > values[0].x1;
         own.len() == values.len() && own.iter().zip(values).all(below)
+            || second && rows[from..last].iter().any(line)
+    };
+    let figures = |n: usize| {
+        let figure = |f: &String| f.contains(char::is_numeric) || !f.contains(char::is_alphabetic);
+        texts[n].len() > 1 && texts[n].iter().skip(1).all(figure)
     };
     let mut out = Vec::new();
     let (mut from, mut last, mut count) = (0, 0, 0);
@@ -182,11 +201,13 @@ fn parts(rows: &[Row]) -> Vec<Range<usize>> {
             && named(n)
             && let Some(top) = head(n, from, last)
         {
-            let end = (last + 1..top).find(|&n| !follows(n, last));
-            out.push(from..end.unwrap_or(top));
+            let end = (last + 1..top).find(|&n| !follows(n, from, last));
+            let end = end.unwrap_or(top);
+            let more = (end..top).rfind(|&n| figures(n) && follows(n, from, last));
+            out.push((from..end, more.map_or(end, |n| n + 1)));
             (from, count) = (top, 0);
         }
     }
-    out.push(from..rows.len());
+    out.push((from..rows.len(), rows.len()));
     out
 }
