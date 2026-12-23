@@ -16,7 +16,7 @@ use crate::{
     },
     ppt_tables::{read_i32, read_u32, shape_is_table, shape_wordart, wordart_paragraph},
     slide_order::{self, Letters, Node, Order, Side, Thing, beside, share},
-    slide_titles::{self, Hand},
+    slide_titles::{self, Hand, LEVEL},
 };
 use office_oxide::{
     ir::{Element, Heading, Paragraph},
@@ -387,7 +387,7 @@ impl Stage<'_> {
                     lines,
                     seen,
                     level: level(shape.body),
-                    listed: false,
+                    body: false,
                 });
             };
             if grid(at) {
@@ -725,7 +725,7 @@ impl Page {
             elements.extend(art.map(|mut art| match &mut art {
                 Element::Paragraph(Paragraph { content, .. }) if self.head == Some(at) => {
                     Element::Heading(Heading {
-                        level: 1,
+                        level: LEVEL,
                         content: std::mem::take(content),
                         ..Heading::default()
                     })

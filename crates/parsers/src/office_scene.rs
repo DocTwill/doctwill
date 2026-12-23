@@ -663,7 +663,7 @@ impl<'a> Scene<'a> {
                 lines: said.lines,
                 seen,
                 level: spot.level() && !said.down,
-                listed: shape.holder.is_some(),
+                body: shape.holder.is_some(),
             });
         }
         texts

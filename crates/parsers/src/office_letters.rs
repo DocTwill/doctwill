@@ -30,6 +30,8 @@ struct Level {
     bold: Option<bool>,
     /// The side that they lean to.
     lean: Option<Side>,
+    /// Whether each of them has a mark or a number of a list.
+    mark: Option<bool>,
 }
 
 /// What is said of the letters of a text: by itself, by the placeholder that it fills, or for all texts.
@@ -79,6 +81,11 @@ impl Style {
                     own.bold = flag(tag, "b");
                 }
             }
+            name if marks(name).is_some() => {
+                if let Some(own) = self.levels.get_mut(*level) {
+                    own.mark = marks(name);
+                }
+            }
             name => {
                 let own = name.strip_prefix("lvl");
                 if let Some(own) = own.and_then(|own| own.strip_suffix("pPr")) {
@@ -97,6 +104,7 @@ impl Style {
             own.size = own.size.or(below.size);
             own.bold = own.bold.or(below.bold);
             own.lean = own.lean.or(below.lean);
+            own.mark = own.mark.or(below.mark);
         }
         for (own, below) in self.free.iter_mut().zip(below.free) {
             *own = own.or(below);
@@ -105,6 +113,15 @@ impl Style {
         self.open = self.open.or(below.open);
         self.down = self.down.or(below.down);
         self
+    }
+}
+
+/// Whether the element with this name gives a line a mark of a list, or takes it away.
+fn marks(name: &str) -> Option<bool> {
+    match name {
+        "buChar" | "buAutoNum" | "buBlip" => Some(true),
+        "buNone" => Some(false),
+        _ => None,
     }
 }
 
@@ -266,6 +283,7 @@ pub(super) fn read(
                     widths.clear();
                     widths.push(0.0);
                     hand = Hand::new(start);
+                    hand.line.listed = lines.style.levels[level].mark == Some(true);
                     if alone {
                         lines.add(&widths, lines.usual(level), false, None);
                     }
@@ -273,6 +291,7 @@ pub(super) fn read(
                 "pPr" if begun => {
                     level = number(&tag, "lvl").map_or(0, |own| own.clamp(0, 8) as usize);
                     lean = side(&tag, "algn");
+                    hand.line.listed = lines.style.levels[level].mark == Some(true);
                 }
                 "r" | "fld" => (own, weight) = (None, None),
                 "rPr" => {
@@ -299,7 +318,9 @@ pub(super) fn read(
                 }
                 "t" => text = true,
                 "oMath" if !alone => formula += 1,
-                "buChar" | "buAutoNum" | "buBlip" => hand.line.listed = true,
+                name if begun && marks(name).is_some() => {
+                    hand.line.listed = marks(name) == Some(true)
+                }
                 "normAutofit" => {
                     let scale = number(&tag, "fontScale").filter(|scale| *scale > 0);
                     lines.fit = f64::from(scale.unwrap_or(100_000)) / 100_000.0;

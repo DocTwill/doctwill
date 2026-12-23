@@ -19,6 +19,10 @@ const FAR: f64 = 1.5;
 const SLACK: f64 = 0.01;
 /// How much of a title may lie on another text that begins above it. That would be a remark on it.
 const LAID: f64 = 0.25;
+/// The level of a title: that of the deck stands above it.
+pub(crate) const LEVEL: u8 = 2;
+/// The most lines of a title in a placeholder for text. More of them are points without a mark.
+const LINES: usize = 2;
 /// The most words of a text that is alone on its slide. Its letters are larger than these, in tenths of a
 /// point: those of a text box of which nobody has changed the size.
 const ALONE: usize = 12;
@@ -32,6 +36,8 @@ pub(crate) struct Line {
     pub size: u32,
     /// Whether most of it is bold.
     pub bold: bool,
+    /// The size of its last letters, and whether they are bold.
+    pub end: (u32, bool),
     pub rows: f64,
     /// Whether it has a mark or a number of a list, and whether it is nothing but a formula.
     pub listed: bool,
@@ -47,6 +53,8 @@ pub(crate) struct Hand {
     /// The size of its largest letters in hundredths of a point, and how many of them are not bold and are.
     size: Option<i32>,
     heavy: [usize; 2],
+    /// The size of its last letters in hundredths of a point, and whether they are bold.
+    end: (i32, bool),
     /// Whether another one stands above it in its paragraph.
     soft: bool,
 }
@@ -76,6 +84,7 @@ impl Hand {
     pub fn say(&mut self, words: &str, size: i32, bold: bool) {
         if !words.trim().is_empty() {
             self.size = self.size.max(Some(size));
+            self.end = (size, bold);
         }
         self.line.text.push_str(words);
         self.heavy[usize::from(bold)] += words.len();
@@ -84,12 +93,15 @@ impl Hand {
     /// Add it to those of its text if one sees something of it. Its letters are drawn at so much of their
     /// size, and `rows` tells how many rows it takes with letters of a size.
     pub fn end(self, fit: f64, rows: impl FnOnce(f64) -> f64, lines: &mut Vec<Line>) {
-        let Some(size) = self.size.map(|size| f64::from(size) * fit) else {
+        let drawn = |size: i32| f64::from(size) * fit;
+        let tenths = |size: f64| (size / 10.0).round() as u32;
+        let Some(size) = self.size.map(drawn) else {
             return;
         };
         let line = Line {
-            size: (size / 10.0).round() as u32,
+            size: tenths(size),
             bold: self.heavy[1] > self.heavy[0],
+            end: (tenths(drawn(self.end.0)), self.end.1),
             rows: rows(size),
             ..self.line
         };
@@ -105,8 +117,8 @@ pub(crate) struct Text {
     pub seen: [f64; 4],
     /// Whether its lines run across the slide.
     pub level: bool,
-    /// Whether all its lines have marks of a list if they do not say otherwise.
-    pub listed: bool,
+    /// Whether it stands in a placeholder for text, which mostly holds points.
+    pub body: bool,
 }
 
 /// How many of the first lines of a text in a placeholder for the title are the title: all of them if none
@@ -142,7 +154,10 @@ impl Text {
             return None;
         }
         let head = &self.lines[..first(&self.lines)];
-        let list = head.len() > 1 && (self.listed || head.iter().any(|line| line.listed));
+        let points = head.iter().filter(|line| point(&line.text)).count();
+        let list = points > 1
+            || head.len() > 1 && head.iter().any(|line| line.listed)
+            || self.body && head.len() > LINES && !head[1..].iter().all(|line| small(&line.text));
         let says = head.iter().any(|line| !line.formula && letters(&line.text))
             && !head.iter().any(|line| address(&line.text));
         (short(head) && says && !list).then_some(head)
@@ -150,21 +165,22 @@ impl Text {
 }
 
 /// Add a line to those of its text. One behind a `soft` break belongs to the line above unless that stands
-/// out from it. A small letter goes on with a sentence.
+/// out from it. A small letter goes on with a sentence, and so does what follows a small word if the letters
+/// do not change there: "Study of" and "196 stars" are one title.
 fn add(lines: &mut Vec<Line>, line: Line, soft: bool) {
-    let goes_on = |text: &str| {
-        let small = text.trim_start().starts_with(char::is_lowercase);
-        small && !address(text)
-    };
     if let Some(last) = lines.last_mut().filter(|_| soft) {
-        let bolder = last.bold && !line.bold && last.size >= line.size;
-        if goes_on(&line.text) || !(larger(last.size, line.size, ABOVE) || bolder) {
+        let stands_out = |(size, bold): (u32, bool)| {
+            larger(size, line.size, ABOVE) || bold && !line.bold && size >= line.size
+        };
+        let goes_on = small(&line.text) || small_end(&last.text) && !stands_out(last.end);
+        if goes_on && !address(&line.text) || !stands_out((last.size, last.bold)) {
             if line.text.len() > last.text.len() {
                 last.bold = line.bold;
             }
             last.text.push(' ');
             last.text.push_str(&line.text);
             last.size = last.size.max(line.size);
+            last.end = line.end;
             last.rows += line.rows;
             last.formula &= line.formula;
             return;
@@ -222,6 +238,27 @@ pub(crate) fn title(texts: &[Text], height: f64) -> Option<(usize, usize)> {
     let as_bold = |line: &Line| line.bold && line.size >= size;
     let bolder = bold && !others.iter().any(|text| text.lines.iter().any(as_bold));
     (size > largest || size == largest && bolder).then_some((at, head.len()))
+}
+
+/// Whether a line begins with a small letter, as the rest of a sentence does.
+fn small(text: &str) -> bool {
+    text.trim_start().starts_with(char::is_lowercase)
+}
+
+/// Whether the last word of a line is a small one, as "of" and "the" are, which seldom ends a title.
+fn small_end(text: &str) -> bool {
+    let last = text.split_whitespace().next_back().unwrap_or_default();
+    last.chars().count() < 4 && !last.is_empty() && last.chars().all(char::is_lowercase)
+}
+
+/// Whether somebody typed the mark or the number of a list before a line.
+fn point(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let number = first.trim_start_matches('(').strip_suffix(['.', ')']);
+    matches!(first, "-" | "–" | "•" | "·" | "*")
+        || number.is_some_and(|own| {
+            (1..=2).contains(&own.len()) && own.bytes().all(|own| own.is_ascii_digit())
+        })
 }
 
 fn larger(size: u32, other: u32, times: f64) -> bool {
@@ -286,6 +323,7 @@ mod tests {
             text: text.to_owned(),
             size,
             bold,
+            end: (size, bold),
             rows: 1.0,
             ..Line::default()
         }
@@ -296,7 +334,7 @@ mod tests {
             lines: lines.to_vec(),
             seen,
             level: true,
-            listed: false,
+            body: false,
         }
     }
 
@@ -379,8 +417,38 @@ mod tests {
         // A list is no title of several lines.
         let mut list = text(HEAD, &[line("One", 280, false), line("Two", 280, false)]);
         let body = || text(BODY, &[line("Sales grew", 180, false)]);
-        list.listed = true;
+        list.lines[1].listed = true;
         assert_eq!(title(&[list, body()], HEIGHT), None);
+    }
+
+    #[test]
+    fn points_without_a_mark_are_no_title() {
+        let of = |body, lines: &[&str]| {
+            let lines: Vec<Line> = lines.iter().map(|text| line(text, 280, false)).collect();
+            let many = lines.len();
+            let mut head = text(HEAD, &lines);
+            head.body = body;
+            title(
+                &[head, text(BODY, &[line("Sales grew", 180, false)])],
+                HEIGHT,
+            ) == Some((0, many))
+        };
+        assert!(of(false, &["National Chapter", "Poland"]));
+        // Somebody typed the marks, or the numbers.
+        assert!(
+            !of(false, &["- Sales", "- Costs"]) && !of(false, &["Thanks", "- Sales", "- Costs"])
+        );
+        assert!(!of(false, &["1. Sales", "2) Costs"]) && !of(false, &["(1) Sales", "• Costs"]));
+        assert!(of(false, &["Results:", "2. Costs"]) && of(false, &["2025.", "2026. A year"]));
+        // Three lines of a placeholder for text, unless they are one sentence.
+        assert!(of(true, &["National Chapter", "Poland"]));
+        assert!(
+            !of(true, &["Title", "Author", "Source"]) && of(false, &["Title", "Author", "Source"])
+        );
+        assert!(of(
+            true,
+            &["A reader", "designed for labs", "that supports your work"]
+        ));
     }
 
     #[test]
@@ -404,6 +472,26 @@ mod tests {
         assert_eq!(
             of(&[("A", 400, false), ("www.b.org", 200, false)]),
             two("A", "www.b.org")
+        );
+    }
+
+    #[test]
+    fn a_title_whose_letters_change_before_the_break_goes_on_behind_a_small_word() {
+        let of = |above: &str, end: (u32, bool), below: &str| {
+            let mut lines = vec![Line {
+                end,
+                ..line(above, 440, true)
+            }];
+            add(&mut lines, line(below, 280, false), true);
+            lines.len()
+        };
+        assert_eq!(of("The stars Analysis of", (280, false), "196 stars"), 1);
+        // The letters change at the break, the words above it are complete, or an address follows.
+        assert_eq!(of("The stars Analysis of", (440, true), "196 stars"), 2);
+        assert_eq!(of("The stars Analysis", (280, false), "Ada Novak"), 2);
+        assert_eq!(
+            of("The stars Analysis of", (280, false), "www.stars.org"),
+            2
         );
     }
 

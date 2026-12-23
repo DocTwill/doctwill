@@ -161,7 +161,7 @@ SEEN = {
 @pytest.mark.parametrize("case", SEEN)
 def test_white_letters_show_on_a_dark_ground(case, tmp_path):
     doc, texts = everything(SEEN[case](), tmp_path)
-    assert doc.content == "# Yield\n\nSEEN"
+    assert doc.content == "## Yield\n\nSEEN"
     assert NOTE not in doc.warnings and "incomplete" not in doc.metadata
     assert sum("SEEN" in str(each) for each in texts) == len(texts) - 1
 
@@ -260,4 +260,4 @@ def test_dark_letters_stay_as_they_are(tmp_path):
             pictures=(record,),
             listed=(named(record, 0),),
         )
-        assert everything(data, tmp_path)[0].content == "# Yield\n\nSEEN"
+        assert everything(data, tmp_path)[0].content == "## Yield\n\nSEEN"
