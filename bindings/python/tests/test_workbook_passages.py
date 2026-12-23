@@ -424,7 +424,7 @@ def test_a_question_above_its_answers_names_no_columns(tmp_path, look):
         for q, what in enumerate(["paint", "sweep", "mend", "count"]):
             sheet.merge_range(4 * q, 0, 4 * q + 3, 0, f"{q + 1}.")
             sheet.merge_range(4 * q, 1, 4 * q, 2, f"Who can {what} the sheds?", look)
-            lines.append(f"{q + 1}. | Who can {what} the sheds?")
+            lines.append(f"{q + 1}. | Who can {what} the sheds? | ←")
             for k, who in enumerate(["Anna", "Bela", "Carl"]):
                 sheet.write_row(4 * q + k + 1, 1, ["ABC"[k], f"{who} can {what} them"])
                 lines.append(f"{q + 1}. | {'ABC'[k]} | {who} can {what} them")

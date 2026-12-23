@@ -577,8 +577,13 @@ impl Widths<'_> {
 /// How the rows of a table with cells over several columns are written.
 struct Grid {
     /// The place of each column in a row. A column in which no text begins has nothing of its own
-    /// to say and shares the place of the one before it.
+    /// to say and shares the place of the one before it. One in which no text ends shares that of the
+    /// one behind it, if only a name begins there: where values begin in both, the second one is
+    /// a level further down. No row has two texts in one place.
     places: Vec<usize>,
+    /// For each column the one that has the names of its place: the last in which a text begins,
+    /// since what stands above the ones before it reaches there.
+    named: Vec<usize>,
     /// Whether a cell over several columns stands in each of them. What it holds is said of each,
     /// as a name is. Where that would take more room than the table itself, as in a form drawn on
     /// a fine grid, the columns only lay out the page. Where all rows have the same number of
@@ -600,13 +605,16 @@ impl Grid {
         let mut places: Vec<_> = (0..table.columns).collect();
         if places.len() < 2 || !table.merges.iter().any(|merge| merge.colspan > 1) {
             return Self {
+                named: places.clone(),
                 places,
                 spread: false,
                 signs: !table.merges.is_empty(),
                 blank: "",
             };
         }
-        let mut begins = vec![false; table.columns];
+        // Where texts begin, where values do, and where texts end.
+        let mut begins = vec![[false; 2]; table.columns];
+        let mut ends = vec![false; table.columns];
         // What stands in the rows once, and what each column would get from cells that begin
         // before it, as differences from the column before.
         let (mut own, mut more) = (0, vec![0_isize; table.columns + 1]);
@@ -621,7 +629,8 @@ impl Grid {
             let filled = || cells.iter().filter(|cell| cell.filled());
             let several = filled().nth(1).is_some();
             for cell in filled() {
-                begins[cell.column] = true;
+                begins[cell.column] = [true, begins[cell.column][1] || i >= head];
+                ends[cell.right] = true;
                 if i < head || cell.row < i && cell.long {
                     continue;
                 }
@@ -634,29 +643,54 @@ impl Grid {
             }
         }
         let (mut place, mut all, mut here) = (0, 0, 0);
+        let (mut value, mut ended) = (begins[0][1], ends[0]);
+        let mut named = places.clone();
         for c in 1..table.columns {
             here += more[c];
-            if begins[c] {
+            let [text, below] = begins[c];
+            if text && (ended || value && below) {
                 place += 1;
                 all += here as usize;
+                (value, ended) = (false, false);
             }
             places[c] = place;
+            value |= below;
+            ended |= ends[c];
+            if !text {
+                named[c] = named[c - 1];
+            }
         }
-        let mut first = table.merges.iter().filter(|merge| merge.column == 1);
-        let titled = |merge: &Merge| places[merge.colspan.clamp(1, table.columns) - 1] == place;
-        let titled = place > 0 && first.any(titled);
+        for c in (1..table.columns).rev() {
+            if places[c] == places[c - 1] {
+                named[c - 1] = named[c];
+            }
+        }
+        let at = |column: usize| places[column.clamp(1, table.columns) - 1];
+        let whole = |merge: &Merge| {
+            at(merge.column) == 0 && at(merge.column + merge.colspan.max(1) - 1) == place
+        };
+        let titled = place > 0 && table.merges.iter().any(whole);
         Self {
             places,
+            named,
             spread: all <= own && !even,
             signs: !even,
             blank: if titled { "  |" } else { "" },
         }
     }
 
-    /// Whether a cell is as wide as the table, which has several columns.
+    /// Whether a cell is as wide as the table, which has several columns. One without any text at the
+    /// left does not count.
     fn whole(&self, cell: &Cell) -> bool {
         let last = self.places.last().copied().unwrap_or(0);
-        cell.column == 0 && last > 0 && self.places[cell.right] == last
+        self.places[cell.column] == 0 && last > 0 && self.places[cell.right] == last
+    }
+
+    /// Whether a text that is alone in its row is about some of the columns: it is merged over several
+    /// of them and not over all. Where a single cell stands is often an accident of the layout.
+    fn told(&self, cell: &Cell) -> bool {
+        let [from, to] = [cell.column, cell.right].map(|column| self.places[column]);
+        self.signs && to > from && !self.whole(cell)
     }
 
     /// Whether a column has a place of its own.
@@ -733,7 +767,8 @@ impl<'a> Filler<'a> {
             if i < head.start {
                 let (title, all) = title(&cells);
                 own.extend(Some(title).filter(|title| !title.is_empty()));
-                whole &= all;
+                let mut filled = cells.iter().filter(|cell| cell.filled());
+                whole &= all && !filled.any(|cell| grid.told(cell));
             }
             if i < head.end {
                 tagged.read(&cells);
@@ -746,7 +781,8 @@ impl<'a> Filler<'a> {
                         sample.columns[c].chars += chars;
                     }
                 }
-                let column = &mut sample.columns[cell.column];
+                let own = (0..=cell.column).rev().find(|&c| grid.own(c));
+                let column = &mut sample.columns[own.unwrap_or(0)];
                 let amount = is_amount(&cell.text, false);
                 column.chars += chars;
                 column.filled += 1;
@@ -788,8 +824,11 @@ impl<'a> Filler<'a> {
         let named = other.is_some() || table.header_table.is_some();
         if !head.is_empty() || named && room.size >= LEAST {
             let names = other.unwrap_or(&table.headers);
-            let names = names.iter().enumerate();
-            let names = names.map(|(c, name)| shorten_name(&tagged.name(c, name), LABEL));
+            let names = (0..names.len()).map(|c| {
+                let of_place = filler.grid.named.get(c).copied();
+                let c = of_place.filter(|&c| c < names.len()).unwrap_or(c);
+                shorten_name(&tagged.name(c, &names[c]), LABEL)
+            });
             filler.names = names.collect();
             filler.names.resize(table.columns, String::new());
             groups = filler.arrange(&sample, rule, style.unit);
@@ -989,14 +1028,13 @@ impl<'a> Filler<'a> {
             }
         } else if !self.above.contains(&row.block) {
             // Where a name is too long to be repeated, its row stands for itself above the first
-            // rows. A sign is no name.
+            // rows. The words to search for have no signs.
             let whole = names && self.head.len() == 1 && self.groups.len() == 1;
             let cells: Vec<_> = row.filled().collect();
             let mut text = match cells[..] {
-                [cell] if !names => index::plain(&cell.text),
+                [cell] if !names && !self.grid.told(cell) => index::plain(&cell.text),
                 _ => {
-                    let signs = self.grid.signs && !whole;
-                    let row = self.markdown(row.number, &cells, &(0..self.width), signs);
+                    let row = self.markdown(row.number, &cells, &(0..self.width), self.grid.signs);
                     self.doc.plain_rows(&row).into_owned()
                 }
             };
@@ -1413,7 +1451,8 @@ impl<'a> Filler<'a> {
     fn again(&self, g: usize, cell: &Cell) -> Line {
         let columns = &self.groups[g].columns;
         let here = cell.column < columns.end && cell.right >= columns.start;
-        let merged = self.grid.signs && cell.right > cell.column && !self.grid.whole(cell);
+        let [from, to] = [cell.column, cell.right].map(|column| self.grid.places[column]);
+        let merged = self.grid.signs && to > from && !self.grid.whole(cell);
         let line = match merged {
             _ if cell.column > 0 && (cell.column < self.labels || here) => {
                 self.markdown(cell.row, &[cell], columns, self.grid.signs)

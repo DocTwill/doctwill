@@ -1,0 +1,254 @@
+"""Passages of worksheets with merged cells: each value stands below all of its names and beside its labels."""
+
+import doctwill
+import pytest
+
+writer = pytest.importorskip("xlsxwriter")
+
+
+def book(path, rows, merges=(), sheet="Yard"):
+    """Rows as texts and numbers, None for an empty cell. A merged range shows the value of its first cell."""
+    with writer.Workbook(path) as wb:
+        page = wb.add_worksheet(sheet)
+        bold = wb.add_format({"bold": True})
+        for r, row in enumerate(rows):
+            page.write_row(r, 0, row, bold if r < 2 else None)
+        for area in merges:
+            page.merge_range(area, "")
+            (row, column, *_) = writer.utility.xl_cell_to_rowcol(area.partition(":")[0])
+            page.write(row, column, rows[row][column], bold if row < 2 else None)
+    return path
+
+
+def blocks(path, size=4096):
+    """The passages with rows: the line of the place, the line of names, the rows."""
+    (item,) = doctwill.ingest(path, chunk_size=size)
+    return [p["text"].split("\n") for p in item.chunks if p["kind"] == "row"]
+
+
+@pytest.mark.parametrize("size", [4096, 60])
+def test_a_value_over_several_columns_stands_below_each_name(tmp_path, size):
+    rows = [["Yard", "Mon", "Tue", "Wed", "Thu"]]
+    for i in range(12):
+        rows.append([f"Yard {i}", 11 + i, 21 + i, 31 + i, 41 + i])
+    rows[3] = ["Yard 2", "closed for repairs", None, None, 43]
+    path = book(tmp_path / "a.xlsx", rows, ["B4:D4"])
+    found = blocks(path, size)
+    lines = [line for _, _, *lines in found for line in lines]
+    assert "Yard 2 | closed for repairs | closed for repairs | closed for repairs | 43" in lines
+    assert all(names == "Yard | Mon | Tue | Wed | Thu" for _, names, *_ in found)
+
+
+def test_one_amount_over_several_columns_does_not_look_like_several(tmp_path):
+    rows = [
+        ["Yard", "Mon", "Tue", "Wed", "Thu"],
+        *([f"Yard {i}", 11 + i, 21 + i, 31 + i, 41 + i] for i in range(6)),
+    ]
+    rows[2] = ["Yard 1", 7250, None, None, 42]
+    rows[5] = ["Yard 4", 2024, None, 33, 44]
+    path = book(tmp_path / "a.xlsx", rows, ["B3:D4", "B6:C6"])
+    ((_, _, *lines),) = blocks(path)
+    assert lines[1:3] == ["Yard 1 | 7250 | ←7250 | ←7250 | 42", "Yard 2 | 7250 | ←7250 | ←7250 | 43"]
+    # A year is no amount.
+    assert lines[4] == "Yard 4 | 2024 | 2024 | 33 | 44"
+
+
+def test_a_label_over_several_columns_leaves_no_empty_cells(tmp_path):
+    rows = [["Yard", "Goods", "Year", "Tons", "Crates"]]
+    rows += [[f"Yard {i}", ["Sand", "Clay"][i % 2], 2020 + i, 11 + i, 21 + i] for i in range(6)]
+    rows += [["All yards", None, None, 81, 141], [None, "no more yards", None, None, None]]
+    path = book(tmp_path / "a.xlsx", rows, ["A8:C8", "B9:E9"])
+    ((_, _, *lines),) = blocks(path)
+    # The label of a row and a text alone in its row are not repeated.
+    assert lines[6:] == ["All yards | ← | ← | 81 | 141", "Goods: no more yards | ← | ← | ←"]
+
+
+def test_a_value_is_repeated_only_where_it_says_more(tmp_path):
+    rows = [["Yard", "Count", None, "Price", "Seller", "Buyer"]]
+    rows += [[f"Yard {i}", 11 + i, 15 + i, 21 + i, f"Ada {i}", f"Bo {i}"] for i in range(9)]
+    rows[2] = ["Yard 1", 35, None, 22, "Ada 1", "Bo 1"]
+    rows[3] = ["Yard 2", 7250, None, None, "the harbour", None]
+    rows[5] = ["Yard 4", "closed for repairs in May", None, None, None, None]
+    merges = ["B1:C1", "B3:C3", "B4:D4", "E4:F4", "B6:F6"]
+    ((_, names, *lines),) = blocks(book(tmp_path / "a.xlsx", rows, merges))
+    assert names == "Yard | Count | Count | Price | Seller | Buyer"
+    # Two columns with one name are one to the reader.
+    assert lines[1] == "Yard 1 | 35 | ← | 22 | Ada 1 | Bo 1"
+    assert lines[2] == "Yard 2 | 7250 | ← | ←7250 | the harbour | the harbour"
+    # What takes up the whole row beside the label is about no single column.
+    assert lines[4] == "Yard 4 | closed for repairs in May | ← | ← | ← | ←"
+
+
+def test_a_row_whose_values_name_their_columns_has_signs_too(tmp_path):
+    long = "closed because the river has been over its banks since the first days of the month of May"
+    names = ["Yard", *(f"{day} May" for day in range(1, 12))]
+    rows = [names, *([f"Yard {i}", *(i * 10 + k for k in range(11))] for i in range(9))]
+    for r, cells in {
+        3: {0: "Yard 2", 2: long},
+        4: {0: "Yard 3", 11: 38},
+        6: {0: "Yard 5", 2: "repairs", 7: 57},
+        8: {0: "All yards of the north", 7: 77},
+    }.items():
+        rows[r] = [cells.get(c) for c in range(12)]
+    path = book(tmp_path / "a.xlsx", rows, ["C4:D5", "C7:D7", "A9:C9"])
+    ((_, _, *lines),) = blocks(path)
+    assert [lines[i] for i in (2, 3, 5, 7)] == [
+        f"Yard: Yard 2 | 2 May: {long} | ←",
+        "Yard: Yard 3 | 2 May: ↑ | ← | 11 May: 38",
+        "Yard: Yard 5 | 2 May: repairs | 3 May: repairs | 7 May: 57",
+        "All yards of the north | ← | ← | 7 May: 77",
+    ]
+
+
+def test_the_label_of_a_row_stands_once(tmp_path):
+    rows = [["Yard", "Goods", "Seller", "Buyer", "Tons"]]
+    rows += [[f"Yard {i}", f"Sand {i}", f"Ada {i}", f"Bo {i}", 11 + i] for i in range(9)]
+    rows[2] = ["Checked by Berg", None, None, "yes", None]
+    rows[4] = [None, "Total of the yards", None, None, 77]
+    rows[6] = ["Yard 5", "the harbour", None, "Bo 5", 16]
+    path = book(tmp_path / "a.xlsx", rows, ["A3:C3", "B5:D5", "B7:C7"])
+    ((_, _, *lines),) = blocks(path)
+    assert [lines[i] for i in (1, 3, 5)] == [
+        "Checked by Berg | ← | ← | yes",
+        " | Total of the yards | ← | ← | 77",
+        "Yard 5 | the harbour | the harbour | Bo 5 | 16",
+    ]
+
+
+def test_a_place_that_a_merged_cell_covers_is_not_empty(tmp_path):
+    """A row without any empty place needs no names beside its values, however few cells hold a text of their own."""
+    long = "closed because the river has been over its banks since the first days of the month of May"
+    names = ["Yard", *(f"{day} May" for day in range(1, 8))]
+    rows = [names, *([f"Yard {i}", *(i * 10 + k for k in range(7))] for i in range(6))]
+    rows[2] = ["Yard 1", long, None, None, None, None, None, 16]
+    rows[3] = ["Yard 2", None, None, None, None, None, None, 26]
+    path = book(tmp_path / "a.xlsx", rows, ["B3:G4"])
+    ((_, _, *lines),) = blocks(path)
+    assert lines[1:3] == [f"Yard 1 | {long}{' | ←' * 5} | 16", f"Yard 2{' | ↑' * 6} | 26"]
+
+
+def test_a_sign_points_to_a_cell_of_its_passage(tmp_path):
+    """The columns of a wide row go into several passages. Where a long text begins in another one, no
+    sign stands in place of it, because the label beside it would seem to reach there."""
+    long = "closed because the river has been over its banks since the first days of the month of May"
+    names = [
+        "Yard",
+        *(f"The count of the {day} day of the month of May in the yards" for day in range(1, 12)),
+    ]
+    rows = [names, *([f"Yard {i}", *(i * 100 + k for k in range(11))] for i in range(6))]
+    rows[2] = ["Yard 1", 100, long, *[None] * 8, 110]
+    found = blocks(book(tmp_path / "a.xlsx", rows, ["C3:K3"]), 128)
+    rows = [line for _, _, *lines in found for line in lines if line.startswith("Yard 1 |")]
+    assert len(rows) > 1 and long in rows[0]
+    assert not any("←" in row for row in rows[1:]), rows
+
+
+def test_a_unit_says_a_label_over_rows_and_columns_once(tmp_path):
+    goods = "Goods {} that came down the river"
+    rows = [["Yard", "Place", "Goods", "Tons"], *([None, None, goods.format(i), 100 + i] for i in range(60))]
+    rows[1][0] = "River"
+    path = book(tmp_path / "a.xlsx", rows, ["A2:B61"])
+    (item,) = doctwill.ingest(path, chunk_size=4096)
+    (packet,) = item.chunks
+    assert packet["text"].count("River | ← | Goods") == 60
+    texts = [unit["text"] for unit in packet.units]
+    assert len(texts) > 1
+    assert [text.count("River") for text in texts] == [1] * len(texts)
+
+
+@pytest.mark.parametrize("words", ["", " that came down the river" * 12])
+def test_each_small_passage_says_the_label_that_reaches_down_to_it(tmp_path, words):
+    """As a passage of several rows, and as one of a row that is too long for it."""
+    rows = [["Yard", "Goods", "Tons"], *([None, f"Goods {i}{words}", 100 + i] for i in range(30))]
+    rows[1][0], rows[16][0] = "River", "Lake"
+    path = book(tmp_path / "a.xlsx", rows, ["A2:A16", "A17:A31"])
+    (item,) = doctwill.ingest(path, chunk_size=60)
+    packets = [packet for packet in item.chunks if packet["kind"] == "row"]
+    assert len(packets) > 4
+    for packet in packets:
+        below = {int(cell["cell"][1:]) > 16 for cell in packet["data"]["cells"]}
+        assert ("River" in packet["text"], "Lake" in packet["text"]) == (False in below, True in below)
+        for unit in packet.units:
+            assert {"River" not in unit["text"], "Lake" in unit["text"]} <= below, unit["text"]
+
+
+def test_a_text_that_is_not_about_single_columns_stands_once(tmp_path):
+    names = ["Yard", "Mon", "Tue", "Wed", "Thu", "Note", None, None]
+    rows = [names, *([f"Yard {i}", 11 + i, 21 + i, 31 + i, 41 + i] for i in range(9))]
+    long = "closed because the river has been over its banks since the first days of the month of May"
+    rows[2] = ["Yard 1", long, None, None, 42]
+    rows[3] = [None, "Yards of the north", None, None, None]
+    rows[4] = ["Yard 3", 14, 24, 34, 44, "see the list", None, None]
+    path = book(tmp_path / "a.xlsx", rows, ["B3:D3", "B4:E4", "F1:H1", "F5:H5"])
+    ((_, _, *lines),) = blocks(path)
+    text = "\n".join(lines)
+    assert text.count(long) == text.count("Yards of the north") == text.count("see the list") == 1
+
+
+def test_a_block_without_names_repeats_only_headings_and_keeps_places_below_them(tmp_path):
+    # Two boxes side by side: a value stands below the heading of its own box, also where a cell is empty.
+    boxes = [["Yard by the river", None, None, None], ["Sand", 11, "Tar", 21], [None, 12, "Rope", 22]]
+    boxes += [["Quay", None, None, None], ["Lamps", 31, "Buoys", 41], ["Nets", None, None, 42]]
+    boxes[3][2] = "Hall"
+    path = book(tmp_path / "a.xlsx", boxes, ["A4:B4", "C4:D4"])
+    text = "\n".join(line for _, *lines in blocks(path) for line in lines)
+    assert "Quay | Quay | Hall | Hall\nLamps | 31 | Buoys | 41\nNets | | | 42" in text
+    # A form: what is merged beside a label heads nothing.
+    form = [["Built in:", 2018, None, "Owner:", "Ada"], ["Paid until:", "May", None, "Place:", "Oslo"]]
+    form += [["Rent:", "none", None, "Note:", "sold"]]
+    path = book(tmp_path / "b.xlsx", form, ["B1:C1", "B2:C2", "B3:C3"])
+    ((_, *lines),) = blocks(path)
+    assert lines[-1] == "Rent: | none | Note: | sold"
+    # Nobody counts the places of thirty columns.
+    wide = [[None] * 30 for _ in range(33)]
+    wide[0][0] = "Yard by the river"
+    for r in range(1, 30):
+        wide[r][r - 1 : r + 1] = f"Lamp {r}", 10 + r
+    wide[30][0], wide[30][15] = "Quay", "Hall"
+    wide[31][:2], wide[31][15:17] = ["Ropes", 31], ["Buoys", 41]
+    wide[32][0], wide[32][16] = "Nets", 42
+    path = book(tmp_path / "c.xlsx", wide, ["A31:O31", "P31:AD31"])
+    text = "\n".join(line for _, *lines in blocks(path) for line in lines)
+    assert "Quay | Hall\nRopes | 31 | Buoys | 41\nNets | 42" in text
+
+
+def test_a_sign_says_how_far_a_text_reaches_that_is_not_repeated(tmp_path):
+    long = "closed because the river has been over its banks since the first days of the month of May"
+    rows = [
+        ["Yard", "Mon", "Tue", "Wed", "Thu"],
+        *([f"Yard {i}", 11 + i, 21 + i, 31 + i, 41 + i] for i in range(6)),
+    ]
+    rows[2] = ["Yard 1", long, None, None, 42]
+    rows[3] = ["Yard 2", None, None, None, 43]
+    rows[4] = ["Yard 3", 14, None, None, 44]
+    path = book(tmp_path / "a.xlsx", rows, ["B3:D4"])
+    ((_, _, *lines),) = blocks(path)
+    # An empty cell that nothing covers stays empty.
+    assert lines[1:4] == [f"Yard 1 | {long} | ← | ← | 42", "Yard 2 | ↑ | ↑ | ↑ | 43", "Yard 3 | 14 | | | 44"]
+    (item,) = doctwill.ingest(path)
+    assert not any(sign in unit["text"] for packet in item.chunks for unit in packet.units for sign in "←↑")
+
+
+def test_a_heading_inside_a_table_says_how_far_it_reaches(tmp_path):
+    long = (
+        "The stock was counted by hand on the last day of the year and compared with the books, line by line"
+    )
+    rows = [
+        ["Yard", "Mon", "Tue", "Wed", "Thu"],
+        *([f"Yard {i}", 11 + i, 21 + i, 31 + i, 41 + i] for i in range(8)),
+    ]
+    for r, (column, text) in {
+        2: (0, "Yards of the north"),
+        4: (0, "Moved"),
+        5: (1, "Fair"),
+        6: (0, long),
+    }.items():
+        rows[r] = [text if c == column else None for c in range(5)]
+    path = book(tmp_path / "a.xlsx", rows, ["A3:E3", "A5:C5", "B6:D6", "A7:D7"])
+    ((_, _, *lines),) = blocks(path)
+    assert [lines[i] for i in (1, 3, 4, 5)] == [
+        "Yards of the north",
+        "Moved | ← | ←",
+        "Mon: Fair | ← | ←",
+        long,
+    ]
