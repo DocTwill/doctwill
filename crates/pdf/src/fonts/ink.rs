@@ -7,7 +7,7 @@
 use super::cff_encoding::{cff_table, parse_cff_gid_mapping};
 use super::cff_glyph::{CffPlaces, Draws};
 use super::font_dict::{standard_encoding_lookup, Encoding, FontInfo};
-use super::outline_edges::Outlines;
+use super::outline_edges::{Outlines, Path};
 use super::program_names::glyph_names;
 use super::truetype_cmap::mac_roman_to_unicode;
 use crate::replacement::is_small;
@@ -343,6 +343,26 @@ impl FontInfo {
         Some(size.map(|side| side * unit))
     }
 
+    /// The closed lines that the glyph for a code draws, against the height of
+    /// the font, if the file has its program and it can be read.
+    pub(crate) fn outline(&self, code: u16, width: usize) -> Option<Path> {
+        let data = self.embedded_font_data.as_deref()?;
+        let glyph = self.glyph_for(code, width)?;
+        let unit = self.known_ink.program(data)?.unit();
+        let mut path = Outlines::new(data)?.path(glyph)?;
+        let points = path.iter_mut().flatten().flatten();
+        points.for_each(|part| *part *= unit);
+        Some(path)
+    }
+
+    /// The first glyph that viewers may take for a code.
+    fn glyph_for(&self, code: u16, width: usize) -> Option<u16> {
+        match u8::try_from(code).ok().filter(|_| width != 2) {
+            Some(byte) if self.subtype != "Type0" => self.simple_glyphs(byte)?.next(),
+            _ => self.composite_glyph(code, width),
+        }
+    }
+
     /// Whether a glyph that says no letter is as large as one. Its sign tells where
     /// nothing else does.
     pub(crate) fn has_shape(
@@ -376,12 +396,7 @@ impl FontInfo {
             // Without a program of its own, a font shows the sign of its encoding.
             return letters(&sign.nfkc().to_string()) >= count;
         }
-        let glyph = match byte.filter(|_| self.subtype != "Type0") {
-            Some(byte) => self
-                .simple_glyphs(byte)
-                .and_then(|mut glyphs| glyphs.next()),
-            None => self.composite_glyph(code, width),
-        };
+        let glyph = self.glyph_for(code, width);
         let least = ROOM * count as f32;
         match glyph.and_then(|glyph| self.ink_size(glyph)) {
             Some([wide, high]) => wide >= least && high >= 2.0 * ROOM,

@@ -19,6 +19,13 @@ const NUMBERS: usize = 48;
 /// most five.
 const LINES: usize = 12;
 
+/// The most points of a glyph whose path is asked for. A Chinese letter with
+/// many strokes has some hundreds.
+const POINTS: usize = 4096;
+
+/// The points of the closed lines of a glyph.
+pub(crate) type Path = Vec<Vec<[f32; 2]>>;
+
 /// The ink of a glyph, in the units of its font.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Ink {
@@ -131,6 +138,9 @@ struct Drawing {
     is_up: bool,
     /// Whether there are more lines than are told apart.
     is_full: bool,
+    /// All points, if they are asked for, and how many more there may be.
+    path: Option<Path>,
+    left: usize,
 }
 
 impl Drawing {
@@ -142,6 +152,16 @@ impl Drawing {
             lines: Vec::new(),
             is_up: true,
             is_full: false,
+            path: None,
+            left: POINTS,
+        }
+    }
+
+    /// One that keeps its points.
+    fn with_path(em: f32) -> Self {
+        Self {
+            path: Some(Vec::new()),
+            ..Self::new(em)
         }
     }
 
@@ -152,6 +172,15 @@ impl Drawing {
 
     fn see(&mut self, (x, y): (f32, f32)) {
         let (x, y) = (x + self.from.0, y + self.from.1);
+        if let Some(path) = &mut self.path {
+            if self.is_up {
+                path.push(Vec::new());
+            }
+            if let Some(line) = path.last_mut().filter(|_| self.left > 0) {
+                line.push([x, y]);
+                self.left -= 1;
+            }
+        }
         if std::mem::take(&mut self.is_up) && self.lines.len() < LINES {
             self.lines.push(Line::new(x, y));
         } else if let Some(line) = self.lines.last_mut() {
@@ -320,8 +349,30 @@ impl<'a> Outlines<'a> {
     pub fn ink(&mut self, glyph: u16) -> Option<Ink> {
         match self {
             Self::TrueType(font) => font.ink(GlyphId(glyph)),
-            Self::Cff(outlines, steps) => draw_cff(outlines, steps, glyph)?.ink(),
+            Self::Cff(outlines, steps) => {
+                draw_cff(outlines, steps, glyph, Drawing::new(1000.))?.ink()
+            }
         }
+    }
+
+    /// The closed lines that a glyph draws, in the units of its font. `None` if
+    /// they cannot be read, or are more than those of a letter.
+    pub fn path(&mut self, glyph: u16) -> Option<Path> {
+        let drawing = match self {
+            Self::TrueType(font) => {
+                let glyph = GlyphId(glyph);
+                let mut drawing = Drawing::with_path(font.em);
+                match *font.bytes(glyph)?.first()? {
+                    0..0x80 => font.draw(glyph, &mut drawing)?,
+                    _ => font.draw_parts(glyph, &mut drawing, 2)?,
+                }
+                drawing
+            }
+            Self::Cff(outlines, steps) => {
+                draw_cff(outlines, steps, glyph, Drawing::with_path(1000.))?
+            }
+        };
+        drawing.path.filter(|_| drawing.left > 0)
     }
 
     /// The width and the height of what a glyph draws, in the units of its font.
@@ -340,7 +391,7 @@ impl<'a> Outlines<'a> {
                 font.draw(glyph, &mut drawing)?;
                 drawing
             }
-            Self::Cff(outlines, steps) => draw_cff(outlines, steps, glyph)?,
+            Self::Cff(outlines, steps) => draw_cff(outlines, steps, glyph, Drawing::new(1000.))?,
         };
         let mut lines = drawing.lines.into_iter();
         let Some(mut all) = lines.next() else {
@@ -351,14 +402,19 @@ impl<'a> Outlines<'a> {
     }
 }
 
-fn draw_cff(outlines: &CffOutlines, steps: &mut u32, glyph: u16) -> Option<Drawing> {
+fn draw_cff(
+    outlines: &CffOutlines,
+    steps: &mut u32,
+    glyph: u16,
+    drawing: Drawing,
+) -> Option<Drawing> {
     let mut charstring = Charstring {
         outlines,
         local: outlines.local(glyph),
         steps,
         numbers: Vec::new(),
         stems: 0,
-        drawing: Drawing::new(1000.),
+        drawing,
     };
     charstring.run(outlines.glyphs.get(usize::from(glyph))?, 0)?;
     Some(charstring.drawing)

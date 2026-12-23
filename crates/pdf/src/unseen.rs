@@ -53,6 +53,7 @@ use traced::Traced;
 
 mod alphabet;
 mod notes;
+mod rims;
 pub(crate) mod scan;
 mod shape;
 mod traced;
@@ -159,8 +160,9 @@ impl PdfDocument {
         let layers = walk.runs.iter();
         let scanned = layers.map(|run| run.layer.then(|| walk.scanned(run)));
         let scanned: Vec<_> = scanned.collect();
-        // Letters that no picture shows may be drawn as lines.
-        let traced = match scanned.iter().flatten().any(|read| read.contains(&false)) {
+        // Letters that no picture shows may be drawn as lines, and so may others.
+        let unread = scanned.iter().flatten().any(|read| read.contains(&false));
+        let traced = match unread || walk.runs.iter().any(|run| walk.veiled(run)) {
             true => read(Some(Traced::new(&walk))).into_traced(),
             false => None,
         };
@@ -2556,28 +2558,50 @@ impl<'d> Walk<'d> {
         scanned: &[Option<Vec<bool>>],
         traced: Option<&Traced>,
     ) -> Vec<Option<Vec<bool>>> {
-        let asked = scanned.iter().enumerate();
-        let asked = asked.filter_map(|(run, read)| read.as_ref()?.contains(&false).then_some(run));
-        let drawn = traced
-            .map(|traced| traced.read(self, asked))
-            .unwrap_or_default();
+        let unread = |read: &Option<Vec<bool>>| read.as_ref().is_some_and(|r| r.contains(&false));
+        let unread = (0..scanned.len()).filter(|run| unread(&scanned[*run]));
+        let veiled = (0..self.runs.len()).filter(|run| self.veiled(&self.runs[*run]));
+        let drawn = traced.map(|traced| {
+            let mut drawn = traced.read(self, unread);
+            drawn.extend(traced.rims(self, veiled));
+            drawn
+        });
+        let drawn = drawn.unwrap_or_default();
         let missing = self.runs.iter().zip(scanned).enumerate();
         let missing = missing.map(|(index, (run, scanned))| {
-            let read = |glyph: usize| {
-                scanned.as_ref().is_none_or(|read| read[glyph])
-                    || drawn.get(&index).is_some_and(|drawn| drawn[glyph])
-            };
-            if run.points.is_none() && run.bare.is_none() && (0..run.count).all(read) {
+            let all = scanned.as_ref().is_none_or(|read| !read.contains(&false));
+            if all && run.points.is_none() && run.bare.is_none() {
                 return None;
             }
-            self.gone(run, read)
+            let drawn = drawn.get(&index);
+            let read = |glyph: usize| {
+                scanned.as_ref().is_none_or(|read| read[glyph])
+                    || drawn.is_some_and(|drawn| drawn[glyph])
+            };
+            self.gone(run, read, drawn.filter(|_| !run.layer))
         });
         missing.collect()
     }
 
+    /// Whether a text is painted, and some of its letters have the colour of their
+    /// ground or lie under something. Their shapes may be drawn there as lines.
+    fn veiled(&self, run: &Run) -> bool {
+        let hidden = |points: &Vec<u16>| points.iter().any(|points| points.count_ones() < ENOUGH);
+        !run.layer
+            && !run.clips
+            && run.cut.is_none()
+            && run.points.as_ref().is_some_and(hidden)
+            && !self.too_small(run)
+    }
+
     /// The glyphs of a run that do not show, if there are any. Spaces go with
-    /// the word before them.
-    fn gone(&self, run: &Run, read: impl Fn(usize) -> bool) -> Option<Vec<bool>> {
+    /// the word before them. `drawn` are the painted ones whose shapes show.
+    fn gone(
+        &self,
+        run: &Run,
+        read: impl Fn(usize) -> bool,
+        drawn: Option<&Vec<bool>>,
+    ) -> Option<Vec<bool>> {
         let mut blank = Vec::with_capacity(run.count);
         run.kind.write(self.operands(run), |glyph| {
             blank.push(run.kind.blank(&glyph));
@@ -2585,7 +2609,8 @@ impl<'d> Walk<'d> {
         let shows = |i: usize| {
             let points = run.points.as_ref().map_or(ALL, |points| points[i]);
             let bare = run.bare.as_ref().is_some_and(|bare| bare[i]);
-            read(i) && !bare && points.count_ones() >= ENOUGH
+            let drawn = drawn.is_some_and(|drawn| drawn[i]);
+            drawn || read(i) && !bare && points.count_ones() >= ENOUGH
         };
         let first = blank.iter().position(|blank| !blank)?;
         let mut last = !shows(first);

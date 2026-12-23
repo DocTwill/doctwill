@@ -57,7 +57,7 @@ struct Stroke {
     thin: bool,
 }
 
-/// A text that nothing paints.
+/// A text that nothing paints, or that does not show for another reason.
 struct Text {
     run: usize,
     /// Where its letters may be drawn on the page.
@@ -86,7 +86,7 @@ struct Letter {
 /// each one is, and the way from its own line to that of the first one.
 type Line = Vec<(usize, Matrix)>;
 
-/// The texts of a page that nothing paints, and what is drawn at their places.
+/// The texts of a page that do not show, and what is drawn at their places.
 pub(super) struct Traced {
     texts: Vec<Text>,
     /// The texts at each cell of the page.
@@ -133,12 +133,22 @@ impl Traced {
         };
         for (index, run) in walk.runs.iter().enumerate() {
             let none = |points: &Vec<u16>| points.iter().all(|points| *points == 0);
-            if !run.layer || run.points.as_ref().is_some_and(none) {
-                continue;
-            }
+            let core = match run.layer {
+                true if run.points.as_ref().is_some_and(none) => continue,
+                true => run.core,
+                // One that is covered has lost its own.
+                false if walk.veiled(run) && walk.may(run.count * GLYPH) => {
+                    Area::around(walk.spots(index).into_iter().flatten())
+                }
+                false => continue,
+            };
             let size = run.size();
-            let Area([x0, y0, x1, y1]) = run.core;
-            let more = |from: f32, to: f32| BESIDE * size + MORE * (to - from);
+            let Area([x0, y0, x1, y1]) = core;
+            // What is painted lies at its place.
+            let more = |from: f32, to: f32| match run.layer {
+                true => BESIDE * size + MORE * (to - from),
+                false => size,
+            };
             let (long, high) = (more(x0, x1), more(y0, y1));
             let area = Area([x0 - long, y0 - high, x1 + long, y1 + high]);
             for (cell, _) in cells(walk.page, area) {
@@ -174,6 +184,17 @@ impl Traced {
             None => self.lines.push(area),
         }
         self.lines.len() - 1
+    }
+
+    /// The lines that show at the place of a text: nine points of each, along the
+    /// text and up from it, in heights of its font.
+    pub(super) fn lines_at(&self, run: usize) -> Option<Vec<[Point; 9]>> {
+        let text = self.texts.binary_search_by_key(&run, |text| text.run);
+        let text = self.texts.get(text.ok()?).filter(|_| !self.unclear)?;
+        let lines = text.strokes.iter().map(|(line, _)| &self.strokes[*line]);
+        let lines = lines.filter(|line| line.shows.count_ones() >= ENOUGH);
+        let lines = lines.map(|line| line.spots.map(|spot| on(&text.back, spot)));
+        Some(lines.collect())
     }
 
     /// Of each glyph of some texts of a page, whether it is read. The others are
