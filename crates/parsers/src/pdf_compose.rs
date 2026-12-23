@@ -3339,7 +3339,9 @@ fn weigh(
             return tables(parts, titled.or(Some(text)));
         }
         // The view cannot be brought into that order: the page as it was painted has it, if nothing else is worse.
-        let painted = better.is_some_and(|order| order.painted) && !against;
+        let painted = better.is_some_and(|order| order.painted)
+            && !against
+            && !turned::parts_labels(&parts, &before, evidence.body);
         if !painted || turned::shattered(&parts, &before) || !whole() {
             let titled = titles_first(view, &parts);
             return tables(parts, titled);
