@@ -258,6 +258,46 @@ def test_the_star_of_a_note_is_no_sign_of_an_item(tmp_path):
     assert "<sup>*</sup> (Miller, Ann." in text and "<sup>*</sup> (Keeper, Paul." in text, text
 
 
+@pytest.mark.parametrize(
+    ("words", "mark", "behind", "wanted"),
+    [
+        (
+            "提取挥发性物质的方法有顶空法）",
+            ["［11］"],
+            "、顶空固相微萃取法和蒸馏萃取法。",
+            "顶空法）<sup>［11］</sup>、顶空",
+        ),
+        # The number and the bracket behind it are two runs.
+        ("〈生物学的同等性試験〉", ["1", "）"], "", "試験〉<sup>1）</sup>"),
+    ],
+    ids=["one run", "two runs"],
+)
+def test_the_number_of_a_note_stands_in_the_empty_half_of_a_bracket(tmp_path, words, mark, behind, wanted):
+    """A bracket fills the left half of its square, and what follows it begins in the other half."""
+    pdfmetrics = pytest.importorskip("reportlab.pdfbase.pdfmetrics")
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfgen import canvas as drawing
+
+    font = "STSong-Light"
+    pdfmetrics.registerFont(UnicodeCIDFont(font))
+    page = drawing.Canvas(str(tmp_path / "half.pdf"))
+    x = 72
+    for text, size, rise, back in [
+        (words, 10, 0, 0),
+        *((part, 5, 5, 0 if at else 5) for at, part in enumerate(mark)),
+        (behind, 10, 0, 2.5),
+    ]:
+        x -= back
+        page.setFont(font, size)
+        page.drawString(x, 700 + rise, text)
+        x += pdfmetrics.stringWidth(text, font, size)
+    page.setFont(font, 10)
+    page.drawString(72, 684, "健康成人男子に絶食単回経口投与して血漿中の濃度を測定した。")
+    page.save()
+    text = doctwill.load(tmp_path / "half.pdf").content
+    assert wanted in text, text
+
+
 def test_a_small_number_beside_the_middle_of_its_line_is_no_note(tmp_path):
     # A list or the legend of a map, whose numbers stand in boxes.
     names = [b"Hawke Bay Today", b"Baker Tilly Staples Rodway", b"Bramwell Bate Lawyers"]
