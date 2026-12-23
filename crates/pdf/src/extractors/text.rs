@@ -1196,6 +1196,15 @@ fn large_sign(text: &str) -> bool {
     }) && chars.next().is_none()
 }
 
+/// Where a form is drawn, as the text of forms is kept by it. Modified by
+/// DocTwill: a function of its own, so that a caller can count the places.
+///
+/// Rounded to the nearest millipoint, not cut off with `as i64`, so that
+/// floating-point noise in the same matrix gives the same key.
+pub fn form_place(ctm: &Matrix) -> [i64; 6] {
+    [ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f].map(|v| (v * 1000.0).round() as i64)
+}
+
 /// Whether a character says something in a script: a letter, a digit or a sign
 /// of a formula. Accents, stops and quotes are drawn apart for other reasons.
 fn says(c: char) -> bool {
@@ -9726,19 +9735,7 @@ impl<'doc> TextExtractor<'doc> {
         // call re-enters with the *same* XObject ref AND the same CTM at that
         // nesting depth; the depth limiter (MAX_XOBJECT_DEPTH) provides a
         // second backstop.
-        let current_ctm = self.state_stack.current().ctm;
-        // Round to nearest millipoint instead of truncating with `as i64`,
-        // so floating-point noise in the same logical CTM produces a
-        // stable hash key (truncation alone could send 0.99999...
-        // 1.00001... to different buckets).
-        let ctm_key = [
-            (current_ctm.a * 1000.0).round() as i64,
-            (current_ctm.b * 1000.0).round() as i64,
-            (current_ctm.c * 1000.0).round() as i64,
-            (current_ctm.d * 1000.0).round() as i64,
-            (current_ctm.e * 1000.0).round() as i64,
-            (current_ctm.f * 1000.0).round() as i64,
-        ];
+        let ctm_key = form_place(&self.state_stack.current().ctm);
         let state = self.state_stack.current();
         let inherited = InheritedFont {
             font: state
