@@ -781,6 +781,26 @@ def test_the_last_box_of_a_row_can_stand_farther_from_its_word(tmp_path):
     assert found == "Requested service: Standard: ☐ Priority: ☐ Emergency: ☐"
 
 
+def test_an_item_behind_a_title_is_no_title(tmp_path):
+    """Tags call the whole line of a form a title, and a blank is painted between its two halves."""
+    text = [f"Line {n} of the letter tells everyone how to come to the town and back." for n in range(4)]
+    draw = "/P<</MCID 0>>BDC\n" + "".join(word(72, 700 - 13 * n, line, 10) for n, line in enumerate(text))
+    line = word(72, 620, "Way there", 10) + word(200, 620, "Date   Hour  ", 10) + word(300, 620, " ", 10)
+    line += word(66, 620, "  ", 10) + word(338, 620, "Train ", 10) + word(380, 620, "Station  ", 10)
+    draw += f"EMC\n/H3<</MCID 1>>BDC\n{line}EMC\n/Artifact BMC\n{square(322, 619)}EMC\n"
+    more = {
+        1: "<</Type/Catalog/Pages 2 0 R/MarkInfo<</Marked true>>/StructTreeRoot 50 0 R>>",
+        4: stream(draw.encode()),
+        50: "<</Type/StructTreeRoot/K 51 0 R>>",
+        51: "<</S/Document/P 50 0 R/K[52 0 R 53 0 R]>>",
+        52: "<</S/P/P 51 0 R/Pg 100 0 R/K 0>>",
+        53: "<</S/H3/P 51 0 R/Pg 100 0 R/K 1>>",
+    }
+    found = doctwill.load(form(tmp_path / "tag.pdf", [], [], more=more)).content
+    assert [line for line in found.splitlines() if line][:2] == [" ".join(text), "### Way there"]
+    assert "# -" not in found and "- ☐ Train Station" in found
+
+
 def test_boxes_before_short_words_leave_them_in_their_columns(tmp_path):
     """Two short lists side by side. Each is read from its first word to its last one."""
     more = "ask for a small one"

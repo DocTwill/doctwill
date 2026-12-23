@@ -1975,6 +1975,11 @@ impl MarkdownOutputConverter {
             // or ordered marker never glues onto the heading line.
             let is_bullet = mark.is_some();
             let span_starts_list = is_list_item_role || is_bullet || span_is_ordered;
+            // Modified by DocTwill: a blank painted behind the last word of a title makes no title of
+            // the item that begins then.
+            if is_bullet && current_line.trim().is_empty() {
+                current_heading_level = None;
+            }
             // Modified by DocTwill: a tag can make the number of a section the label of an item,
             // and its title the body.
             let titled = || {
