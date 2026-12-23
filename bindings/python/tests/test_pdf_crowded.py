@@ -487,3 +487,16 @@ def test_a_value_painted_behind_a_list_stands_beside_all_of_it(tmp_path, sign):
         (3, 2, 1, 1, east),
         (3, 3, 1, 1, "19.10. to 27.10."),
     }
+
+
+@pytest.mark.parametrize("sign", ["\u2014", "\u2022"])
+def test_an_item_begins_no_row_where_lines_are_painted_across_the_table(tmp_path, sign):
+    texts, (north, east) = shops(sign, ["B 12", "B 13"])
+    texts.sort(key=lambda t: t[0])
+    level = [(n, *SIDES) for n in (0, 1, 6, 10)]
+    walls = [(x, 0, 10) for x in [*SIDES, 130, 256]]
+    path = draw(tmp_path / "list.pdf", [], level, walls, before=paint(texts))
+    assert rows(doctwill.load(path).content)[1:] == [
+        ["B 12", north, "27.10."],
+        ["B 13", east, "19.10. to 27.10."],
+    ]

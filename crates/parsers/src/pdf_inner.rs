@@ -55,6 +55,22 @@ fn beside(lines: &[Piece]) -> bool {
     lines.windows(2).any(|w| level(&w[0], &w[1]))
 }
 
+/// Whether a sign stands before the items of a list and is no value, as crosses and ticks can be.
+fn bullet(c: char) -> bool {
+    "•▪●○■□◦‣·➢►▶❖".contains(c) || ('\u{e000}'..='\u{f8ff}').contains(&c)
+}
+
+/// Whether a field with this first word is an item of a list: a bullet stands before its words, or a
+/// dash. A dash before a number is its sign.
+fn begins_item(word: &str, field: &Cell) -> bool {
+    word.starts_with(bullet)
+        || word.starts_with(['-', '–', '—']) && {
+            let words = cell_text(field);
+            let words = words.trim_start().trim_start_matches(['-', '–', '—']);
+            words.trim_start().starts_with(char::is_alphabetic)
+        }
+}
+
 /// Whether a line is a dash.
 fn dash(line: &Piece) -> bool {
     matches!(&line.bits[..], [bit] if matches!(bit.text.trim(), "-" | "–" | "—"))
@@ -72,15 +88,14 @@ fn listed(lines: &[Piece]) -> bool {
 
 /// Whether a line goes on with another one beside it: as the words of an item behind its sign, or
 /// behind one blank of a Chinese or Japanese font, which is as wide as a letter. A dash is a sign
-/// only where the cell has `dashes` before its items, and close to the words. Crosses and ticks are
-/// none, they can be values.
+/// only where the cell has `dashes` before its items, and close to the words.
 fn goes_on(a: &Piece, b: &Piece, dashes: bool) -> bool {
-    let sign = |c: char| "•▪●○■□◦‣·➢►▶❖".contains(c) || ('\u{e000}'..='\u{f8ff}').contains(&c);
     let (left, right) = (a.text(), b.text());
     let (left, right) = (left.trim(), right.trim());
     let gap = (b.x0 - a.x1) / a.em.max(b.em);
-    let bullet = !left.is_empty() && left.chars().all(sign) || dashes && gap < 3. && dash(a);
-    bullet && right.contains(char::is_alphabetic)
+    let bullets = !left.is_empty() && left.chars().all(bullet);
+    let sign = bullets || dashes && gap < 3. && dash(a);
+    sign && right.contains(char::is_alphabetic)
         || gap < 1.3 && left.ends_with(cjk) && right.starts_with(cjk)
 }
 
@@ -409,7 +424,8 @@ impl<'a, 'b> Drawn<'a, 'b> {
     /// behind which the next word would have fitted. For two rows `alone`, numbers in one column are
     /// not enough, because a label that wraps can have two of them: another field has to begin with
     /// figures or with the same word in both rows, or to end before its cell does. Chinese and
-    /// Japanese labels are broken anywhere. `None` if a rule parts the rows.
+    /// Japanese labels are broken anywhere, and an item of a list shows nothing. `None` if a rule
+    /// parts the rows.
     fn ended(&self, above: &Row, below: &Row, alone: bool) -> Option<bool> {
         let (first, second) = (self.texts(above), self.texts(below));
         let (mut shared, mut alike, mut numbers) = (0, 0, false);
@@ -429,6 +445,10 @@ impl<'a, 'b> Drawn<'a, 'b> {
             let (last, line) = (own[own.len() - 1], &next[0].lines[0]);
             let last = &last.lines[last.lines.len() - 1];
             let (before, word) = (first_word(&own[0].lines[0]), first_word(line));
+            // Behind the labels, each item of a list begins a line of the same field.
+            if home % self.width() > self.first && begins_item(word, next[0]) {
+                continue;
+            }
             let figure = |w: &str| w.starts_with(|c: char| c.is_ascii_digit());
             alike += usize::from(before == word || figure(before) && figure(word));
             let from = if own.len() > 1 { own[0].x0 } else { last.x0 };
