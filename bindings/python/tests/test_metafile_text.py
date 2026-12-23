@@ -1317,8 +1317,10 @@ def test_a_table_in_the_pdf_of_a_metafile_is_one_of_the_tables(tmp_path):
         (item,) = doctwill.ingest(path)
         assert item.status == "ok" and not item.warnings
         assert "| Mill Road | 180 | 4 |" in "\n".join(chunk["text"] for chunk in item.chunks)
-        costs = [chunk["evidence"] for chunk in item.chunks if "Costs" in chunk["text"]]
-        assert {place["table_index"] for places in costs for place in places if "table_index" in place} == {1}
+        (packet,) = [chunk for chunk in item.chunks if "Costs" in chunk["text"]]
+        places = [place for place in packet["evidence"] if "table_index" in place]
+        costs = [p for p in places if "Costs" in packet["text"][slice(*p.get("span", (0, None)))]]
+        assert [place["table_index"] for place in costs] == [1]
 
 
 def test_a_table_without_names_behind_a_picture_with_a_table_keeps_its_own_record(tmp_path):

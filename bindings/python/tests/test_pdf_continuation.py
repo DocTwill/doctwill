@@ -160,7 +160,8 @@ def test_a_later_part_of_a_table_names_the_columns_of_the_part_that_it_continues
         ],
     )
     names = {}
-    for doc in doctwill.ingest(path):
+    # Small passages, so that no two parts share one.
+    for doc in doctwill.ingest(path, chunk_size=192):
         for _, packet in doc.records():
             for ref in packet.get("context_nodes") or ():
                 if ref.get("signal") == "continues":

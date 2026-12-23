@@ -227,10 +227,10 @@ def test_slide_tables_drop_the_pipes_that_part_their_cells_alone(tmp_path):
     add([["Rule", "Match"], ["x", "a | b"]])
     f = tmp_path / "deck.pptx"
     book.save(f)
-    plain, piped = [p for p in ingest(f).chunks if p["kind"] == "table"]
-    assert "| Pump | -5 |" in plain["text"] and r"| x | a \| b |" in piped["text"]
-    assert plain["index_text"].splitlines()[-3:] == ["Item  EUR", "Pump", r"\\host\a"]
-    assert piped["index_text"].splitlines()[-2:] == ["Rule  Match", "x  a | b"]
+    (packet,) = [p for p in ingest(f).chunks if p["kind"] == "table"]
+    assert "| Pump | -5 |" in packet["text"] and r"| x | a \| b |" in packet["text"]
+    index = ["Item  EUR", "Pump", r"\\host\a", "Rule  Match", "x  a | b"]
+    assert packet["index_text"].splitlines()[-5:] == index
 
 
 def test_passages_carry_the_view_and_graph_chunks_keep_their_default(tmp_path):
