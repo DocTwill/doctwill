@@ -11934,7 +11934,18 @@ impl PdfDocument {
             };
             let mut assigned: Vec<Option<f32>> = vec![None; n];
             let mut li = start;
+            // The glyphs that the last match went past.
+            let mut passed = 0..0;
             for (k, &g) in glyphs.iter().enumerate() {
+                // Added by DocTwill: an accent and its letter are drawn at one place, so either of
+                // them can be the first of the two there.
+                let accent = |c: char| crate::extractors::loose_accents::mark(c).is_some();
+                if !passed.is_empty() && (accent(g) || k > 0 && accent(glyphs[k - 1])) {
+                    if let Some(j) = passed.clone().find(|&j| line[j].char == g) {
+                        assigned[k] = Some(line[j].origin_x);
+                        continue;
+                    }
+                }
                 let mut j = li;
                 let mut steps = 0;
                 // A synthetic word-boundary space inserted by span merging has
@@ -11946,6 +11957,7 @@ impl PdfDocument {
                 while j < line.len() && steps < max_steps {
                     if line[j].char == g {
                         assigned[k] = Some(line[j].origin_x);
+                        passed = li..j;
                         li = j + 1;
                         break;
                     }
@@ -12011,6 +12023,9 @@ impl PdfDocument {
                 }
             }
             span.char_x_offsets = offs;
+        }
+        if !half_turn {
+            crate::extractors::loose_accents::join(spans, &accurate);
         }
     }
 

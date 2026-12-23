@@ -199,8 +199,8 @@ pub fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
             'ﬅ' | 'ﬆ' => "st",
             _ => "",
         };
-        // These two are accents by themselves.
-        let letter = c.is_letter_or_digit() && !matches!(c, 'ˆ' | 'ˇ');
+        // These are accents by themselves.
+        let letter = c.is_letter_or_digit() && !matches!(c, 'ˆ' | 'ˇ' | 'ˉ' | 'ˊ' | 'ˋ');
         let own = (spelled.is_empty() && letter).then(|| bare(plain(c)));
         spelled.chars().chain(own)
     })
