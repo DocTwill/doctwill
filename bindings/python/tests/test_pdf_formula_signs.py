@@ -13,7 +13,7 @@ H = 792
 # The large signs have the widths of an extension font, by which their size is known.
 SIGNS = {"\u0338": 0, "∈": 667, "≡": 778, "⊂": 778, "∞": 1000, "=": 778}
 SIGNS |= {"∑": 1444, "∏": 1278, "⋃": 1111, "∫": 556, "[": 417, "]": 417, "√": 833, "−": 778}
-SIGNS |= {"⇒": 1000}
+SIGNS |= {"⇒": 1000, "⊤": 778}
 CODES = {sign: code for code, sign in enumerate(SIGNS, 1)}
 
 
@@ -183,6 +183,15 @@ def test_a_table_that_was_written_from_the_numbers_of_the_glyphs(tmp_path):
     # A sign or a letter that looks like the one of the name is what the file means.
     words = ["a ", ("minus", 0), " b ", ("bardbl", 107), " c"]
     assert "a - b ∥ c" in named(tmp_path, words, lambda code: {0: "-", 107: "∥"}[code])
+
+
+def test_a_transpose_stands_raised(tmp_path):
+    line = t(72, 200, "the matrix M") + b"BT /S 7 Tf 1 0 0 1 132 %.1f Tm <%02X> Tj ET\n" % (
+        H - 196,
+        CODES["⊤"],
+    )
+    text = read(tmp_path, line + t(140, 200, "has full rank"))
+    assert "the matrix M<sup>⊤</sup> has" in text
 
 
 def test_an_arrow_beside_formulas_is_no_ornament(tmp_path):
