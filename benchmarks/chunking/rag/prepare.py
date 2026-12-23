@@ -24,6 +24,11 @@ WORD = re.compile(
     re.UNICODE,
 )
 TAGS = re.compile(
+    r"</?(?:table|thead|tbody|th|tr|td|br|div|span|p|img|a|sup|sub|b|strong|em|i|h[1-6])\b[^>]{0,800}>"
+    r"|<!--.{0,20000}?-->",
+    re.IGNORECASE | re.DOTALL,
+)
+TAGS_032 = re.compile(  # as 0.3.2 and the versions before it were searched (rule 16 of claims/CONDITIONS-040.md)
     r"</?(?:table|thead|tbody|th|tr|td|br|div|span|p|img|a|sup|b|strong|em|i|h[1-6])\b[^>]{0,800}>|<!--.{0,500}?-->",
     re.IGNORECASE,
 )
