@@ -1,7 +1,7 @@
 //! A folio in a run of its own. Never infer that the title beside it is
 //! furniture too. Match the printed number before looking at the Markdown.
 use super::{
-    APART, BAND, END, FOLIO, Margins, PLACE, QUAD, Row, Shown, holds, label, plain, repeated,
+    APART, BAND, Margins, PLACE, QUAD, Row, Shown, alone, holds, label, plain, repeated, single,
     squeeze, value,
 };
 use doctwill_pdf::{PdfDocument, geometry::Rect, layout::TextSpan};
@@ -144,7 +144,7 @@ impl Printed {
         let last = *row.spans.last()?;
         for run in [last, first] {
             let text = run.text.trim();
-            if !text.bytes().any(|b| b.is_ascii_digit()) || !END.is_match(text) {
+            if !text.bytes().any(|b| b.is_ascii_digit()) || !single(text) {
                 continue;
             }
             let end = std::ptr::eq(run, last);
@@ -203,7 +203,7 @@ impl Printed {
                         && (header
                             || row.spans.len() == 1
                             || row.marked()
-                            || FOLIO.is_match(&row.text)
+                            || alone(&row.text)
                             || running());
                 return Some(Self {
                     header,
