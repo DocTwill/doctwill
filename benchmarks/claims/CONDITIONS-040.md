@@ -99,6 +99,11 @@ nothing of 0.4.0 is scored before that.
       changelog compares the two over the files from which both got text. It calls the new release quicker by the rule
       for every other reader: the interval lies above 1, and the ratio holds in each of the two halves. Where the
       interval lies below 1, the changelog says that the new release is slower.
+    - **The wheel of 0.4.0.** It is the one that a trial run of the release workflow built from the final code, so that
+      this run could begin before the release. When PyPI has its wheel, the two are compared: the Python files must be
+      the same, and so must the compiled code, instruction by instruction. Only the time of the build, which the memory
+      allocator writes into the file, may differ, and the places of the texts that it moves. If anything else differs,
+      all times of 0.4.0 are thrown away and measured again. *Added on 23 December, 15:39.*
     - **Not tried again.** The other readers and 0.3.2 are not given again what they did not finish in the reading of
       all files, as on 22 December. 0.4.0 is given every file, because its own reading of all files runs only at the
       same time as this run. What it does not finish here, by an error or after 300 seconds, counts as not read here.
