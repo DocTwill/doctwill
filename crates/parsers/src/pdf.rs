@@ -46,6 +46,8 @@ mod fragments;
 mod grow;
 #[path = "pdf_heads.rs"]
 mod heads;
+#[path = "pdf_level.rs"]
+mod level;
 #[path = "pdf_links.rs"]
 pub(super) mod links;
 #[path = "pdf_listed.rs"]
