@@ -582,7 +582,7 @@ pub(super) fn grid(
 }
 
 /// The amount that a figure stands for, without its currency or unit.
-fn worth(text: &str) -> Option<f64> {
+pub(super) fn worth(text: &str) -> Option<f64> {
     let first = text.find(|c: char| c.is_ascii_digit())?;
     let digits: String = text[first..]
         .chars()

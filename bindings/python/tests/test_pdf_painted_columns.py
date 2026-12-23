@@ -230,6 +230,66 @@ def test_the_figures_at_the_ends_of_bars_are_one_column(tmp_path):
     assert rows(text) == [list(row) for row in bill], text
 
 
+RUNS = [
+    ("Size", "Trial", "Model", "Error", "Trial", "Model", "Error"),
+    ("256", "31.20", "30.96", "0.77", "81.10", "80.85", "0.31"),
+    ("512", "42.77", "41.42", "3.16", "87.40", "85.76", "1.88"),
+    ("1024", "59.81", "58.73", "1.81", "92.53", "90.14", "2.58"),
+]
+
+
+def halves(table, top, columns=([0], [1, 2, 3], [4, 5, 6])):
+    """A table whose keys are painted first, then its left half by rows and then its right half."""
+    places = [80, 180, 240, 300, 380, 440, 500]
+    return b"".join(
+        right(places[c], top + 14 * r, row[c]) for part in columns for r, row in enumerate(table) for c in part
+    )
+
+
+@pytest.mark.parametrize("count", [3, 4])
+def test_numbers_name_the_rows_of_a_table_in_two_halves(tmp_path, count):
+    """The title of the second table is painted right behind the last figures of the first one."""
+    second = [[*row[:1], *(cell[::-1] if cell[0].isdigit() else cell for cell in row[1:])] for row in RUNS]
+    first, content, top = RUNS[:count], prose(5, 12, 480), 280
+    for number, table in enumerate([first, second[:count]], 1):
+        content += t(44, top, f"Table {number}. Results of the trial and of the model for the sizes of a record")
+        content += halves(table, top + 24)
+        top += 120
+    text = load(tmp_path, content)
+    assert rows(text) == [list(row) for row in [*first, *second[:count]]], text
+
+
+def test_two_months_of_a_calendar_stay_two_tables(tmp_path):
+    """The dates of the left month are no keys of the right one, which has its own."""
+    content = prose(5, 12, 480)
+    for x, name, before, days in ((60, "August", 4, 31), (320, "September", 0, 30)):
+        content += t(x, 280, name, 12) + b"".join(t(x + 28 * i, 300, day) for i, day in enumerate("MTWTFSS"))
+        for day in range(1, days + 1):
+            row, place = divmod(before + day - 1, 7)
+            content += right(x + 9 + 28 * place, 316 + 14 * row, str(day))
+    text = load(tmp_path, content)
+    lines = [" ".join(re.findall(r"\w+", line)) for line in text.splitlines()]
+    assert "4 5 6 7 8 9 10" in lines and "8 9 10 11 12 13 14" in lines, text
+
+
+def test_articles_side_by_side_are_no_table(tmp_path):
+    """Numbers below a name, but they are no keys: each article has its own ones."""
+    articles = [
+        ["VASE", "898.651.21", "210 mm / 8.3 in", "651/21"],
+        ["VASE", "300.401.29", "290 mm / 11.4 in", "401/29"],
+        ["VASE", "300.407.18", "152 mm / 6.0 in", "407/18"],
+    ]
+    content = b"".join(
+        t(x, 300 + 12 * i, line)
+        for x, article in zip([80, 240, 400], articles, strict=True)
+        for i, line in enumerate(article)
+    )
+    text = load(tmp_path, prose(5, 12, 480) + content)
+    assert not rows(text), text
+    for article in articles:
+        assert key("".join(article)) in key(text), text
+
+
 def test_the_labels_of_a_drawing_do_not_tear_the_items_of_a_list(tmp_path):
     items = [
         ["Solid case for strength in all kinds of weather"],

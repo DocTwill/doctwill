@@ -5,6 +5,7 @@
 //! column of figures stand on the lines of names, each one is read right behind its name, and so are
 //! the texts of the columns beside it that are painted in the same way.
 use super::{
+    columns::worth,
     grow::{label, value},
     paint::{Joint, Piece},
 };
@@ -156,7 +157,13 @@ impl Rows {
                 let last = &pieces[row.end - 1];
                 let (em, drop) = (last.em.max(p.em), last.y - p.y);
                 same = drop.abs() < LEVEL * em && p.x0 > last.x1 - 0.3 * em;
-                let below = (0.6 * em..FAR * em).contains(&drop);
+                let first = &pieces[row.start];
+                // A text that is wider than the figures above it on both sides is another one.
+                let wider = kinds[at] == Kind::Text
+                    && kinds[row.start] == Kind::Figure
+                    && p.x0 < first.x0 - em
+                    && p.x1 > last.x1 + em;
+                let below = (0.6 * em..FAR * em).contains(&drop) && !wider;
                 // The figures at the ends of bars stand anywhere.
                 let bars =
                     || row.len() == 1 && kinds[at] == Kind::Figure && kinds[at - 1] == Kind::Figure;
@@ -202,11 +209,20 @@ impl Rows {
         self.kind(row, all) == Kind::Figure || own[0] == Kind::Figure && figures * 3 > own.len() * 2
     }
 
+    /// How many of some rows of figures make a column: two are enough where each has three figures.
+    fn least(&self, mut rows: Range<usize>, all: &[Kind]) -> usize {
+        let several = |row: usize| {
+            let own = all[self.pieces[row].clone()].iter();
+            own.filter(|kind| **kind == Kind::Figure).count() >= LEAST
+        };
+        if rows.all(several) { LEAST - 1 } else { LEAST }
+    }
+
     /// The rows of a strip from its first figure to the last one, if most of them are figures and it
     /// has little other text.
     fn figures(&self, strip: usize, pieces: &[Piece], all: &[Kind]) -> Option<Range<usize>> {
         let own = self.strips[strip].clone();
-        if own.len() < LEAST {
+        if own.len() < 2 {
             return None;
         }
         let kinds: Vec<Kind> = own.clone().map(|row| self.kind(row, all)).collect();
@@ -225,8 +241,9 @@ impl Rows {
             return None;
         }
         let around = first <= HEADS && kinds.len() - 1 - last <= HEADS.min(figures / 2);
-        (figures >= LEAST && figures >= 2 * texts && around)
-            .then(|| own.start + first..own.start + last + 1)
+        let found = own.start + first..own.start + last + 1;
+        let enough = figures >= self.least(found.clone(), all);
+        (enough && figures >= 2 * texts && around).then_some(found)
     }
 }
 
@@ -675,6 +692,51 @@ impl Page<'_, '_> {
         count >= LEAST && count * 4 > kinds.len()
     }
 
+    /// Whether the name of its column stands above a row that begins with a figure, painted before it.
+    fn headed(&self, row: usize) -> bool {
+        if row == 0 || self.kinds[self.rows.pieces[row].start] != Kind::Figure {
+            return false;
+        }
+        let pieces = &self.pieces[self.rows.pieces[row - 1].clone()];
+        let bits = pieces.iter().flat_map(|p| &p.bits);
+        let letters: usize = bits.map(|b| b.text.chars().count()).sum();
+        self.kind(row - 1) == Kind::Text && letters <= FIELD && self.heads_column(row - 1, row)
+    }
+
+    /// The keys of a table, if the pieces with which some rows begin are such ones: figures below each
+    /// other that all rise or all fall.
+    fn keys(&self, roots: &[usize]) -> Option<Vec<f64>> {
+        let below = |own: &[usize]| self.rows.of[own[0]] + 1 == self.rows.of[own[1]];
+        let keys = roots.iter().map(|&at| worth(&self.pieces[at].text()));
+        let keys: Vec<f64> = keys.collect::<Option<_>>()?;
+        let (rise, fall) = (|k: &[f64]| k[0] < k[1], |k: &[f64]| k[0] > k[1]);
+        let ordered = keys.windows(2).all(rise) || keys.windows(2).all(fall);
+        (ordered && roots.windows(2).all(below)).then_some(keys)
+    }
+
+    /// Whether a size or another number names each of some rows of figures: both columns have a name, no
+    /// row lacks a figure, and the figures are no table with keys of its own like the other month of a
+    /// calendar.
+    fn keyed(&self, roots: &[usize], figures: &Range<usize>) -> bool {
+        let name = |row: usize| {
+            let p = &self.pieces[self.rows.pieces[row].start];
+            let mut above = self.pieces[self.rows.pieces[row - 1].clone()].iter();
+            above.find(|q| q.x0 < p.x1 && q.x1 > p.x0).map(|q| q.text())
+        };
+        let (first, last) = (self.rows.of[roots[0]], figures.start);
+        if roots.len() != figures.len() || !self.headed(first) || !self.headed(last) {
+            return false;
+        }
+        let own: Vec<usize> = figures
+            .clone()
+            .map(|row| self.rows.pieces[row].start)
+            .collect();
+        let whole = |keys: Vec<f64>| keys.iter().all(|key| key.fract() == 0.);
+        self.keys(roots).is_some()
+            && !self.keys(&own).is_some_and(whole)
+            && name(first).is_none_or(|own| Some(own) != name(last))
+    }
+
     /// Whether the fields of a strip are short.
     fn short(&self, strip: usize) -> bool {
         let own = self.rows.strips[strip].clone();
@@ -797,17 +859,18 @@ impl Page<'_, '_> {
                 .take_while(|n| n.is_none())
                 .count();
         let mut parts = self.parts(&names[..at(end)])?;
-        parts.retain(|part| part.1 >= LEAST);
+        let least = self.rows.least(figures.clone(), &self.kinds);
+        parts.retain(|part| part.1 >= least);
         let falls = parts.iter().map(|part| part.1).sum::<usize>() * 4 >= own_names.len() * 3;
-        let sound = named * 4 >= own_names.len() * 3
-            && own_names.len() >= LEAST
+        let roots: Option<Vec<usize>> = own_names.iter().map(|&at| self.root(at)).collect();
+        let roots = roots?;
+        let sound = own_names.len() >= least
             && nearer * 2 <= figures.len()
-            && falls;
+            && falls
+            && (named * 4 >= own_names.len() * 3 || self.keyed(&roots, &figures));
         if !sound {
             return None;
         }
-        let roots: Option<Vec<usize>> = own_names.iter().map(|&at| self.root(at)).collect();
-        let roots = roots?;
         if self.shared(&roots) || self.listed(&roots) || self.prose(roots.into_iter()) {
             return None;
         }
