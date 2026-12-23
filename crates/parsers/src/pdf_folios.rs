@@ -217,9 +217,13 @@ impl Printed {
             ))
         });
         let bands = margins.runs.as_slice();
-        let on = alone
-            .take(LONE)
-            .filter(|&(n, (_, _, _, at))| chain(bands, page, &at, n) >= FEW);
+        // The numbers of notes can count on over a few pages by chance. That of the page does so over more.
+        let on = alone.take(LONE);
+        let on: Vec<_> = on
+            .map(|(n, run)| (chain(bands, page, &run.3, n), run))
+            .collect();
+        let most = on.iter().fold(FEW, |most, (rows, _)| most.max(*rows));
+        let on = on.into_iter().filter(|(rows, _)| *rows == most);
         found.extend(on.map(|(_, (header, size, text, at))| {
             printed((header, size, text.to_owned(), at), false)
         }));

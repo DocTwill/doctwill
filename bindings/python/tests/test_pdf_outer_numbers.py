@@ -93,3 +93,33 @@ def test_the_years_and_the_days_over_the_pages_stay(tmp_path, size):
 
     doc = book(tmp_path / "days.pdf", 8, number, lines=40, top=690)
     assert aside(doc) == []
+
+
+@pytest.mark.parametrize("step", [1, 2])
+def test_the_numbers_of_notes_over_a_few_pages_stay(tmp_path, step):
+    """Three pages begin with a note at the same place. All pages have their own numbers."""
+    notes = [3 + step * i for i in range(3)]
+
+    def number(page, n):
+        page.setFont("Helvetica", 9)
+        page.drawString(90, 770, "Notes of the harbour")
+        page.drawRightString(540, 28, str(n + 60))
+        if n in notes:
+            page.setFont("Helvetica-Bold", 10)
+            page.drawString(30, 700, str(n + 30))
+            page.drawString(90, 700, words(n, 80, 3).title())
+
+    doc = book(tmp_path / "notes.pdf", 10, number, lines=40, top=680)
+    assert [text for _, text in aside(doc) if text.isdigit()] == [str(n + 60) for n in range(1, 11)]
+    assert all(str(n + 30) in doc.content.replace("*", " ").split() for n in notes)
+
+
+def test_a_paper_and_its_volume_have_numbers_of_their_own(tmp_path):
+    def number(page, n):
+        page.drawString(90, 770, str(n))
+        page.drawRightString(540, 770, str(n + 208))
+
+    doc = book(tmp_path / "volume.pdf", 9, number, lines=42, top=720)
+    assert {text for _, text in aside(doc)} >= {
+        text for n in range(1, 10) for text in (str(n), str(n + 208))
+    } or all(f"{n} {n + 208}" in [text for _, text in aside(doc)] for n in range(1, 10))
