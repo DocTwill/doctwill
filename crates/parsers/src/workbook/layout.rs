@@ -682,9 +682,19 @@ impl<'a> Reader<'a, '_> {
                 below = Some(names.start);
             }
         }
-        table
-            .titles
-            .extend(lines[..top].iter().flat_map(|line| line.cells));
+        let names = if end > first {
+            first..end
+        } else {
+            let start = first - self.listed(table, first);
+            start..start
+        };
+        // Names further down have a list above them, and its first line says what all of it is about.
+        let count = match below {
+            Some(_) => names.start.max(1).min(first),
+            None => names.start,
+        };
+        let titles = lines[..count].iter().flat_map(|line| line.cells);
+        table.titles.extend(titles);
         // A form can have a field beside the groups of columns.
         if end > first + 1 {
             let line = heads(self.sheet, &lines[first], lines[first + 1].row);
@@ -692,9 +702,51 @@ impl<'a> Reader<'a, '_> {
             let fields = lines[first].cells[..table.fields].iter();
             table.titles.extend(fields);
         }
-        table.header = first..end;
-        table.body = end;
+        table.body = names.end;
+        table.header = names;
         below
+    }
+
+    /// How many of the lines right above this one, all of a single text, are rows and no titles. More of
+    /// them than a title has are a list, and what stands above a list looks like none of its lines. A
+    /// few are labels without a value where they look like the label of the first row with one.
+    fn listed(&self, table: &Table<'_>, top: usize) -> usize {
+        let lines = &table.lines;
+        let wide = |cell: &Cell, row: u32| {
+            let place = (row, cell.column);
+            let merge = table.merges.binary_search_by_key(&place, |m| m.start);
+            merge.is_ok_and(|at| table.merges[at].end.1 > cell.column)
+        };
+        let label = |line: &Line<'_>| {
+            let cell = &line.cells[0];
+            (
+                self.look(cell),
+                cell.column,
+                cell.kind,
+                wide(cell, line.row),
+            )
+        };
+        if top == TITLE_ROWS && lines[top].cells.len() == 1 {
+            let own = |&at: &usize| {
+                let (look, column, ..) = label(&lines[at]);
+                let below = lines[at + 1..].iter().take(TITLE_ROWS);
+                let mut below = below.filter(|line| line.cells.len() == 1).map(label);
+                below.all(|(own, place, ..)| (own, place) != (look, column))
+            };
+            return top - (0..top).take_while(own).count();
+        }
+        let (like, column, kind, over) = label(&lines[top]);
+        let row = |line: &&Line<'_>| {
+            let (own, place, same, wide) = label(line);
+            same == kind
+                && (place, own.indent) >= (column, like.indent)
+                && own.size <= like.size
+                && (!own.bold || like.bold)
+                && own.fill == like.fill
+                && (!wide || over)
+        };
+        let count = lines[..top].iter().rev().take_while(row).count();
+        if count < TITLE_LINES { 0 } else { count }
     }
 
     /// Where the lines of names end if a cell at the left is merged down past them. Beside a name over
