@@ -666,7 +666,8 @@ impl<'a> Reader<'a, '_> {
         }
         let mut below = None;
         if end == first
-            && let Some(names) = self.names_by_words(table, first)
+            && let Some(names) =
+                (self.names_by_words(table, first)).or_else(|| self.names_above_names(table, first))
         {
             if names.start == first {
                 end = names.end;
@@ -906,6 +907,39 @@ impl<'a> Reader<'a, '_> {
         let left = table.columns[0];
         let corner = || name(left).is_none() && below().all(|line| line.cells[0].column == left);
         (named || days.count() > 1 || corner()).then_some(names)
+    }
+
+    /// Two lines of names, of which the second one has the look of names and the first one stands above it
+    /// in the same colours: `Table 1 | Table 2` over `By size | By branch` in bold type. Unlike a row of
+    /// data the first one has nothing above the labels of the rows.
+    fn names_above_names(&self, table: &Table<'a>, first: usize) -> Option<Range<usize>> {
+        let (lines, next) = (&table.lines, first + 1);
+        let below = lines.get(next).filter(|_| next + 1 < lines.len())?;
+        if lines[first].cells.len() < 3
+            || lines[first].cells[0].column == table.columns[0]
+            || parted(table, next)
+            || !(self.names_only(lines, first) && self.names_only(lines, next))
+        {
+            return None;
+        }
+        let same = |cell: &Cell| {
+            let (upper, lower) = (self.look(cell), self.look(cell_at(below, cell.column)?));
+            Some(upper.fill == lower.fill && (lower.bold || !upper.bold))
+        };
+        let same = lines[first].cells.iter().map(same);
+        let same = same.collect::<Option<Vec<_>>>()?;
+        let marked = below.cells.iter().filter(|cell| self.stands_out(cell));
+        // A word that comes again below is one of the values.
+        let value = |cell: &Cell| {
+            let cells = lines[next + 1..].iter().take(SAMPLE);
+            let mut cells = cells.filter_map(|line| cell_at(line, cell.column));
+            cells.any(|other| self.sheet.plain(other) == self.sheet.plain(cell))
+        };
+        let names = 2 * same.iter().filter(|&&same| same).count() > same.len()
+            && 2 * marked.count() > below.cells.len()
+            && !below.cells.iter().any(value)
+            && self.names_columns(table, next, next + 1);
+        names.then_some(first..next + 1)
     }
 
     /// Short words above some names of the next line, in the same look: `Number` over
