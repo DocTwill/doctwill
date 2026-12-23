@@ -291,6 +291,8 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
                 1 => put(&mut out, parts.remove(0)),
                 _ => out.extend(parts.into_iter().map(Line::new)),
             }
+        } else if let Some(lines) = contents::printed(r) {
+            lines.into_iter().for_each(|line| put(&mut out, line));
         } else {
             let mut cells = &r.cells[..];
             // The sign of an item or the number of a section stands beside the first line of its text.
@@ -1230,13 +1232,16 @@ impl Evidence {
         }
         let lacks = new.checked_sub(old)?;
         let torn = (lacks.saturating_sub(rows), new);
-        let several = lost(torn) || lost(self.entries.broken(&shown, true));
+        let places = self.entries.broken(&shown, true);
+        let several = lost(torn) || lost(places);
         let kind = match lost((lacks, new)) {
             _ if several => Entries::Torn,
             true => Entries::Rows,
             false => Entries::Few,
         };
-        (several || lacks > 0).then_some((new, kind))
+        // One title of two lines is worth it where nothing else changes.
+        let joins = || places.0 > 0 && contents::joined(&shown, this);
+        (several || lacks > 0 || joins()).then_some((new, kind))
     }
 
     /// Whether a view of the page runs most items of the lists on behind other words, as it does
@@ -1428,11 +1433,17 @@ impl Composer<'_> {
             let mut end = at + 1;
             while end < lines.len() {
                 let (a, b) = (&lines[end - 1], &lines[end]);
-                let entry = contents::goes_on(&lines, end);
                 // No line goes on behind a box to tick, whatever the lines around it say.
                 let begins = section(b, self.body)
                     || ends_in_box(a.last())
                     || begins_item(a, b, &lines[at], item);
+                // Few leaders do not show an entry, but its number and that of the next one do. A colon
+                // stands before a list, and the name of the contents above its first entry.
+                let apart = || {
+                    let closed = a.last().ends_with([':', '：']) || !contents::open(&a.pieces);
+                    begins && closed || gaps::name(&paragraph(std::slice::from_ref(a), None))
+                };
+                let entry = contents::goes_on(&lines, end) && !apart();
                 if !entry && begins {
                     break;
                 }
@@ -1519,9 +1530,29 @@ impl Composer<'_> {
     }
 
     fn emit(&mut self, lines: &[Line]) {
-        let entries = lines.iter().filter(|l| l.entry);
-        for (title, value) in entries.filter_map(|l| contents::parts(&l.pieces)) {
-            self.evidence.entries.between(&title, &value);
+        for line in lines.iter().filter(|line| line.entry) {
+            let title = contents::parts(&line.pieces);
+            for (a, b) in title.into_iter().chain(contents::labelled(&line.pieces)) {
+                self.evidence.entries.between(&a, &b);
+            }
+        }
+        // The lines of a title belong together as well, and its label to the first of them.
+        if let [first, .., last] = lines
+            && last.entry
+            && contents::parts(&last.pieces).is_some()
+        {
+            for pair in lines
+                .windows(2)
+                .filter(|pair| contents::open(&pair[0].pieces))
+            {
+                let ends = pair[0].pieces.last().zip(pair[1].pieces.first());
+                if let Some((a, b)) = ends {
+                    self.evidence.entries.between(&a.text(), &b.text());
+                }
+            }
+            if let Some((label, title)) = contents::labelled(&first.pieces) {
+                self.evidence.entries.between(&label, &title);
+            }
         }
         let plain = paragraph(lines, None);
         if let [.., title, number] = lines
@@ -1529,6 +1560,9 @@ impl Composer<'_> {
         {
             let text = |line: &Line| paragraph(std::slice::from_ref(line), None);
             self.evidence.entries.between(&text(title), &text(number));
+            if let Some((label, title)) = contents::labelled(&lines[0].pieces) {
+                self.evidence.entries.between(&label, &title);
+            }
             self.evidence.gaps.push(clean_key(&plain));
         }
         let Some(rect) = paint::bounds(
@@ -2333,6 +2367,7 @@ fn compose<'a>(
             continue;
         }
         let groups = gaps::beside(paint::groups(pieces), &composer.page);
+        let groups = gaps::ahead(groups, &composer.page);
         let groups = arrange::spread(arrange::threaded(groups));
         let groups = columns::headed(weave::rows(groups));
         // Beside a ruled table there may be nothing but the reading from the top then, which tears
