@@ -304,6 +304,89 @@ End Sub"#,
 }
 
 #[test]
+fn a_variable_can_have_the_name_property() {
+    let read = |code: &str| {
+        let module = project::Module {
+            name: "Tests".into(),
+            standard: true,
+            form: false,
+            code: code.into(),
+        };
+        let (mut items, symbols) =
+            analysis::procedures(&[module], &Context::default(), MAX_PART).unwrap();
+        describe::describe(&mut items, &Context::default(), MAX_PART).unwrap();
+        assert!(!symbols.incomplete, "{code}");
+        items
+    };
+    let items = read(
+        "Sub First()\nDim property As Variant\nproperty = shape.GetProperty(\"z\")\nproperty.Clear\nProperty Get, Let\nMsgBox \"SEEN1\"\nEnd Sub\n\
+         Public Property Get Property(ByVal Name As String) As Variant\nProperty = All.Item(Name)\nMsgBox \"SEEN2\"\nEnd Property\n\
+         Property Let Colour(value)\nMsgBox \"SEEN3\"\nEnd Property",
+    );
+    let names: Vec<_> = items.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["First", "Property", "Colour"]);
+    for (p, seen) in items.iter().zip(["SEEN1", "SEEN2", "SEEN3"]) {
+        assert!(p.description.contains(seen), "{}", p.description);
+    }
+    // Excel takes the end of any kind of procedure for that of the one before it.
+    let items = read(
+        "Property Get Size() As Long\nMsgBox \"SEEN1\"\nEnd Function\nMsgBox \"LEAK\"\n\
+         Sub Last()\nMsgBox \"SEEN2\"\nEnd Property\nFunction Two()\nMsgBox \"SEEN3\"\nEnd Sub",
+    );
+    assert_eq!(items.len(), 3);
+    for (p, seen) in items.iter().zip(["SEEN1", "SEEN2", "SEEN3"]) {
+        assert!(p.description.contains(seen) && !p.description.contains("LEAK"));
+    }
+}
+
+#[test]
+fn a_block_behind_an_exit_ends_there_too() {
+    let blocks = [
+        ("With Sheets(1)", "End With"),
+        ("If b Then", "End If"),
+        (
+            "If b Then\nMsgBox \"LEAK\"\nElseIf c Then\nMsgBox \"LEAK\"\nElse",
+            "End If",
+        ),
+        ("Select Case b\nCase 1", "End Select"),
+        ("For i = 1 To 3", "Next i"),
+        ("For i = 1 To 3\nFor j = 1 To 3", "Next j, i"),
+        ("For Each c In d", "Next"),
+        ("Do While b", "Loop"),
+        ("Do", "Loop Until b"),
+        ("While b", "Wend"),
+        (
+            "With Sheets(1)\nIf b Then\nFor i = 1 To 3",
+            "Next\nEnd If\nEnd With",
+        ),
+        ("If b Then MsgBox \"LEAK\"", "MsgBox \"LEAK\""),
+        ("If b Then: MsgBox \"LEAK\"", "End"),
+    ];
+    for leaves in ["Exit Sub", "GoTo Out", "GoTo Out: MsgBox \"LEAK\""] {
+        for (open, close) in blocks {
+            let behind = format!("{open}\nMsgBox \"LEAK\"\n{close}\nMsgBox \"LEAK\"");
+            let told = |behind: &str| {
+                let code = format!(
+                    "Sub A()\nIf a Then\nMsgBox \"SEEN1\"\n{leaves}\n{behind}\nElse\nMsgBox \"SEEN2\"\nEnd If\nMsgBox \"SEEN3\"\nOut:\nMsgBox \"SEEN4\"\nEnd Sub"
+                );
+                let p = read(&code).unwrap();
+                assert!(p[0].stopped_at.is_none(), "{code}");
+                p[0].description.clone()
+            };
+            // As if nothing stood there.
+            let text = told(&"\n".repeat(behind.lines().count() - 1));
+            assert!((1..5).all(|n| text.contains(&format!("SEEN{n}"))), "{text}");
+            assert!(!text.contains("LEAK"), "{text}");
+            assert_eq!(told(&behind), text, "{open}");
+        }
+    }
+    // Nobody can tell what holds at a mark inside of such a block.
+    let p = read("Sub A()\nGoTo Out\nWith Sheets(1)\nOut:\nMsgBox \"LEAK\"\nEnd With\nEnd Sub")
+        .unwrap();
+    assert!(p[0].stopped_at == Some(4) && !p[0].description.contains("LEAK"));
+}
+
+#[test]
 fn branches_comments_and_unreachable_restorations() {
     let p = read(
         r##"Sub Choose()
