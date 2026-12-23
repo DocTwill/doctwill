@@ -2264,7 +2264,7 @@ def test_a_sentence_with_the_words_of_a_title_keeps_them(tmp_path, said):
     doc = doctwill.load(path)
     assert len(re.findall(r"\brepair manual\b", doc.content)) == 8
     kept = {text for _, _, text in furniture(doc)}
-    assert kept <= {"Harbour Engine", "Harbour Engine Repair Manual"} and kept
+    assert kept <= {"Harbour Engine", "Repair Manual", "Harbour Engine Repair Manual"} and kept
 
 
 @pytest.mark.parametrize("pages", [1, 3])
