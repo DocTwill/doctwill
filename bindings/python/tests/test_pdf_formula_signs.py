@@ -120,6 +120,51 @@ def test_the_sign_at_the_edge_of_a_column_is_no_ornament(tmp_path):
     assert text.count("+") == 1
 
 
+def named(path, words, table=None):
+    """A page with a line of words and signs. A sign is given by the name of its glyph in a font of TeX
+    and its number there; the table of the font, if it has one, says something for each number."""
+    signs = sorted({w for w in words if isinstance(w, tuple)}, key=lambda sign: sign[1])
+    differences = b" ".join(b"%d/%s" % (code, name.encode()) for name, code in signs)
+    pairs = b"".join(b"<%02X> <%04X>\n" % (code, ord((table or chr)(code))) for _, code in signs)
+    cmap = b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+    cmap += b"%d beginbfchar\n%sendbfchar\nendcmap" % (len(signs), pairs)
+    line, x = b"", 72
+    for word in words:
+        if isinstance(word, tuple):
+            line += b"BT /S 10 Tf 1 0 0 1 %.2f %d Tm <%02X> Tj ET\n" % (x, H - 200, word[1])
+            x += 0 if word[0] == "negationslash" else 9
+        else:
+            line, x = line + t(x, 200, word), x + 5 * len(word)
+    prose = b"".join(t(72, top + 14 * n, text) for top in (100, 400) for n, text in enumerate(PROSE))
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 %d]/Contents 4 0 R"
+        b"/Resources<</Font<</F 5 0 R/S 6 0 R>>>>>>" % H,
+        4: stream(prose + line),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 32/LastChar 255/Widths[%s]"
+        b"/Encoding/WinAnsiEncoding>>" % b" ".join([b"500"] * 224),
+        6: b"<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+CMSY10/FirstChar 0/LastChar 127/Widths[%s]"
+        b"/Encoding<</Type/Encoding/Differences[%s]>>%s>>"
+        % (b" ".join([b"778"] * 128), differences, b"" if table is None else b"/ToUnicode 7 0 R"),
+        7: stream(cmap),
+    }
+    text = doctwill.load(write(path / "a.pdf", objects)).content
+    return " ".join(text.replace("*", "").split())
+
+
+def test_signs_of_formulas_are_known_by_their_names(tmp_path):
+    words = [
+        "strings of ",
+        ("lscript", 96),
+        " bits, and A ",
+        ("satisfies", 15),
+        " b if M",
+        ("latticetop", 62),
+    ]
+    assert "strings of ℓ bits, and A ⊨ b if M" in (text := named(tmp_path, words)) and "⊤" in text
+
+
 def test_an_arrow_beside_formulas_is_no_ornament(tmp_path):
     lines = t(72, 200, "a(x) + b(x)") + t(300, 200, "⇒") + t(72, 214, "c(x) + d(x)")
     assert "⇒" in read(tmp_path, lines)
