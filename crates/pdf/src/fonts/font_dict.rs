@@ -5082,19 +5082,21 @@ impl FontInfo {
         }
         let result = match self.char_to_unicode_uncached(char_code, width) {
             // A list can also tell that it knows no letter for a glyph.
-            Some(none) if none == "\u{fffd}" => {
-                self.text_by_picture(char_code, width).or(Some(none))
-            }
+            Some(none) if none == "\u{fffd}" => self
+                .sign_at_place(char_code, width)
+                .or_else(|| self.text_by_picture(char_code, width))
+                .or(Some(none)),
             Some(text) => Some(text),
             None => self
                 .blank_for_width(char_code, width)
+                .or_else(|| self.sign_at_place(char_code, width))
                 .or_else(|| self.text_by_order(char_code, width))
                 .or_else(|| self.text_by_picture(char_code, width)),
         };
         let result = result
             .map(|s| normalize_cjk_radical_forms(&s))
             .map(one_hyphen)
-            .map(|s| self.sign_drawn(char_code, s));
+            .map(|s| self.sign_drawn(char_code, width, s));
         if let Ok(mut memo) = self.type0_unicode_memo.lock() {
             memo.insert(key, result.clone());
         }
@@ -5115,7 +5117,7 @@ impl FontInfo {
     /// Added by DocTwill: the sign that a symbol font draws where the file names only its
     /// code in the font, U+F0B7 for the bullet of Symbol. A font without letters draws none
     /// where the file has a letter either: an "o" of Wingdings is the key of an empty box.
-    fn sign_drawn(&self, code: u32, text: String) -> String {
+    fn sign_drawn(&self, code: u32, width: usize, text: String) -> String {
         let mut chars = text.chars();
         let (Some(c), None) = (chars.next(), chars.next()) else {
             return text;
@@ -5135,13 +5137,22 @@ impl FontInfo {
             };
         }
         let private = super::symbol_fonts::is_code(c);
-        if !private && !matches!(c, '!'..='~' | '\u{a1}'..='\u{3ff}') {
+        // Some tables tell the number of a glyph in place of its character.
+        let number = u32::from(c) == code;
+        if !private && !number && !matches!(c, '!'..='~' | '\u{a1}'..='\u{3ff}') {
             return text;
         }
         let Some(font) = self.named_glyphs().signs else {
             let letter = if private { self.letter_at(c) } else { None };
             return letter.unwrap_or(text);
         };
+        // A point and a cross are also what a font without letters can draw.
+        let letter = !private && font.signs_only() && !matches!(c, '·' | '×' | '+');
+        if number || letter {
+            if let Some(sign) = self.sign_at_place(code, width) {
+                return sign;
+            }
+        }
         let key = if private {
             Some(u32::from(c) - 0xF000)
         } else if font.signs_only() {
@@ -5152,14 +5163,27 @@ impl FontInfo {
                 let of = |name| standard_encoding_lookup(name, *byte);
                 letters.into_iter().filter_map(of).any(|own| own == text)
             };
-            // A point and a cross are also what such a font can draw.
-            let key = (!matches!(c, '·' | '×' | '+')).then_some(u32::from(c));
+            let key = letter.then_some(u32::from(c));
             byte.filter(own).map(u32::from).or(key)
         } else {
             None
         };
         let sign = key.and_then(|key| font.sign(key));
         sign.map_or(text, String::from)
+    }
+
+    /// Added by DocTwill: the sign that a glyph of a composite font is by its place in the
+    /// program, for a font of signs with a known order.
+    fn sign_at_place(&self, code: u32, width: usize) -> Option<String> {
+        let font = self.named_glyphs().signs?;
+        if self.cid_font_type.as_deref() != Some("CIDFontType2") {
+            return None;
+        }
+        let program = ttf_parser::RawFace::parse(self.embedded_font_data.as_deref()?, 0).ok()?;
+        let sizes = program.table(ttf_parser::Tag::from_bytes(b"maxp"))?;
+        let places = u16::from_be_bytes(*sizes.get(4..)?.first_chunk()?);
+        let sign = font.sign_at(self.place_of_code(code, width)?, places);
+        sign.map(String::from)
     }
 
     /// Added by DocTwill: the sign of a formula that a glyph of a Type 1 font is by its
@@ -5475,14 +5499,19 @@ impl FontInfo {
 
     fn glyph_spelling(&self, code: u32, width: usize) -> Option<char> {
         self.embedded_font_data.as_ref()?;
+        let gid = self.place_of_code(code, width)?;
+        self.truetype_cmap()?.get_unicode(gid)
+    }
+
+    /// The glyph of a composite font that a code shows, by its place in the program.
+    fn place_of_code(&self, code: u32, width: usize) -> Option<u16> {
         let code = u16::try_from(code).ok()?;
         let cid = match &self.code_to_cid {
             Some(m) => m.cid_for_width(code, width),
             None if matches!(self.encoding, Encoding::Identity) => Some(code),
             None => None,
         };
-        let gid = self.cid_gid(cid?).filter(|&g| g != 0)?;
-        self.truetype_cmap()?.get_unicode(gid)
+        self.cid_gid(cid?).filter(|&g| g != 0)
     }
 
     fn program_text(&self, gid: u16) -> Option<String> {
