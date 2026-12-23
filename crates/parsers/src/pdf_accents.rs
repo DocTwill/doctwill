@@ -6,7 +6,12 @@
 //! "Domínguez" becomes "Domıńguez". Other accents stay beside their letter, as
 //! in "Lasi´c" and "Ekstro¨ m". Their places on the page tell where they belong.
 //! Only accents move: every letter keeps the form the text gives it.
-use doctwill_pdf::{PdfDocument, layout::TextChar};
+use doctwill_pdf::{
+    PdfDocument,
+    geometry::{Point, Rect},
+    layout::{TextChar, TextSpan},
+};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use unicode_normalization::{UnicodeNormalization, char::compose};
@@ -290,20 +295,77 @@ impl<'a> Text<'a> {
 
 /// The text of a page with its accents on their letters. None if none is loose.
 pub(super) fn attach(pdf: &PdfDocument, page: usize, text: &str) -> Option<String> {
-    // A grave accent in plain ASCII is more often a quotation mark or code.
-    text.chars().find(|c| !c.is_ascii() && mark(*c).is_some())?;
-    let chars = pdf.extract_chars(page).ok()?;
+    let chars = holds(text).then(|| pdf.extract_chars(page).ok())??;
     if chars.len() > MAX_CHARS {
         return None;
     }
     restore(&chars, text)
 }
 
-/// The longest words first, so that a short word cannot take their accents.
+/// The words of a page whose accents stand beside their letters in its runs.
+pub(super) struct Loose {
+    words: Vec<(Spelling, Option<String>)>,
+    /// The middle of each run that has such an accent.
+    places: Vec<Point>,
+    /// The bytes searched so far.
+    work: Cell<usize>,
+}
+
+impl Loose {
+    /// None if the first view has nothing to repair on the page.
+    pub fn of(chars: &[TextChar], spans: &[TextSpan]) -> Option<Self> {
+        let places: Vec<_> = (spans.iter().filter(|s| holds(&s.text)))
+            .map(|s| s.bbox.center())
+            .collect();
+        if chars.len() > MAX_CHARS || places.is_empty() {
+            return None;
+        }
+        let words = sorted(chars);
+        let text: Vec<_> = spans.iter().map(|s| s.text.as_str()).collect();
+        repair(&words, &text.join(" "))?;
+        Some(Self {
+            words,
+            places,
+            work: Cell::new(0),
+        })
+    }
+
+    /// Whether all of them stand in a box.
+    pub fn within(&self, bbox: &Rect) -> bool {
+        self.places.iter().all(|p| bbox.contains_point(p))
+    }
+
+    /// Puts the accents of a text on their letters.
+    pub fn attach(&self, text: &mut String) {
+        if !holds(text) {
+            return;
+        }
+        // A search costs more than a few bytes, so a short text counts as a longer one.
+        self.work
+            .update(|work| work + self.words.len() * text.len().max(16));
+        if self.work.get() <= MAX_WORK
+            && let Some(new) = repair(&self.words, text)
+        {
+            *text = new;
+        }
+    }
+}
+
+/// Whether a text has an accent that is a character of its own. A grave accent in plain ASCII is more often
+/// a quotation mark or code.
+fn holds(text: &str) -> bool {
+    text.chars().any(|c| !c.is_ascii() && mark(c).is_some())
+}
+
 fn restore(chars: &[TextChar], text: &str) -> Option<String> {
+    repair(&sorted(chars), text)
+}
+
+/// The longest words first, so that a short word cannot take their accents.
+fn sorted(chars: &[TextChar]) -> Vec<(Spelling, Option<String>)> {
     let mut words: Vec<_> = words(chars).into_iter().collect();
     words.sort_by(|a, b| b.0.0.len().cmp(&a.0.0.len()).then_with(|| a.0.cmp(&b.0)));
-    repair(&words, text)
+    words
 }
 
 /// Replacements by their first byte, with their end.

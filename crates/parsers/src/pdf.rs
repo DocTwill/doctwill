@@ -1,5 +1,6 @@
 use super::{
     media,
+    pdf_accents::Loose,
     pdf_evidence::{self, Doubt, Secondary},
     pdf_furniture::{Desk, Furniture, Labels, Margins},
     pdf_numbers,
@@ -1367,7 +1368,8 @@ fn drawn(
     let media = pdf.page_media_box(i).ok().flatten();
     let (_, low, _, top) = media.unwrap_or(PdfDocument::LETTER);
     let edges = low + 1.5..top - 1.5;
-    let regions = ruled::regions(&paths, &runs, sheet.boxes(), cells, edges);
+    let accents = || Loose::of(&chars, spans);
+    let regions = ruled::regions(&paths, &runs, sheet.boxes(), cells, edges, &accents);
     let rules = regions.is_empty().then(|| {
         paths.retain(PathContent::is_table_primitive);
         paths
@@ -2054,7 +2056,7 @@ fn write<'p>(
                     let last = Finish::of(pdf, i, &spans, view, &settled.values, geometry, notes)
                         .with(&regions);
                     let view = last.view(&settled.text);
-                    if settled.regions.is_empty() && around.worse(&view, &spans) {
+                    if settled.regions.is_empty() && around.worse(&view, &texts, &spans) {
                         if settled.restored {
                             restored.push(page);
                         }

@@ -1,6 +1,7 @@
 //! Recover rectangular cell spans from the actual drawn borders of PDF tables.
 //! Coordinates here are PDF points, increasing upwards.
 use super::pdf::{columns, heads::Rules, inner, paint};
+use super::pdf_accents::Loose;
 use super::pdf_sheet::Area;
 use doctwill_core::{Merge, Shown};
 use doctwill_pdf::{
@@ -261,13 +262,15 @@ fn root(groups: &mut [usize], mut idx: usize) -> usize {
     idx
 }
 
-/// `boxes` are the lines and boxes that the page draws, `sheet` its lower and its upper edge.
+/// `boxes` are the lines and boxes that the page draws, `sheet` its lower and its upper edge. `accents`
+/// gives the accents of the page that stand beside their letters.
 pub fn regions(
     paths: &[PathContent],
     spans: &[TextSpan],
     boxes: &[Area],
     limit: usize,
     sheet: Range<f32>,
+    accents: &dyn Fn() -> Option<Loose>,
 ) -> Vec<Region> {
     let (h, v) = segments(paths);
     if h.len() < 2 || v.is_empty() || h.len().saturating_mul(v.len()) > 4_000_000 {
@@ -301,7 +304,8 @@ pub fn regions(
     }
     let texts = Texts::of(spans);
     let rules = LazyCell::new(|| Rules::of(boxes, 0));
-    let build = |frame: &Frame| build(frame, &texts, limit, (&h, &sheet), &rules);
+    let accents = LazyCell::new(accents);
+    let build = |frame: &Frame| build(frame, &texts, limit, (&h, &sheet), &rules, &accents);
     let mut found = Vec::new();
     for frame in &stacked::frames(components.into_values(), &texts) {
         match build(frame) {
@@ -607,14 +611,68 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> Vec<Edge> {
                 .count()
                 == 2
         {
+            let side = behind(texts, (inner * sign, outer), sign, (low, top));
             sides.push(Edge {
-                axis: outer * sign,
+                axis: side * sign,
                 lo: low,
                 hi: top,
             });
         }
     }
     sides
+}
+
+/// Where the side of a column stands that the rules leave open. A line that begins in the column can run
+/// over the end of the rules, and the side is behind it then: a run beyond the side would be neither in
+/// the table nor in the text around it. `column` is measured outwards.
+fn behind(texts: &[Text], column: (f32, f32), sign: f32, (low, top): (f32, f32)) -> f32 {
+    /// The middle of a run, its two ends, its baseline and its size.
+    struct Run {
+        middle: f32,
+        ends: (f32, f32),
+        y: f32,
+        em: f32,
+    }
+    let (inner, outer) = column;
+    let near = |(p, _): &&Text| inner < p.x * sign && low < p.y && p.y < top;
+    let runs = texts
+        .iter()
+        .filter(near)
+        .filter(|(_, s)| !s.text.trim().is_empty());
+    let mut runs: Vec<Run> = runs
+        .map(|(p, s)| {
+            let (a, b) = (s.bbox.x * sign, (s.bbox.x + s.bbox.width) * sign);
+            Run {
+                middle: p.x * sign,
+                ends: (a.min(b), a.max(b)),
+                y: s.bbox.y,
+                em: s.font_size,
+            }
+        })
+        .collect();
+    runs.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let mut side = outer;
+    // A raised or lowered run belongs to its line.
+    for line in runs.chunk_by_mut(|a, b| b.y - a.y < 0.5 * a.em.max(b.em)) {
+        line.sort_by(|a, b| a.ends.0.total_cmp(&b.ends.0));
+        // The end of the line so far, and the size of its last run.
+        let mut end: Option<(f32, f32)> = None;
+        for run in line {
+            let goes_on = end.is_some_and(|(end, em)| run.ends.0 - end < 0.5 * em.min(run.em));
+            end = if run.middle < outer || goes_on {
+                Some((
+                    end.map_or(run.ends.1, |(end, _)| end.max(run.ends.1)),
+                    run.em,
+                ))
+            } else {
+                None
+            };
+            if goes_on && run.middle >= outer {
+                side = side.max(run.ends.1);
+            }
+        }
+    }
+    side
 }
 
 /// Closes the corner above the labels and beside the names of a table that the page leaves open
@@ -672,6 +730,7 @@ fn build(
     limit: usize,
     (page, sheet): (&[Edge], &Range<f32>),
     rules: &dyn Deref<Target = Rules>,
+    accents: &dyn Deref<Target = Option<Loose>>,
 ) -> Option<Region> {
     let (mut h, mut v) = (single(&frame.level), single(&frame.upright));
     let mut assumed = axes(&v).len() == 1 || axes(&h).len() < 3;
@@ -695,6 +754,11 @@ fn build(
         height: ys[0] - ys[nr],
     };
     if squared_paper(&v, &xs, texts.all(), &bbox) {
+        return None;
+    }
+    // The first view puts the accents of a page on their letters, and a page with a grid is not read by it.
+    let accents = if assumed { &**accents } else { &None };
+    if accents.as_ref().is_some_and(|a| !a.within(&bbox)) {
         return None;
     }
     assumed |= open_corners(&mut h, &mut v, &xs, &ys, texts);
@@ -873,6 +937,9 @@ fn build(
     }
     if values.iter().flatten().filter(|s| !s.is_empty()).count() < 3 {
         return None;
+    }
+    if let Some(accents) = accents {
+        (values.iter_mut().flatten()).for_each(|field| accents.attach(field));
     }
     let mut region = Region {
         column_rules: xs,

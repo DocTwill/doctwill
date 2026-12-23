@@ -129,6 +129,43 @@ def test_the_outer_sides_need_no_rules(tmp_path, walls):
     assert rows(doc.content) == [row[:count] for row in CLOSE]
 
 
+@pytest.mark.parametrize("end", ["later east 14", "and later east, and then still 1420"])
+def test_a_line_that_runs_over_an_open_side_keeps_its_end(tmp_path, end):
+    # The last value goes on in another font, and the middle of this part is behind the end of the rules.
+    # The second one goes on for so long that the rules say too little about the column.
+    start = 111 + width("south ", 9)
+
+    def rest(page):
+        page.setFont("Helvetica-Oblique", 9)
+        page.drawString(start, 700 - 3 * STEP - 9, end)
+        page.setFont("Helvetica", 9)
+
+    lines = [[(-16, row[0]), (-71, row[1]), (-111, row[2])] for row in CLOSE]
+    upright = [(x, 0, 4) for x in [15, 70, 110]]
+    doc = load(draw(tmp_path / "over.pdf", lines, [(n, 15, 150) for n in range(5)], upright, before=rest))
+    assert doc.content.count(end) == 1
+    if end == "later east 14":
+        assert rows(doc.content) == [*CLOSE[:-1], [*CLOSE[-1][:2], f"south {end}"]]
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_grid_without_sides_leaves_the_accents_on_their_letters(tmp_path, inside):
+    # TeX paints an accent as a letter of its own, and the letter below it at the same place.
+    def rest(page):
+        x, y = (16, 700 - 4 * STEP - 9) if inside else (72, 740)
+        page.drawString(x, y, "Universit\u00a8")
+        page.drawString(x + width("Universit", 9), y, "at")
+
+    count = len(CLOSE) + inside
+    lines = [[(-16, row[0]), (-82, row[1])] for row in CLOSE] + [[(-82, "730 mm")]] * inside
+    level = [(n, 15, 130) for n in range(count + 1)]
+    doc = load(draw(tmp_path / "accents.pdf", lines, level, [(81, 0, count)], before=rest))
+    assert "Universit\u00e4t" in doc.content
+    assert rows(doc.content)[: len(CLOSE)] == [row[:2] for row in CLOSE]
+    if inside:
+        assert rows(doc.content)[-1] == ["Universit\u00e4t", "730 mm"]
+
+
 def test_the_ends_need_no_rule(tmp_path):
     doc = load(close(tmp_path / "ends.pdf", 3, [1, 2, 3], [15, 70, 110, 150]))
     assert rows(doc.content) == CLOSE
