@@ -771,7 +771,15 @@ fn read(
     if let Some(labels) = labels {
         even = labels.even();
         session.cut = Some(labels.cut(document.one().as_doc()).map(Into::into));
-        marks = labels.apply(&mut ir, out, doc_bytes.as_deref().unwrap_or_default());
+        let bytes = doc_bytes.as_deref().unwrap_or_default();
+        let floating = match session.ocr() {
+            true => labels.floating(bytes),
+            false => Vec::new(),
+        };
+        marks = labels.apply(&mut ir, out, bytes);
+        if let Some(last) = ir.sections.last_mut() {
+            last.elements.extend(floating);
+        }
     }
     // The notes of each slide, for an index that reads them beside the text.
     let mut spoken = match &session.notes {

@@ -124,6 +124,11 @@ impl Labels {
         self.pictures.cut(doc)
     }
 
+    /// The pictures of shapes beside the text. The shared reader gives only those in its lines.
+    pub(super) fn floating(&self, bytes: &[u8]) -> Vec<Element> {
+        self.pictures.floating(bytes)
+    }
+
     fn collect(&mut self, bytes: &[u8], available: &mut usize) -> Option<()> {
         if old::flat(bytes) {
             self.before_97(bytes.to_vec(), available);
