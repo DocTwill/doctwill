@@ -69,7 +69,7 @@ pub(crate) const MAX_LOOKS: usize = 1 << 24;
 
 /// Whether this is a square that a page prints for someone to tick, ticked or not. It tells a reader
 /// something without any word.
-fn is_box(c: char) -> bool {
+pub(crate) fn is_box(c: char) -> bool {
     matches!(
         c,
         '☐'..='☒' | '❏'..='❒' | '□' | '▢' | '◻' | '⬜' | '⊠' | '⌧' | '🗷' | '🗹' | '⮽'

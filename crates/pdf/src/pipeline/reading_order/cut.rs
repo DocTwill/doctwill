@@ -1101,8 +1101,8 @@ mod tests {
     fn a_block_that_is_wider_than_the_column_above_it_is_whole() {
         // The first place for a gutter lies in a wide blank of the last line of the left block.
         let mut spans = column("top|", 35.0, 555.0, 780.0, 12);
-        spans.extend(column("left|", 35.0, 130.0, 600.0, 4));
-        spans.extend(column("right|", 300.0, 400.0, 600.0, 4));
+        spans.extend(column("left|☐", 35.0, 130.0, 600.0, 4));
+        spans.extend(column("right|☐", 300.0, 400.0, 600.0, 4));
         for (x0, x1, y) in [
             (37.0, 277.0, 540.0),
             (37.0, 180.0, 528.0),
@@ -1118,6 +1118,11 @@ mod tests {
         spans.push(run("foot|", 246.0, 378.0, 400.0));
         let parts = parts_at(&spans, 183.0);
         assert_eq!(parts, ["top", "left frame", "right beside", "foot"]);
+        // Without boxes the two columns above are a text, which shows its gutter.
+        spans
+            .iter_mut()
+            .for_each(|s| s.text = s.text.replace('☐', "a"));
+        assert_ne!(parts_at(&spans, 183.0), parts);
     }
 
     #[test]
