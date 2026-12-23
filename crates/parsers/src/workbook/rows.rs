@@ -694,8 +694,15 @@ impl<'a> Frame<'a> {
             let (texts, empty) = group.iter().fold((0, 0), count);
             empty > 0 && texts * 5 < group.len() * 2
         };
+        let wide = |cell: &Cell| (sheet.merge(cell)).filter(|area| table.places(area).len() > 1);
+        let lone = match line.cells {
+            [cell] => wide(cell),
+            _ => None,
+        };
+        // A heading alone over at least half of the columns is no value of its first one.
+        let heading = lone.is_some_and(|area| 2 * table.places(area).len() >= table.columns.len());
         // Most cells of the row are empty, so that the values name their columns themselves.
-        let sparse = named && (self.paired || (group.len() > 3 && sparse()));
+        let sparse = named && (self.paired || (group.len() > 3 && !heading && sparse()));
         let placed = match self.placed {
             Some(row) => line.row >= row,
             None => named && !sparse,
@@ -705,14 +712,9 @@ impl<'a> Frame<'a> {
             && line.cells[0].kind == Kind::Text;
         // A text over several columns: one from the left edge is a heading or the label of the row, and no
         // value of the first column.
-        let wide = |cell: &Cell| (sheet.merge(cell)).filter(|area| table.places(area).len() > 1);
         let first = line.cells.first();
         let label = first.filter(|cell| cell.column == table.columns[0]);
         let label = label.and_then(wide).is_some();
-        let lone = match line.cells {
-            [cell] => wide(cell),
-            _ => None,
-        };
         // A sign stands where a merged cell reaches and its text is not repeated, so that an empty cell
         // is always one without a text. In a wider table nobody counts the columns, and nobody asks how
         // far a remark or a title over the whole table reaches.
@@ -722,7 +724,7 @@ impl<'a> Frame<'a> {
         // from above has its name as well, and one below the same name as the place before needs none.
         let sign = |cell: &Cell, column, i| {
             let first = cell.column == column;
-            let told = placed || first || lone.is_some() || table.is_apart(i);
+            let told = placed || first || table.is_apart(i);
             let here = || group.binary_search(&table.position(cell.column)).is_ok();
             let above = cell.row < line.row && !short(cell) && (placed || first);
             let sign = if above { doctwill_core::ABOVE } else { SAME };
@@ -757,7 +759,7 @@ impl<'a> Frame<'a> {
                 });
             }
             let start = text.len();
-            let names = sign != Some(SAME) && !(label && i == 0);
+            let names = sign != Some(SAME) && !(label && i == 0) && !heading;
             if sparse && names && !table.names[i].is_empty() {
                 text.push_str(&self.book.untagged(table.name(i, 120)));
                 text.push_str(": ");

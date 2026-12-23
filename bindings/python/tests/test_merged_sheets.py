@@ -63,7 +63,7 @@ def test_a_label_over_several_columns_leaves_no_empty_cells(tmp_path):
     path = book(tmp_path / "a.xlsx", rows, ["A8:C8", "B9:E9"])
     ((_, _, *lines),) = blocks(path)
     # The label of a row and a text alone in its row are not repeated.
-    assert lines[6:] == ["All yards | ← | ← | 81 | 141", "Goods: no more yards | ← | ← | ←"]
+    assert lines[6:] == ["All yards | ← | ← | 81 | 141", " | no more yards | ← | ← | ←"]
 
 
 def test_a_value_is_repeated_only_where_it_says_more(tmp_path):
@@ -220,7 +220,10 @@ def test_each_unit_says_the_texts_that_reach_down_to_its_first_row(tmp_path, lon
     """Its labels, also where long names of the columns leave the titles no room, and what stands behind them."""
     names = ["Shore", "Yard", "Buoy", "Weight", "Keeper of the yard", "Price"]
     if long:
-        names = [f"{name}, as the harbour office wrote it down in the book of the year before the flood" for name in names]
+        names = [
+            f"{name}, as the harbour office wrote it down in the book of the year before the flood"
+            for name in names
+        ]
         names += [f"Reading number {n} of the gauge at the old bridge below the weir" for n in range(12)]
     shores, yards = ["North shore", "South shore"], ["Rope yard", "Weigh yard", "Lantern yard"]
     rows, merges = [names], []
@@ -294,9 +297,36 @@ def test_a_heading_inside_a_table_says_how_far_it_reaches(tmp_path):
     assert [lines[i] for i in (1, 3, 4, 5)] == [
         "Yards of the north",
         "Moved | ← | ←",
-        "Mon: Fair | ← | ←",
+        " | Fair | ← | ←",
         long,
     ]
+
+
+def test_a_heading_over_most_columns_is_no_value_of_the_first_one(tmp_path):
+    rows = [["Rank", "Country", "Rate", "Share"], [None, "High income", None, None]]
+    rows += [
+        [1, "Norway", 97.1, 3.5],
+        [2, "Japan", 95.2, 4.5],
+        [None, "Low income", None, None],
+        [3, "Chad", 40.9, 1.2],
+    ]
+    ((_, names, *lines),) = blocks(book(tmp_path / "a.xlsx", rows, ["B2:D2", "B5:D5"], heads=1))
+    assert names == "Rank | Country | Rate | Share"
+    assert [line for line in lines if "income" in line] == [" | High income | ← | ←", " | Low income | ← | ←"]
+    # Over fewer columns it is a value like others. Where rows keep no places, an arrow says nothing.
+    names = ["No", "Goods", "Goods", "Unit", "Shed", "Quay", "Yard", "Date", "Note"]
+    rows = [names, *([n, f"Goods {n}", f"Brand {n}", "box", n + 1, n + 2, n + 3] for n in range(6))]
+    rows.insert(3, [None, "Syrups"])
+    ((_, _, *lines),) = blocks(book(tmp_path / "b.xlsx", rows, ["B1:C1", "B4:C4"], heads=1))
+    assert "Goods: Syrups" in lines
+    # Nor does a wide table name such a heading.
+    rows = [
+        ["Yard", *(f"Day {n}" for n in range(1, 31))],
+        *([f"Yard {n}", *range(n, n + 30)] for n in range(5)),
+    ]
+    rows.insert(3, [None, "Closed from here on"])
+    ((_, _, *lines),) = blocks(book(tmp_path / "c.xlsx", rows, ["B4:AE4"], heads=1))
+    assert "Closed from here on" in lines
 
 
 def test_words_below_merged_headings_are_names(tmp_path):
@@ -326,14 +356,21 @@ def test_amounts_that_are_stored_as_texts_are_no_names(tmp_path):
     for code, name in [("6", "Income"), ("61", "Taxes"), ("611", "Tax on boats"), ("612", "Tax on yards")]:
         n = len(rows)
         rows.append([code, name, f"1.{n}57.507,79", None, f"2.{n}22.390,39", None, f"10{n},76%"])
-    rows += [[f"62{n}", f"Fee {n}", f"3{n}.458,80", None, f"3{n}.732,06", None, f"9{n},83%"] for n in range(6)]
+    rows += [
+        [f"62{n}", f"Fee {n}", f"3{n}.458,80", None, f"3{n}.732,06", None, f"9{n},83%"] for n in range(6)
+    ]
     merges = ["A1:B1", "A2:B2", *(f"{a}{r}:{b}{r}" for r in range(1, len(rows) + 1) for a, b in ("CD", "EF"))]
     ((_, names, *lines),) = blocks(book(tmp_path / "a.xlsx", rows, merges, heads=5))
     assert "Paid in 2024" in names and not any(word in names for word in ("Income", "507,79", "61"))
     assert any(line.startswith("6 | Income | 1.257.507,79") for line in lines)
     assert any(line.startswith("611 | Tax on boats | 1.457.507,79") for line in lines)
     # A share above all columns and a dash in place of a unit belong to the names.
-    rows = [["Blend", None, None, None], ["0,5 %", None, None, None], ["Food", "Share", "Rate", "Price"], ["", "kg", "-", "-"]]
+    rows = [
+        ["Blend", None, None, None],
+        ["0,5 %", None, None, None],
+        ["Food", "Share", "Rate", "Price"],
+        ["", "kg", "-", "-"],
+    ]
     rows += [[f"Food {n}", n + 0.5, n + 0.25, n + 0.75] for n in range(6)]
     ((_, names, *lines),) = blocks(book(tmp_path / "b.xlsx", rows, ["A1:D1", "A2:D2", "A3:A4"], heads=4))
     assert "Share kg" in names and "Price -" in names and lines[0].startswith("Food 0 | 0.5")
