@@ -1475,8 +1475,10 @@ def test_a_word_printed_inside_a_box_is_its_label(tmp_path):
     assert "Do you smoke? ☒ YES / ☐ NO" in read
 
 
-def test_a_box_is_a_word_of_its_own(tmp_path):
-    """The signs of the boxes come from a font of their own and touch the words beside them."""
+@pytest.mark.parametrize("ruled", [False, True])
+def test_a_box_is_a_word_of_its_own(tmp_path, ruled):
+    """The signs of the boxes come from a font of their own and touch the words beside them. A page with a ruled
+    table is put together from its parts."""
     letters = (
         "1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <6F> <2610> <78> <2612> endbfchar"
     )
@@ -1485,13 +1487,20 @@ def test_a_box_is_a_word_of_its_own(tmp_path):
         draw += f"BT /F 10 Tf 72 {y} Td (Cats:) Tj ET\n"
         for x, sign, word in ((95.4, signs[0], "Yes"), (121.4, signs[1], "No")):
             draw += f"BT /Z 10 Tf {x} {y} Td ({sign}) Tj ET BT /F 10 Tf {x + 7.7} {y} Td ({word}) Tj ET\n"
+    if ruled:
+        draw += "".join(f"72 {y} m 372 {y} l S\n" for y in (640, 620, 600, 580))
+        draw += "".join(f"{x} 640 m {x} 580 l S\n" for x in (72, 222, 372))
+        for y, cells in ((626, ("Animal", "Weight")), (606, ("Horse", "480")), (586, ("Goat", "60"))):
+            draw += "".join(f"BT /F 10 Tf {x} {y} Td ({cell}) Tj ET\n" for x, cell in zip((78, 228), cells, strict=True))
+        draw += "BT /Z 10 Tf 72 550 Td (o) Tj ET BT /F 10 Tf 79.7 550 Td (Check here if this is a new address.) Tj ET\n"
     own = {
         4: stream(draw.encode()),
         6: "<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats/ToUnicode 40 0 R>>",
         40: stream(f"begincmap {letters} endcmap".encode()),
     }
     read = said(form(tmp_path / "near.pdf", [], [], more=own))
-    assert read == "Application Cats: ☒ Yes ☐ No Cats: ☐ Yes ☒ No"
+    more = " Animal Weight Horse 480 Goat 60 ☐ Check here if this is a new address." if ruled else ""
+    assert read == "Application Cats: ☒ Yes ☐ No Cats: ☐ Yes ☒ No" + more
 
 
 def test_the_same_box_in_every_row_belongs_to_its_row(tmp_path):
