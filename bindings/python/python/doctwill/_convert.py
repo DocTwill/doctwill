@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import difflib
 import errno
 import operator
 import os
@@ -138,6 +137,13 @@ class Converted:
 # ------------------------------------------------------------------ arguments
 
 
+def _alike(name: str, names: Iterable[str]) -> list[str]:
+    """The one of these names that a wrong one looks most like, if any does."""
+    import difflib
+
+    return difflib.get_close_matches(name, names, n=1, cutoff=0.6)
+
+
 def _output(to: object) -> str:
     if not isinstance(to, str):
         raise TypeError(f"to must be a string such as 'markdown', not {type(to).__name__}.")
@@ -145,7 +151,7 @@ def _output(to: object) -> str:
     key = _ALIASES.get(key, key)
     if key in OUTPUTS:
         return key
-    close = difflib.get_close_matches(key, OUTPUTS + tuple(_ALIASES), n=1, cutoff=0.6)
+    close = _alike(key, OUTPUTS + tuple(_ALIASES))
     hint = f" Did you mean {_ALIASES.get(close[0], close[0])!r}?" if close else ""
     raise ValueError(f"Unknown output {to!r}.{hint} Choose one of: {', '.join(OUTPUTS)}.")
 
@@ -187,7 +193,7 @@ def _limits(limits: object) -> dict[str, int]:
     chosen = {}
     for name, value in limits.items():
         if name not in LIMITS:
-            close = difflib.get_close_matches(str(name), LIMITS, n=1, cutoff=0.6)
+            close = _alike(str(name), LIMITS)
             hint = f" Did you mean {close[0]!r}?" if close else ""
             raise ValueError(f"Unknown limit {name!r}.{hint} Choose from {', '.join(LIMITS)}.")
         whole = _whole(value)

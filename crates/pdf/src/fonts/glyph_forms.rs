@@ -1,3 +1,4 @@
+// Added by DocTwill to pdf_oxide 0.3.78.
 //! The forms of characters in two common fonts, one without serifs and one with
 //! them: Liberation Sans and Liberation Serif, whose letters are as wide as those
 //! of Arial and Times New Roman.

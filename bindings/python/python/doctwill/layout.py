@@ -3,18 +3,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from doctwill.core.base import UnsupportedFormatError
-
 from ._index import LITERAL
 from ._line_budget import LineBudget
 from ._merged import chunk_html, pack
+from ._native import UnsupportedFormatError
 from .layers import EmbeddingLayer, embedding_layers
 
 # A Markdown or HTML table without any text: the second line of the first is a rule, not a row.
@@ -312,8 +310,6 @@ class DocumentGraph:
 
         from itertools import groupby
 
-        from doctwill.contextual import _row_chunks
-
         def ordered():
             for grid_id, group in groupby(self.blocks, key=lambda b: b.parent if b.kind == "row" else None):
                 if grid_id is None:
@@ -325,6 +321,8 @@ class DocumentGraph:
                 if "merged_html" in lookup[grid_id].attributes:
                     # The grid already emitted the original visible cells.
                     continue
+                from doctwill.contextual import _row_chunks
+
                 for chunk in _row_chunks(lookup[grid_id], group, max_size, measure, pack_rows):
                     chunk.index = len(chunks)
                     chunks.append(chunk)
@@ -458,7 +456,7 @@ class DocumentGraph:
             heading = paths.get(b.parent)
             if heading is None:
                 heading = paths[b.parent] = path_of(b.parent)
-            if b.kind == "table" and self._table(b):
+            if self._table(b) and (b.kind == "table" or b.id in captions):
                 title = [t for t in (captions.get(b.id), under.get(b.id)) if t]
                 parts = self._cut_table(b, heading, lookup, max_size, measure, title, naming.get(b.id))
                 shown = parts[0].block_ids[1:] if parts else []
@@ -531,6 +529,8 @@ class DocumentGraph:
                             )
                         )
                     continue
+            # The table of a page header stands among the lines of its passage.
+            among = b.kind in {"header", "footer"} and self._table(b) is not None
             # Split Markdown tables by complete rows and repeat their header. A part of a table over pages that
             # has no header of its own repeats the names of the part that it continues: Markdown puts a row above
             # every rule line, and in such a part that row is its first row. So it is where nothing names the
@@ -553,6 +553,11 @@ class DocumentGraph:
                     # The header itself is oversized. Retain every character.
                     heading = captions[b.id].text if b.id in captions else ""
                     units = [text]
+            elif among:
+                units = [part.text for part in self._cut_table(b, "", lookup, max_size, measure)]
+                if units and lines and self._table(members[-1]):
+                    # An empty line ends the table above.
+                    units[0] = "\n" + units[0]
             else:
                 units = [text]
             # A note can have several lines, so an empty one parts it from the note before it.
@@ -562,7 +567,7 @@ class DocumentGraph:
                     unit = "\n" + unit
                 if lines and not budget.fits(lines, unit):
                     flush()
-                    unit = unit[1:] if noted else unit
+                    unit = unit.removeprefix("\n") if noted or among else unit
                 prefix = (
                     heading + "\n" if heading and measure(heading + "\n" + unit[:1]) <= max_size // 2 else ""
                 )
@@ -690,8 +695,8 @@ class DocumentGraph:
 _LINK = re.compile(r"!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\]\([^()\n]*\))*\]\((?:[^()\n]|\([^()\n]*\))*\)")
 # The most characters of a link behind a cut: more than most programs allow a web address.
 _LONGEST_LINK = 4096
-# Raised or lowered text with the number or the letters before it, such as `10<sup>12</sup>`
-_SCRIPT = re.compile(r"[^\W_]*<(su[bp])>[^<\n]*</\1>")
+# Raised or lowered text with the number or the letters before it, such as `10<sup>12</sup>` or `1,234<sup>2</sup>`
+_SCRIPT = re.compile(r"(?:[^\W_]|(?<=\d)[.,](?=\d))*<(su[bp])>[^<\n]*</\1>")
 _LONGEST_SCRIPT = 256
 
 
@@ -708,7 +713,8 @@ def _boundary(text, end):
                 break
             if link.end() > end and link.start():
                 return link.start()
-    if text.find("<su", max(0, end - _LONGEST_SCRIPT), end) >= 0:
+    # Its tag can be cut in two as well.
+    if text.find("<su", max(0, end - _LONGEST_SCRIPT), end + 2) >= 0:
         for script in _SCRIPT.finditer(text, max(0, end - _LONGEST_SCRIPT), end + _LONGEST_SCRIPT):
             if script.start() < end < script.end() and script.start():
                 return script.start()
@@ -774,6 +780,8 @@ def _by_tokens(text, prefix, budget, measure, stops, done, room):
 
 
 def _digest(path):
+    import hashlib
+
     h = hashlib.sha256()
     with path.open("rb") as stream:
         for data in iter(lambda: stream.read(1024 * 1024), b""):
@@ -1212,6 +1220,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
 
         graph.warnings.extend(native.warnings)
         if not isinstance(path, _DeckArchive):
+            import hashlib
             import io
 
             data = held()

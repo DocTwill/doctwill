@@ -578,10 +578,19 @@ impl Book {
         self.dates = Dates { from_1904 };
     }
 
-    /// A text of the passages where no tag can stand, as in the name of a column.
+    /// A text of the passages where no tag can stand, as in the name of a column. A name beside its
+    /// value has this form too: many of them share a row, and the evidence says it in the same way.
     pub fn untagged(&self, text: String) -> String {
         match self.tagged {
             true => scripts::plain_of(&text).into_owned(),
+            false => text,
+        }
+    }
+
+    /// The same in the words to search for.
+    pub fn typed(&self, text: String) -> String {
+        match self.tagged {
+            true => scripts::typed_of(&text).into_owned(),
             false => text,
         }
     }
