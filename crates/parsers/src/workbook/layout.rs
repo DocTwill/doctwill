@@ -899,18 +899,27 @@ impl<'a> Reader<'a, '_> {
         let lines = &table.lines;
         let line = &lines[at];
         // Many programs store what they count as texts. A single number can be a part of the names, and so
-        // can those that go up one by one, as `202101 | 202102` do.
-        let texts = line.cells.iter().filter(|c| c.kind == Kind::Text);
-        let numbers = texts.map(|c| self.sheet.plain(c).trim());
-        let numbers = numbers.filter(|text| Shown::of(text) == Shown::Number);
-        let numbers: Vec<_> = numbers.collect();
+        // can those that go up one by one, as `202101 | 202102` do. Right above cells of another kind they
+        // are names, too, as `5% | 10%` above amounts that are stored as such.
+        let number = |c: &Cell| {
+            c.kind == Kind::Text && Shown::of(self.sheet.plain(c).trim()) == Shown::Number
+        };
+        let like_next = |c: &&Cell| {
+            let mut below = lines[at + 1..].iter().take(SAMPLE);
+            let next = below.find_map(|line| cell_at(line, c.column));
+            next.is_none_or(number)
+        };
+        let texts: Vec<_> = line.cells.iter().filter(|c| number(c)).collect();
+        let numbers: Vec<_> = texts.iter().map(|c| self.sheet.plain(c).trim()).collect();
         let next = |pair: &&[&str]| match (pair[0].parse::<u32>(), pair[1].parse::<u32>()) {
             (Ok(one), Ok(other)) => one.checked_add(1) == Some(other),
             _ => false,
         };
         let steps = numbers.windows(2).filter(next).count();
-        let values =
-            numbers.len() > 1 && 2 * numbers.len() >= line.cells.len() && 2 * steps < numbers.len();
+        let values = numbers.len() > 1
+            && 2 * numbers.len() >= line.cells.len()
+            && 2 * steps < numbers.len()
+            && 2 * texts.into_iter().filter(like_next).count() >= numbers.len();
         if !header_like(line) || values || parted(table, at) {
             return false;
         }

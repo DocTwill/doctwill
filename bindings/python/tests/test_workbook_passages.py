@@ -769,6 +769,27 @@ def test_names_over_several_columns_that_reach_down_are_no_group(tmp_path, days)
     ]
 
 
+@pytest.mark.parametrize("corner", ["down", "below", "first"])
+@pytest.mark.parametrize("parts", [["0.5", "1", "2.5"], ["5%", "10%", "20%"]])
+def test_numbers_stored_as_texts_name_columns_of_amounts(tmp_path, parts, corner):
+    """A sheet stores what somebody typed as a name as a text, also `5%`, and the amounts below it as numbers."""
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        if corner == "down":
+            sheet.merge_range(0, 0, 1, 0, "Country")
+        else:
+            sheet.write(int(corner == "below"), 0, "Country")
+        sheet.merge_range(0, 1, 0, 3, "Loss at")
+        sheet.write_row(1, 1, parts)
+        for r in range(8):
+            sheet.write_row(2 + r, 0, [f"Land {r}", 7.5 * r + 3, 7.5 * r + 4, 7.5 * r + 5])
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    names = " | ".join(["Country", *(f"Loss at {part}" for part in parts)])
+    assert packet["text"].splitlines()[1:3] == [names, "Land 0 | 3 | 4 | 5"]
+
+
 @pytest.mark.parametrize("deep", [4, 6])
 def test_names_of_words_beside_a_label_stand_out_by_their_look(tmp_path, deep):
     f = tmp_path / "t.xlsx"
