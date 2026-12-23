@@ -328,6 +328,11 @@ fn title_of(rest: &str) -> &str {
     rest.trim_start_matches(" › ").trim_start_matches('\n')
 }
 
+/// Whether the sum of the words of a text proves that it keeps a limit, or is far enough from it.
+fn proven((count, sure): (usize, bool), limit: usize) -> bool {
+    count <= limit && (sure || count <= limit - limit / 4)
+}
+
 /// Two texts that differ only in their line ends and spaces say the same.
 fn gist(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -633,9 +638,7 @@ impl<'m> Maker<'m> {
         if text.len() <= limit {
             return true;
         }
-        let (count, sure) = self.tally.total(text);
-        let close = count > limit - limit / 4;
-        (count <= limit && (sure || !close)) || (self.measure)(text) <= limit
+        proven(self.tally.total(text), limit) || (self.measure)(text) <= limit
     }
 
     /// The start of a text that keeps the limit for certain.
@@ -825,6 +828,12 @@ impl<'m> Maker<'m> {
 
     /// Adds names of columns to what is searched, in the room that the words of a unit leave.
     pub fn name(&self, open: &mut Open, names: &str) {
+        let room = self.unit.saturating_sub(open.used[0] + 1);
+        self.add_names(&mut open.text, names, room);
+    }
+
+    /// Adds names of columns to a text that is searched, each of their words once, in this much room.
+    pub fn add_names(&self, text: &mut String, names: &str, room: usize) {
         // No unit has more room than this for them.
         let size = |line: &str| self.tally.up_to(line, self.unit);
         let mut known = self.sought.borrow_mut();
@@ -833,13 +842,12 @@ impl<'m> Maker<'m> {
         if known.len() == LINES {
             known.pop_back();
         }
-        known.push_front(line.unwrap_or_else(|| Sought::new(names, size(names))));
-        let room = self.unit.saturating_sub(open.used[0] + 1);
+        known.push_front(line.unwrap_or_else(|| Sought::new(names, size)));
         let names = known[0].within(room, size);
-        if !open.text.is_empty() && !names.is_empty() {
-            open.text.push('\n');
+        if !text.is_empty() && !names.is_empty() {
+            text.push('\n');
         }
-        open.text.push_str(names);
+        text.push_str(names);
     }
 
     /// The names above a stretch as far as there is room, the nearest ones first. Those of the
@@ -989,18 +997,21 @@ impl<'m> Maker<'m> {
             if packet.units.is_empty() {
                 packet.units = self.units_of(&packet.text);
             }
-            let mut joined: Vec<(Unit, usize)> = Vec::new();
+            let promised = PROMISED.min(self.size);
+            // With what each one takes, and whether that proves that it keeps the promise.
+            let mut joined: Vec<(Unit, usize, bool)> = Vec::new();
             for unit in take(&mut packet.units) {
-                let mut cost = self.count(&unit.text);
+                let total = self.tally.total(&unit.text);
+                let mut cost = total.0;
                 let over = joined
                     .last()
-                    .filter(|(last, _)| tells(&last.text, &unit.over));
+                    .filter(|(last, ..)| tells(&last.text, &unit.over));
                 let over = over.map_or("", |_| &*unit.over);
                 if !over.is_empty() {
                     cost = cost.saturating_sub(self.count(over));
                 }
                 match joined.last_mut() {
-                    Some((last, used))
+                    Some((last, used, keeps))
                         if *used + cost < self.unit
                             && near(
                                 &packet.text[last.span.start..unit.span.end.max(last.span.end)],
@@ -1011,12 +1022,14 @@ impl<'m> Maker<'m> {
                         last.span.end = unit.span.end.max(last.span.end);
                         last.cites.end = unit.cites.end.max(last.cites.end);
                         *used += cost + 1;
+                        *keeps = false;
                     }
-                    _ => joined.push((unit, cost)),
+                    _ => joined.push((unit, cost, proven(total, promised))),
                 }
             }
             let count = joined.len();
-            let mut units: Vec<_> = joined.into_iter().map(|(unit, _)| unit).collect();
+            let joined = joined.into_iter().map(|(unit, _, keeps)| (unit, keeps));
+            let (mut units, keeps): (Vec<_>, Vec<_>) = joined.unzip();
             // Line ends and spaces between two units belong to the first, up to the last one.
             for n in 1..count {
                 let start = units[n].span.start;
@@ -1026,10 +1039,9 @@ impl<'m> Maker<'m> {
                     own.end += between.char_indices().next_back().map_or(0, |(at, _)| at);
                 }
             }
-            let promised = PROMISED.min(self.size);
             let mut seen = HashSet::from([gist(index)]);
             let mut known = (String::new(), String::new());
-            for unit in &mut units {
+            for (unit, mut keeps) in units.iter_mut().zip(keeps) {
                 // A table below another one shows its own titles, but not the name of its sheet.
                 if unit.top {
                     unit.names.clone_from(&packet.lead);
@@ -1046,6 +1058,7 @@ impl<'m> Maker<'m> {
                 // Rows without words have the same titles and names, so that only their cells tell
                 // them apart. A search can do nothing with two units that say the same.
                 if count > 1 && !seen.insert(gist(&unit.text)) {
+                    keeps = false;
                     unit.text = match unit.area {
                         Some([first, last]) => {
                             let lead = match unit.text.starts_with(&packet.lead) {
@@ -1060,7 +1073,7 @@ impl<'m> Maker<'m> {
                 if formulas {
                     self.speak(&mut unit.text, promised);
                 }
-                if !self.within(&unit.text, promised) {
+                if (formulas || !keeps) && !self.within(&unit.text, promised) {
                     unit.text.truncate(self.start(&unit.text, promised).len());
                 }
             }
