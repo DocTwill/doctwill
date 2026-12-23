@@ -18,6 +18,7 @@ use quick_xml::{
 use roxmltree::Node;
 use std::{
     collections::{HashMap, HashSet},
+    convert::Infallible,
     io::Cursor,
 };
 use zip::ZipArchive;
@@ -335,15 +336,15 @@ pub(super) fn open(
         .map(|n| n.into_owned())
         .collect();
     let unshown = deck.filter(|_| hides).map(unshown).unwrap_or_default();
-    let mut parts = HashMap::new();
-    for name in names {
-        if unshown.contains(&name) {
-            parts.insert(name, super::slides::EMPTY.to_owned());
-            continue;
+    // What takes the place of a part, and whether something of it is lost.
+    let look = |package: &mut Package<'_>, at: usize| {
+        let name = &names[at];
+        if unshown.contains(name) {
+            return Ok::<_, Infallible>((Some(super::slides::EMPTY.to_owned()), false));
         }
         let drawn = hides && name.starts_with("ppt/slide");
         package.broken = false;
-        let xml = match package::text(&mut package, &name) {
+        let xml = match package::text(package, name) {
             Ok(xml) => xml,
             Err(error) => {
                 package.broken = !crate::tree::exceeded(&error);
@@ -353,18 +354,30 @@ pub(super) fn open(
         let normal = xml.as_deref().and_then(canonical);
         let xml = normal.as_deref().or(xml.as_deref());
         let mut lost = package.broken;
-        let visible = drawn.then(|| super::slides::visible(&mut package, &name, xml, &mut lost));
-        if lost && drawn {
-            fixed_text.lost.push(name.clone());
-        }
+        let visible = drawn.then(|| super::slides::visible(package, name, xml, &mut lost));
         let shown = visible.flatten();
         let dotted = (shown.as_deref().or(xml).filter(|_| dots)).and_then(super::bullets::dots);
         let changed = dotted.or(shown);
         let signs =
             (changed.as_deref().or(xml).filter(|_| drawn)).and_then(super::slides::draw_signs);
-        if let Some(changed) = signs.or(changed).or(normal) {
-            parts.insert(name, changed);
+        Ok((signs.or(changed).or(normal), lost && drawn))
+    };
+    /// For as many bytes of layouts one more thread pays.
+    const EACH: u64 = 128 << 10;
+    let size = |name: &String| {
+        let part = package.by_index_data(package.index_for_name(name)?);
+        Some(part.ok()?.size())
+    };
+    let sizes = names.iter().filter_map(size).fold(0, u64::saturating_add);
+    let threads = usize::try_from(sizes / EACH).unwrap_or(usize::MAX);
+    let hand = || Package::new(package.zip.clone());
+    let Ok(seen) = crate::threads::each(names.len(), threads, hand, look);
+    let mut parts = HashMap::new();
+    for (name, (changed, lost)) in names.into_iter().zip(seen) {
+        if lost {
+            fixed_text.lost.push(name.clone());
         }
+        parts.extend(changed.map(|changed| (name, changed)));
     }
     if parts.is_empty() {
         return document;
