@@ -215,7 +215,8 @@ def test_names_too_long_for_a_unit_keep_the_words_that_tell_them_apart(tmp_path)
 
     doc = ingested(tmp_path, fill)
     held = [(index, stretch) for p in rows(doc) for index, stretch in units(p) if ": " in stretch]
-    assert len(held) >= 40
+    # All rows, however many of them a unit holds
+    assert sum(stretch.count("Hour: Hour ") for _, stretch in held) == 40
     for index, stretch in held:
         for street in streets:
             assert (street in index) == (street in stretch), (street, index)
