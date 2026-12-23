@@ -76,6 +76,28 @@ def test_numbers_give_the_levels():
     assert not headings(MORE, "12.5 2025 to 14.5 2025", TEXT, "4.50 euros", TEXT)
 
 
+def test_numbers_below_the_same_number_have_one_level():
+    """Authors set one heading larger than the next one, and `1.2` still stands beside `1.1`."""
+    small, larger = BOLD, BOLD + LARGE
+    rows = [
+        ("Quay", BOLD + '<w:sz w:val="40"/>'),
+        ("1. Piles", larger),
+        ("1.1 Wood", larger),
+        ("1.2 Iron", small),
+        ("1.2.1 Rust", small),
+        ("1.3 Stone", ITALIC + BOLD),
+        ("2. Cranes", larger),
+        ("2.1 Ropes", small),
+        ("2.2 Hooks", larger),
+    ]
+    found = headings(*[part for row in rows for part in (row, TEXT)])
+    depths = {line.lstrip("# "): line.count("#") for line in found}
+    assert len(depths) == len(rows)
+    for beside in [("1.1 Wood", "1.2 Iron", "1.3 Stone"), ("2.1 Ropes", "2.2 Hooks")]:
+        assert len({depths[name] for name in beside}) == 1, depths
+    assert depths["1. Piles"] < depths["1.1 Wood"] < depths["1.2.1 Rust"]
+
+
 def test_the_look_gives_the_levels_below_the_headings_that_a_style_names():
     styles = '<w:style w:type="paragraph" w:styleId="H"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
     rows = [
@@ -226,6 +248,40 @@ def test_a_text_that_begins_with_a_short_line():
     assert headings(*rows, ("Harbour master", BOLD), "Name: Doe", MORE) == ["# Piles"]
 
 
+@pytest.mark.parametrize(
+    ("first", "title"),
+    [
+        ("Care of the quay", True),
+        ("Minutes of 12 March 2024", True),
+        ("Dear Colleague Letter", True),
+        ("Hello World", True),
+        ("12 March 2024", False),
+        ("Berlin, den 12. März 2024", False),
+        ("New York, May 3, 2023", False),
+        ("Dear Ms Doe", False),
+        ("Sehr geehrte Damen und Herren", False),
+        ("Hi all", False),
+        ("Hello everyone!", False),
+        ("會議記錄", True),
+        ("令和6年度事業計画書", True),
+        ("2019年度第3回議事録", True),
+        ("敬啟者", False),
+        ("親愛的王先生", False),
+        ("お客様各位", False),
+        ("中華民國113年3月12日", False),
+        ("令和6年3月12日（火）", False),
+        ("二〇二四年三月十二日", False),
+    ],
+)
+def test_a_letter_has_no_title(first, title):
+    assert headings(first, TEXT, MORE) == (["# " + first] if title else [])
+
+
+@pytest.mark.parametrize("first", ["Dear Harbour Office:", "To whom it may concern:", "尊敬的客户："])
+def test_the_opening_of_a_letter_is_no_title_however_it_is_set(first):
+    assert headings((first, BOLD), TEXT, ("Gates", BOLD), MORE) == ["# Gates"]
+
+
 def test_a_short_sentence_is_a_text():
     assert headings(MORE, ("Gates", BOLD), "All of the gates are closed in the winter.") == ["# Gates"]
     assert not headings(MORE, ("Gates", BOLD), "All of them are closed.")
@@ -265,6 +321,26 @@ def test_a_heading_does_not_look_like_the_text_below_it():
     rows += "".join(listed(run(text, larger)) for text in asked)
     doc = read(word(rows, numbering=numbering(level(0, "%1."))))
     assert [line for line in doc.content.split("\n") if line.startswith("#")] == ["# Survey"]
+
+
+def test_lines_that_look_like_the_title_are_headings_too():
+    look = BOLD + LARGE
+    first = [
+        ("First meeting", look),
+        "Meeting day: January 12, 2027.",
+        "Come back to this day with the list.",
+    ]
+    second = [("Survey of the piles", look), "Choose the piles and write a note to each of them."]
+    third = [
+        ("New piles", look),
+        "Delivery day: May 30, 2027.",
+        "Go to the last page with the other list.",
+    ]
+    marks = ["# First meeting", "## Survey of the piles", "## New piles"]
+    assert headings(*first, *second, *third) == marks
+    # Another look says nothing of them.
+    third[0] = ("New piles", BOLD)
+    assert headings(*first, *second, *third) == marks[:2]
 
 
 def test_a_stamp_above_a_title_is_none():
@@ -309,6 +385,30 @@ def test_an_entry_of_a_list_that_names_the_text_below_it():
         "4. A gate",
         "5. A crane",
     ]
+
+
+def test_the_points_of_a_list_are_no_headings_whatever_follows_the_last_one():
+    rows = body([MORE]) + "".join(listed(run(name, BOLD)) for name in ("Wood", "Iron", "Stone"))
+    doc = read(word(rows + body([TEXT, ("Roads", BOLD), MORE]), numbering=numbering(level(0, "%1."))))
+    assert [line for line in doc.content.split("\n") if line.startswith("#")] == ["# Roads"]
+
+
+def test_a_name_in_capitals_that_ends_with_a_stop_is_no_text():
+    rows = [
+        "HARBOUR BOARD",
+        "COURT REPORTERS",
+        "Quay Street 7",
+        "REPORTED BY ROE AND DOE, SONS AND BROTHERS, INC.",
+    ]
+    rows += ["Ann Roe", "Bob Doe", "PROCEEDINGS", "(9:00 A.M.)"]
+    assert headings(*rows, *[TEXT, MORE] * 3) == ["# PROCEEDINGS"]
+
+
+def test_a_script_without_capitals():
+    chinese = "春天時測量了碼頭，發現其中兩根木樁已經斷裂，港務長在新的木樁運到之前封閉了通往碼頭的道路。" * 2
+    # A short name in capitals does not make capitals of the line round it.
+    assert not headings(chinese, "關於碼頭的 ICAO 說明", chinese)
+    assert headings(chinese, ("關於碼頭的 ICAO 說明", BOLD), chinese) == ["# 關於碼頭的 ICAO 說明"]
 
 
 def test_hidden_lines_are_not_there():

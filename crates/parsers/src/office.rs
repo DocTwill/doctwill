@@ -17,7 +17,7 @@ pub(crate) mod encoding;
 #[path = "office_fields.rs"]
 mod fields;
 #[path = "office_frames.rs"]
-mod frames;
+pub(crate) mod frames;
 #[path = "office_heads.rs"]
 mod heads;
 #[path = "office_held.rs"]
