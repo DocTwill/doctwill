@@ -205,12 +205,12 @@ impl FontInfo {
         let first = text.as_deref().and_then(|text| text.chars().next());
         let is_unset = self.is_pictures && matches!(first, Some('\u{f07f}'..='\u{f09f}'));
         let drawn = || {
-            let program = self.embedded_font_data.as_deref()?;
+            self.embedded_font_data.as_ref()?;
             let key = self.key_of(code, width)?;
             // At the first place a font keeps the picture for what it does not have.
             let place = self.place_of(key).filter(|place| *place != 0);
             let place = place.or(is_unset.then_some(0))?;
-            let mut outlines = Outlines::new(program, &self.glyph_steps)?;
+            let mut outlines = Outlines::of(self)?;
             // To open the program takes some time for each of its glyphs.
             self.glyph_steps
                 .take(LOOK + usize::from(outlines.count()) / 8)?;
