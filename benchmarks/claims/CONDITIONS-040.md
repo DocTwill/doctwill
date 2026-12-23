@@ -159,6 +159,19 @@ nothing of 0.4.0 is scored before that.
       was handed out. All its machines are spot machines, up to 120 at a time. *A correction for 22 December:* that run
       cost about 65 USD and not 93. The counter had counted machines that had shut themselves down as running until the
       end, and had left out the traffic between the zones, about 7 USD.
+    - **The result.** *Added on 23 December, 22:52, after the run:* every block was read, all 104,049 files, by 116
+      machines between 19:58 on 23 December and 22:46 on 23 December, for 75 USD. 9 tries were broken off, each
+      because AWS took the machine back, and the block was done again from the start elsewhere; nothing of a broken
+      try is used. For the 4 blocks that would end last, a second try ran on 4 machines on demand from 21:45 on, in
+      case AWS took back a machine once more. By the rule the try that began first counts; that was the first one
+      every time, so no reading of the second is used. No fault of the set-up was found, so no time was thrown away.
+      PyPI's wheel was compared with the timed one: the Python files are the same, and so are the 13,038,928
+      instructions of the compiled code; only the time of the build differs. **0.3.2 beside 0.4.0:** on the five
+      formats 0.3.2 took 1.77 (1.73 to 1.80) times as long as 0.4.0 with `load()` and 1.56 (1.53 to 1.58) times with
+      `ingest()`. **The check:** by the time of `load()` of 0.3.2, Tika took 1.98 times as long on the five formats
+      (1.98 on 22 December) and Xberg 1.81 times (1.80). Files over 300 seconds: Docling 243. The timer, the programs
+      that cut the blocks and count the numbers, and one row for each file and reader, without the names of the files,
+      are in [benchmarks/speed](../speed/README.md).
 14. **The references** are those of 0.3.2, those of the Excel files as they were made again on 22 December, with the kinds of
     rules 17 to 19 added for PDF and PPTX files. Before any score, a program writes down for each format how many files have
     no reference, and why. If a format has more of them than in the results of 0.3.2, nothing is scored until the reason
