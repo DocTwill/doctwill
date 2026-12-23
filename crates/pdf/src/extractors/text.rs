@@ -2694,11 +2694,11 @@ fn touches(gap: f32, joined: bool) -> bool {
 /// where the last one ends, and nobody sees a gap.
 ///
 /// Only between two letters of one size, whose gap would part a word. The letters of a layer
-/// that nobody sees do not tell where the words of the picture end.
+/// that nobody sees do not tell where the words of the picture end. Whether there were some.
 fn drop_blanks_over_letters(
     (last, known): (&mut TextSpan, &mut Letters),
     (next, letters): (&mut TextSpan, &mut Letters),
-) {
+) -> bool {
     let level = |span: &TextSpan| {
         span.rotation_degrees == 0.0 && span.wmode == 0 && !span.mirrored && !span.is_invisible
     };
@@ -2717,7 +2717,7 @@ fn drop_blanks_over_letters(
         || !level(last)
         || !level(next)
     {
-        return;
+        return false;
     }
     let count = match behind {
         true => last.text.len() - last.text.trim_end_matches(' ').len(),
@@ -2729,12 +2729,12 @@ fn drop_blanks_over_letters(
             .then(|| next.char_widths[..count].iter().sum()),
     };
     let Some(blanks) = blanks.filter(|blanks| *blanks > 0.1 * last.font_size) else {
-        return;
+        return false;
     };
     // The way back to the end of the last letter is as long as the blanks.
     let gap = next.bbox.x - last.bbox.right() + blanks;
     if !touches(gap / last.font_size, known.end_joined) {
-        return;
+        return false;
     }
     if behind {
         (known.count, known.blanks) = (known.count - count, None);
@@ -2748,6 +2748,7 @@ fn drop_blanks_over_letters(
         next.bbox.x += blanks;
         next.bbox.width -= blanks;
     }
+    true
 }
 
 /// Modified by DocTwill: whether the strings on both sides of a move show one
@@ -7380,8 +7381,13 @@ impl<'doc> TextExtractor<'doc> {
 
             // A blank that was shown by itself has a place of its own: it is meant.
             let own_blank = std::mem::replace(&mut blank_alone, span.text.trim().is_empty());
-            if !has_rtl && !own_blank {
-                drop_blanks_over_letters((&mut current, &mut known), (&mut span, &mut letters));
+            if !has_rtl
+                && !own_blank
+                && drop_blanks_over_letters((&mut current, &mut known), (&mut span, &mut letters))
+            {
+                // The gaps of the line were measured with these blanks, and none beside them
+                // looks wide there.
+                span.blank_before = Some(false);
             }
 
             // Spans drawn under different writing modes must never merge,

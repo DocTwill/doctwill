@@ -142,6 +142,15 @@ def test_a_joined_letter_at_the_end_of_a_run_in_the_middle_of_a_line(tmp_path):
     assert joined(tmp_path / "line.pdf", runs) == "aflutist"
 
 
+def test_a_line_whose_words_are_set_one_by_one(tmp_path):
+    """The words stand a blank and 0.17 em apart, as in a justified line. The way back over the "ti" is no gap that
+    the others are measured by."""
+    words = ["aute", "u", "stea", "tease", "seat", "u", "suite"]
+    runs = [(0, [*"aute", " "]), (28.2, [*"sta", "ti"]), (21.5, [" ", *"st", " "]), (18.7, [*words[0], " "])]
+    runs += [(6 * len(before) + 4.2, [*word, " "]) for before, word in zip(words, words[1:], strict=False)]
+    assert joined(tmp_path / "words.pdf", runs) == " ".join(["aute", "statist", *words])
+
+
 def test_a_glyph_that_stands_for_blanks_and_a_letter(tmp_path):
     """Its one width is not that of the blanks. It begins at the last letter and ends where that one does."""
     assert joined(tmp_path / "one.pdf", [(0, ["a", "fl"]), (6, ["  t"])]).split() == ["afl", "t"]
