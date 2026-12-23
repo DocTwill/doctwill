@@ -92,6 +92,8 @@ pub(super) mod paint;
 mod pictures;
 #[path = "pdf_ranks.rs"]
 mod ranks;
+#[path = "pdf_scattered.rs"]
+mod scattered;
 #[path = "pdf_several.rs"]
 pub(super) mod several;
 #[path = "pdf_side_by_side.rs"]

@@ -4,7 +4,7 @@ use super::{
     heads::{self, Rules},
     labels, level,
     listed::{Listed, Shown},
-    paint, several, stacks, turned, weave,
+    paint, scattered, several, stacks, turned, weave,
 };
 use crate::pdf_evidence::right_to_left;
 use crate::pdf_lines::Index;
@@ -1014,6 +1014,7 @@ fn paragraph(lines: &[Line], links: Option<&Links>) -> String {
                     };
                     joint(before, p, &text, other)
                 } else if line.number {
+                    w.out.truncate(contents::unled(&w.out).len());
                     "\t"
                 } else {
                     let above = &lines[n - 1];
@@ -1291,6 +1292,8 @@ pub(super) struct Evidence {
     entries: Joints,
     /// The letters of the entries that have a gap there.
     gaps: Vec<String>,
+    /// The letters of those whose number stands in front of the title.
+    front: Vec<String>,
     items: Joints,
     small: Joints,
     listed: usize,
@@ -1490,6 +1493,11 @@ impl Evidence {
             (old, rows) = (old + count(lines), count(table));
             new += self.gaps.len();
         }
+        if !self.front.is_empty() {
+            let lines: HashSet<String> = shown.lines().map(clean_key).collect();
+            old += self.front.iter().filter(|g| lines.contains(*g)).count();
+            new += self.front.len();
+        }
         let lacks = new.checked_sub(old)?;
         let torn = (lacks.saturating_sub(rows), new);
         let places = self.entries.broken(&shown, true);
@@ -1531,6 +1539,8 @@ impl Evidence {
 /// that one of them has at least.
 const SHORT: usize = 16;
 const NARROW: (usize, usize) = (4, 8);
+/// The lines that a title with the number of its page in front of it can have.
+const TITLE: usize = 4;
 
 /// Whether a line and the one before it have so many letters.
 fn near(lines: &[Line], at: usize, least: usize) -> bool {
@@ -2358,12 +2368,66 @@ impl Composer<'_> {
 
     fn group(&mut self, mut g: Group) {
         let axis = g.axis;
+        // Entries whose numbers stand in front of their titles.
+        let ahead = |row: &Row| row.cells.len() > 1 && self.page.counts(&row.cells[0].lines[0]);
+        if g.rows.iter().any(ahead) {
+            let front: Vec<bool> = g.rows.iter().map(ahead).collect();
+            let mut at = 0;
+            for run in front.chunk_by(|a, b| a == b) {
+                let rows = &g.rows[at..at + run.len()];
+                match run[0] {
+                    true => rows.iter().for_each(|row| self.ahead(row, axis)),
+                    false => self.rows(rows, 0, axis, true),
+                }
+                at += run.len();
+            }
+            return;
+        }
         let body = g.rows.split_off(g.head);
         let mut rows = columns::settle(g.rows);
         // The rows before the next table that are known to be its head.
         let known = rows.len();
         rows.extend(columns::settle(body));
         self.rows(&rows, known, axis, true);
+    }
+
+    /// Writes an entry whose number stands in front of its title.
+    fn ahead(&mut self, row: &Row, axis: i8) {
+        let mut lines = gaps::lines(&row.cells[1..]);
+        let Some(first) = (!lines.is_empty()).then(|| lines.remove(0)) else {
+            return;
+        };
+        // The next lines of the title have its size and stand right below it. A text has more of them.
+        let (em, mut last) = (first[0].em, first[0].y);
+        let below = |line: &&Vec<&Piece>| {
+            let near = last - line[0].y < 1.9 * em;
+            last = line[0].y;
+            near && (line[0].em - em).abs() < 0.2 * em
+        };
+        let more = lines.iter().take_while(below).count();
+        let rest = lines.split_off(if more < TITLE { more } else { 0 });
+        let number = row.cells[0].lines.iter();
+        let first = Line::new(number.chain(first).collect());
+        let mut title: Vec<Line> = std::iter::once(first)
+            .chain(lines.into_iter().map(Line::new))
+            .collect();
+        for line in &mut title {
+            line.entry = true;
+        }
+        self.evidence
+            .front
+            .push(clean_key(&paragraph(&title, None)));
+        self.emit(&title);
+        let rest = rest.into_iter().map(|line| {
+            let cells = line.into_iter().map(|piece| Cell::of(vec![piece.clone()]));
+            Row {
+                cells: cells.collect(),
+            }
+        });
+        let rest: Vec<Row> = rest.collect();
+        if !rest.is_empty() {
+            self.rows(&rest, 0, axis, true);
+        }
     }
 
     /// Writes some rows, the first ones of which are `known` to be the head of a table. `contents` tells
@@ -2381,7 +2445,12 @@ impl Composer<'_> {
         let mut text = 0;
         // A title of several lines makes rows of one field, which end the rows of a table. With leaders
         // such a row is an entry by itself.
-        let led = |own: &Range<usize>| rows[own.clone()].iter().any(columns::leader);
+        let led = |own: &Range<usize>| {
+            let counted =
+                |row: &Row| (row.cells.last()).is_some_and(|c| self.page.counts(&c.lines[0]));
+            let rows = &rows[own.clone()];
+            rows.iter().any(columns::leader) && !rows.iter().any(counted)
+        };
         let whole = self.fielded(rows).filter(|own| contents && !led(own));
         if let Some(end) = (whole.clone()).and_then(|own| self.contents(rows, own, axis)) {
             (at, known, text) = (end, 0, end);
@@ -2793,11 +2862,10 @@ fn compose_as<'a>(
             first += 1;
             continue;
         }
-        let mut groups = paint::groups(pieces);
-        if plain.ordered {
-            groups = from_right::titled(groups);
-        }
-        let groups = gaps::beside(groups, &composer.page);
+        let groups = match plain.ordered {
+            true => gaps::beside(from_right::titled(paint::groups(pieces)), &composer.page),
+            false => scattered::groups(pieces, &mut composer.page),
+        };
         let groups = gaps::ahead(groups, &composer.page);
         let groups = arrange::spread(arrange::threaded(groups));
         let (groups, covers) = weave::rows(groups, !plain.apart);
