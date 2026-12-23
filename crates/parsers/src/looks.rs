@@ -901,6 +901,13 @@ struct Group {
     plain: usize,
 }
 
+impl Group {
+    /// Whether nearly all of them name a text, as a look that says little has to.
+    fn is_sure(&self) -> bool {
+        self.proven >= WEAK && self.proven * 4 >= self.all * 3
+    }
+}
+
 struct Page<'a> {
     lines: &'a [Line<'a>],
     seen: Vec<Option<Seen<'a>>>,
@@ -1189,6 +1196,8 @@ impl<'a> Page<'a> {
         let mut chosen = vec![false; can.len()];
         let rows = self.rows();
         let mut groups = Map::<Look, Group>::default();
+        // Of a look that says little, those with a number are a kind of their own.
+        let mut numbered = Map::<Look, Group>::default();
         let named = (0..self.last).filter(|at| can[*at]);
         let known = named.filter_map(|at| Some((at, self.seen(at)?)));
         let known: Vec<_> = known.filter(|(_, seen)| seen.stands_out()).collect();
@@ -1199,6 +1208,11 @@ impl<'a> Page<'a> {
             group.proven += usize::from(proven);
             group.later += usize::from(proven && at > self.first);
             group.plain += usize::from(self.plain(at + 1));
+            if !seen.strong && seen.depth > 0 {
+                let group = numbered.entry(seen.look).or_default();
+                group.all += 1;
+                group.proven += usize::from(proven);
+            }
         }
         for &(at, seen) in &known {
             let group = &groups[&seen.look];
@@ -1226,10 +1240,13 @@ impl<'a> Page<'a> {
                     || group.proven >= LIKE && group.proven * 2 >= group.all
                     || !seen.stops && seen.count <= SHORT && above()
             } else {
-                group.proven >= WEAK && group.proven * 4 >= group.all * 3 && (proven || shown)
+                let own = numbered.get(&seen.look).filter(|_| seen.depth > 0);
+                (group.is_sure() || own.is_some_and(Group::is_sure)) && (proven || shown)
             };
         }
         self.number(&can, &mut chosen);
+        self.fill_rows(&can, &mut chosen);
+        self.plain_rows(&can, &mut chosen);
         for at in (0..can.len()).filter(|at| can[*at]) {
             chosen[at] |= self.seen(at).is_some_and(|seen| seen.part) && self.counts(at);
         }
@@ -1377,6 +1394,104 @@ impl<'a> Page<'a> {
                 chosen[at] |= good * 2 >= all && (sure(at, chosen) || self.proven(at));
             }
         }
+    }
+
+    /// Numbers that follow each other belong to lines of one kind. Where `III.` and `IV.` are headings, so are
+    /// the `I.` and the `II.` above them, and the `2.` between `1.` and `3.`, if just one line can be meant.
+    fn fill_rows(&self, can: &[bool], chosen: &mut [bool]) {
+        // Of each kind, the last number that a heading has, and the lines since then that have another one.
+        let mut last = Map::<Counts, (usize, usize)>::default();
+        let mut others = Map::<Counts, Vec<(usize, usize)>>::default();
+        for (at, line) in self.lines.iter().enumerate() {
+            let head = chosen[at] || matches!(line.kind, Kind::Heading(_));
+            let counted = || {
+                self.seen(at)
+                    .is_some_and(|seen| seen.depth == 1 || seen.part)
+            };
+            if !head && !(can[at] && counted()) {
+                continue;
+            }
+            let Some((counts, number)) = single(line, &last) else {
+                continue;
+            };
+            if !head {
+                others.entry(counts).or_default().push((at, number));
+                continue;
+            }
+            let above = last.get(&counts).map(|(number, _)| *number);
+            let first = above
+                .filter(|above| *above < number)
+                .map_or(1, |above| above + 1);
+            let look = line.look();
+            // For each number that is missing, how many lines have it, and the last one of them.
+            let mut missing = BTreeMap::<usize, (usize, usize)>::new();
+            for (place, own) in others.remove(&counts).unwrap_or_default() {
+                let good = self.seen(place).is_some_and(|seen| {
+                    let same = seen.look == look;
+                    !seen.stops
+                        && seen.count <= SHORT
+                        && signs_of(&self.lines[place]) == signs_of(line)
+                        && (same || !seen.words.contains(": "))
+                        && (self.proven(place) || same && seen.stands_out())
+                });
+                if good && (first..number).contains(&own) {
+                    let known = missing.entry(own).or_default();
+                    *known = (known.0 + 1, place);
+                }
+            }
+            let mut end = 0;
+            for (count, place) in missing.into_values() {
+                if count == 1 && place >= end {
+                    chosen[place] = true;
+                    end = place;
+                }
+            }
+            last.insert(counts, (number, 0));
+        }
+    }
+
+    /// Short lines in plain letters that count from 1 on and stand each above a text of their own are titles:
+    /// `1. Scope`, `2. Terms`, `3. Fees`. The steps of a list have no text between them.
+    fn plain_rows(&self, can: &[bool], chosen: &mut [bool]) {
+        let good = |at: usize| {
+            let below = self.lines.get(at + 1).map_or("", |line| line.text());
+            can[at]
+                && self.proven(at)
+                && !below.starts_with(char::is_lowercase)
+                && self
+                    .seen(at)
+                    .is_some_and(|seen| !seen.stops && seen.count <= SHORT)
+        };
+        let (mut last, mut rows) = (Map::default(), Map::<Counts, Vec<usize>>::default());
+        let mut found = Vec::new();
+        let mut close = |row: Vec<usize>| {
+            let all = row.len();
+            let row: Vec<_> = row.into_iter().filter(|at| good(*at)).collect();
+            if row.len() >= WEAK && row.len() * 4 >= all * 3 {
+                found.extend(row);
+            }
+        };
+        for (at, line) in self.lines.iter().enumerate() {
+            // A heading begins other rows.
+            if chosen[at] || matches!(line.kind, Kind::Heading(_)) {
+                rows.drain().for_each(|(_, row)| close(row));
+                last.clear();
+            } else if self.seen(at).is_some_and(|seen| seen.depth == 1)
+                && let Some((counts, number)) = single(line, &last)
+            {
+                let next = last.insert(counts.clone(), (number, 0));
+                let row = rows.entry(counts).or_default();
+                if number == 1 || next.is_none_or(|(above, _)| above + 1 != number) {
+                    close(std::mem::take(row));
+                }
+                // One that does not begin with 1 goes on from elsewhere.
+                if number == 1 || !row.is_empty() {
+                    row.push(at);
+                }
+            }
+        }
+        rows.drain().for_each(|(_, row)| close(row));
+        found.into_iter().for_each(|at| chosen[at] = true);
     }
 
     /// The lines that name the document. They stand above the first text.
@@ -1786,6 +1901,13 @@ fn number_of<'a>(line: &'a Line<'_>) -> Option<(&'a str, &'a str)> {
         Some(number) => Some((number, text)),
         None => typed(text),
     }
+}
+
+/// The signs around the number of a line: `()` of `(4)`, `.` of `4.`
+fn signs_of(line: &Line) -> String {
+    let number = number_of(line).map_or("", |(number, _)| number);
+    let sign = |c: &char| !c.is_alphanumeric() && !c.is_whitespace();
+    number.chars().filter(sign).collect()
 }
 
 /// A heading right above the first number of a row names the row, which then stands below it, even if

@@ -188,6 +188,63 @@ def test_numbers_that_follow_each_other_have_one_level(names):
     assert {found[name] for name in names} == {3}, found
 
 
+def test_a_number_that_is_missing_in_a_row_of_headings():
+    """Two lines that only stand in the middle are none by themselves."""
+    row = [("I. Quay", "", CENTRED), ("II. Piles", "", CENTRED), ("III. Cranes", BOLD), ("IV. Roads", BOLD)]
+    assert headings(MORE, *[part for line in row for part in (line, TEXT)]) == [
+        f"# {name}" for name, *_ in row
+    ]
+    assert not headings(MORE, *[part for line in row[:2] for part in (line, TEXT)])
+    # The file states the others.
+    quay, roads = (
+        ("1. Quay", "", '<w:pStyle w:val="Large"/>'),
+        ("3. Roads", "", '<w:pStyle w:val="Large"/>'),
+    )
+    assert depths(quay, TEXT, "2. Piles", MORE, roads, TEXT, styles=STYLES)["2. Piles"] == 1
+    for other in ["(2) Piles", "4. Piles", "2. Piles: all of them are made of wood"]:
+        assert len(depths(quay, TEXT, other, MORE, roads, TEXT, styles=STYLES)) == 2
+    # Nobody can tell which of two lines is meant.
+    twice = ["2. Piles", MORE, "2. Cranes", MORE]
+    assert set(depths(quay, TEXT, *twice, roads, TEXT, styles=STYLES)) == {"1. Quay", "3. Roads"}
+
+
+@pytest.mark.parametrize("sign", ["{}.", "{})", "({})"])
+def test_plain_lines_with_numbers_that_each_name_a_text(sign):
+    names = [f"{sign.format(at)} {name}" for at, name in enumerate(["Scope", "Terms", "Fees", "Ends"], 1)]
+    rows = [part for name in names for part in (name, TEXT)]
+    assert headings(MORE, *rows) == ["# " + name for name in names]
+    # Too few, a row that does not begin here, and steps with a text only below the last one
+    assert not headings(MORE, *rows[:4])
+    assert not headings(MORE, *rows[2:])
+    assert not headings(MORE, *names, TEXT)
+    # One of four may be a sentence.
+    rows[2] = names[1] + " are what both sides have signed."
+    assert headings(MORE, *rows) == ["# " + name for at, name in enumerate(names) if at != 1]
+    rows[4] = names[2] + " are paid in the month after that."
+    assert not headings(MORE, *rows)
+
+
+def test_a_sentence_that_goes_on_in_the_next_line_is_no_title():
+    rows = [
+        "(1) Will change the depth of the water at",
+        "the northern quay, or that of the river above the bridge, in the course of the next year;",
+        "(2) Will take more than one half of the",
+        "stone that the harbour office keeps for the repair of the quay and of the roads behind it;",
+        "(3) Would close the road to the quay for a",
+        "week or longer, whichever of the two harbours is open to large ships on the same days.",
+    ]
+    assert not headings(MORE, *rows)
+
+
+def test_numbered_lines_are_a_kind_of_their_own():
+    """Other lines in the same faint look name nothing."""
+    names = [("Ann Doe", ITALIC), "Harbour master", ("Bob Roe", ITALIC), "Head of works"]
+    rows = [part for name in ("3. Piles", "5. Cranes", "7. Roads") for part in ((name, ITALIC), TEXT)]
+    assert headings(MORE, *rows, *names, TEXT) == ["# 3. Piles", "# 5. Cranes", "# 7. Roads"]
+    plain = [(row[0].split(". ")[1], *row[1:]) if isinstance(row, tuple) else row for row in rows]
+    assert not headings(MORE, *plain, *names, TEXT)
+
+
 def test_two_kinds_of_numbers_do_not_share_their_levels():
     rows = [("Rules", BOLD + '<w:sz w:val="48"/>')]
     for roman in ("I.", "II.", "III."):
