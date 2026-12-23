@@ -170,7 +170,10 @@ fn wrapper(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<Han
 /// Keep that value and put any written pictures after the intact table.
 fn cell_pictures(node: &Node, found: &Written, slots: &mut String) {
     if node.hidden() || node.copy() {
-        return;
+        let lit = node.lit();
+        return lit
+            .iter()
+            .for_each(|part| cell_pictures(part, found, slots));
     }
     if let Node::Html(img) = node
         && node.tag() == "img"

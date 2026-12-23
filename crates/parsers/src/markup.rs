@@ -365,6 +365,19 @@ impl<'a> Node<'a> {
         }
     }
 
+    /// The parts of a hidden element that show themselves again.
+    fn lit(&self) -> Vec<Self> {
+        match self {
+            Self::Html(n) => unseen::islands(n).into_iter().map(Self::Html).collect(),
+            Self::Xml(_) => vec![],
+        }
+    }
+
+    /// Whether nothing in the element shows.
+    fn gone(&self) -> bool {
+        self.hidden() && !matches!(self, Self::Html(n) if unseen::again(n))
+    }
+
     /// Whether the page gives the element no place at all. One that is only invisible leaves its
     /// place empty (CSS 2.2 §9.2.4 and §11.2).
     fn absent(&self) -> bool {
@@ -469,6 +482,11 @@ impl<'a> Node<'a> {
             _ => {}
         }
         if self.hidden() || self.copy() {
+            for (at, part) in self.lit().iter().enumerate() {
+                // Hidden words keep their place.
+                words.text.push_str(if at > 0 { " " } else { "" });
+                part.text(words, depth + 1)?;
+            }
             return Ok(());
         }
         if self.table() {
@@ -824,7 +842,7 @@ fn row_groups<'a>(table: &Node<'a>) -> Vec<Vec<Node<'a>>> {
     let mut body = vec![];
     let mut foot = vec![];
     let mut loose = vec![];
-    for item in table.children().filter(|v| !v.hidden()) {
+    for item in table.children().filter(|v| !v.gone()) {
         match item.tag() {
             "tr" | "row" => loose.push(item),
             "thead" | "tbody" | "tfoot" => {
@@ -833,7 +851,7 @@ fn row_groups<'a>(table: &Node<'a>) -> Vec<Vec<Node<'a>>> {
                 }
                 let rows = item
                     .children()
-                    .filter(|r| matches!(r.tag(), "row" | "tr") && !r.hidden())
+                    .filter(|r| matches!(r.tag(), "row" | "tr") && !r.gone())
                     .collect();
                 match item.tag() {
                     "thead" => head.push(rows),

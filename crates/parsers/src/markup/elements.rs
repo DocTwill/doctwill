@@ -683,7 +683,7 @@ pub(super) fn arranges(table: &Node) -> bool {
     let (mut text, mut parts) = (false, false);
     for row in row_groups(table).into_iter().flatten() {
         let mut filled = 0;
-        for cell in row.children().filter(|n| !n.hidden()) {
+        for cell in row.children().filter(|n| !n.gone()) {
             match cell.tag() {
                 "th" => heads += 1,
                 "td" => (),
@@ -708,6 +708,9 @@ pub(super) fn arranges(table: &Node) -> bool {
 /// Whether anything in an element shows: words, the words of a picture, or a field. With `tables`,
 /// also in the tables inside.
 fn shows(node: &Node, tables: bool) -> bool {
+    if node.hidden() {
+        return node.lit().iter().any(|part| shows(part, tables));
+    }
     node.children().any(|child| {
         if let Node::Html(n) = &child
             && let Some(text) = n.text()
@@ -717,7 +720,7 @@ fn shows(node: &Node, tables: bool) -> bool {
         match child.tag() {
             "" => false,
             "table" if !tables => false,
-            _ if child.hidden() || child.copy() => false,
+            _ if child.gone() || child.copy() => false,
             "img" | "area" | "input" | "select" | "svg" | "math" => {
                 child.value(&mut vec![]).is_ok_and(|text| !text.is_empty())
             }
@@ -788,16 +791,22 @@ pub(super) fn arranged(handlers: &dyn Handlers, table: &htmd::node::Node) -> Str
 
 fn cells(handlers: &dyn Handlers, node: &htmd::node::Node, parts: &mut Vec<String>) {
     for child in node.children().iter() {
+        let mut add = |text: &str| {
+            if !text.trim().is_empty() {
+                parts.push(text.trim_matches('\n').to_owned());
+            }
+        };
         if Node::Html(child.clone()).hidden() {
+            for part in super::unseen::islands(&child) {
+                let result = handlers.handle(&part, Context::BLOCK);
+                result.iter().for_each(|result| add(&result.content));
+            }
             continue;
         }
         match child.tag_name() {
             Some("thead" | "tbody" | "tfoot" | "tr") => cells(handlers, &child, parts),
             Some("td" | "th" | "caption") => {
-                let text = handlers.walk_children_content(&child, Context::BLOCK);
-                if !text.trim().is_empty() {
-                    parts.push(text.trim_matches('\n').to_owned());
-                }
+                add(&handlers.walk_children_content(&child, Context::BLOCK));
             }
             _ => {}
         }
