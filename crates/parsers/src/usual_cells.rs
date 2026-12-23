@@ -540,25 +540,41 @@ impl<R: Read> Pieces<R> {
     /// Puts the next piece in the place of another one. Whether there was one. Where the part ends
     /// too early, the piece with the end of the cells is missing.
     fn next<T>(&mut self, piece: &mut Piece<T>) -> bool {
+        /// A longer cell is no usual one. Excel ends a text after 32,767 characters.
+        const LONGEST: usize = 1 << 20;
         let piece = &mut piece.text;
         piece.clear();
         piece.append(&mut self.kept);
-        let (from, more) = (piece.len(), self.left.min(self.size));
-        piece.resize(from + more, 0);
-        if self.input.read_exact(&mut piece[from..]).is_err() {
-            self.left = 0;
-            return false;
-        }
-        self.left -= more;
-        if self.left > 0 {
-            // A piece without such a tag has no usual end. Then nobody can read it.
-            let mut ends = self.marks.iter();
-            if let Some(end) = ends.find_map(|mark| memchr::memmem::rfind(piece, mark)) {
-                self.kept.extend_from_slice(&piece[end..]);
-                piece.truncate(end);
+        loop {
+            let (from, more) = (piece.len(), self.left.min(self.size));
+            piece.resize(from + more, 0);
+            if self.input.read_exact(&mut piece[from..]).is_err() {
+                break;
+            }
+            self.left -= more;
+            if self.left == 0 {
+                return !piece.is_empty();
+            }
+            // The last mark in the new bytes, which may have begun in the old ones.
+            let last = |mark: &Vec<u8>| {
+                let start = (from + 1).saturating_sub(mark.len());
+                memchr::memmem::rfind(&piece[start..], mark).map(|at| start + at)
+            };
+            match self.marks.iter().filter_map(last).max() {
+                Some(end) if end > 0 => {
+                    self.kept.extend_from_slice(&piece[end..]);
+                    piece.truncate(end);
+                    return true;
+                }
+                // Without such a tag it has no usual end. Then nobody can read it.
+                None if from == 0 => return true,
+                // A cell that is longer than a piece
+                _ if piece.len() < LONGEST => (),
+                _ => break,
             }
         }
-        !piece.is_empty()
+        self.left = 0;
+        false
     }
 }
 
@@ -1105,6 +1121,50 @@ pub(crate) mod tests {
         (own, gave_up.get())
     }
 
+    /// Where a cell stands, its style and its value
+    type Found = ((u32, u32), Option<u32>, Option<String>);
+
+    /// The cells of a sheet, read in pieces of this size, and the length of the longest piece.
+    fn in_pieces(cells: &[u8], prefix: &str, size: usize) -> (Option<Vec<Found>>, usize) {
+        let take = |cell: &Cell<'_>, at| Some((at, cell.style, cell.value.map(str::to_owned)));
+        let behind = [cells, b"<c r=\"A1\"/> behind the end"].concat();
+        let mut pieces = Pieces::new(&behind[..], cells.len(), prefix.as_bytes(), size);
+        let (mut piece, mut all, mut longest) = (Piece::new(size), Vec::new(), 0);
+        while pieces.next(&mut piece) {
+            longest = longest.max(piece.text.len());
+            piece.lex(prefix.as_bytes(), take);
+            if piece.end == End::Other {
+                return (None, longest);
+            }
+            all.extend(piece.found.drain(..));
+        }
+        ((piece.end == End::Seen).then_some(all), longest)
+    }
+
+    #[test]
+    fn rows_without_cells_and_a_cell_can_be_longer_than_a_piece() {
+        let cell = |row: u32, text: &str| {
+            format!("<row r=\"{row}\"><c r=\"A{row}\" t=\"str\"><v>{text}</v></c></row>")
+        };
+        let (rows, long) = ("<row r=\"2\" ht=\"15\"/>".repeat(100), "a".repeat(2000));
+        for (cells, count) in [
+            ([cell(1, "a"), rows.clone(), cell(3, "b")], 2),
+            ([rows.clone(), rows.clone(), cell(3, "b")], 1),
+            ([cell(1, "a"), rows.clone(), rows.clone()], 1),
+            ([cell(1, &long), cell(2, "a"), cell(3, &long)], 3),
+            ([cell(1, &long), rows, cell(3, &long)], 2),
+        ] {
+            let text = cells.concat() + "</sheetData>";
+            let (all, _) = in_pieces(text.as_bytes(), "", 1 << 20);
+            assert_eq!(all.as_ref().unwrap().len(), count);
+            for size in 60..300 {
+                assert_eq!(in_pieces(text.as_bytes(), "", size).0, all, "{size}");
+            }
+        }
+        let text = cell(1, &"a".repeat(2 << 20)) + "</sheetData>";
+        assert_eq!(in_pieces(text.as_bytes(), "", 1000), (None, 11));
+    }
+
     #[test]
     fn the_cells_of_a_sheet_are_the_same_in_pieces_of_any_size() {
         let mut chance = chance(11);
@@ -1133,21 +1193,10 @@ pub(crate) mod tests {
                 text += &format!("{blank}</{prefix}row>");
             }
             text += &format!("</{prefix}sheetData>");
-            let take = |cell: &Cell<'_>, at| Some((at, cell.style, cell.value.map(str::to_owned)));
             let read = |size: usize, bytes: &[u8]| {
-                let behind = [bytes, b"<c r=\"A1\"/> behind the end"].concat();
-                let mut pieces = Pieces::new(&behind[..], bytes.len(), prefix.as_bytes(), size);
-                let (mut piece, mut all) = (Piece::new(size), Vec::new());
-                while pieces.next(&mut piece) {
-                    let len = piece.text.len();
-                    assert!(len <= size.max(120) * 2, "{size}: {len}");
-                    piece.lex(prefix.as_bytes(), take);
-                    if piece.end == End::Other {
-                        return None;
-                    }
-                    all.extend(piece.found.drain(..));
-                }
-                (piece.end == End::Seen).then_some(all)
+                let (all, longest) = in_pieces(bytes, prefix, size);
+                assert!(longest <= size * 2, "{size}: {longest}");
+                all
             };
             let all = read(1 << 20, text.as_bytes()).unwrap();
             assert!(all.len() > 100, "{}", all.len());
