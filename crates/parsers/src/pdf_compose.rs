@@ -7,6 +7,7 @@ use super::{
 };
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
+use doctwill_core::letters::Letter;
 use doctwill_pdf::{
     emphasis,
     extractors::forms::{ends_in_box, has_box, is_field, is_labels},
@@ -149,7 +150,7 @@ impl<'a, 'b> Line<'a, 'b> {
     fn new(pieces: Vec<&'b Piece<'a>>) -> Self {
         let mut count = [0, 0];
         for b in pieces.iter().flat_map(|p| &p.bits) {
-            let n = b.text.chars().filter(|c| c.is_alphanumeric()).count();
+            let n = b.text.chars().filter(|c| c.is_letter_or_digit()).count();
             count[usize::from(b.span.font_weight.is_bold())] += n;
         }
         // The sign of an item can be larger than its text.
@@ -331,7 +332,7 @@ fn follows(a: &str, b: &str) -> bool {
 }
 
 fn lower(word: &str) -> bool {
-    let letter = word.chars().find(|c| c.is_alphanumeric());
+    let letter = word.chars().find(|c| c.is_letter_or_digit());
     letter.is_some_and(char::is_lowercase)
 }
 
@@ -342,7 +343,7 @@ fn begins_item(a: &Line, b: &Line, top: &Line, item: Option<&Line>) -> bool {
     let first = b.first();
     // "- one" and "- two"
     let mut signs = first.chars();
-    let sign = signs.next().is_some_and(|c| !c.is_alphanumeric()) && signs.next().is_none();
+    let sign = signs.next().is_some_and(|c| !c.is_letter_or_digit()) && signs.next().is_none();
     let alike = sign && top.first() == first && (top.x0 - b.x0).abs() < em;
     let next = item.is_some_and(|item| {
         (item.x0 - b.x0).abs() < em && marker(item.first()) && follows(item.first(), first)
@@ -466,7 +467,7 @@ impl Writer<'_> {
     }
 
     fn bit(&mut self, p: &Piece, b: &Bit, text: &str, sep: &str) {
-        let plain = !text.chars().any(char::is_alphanumeric);
+        let plain = !text.chars().any(char::is_letter_or_digit);
         let style = if self.links.is_none() || !self.emphasis {
             (false, false)
         } else if plain {
@@ -570,8 +571,8 @@ fn title(text: &str, large: bool) -> bool {
     let n = text.chars().count();
     // Papers can have long titles. They are no sentences.
     let long = large && words <= 40 && n <= 12 * words && !ends_sentence(text);
-    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
-    let first = text.chars().find(|c| c.is_alphabetic());
+    let letters = text.chars().filter(|c| c.is_letter()).count();
+    let first = text.chars().find(|c| c.is_letter());
     (long || words <= 20 && (2..=200).contains(&n))
         && letters >= 2
         && letters * 10 >= n * 3
@@ -1138,7 +1139,7 @@ impl Composer<'_> {
             let start = b.lines[0].bits[0]
                 .text
                 .chars()
-                .find(|c| c.is_alphanumeric());
+                .find(|c| c.is_letter_or_digit());
             end.is_some_and(|b| {
                 let t = b.text.trim_end().trim_end_matches(['"', '”', '’', ')']);
                 t.ends_with(['.', '!', '?', '。', '！', '？'])
@@ -1397,7 +1398,7 @@ fn runs_on(a: &Piece, b: &Piece, right: f32) -> bool {
     let first = b.bits.first().map_or("", |b| b.text.trim_start());
     let lower = first
         .chars()
-        .find(|c| c.is_alphanumeric())
+        .find(|c| c.is_letter_or_digit())
         .is_some_and(char::is_lowercase);
     let text = b.text();
     let word = text.split_whitespace().next().unwrap_or("");
@@ -2291,7 +2292,14 @@ pub(super) fn displayed(text: &str) -> String {
     let mut rest = text;
     // Without an end of a link in the rest, none is searched again.
     let mut links = true;
-    while let Some(c) = rest.chars().next() {
+    // All other letters are taken as they are. The last two bytes begin the raised and lowered digits.
+    let stop = |b: u8| matches!(b, b']' | b'<' | b'*' | 0xc2 | 0xe2);
+    while let Some(at) = rest.bytes().position(stop) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let Some(c) = rest.chars().next() else {
+            break;
+        };
         let tag = |r: &str| r.starts_with(|c: char| c.is_ascii_alphabetic() || "/!".contains(c));
         let skip = if links && rest.starts_with("](") {
             let end = rest.find(')');
@@ -2318,6 +2326,7 @@ pub(super) fn displayed(text: &str) -> String {
         }
         rest = &rest[c.len_utf8()..];
     }
+    out.push_str(rest);
     out
 }
 
@@ -2526,6 +2535,16 @@ pub(super) mod tests {
             displayed("[a](b) <i>c</i> **d** 10\u{2077}"),
             "[a   c  d 107"
         );
+        for (text, shown) in [
+            (
+                "m² ¹³ x₀₉ ⁰⁴⁹ ⁿ ₊ ‰ Âµ é 字 a] <3 (*) end",
+                "m2 13 x09 049 ⁿ ₊ ‰ Âµ é 字 a] <3 () end",
+            ),
+            ("[a](b", "[a](b"),
+            ("", ""),
+        ] {
+            assert_eq!(displayed(text), shown);
+        }
     }
 
     const TABLE: [[&str; 4]; 5] = [

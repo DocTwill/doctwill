@@ -13,6 +13,7 @@
 use super::pdf_caption::letters;
 use super::pdf_furniture::Desk;
 use super::pdf_sheet::{Area, Cell, Frame, Line, Sheet};
+use doctwill_core::letters::Letter;
 use doctwill_core::{Document, Kind, Source, parts, titles};
 use doctwill_pdf::extractors::forms::is_labels;
 use doctwill_pdf::geometry::Rect;
@@ -307,7 +308,7 @@ impl Titles {
                 row: Row::default(),
                 side: print.side,
                 star: print.star,
-                key: words.chars().filter(|c| c.is_alphabetic()).collect(),
+                key: words.chars().filter(|c| c.is_letter()).collect(),
                 top: place.y0.round() as i32,
                 beside: String::new(),
             });
@@ -826,7 +827,7 @@ impl Heads {
 
 /// The letters and digits of a heading.
 fn signs(words: &str) -> String {
-    words.chars().filter(|c| c.is_alphanumeric()).collect()
+    words.chars().filter(|c| c.is_letter_or_digit()).collect()
 }
 
 fn half_points(size: f32) -> Reverse<u32> {
@@ -924,8 +925,8 @@ fn chapter(text: &str) -> Option<&str> {
     let digits = number.len() <= 3 && number.iter().all(u8::is_ascii_digit);
     let roman = number.iter().all(|b| b"IVX".contains(b));
     let letter = matches!(number, [b'A'..=b'Z']);
-    let known = parts::names(word) && !number.is_empty() && (digits || roman || letter);
-    known.then_some(rest.trim_start())
+    let numbered = !number.is_empty() && (digits || roman || letter);
+    (numbered && parts::names(word)).then_some(rest.trim_start())
 }
 
 /// A title or another short line in bold type on a page.

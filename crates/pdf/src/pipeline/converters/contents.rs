@@ -1,5 +1,6 @@
 //! The entries of a table of contents, told from the words of a line: a title, a row of leaders and
 //! the number of a page.
+use doctwill_core::letters::Letter;
 
 /// The points of a row of leaders. A full stop and an ellipsis are four.
 const ROW: usize = 5;
@@ -14,7 +15,7 @@ const FALLS: usize = 8;
 /// page behind it, as in an entry of a table of contents. `before` tells whether the text stands
 /// behind such a row.
 pub fn leaders(text: &str, before: bool) -> (bool, bool) {
-    let mut rest = text.trim_end_matches(char::is_alphanumeric);
+    let mut rest = text.trim_end_matches(char::is_letter_or_digit);
     let number = &text[rest.len()..];
     let digits = number.ends_with(char::is_numeric);
     let roman = || number.chars().all(|c| "ivxlcIVXLC".contains(c));
@@ -29,7 +30,7 @@ pub fn leaders(text: &str, before: bool) -> (bool, bool) {
     // "S-1", "A–3" and "4-12" are the numbers of pages as well.
     let part = rest.strip_suffix(['-', '\u{2010}', '\u{2011}', '–']);
     if let Some(part) = part.filter(|_| digits) {
-        let before = part.trim_end_matches(char::is_alphanumeric);
+        let before = part.trim_end_matches(char::is_letter_or_digit);
         let letters = part[before.len()..].chars().count();
         if (1..=PART).contains(&letters) {
             rest = before;
@@ -87,7 +88,7 @@ impl Row {
 pub fn values(line: &str) -> impl Iterator<Item = usize> + '_ {
     let (mut row, mut title) = (Row::default(), false);
     line.char_indices().filter_map(move |(at, c)| {
-        let word = c.is_alphanumeric();
+        let word = c.is_letter_or_digit();
         let value = title && word && row.whole();
         title |= word;
         // A bracket or the sign of a currency can stand before the value.

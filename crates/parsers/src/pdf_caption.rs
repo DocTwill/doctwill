@@ -1,8 +1,9 @@
 //! Captions of tables: their number, their title and the words that say that
 //! a table goes on from the page before.
 use super::pdf_sheet::{Area, Cell, Frame, Line};
+use doctwill_core::letters::Letter;
 use regex::{Captures, Regex};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 // Words for a later part. The short ones have other meanings and need brackets.
 const WORDS: &str = r"cont(?:inu(?:ed?|es|ation)|[’'`´]?d)?\b|fortsetzung\b|continuaci[oó]n\b|continua[cç][aã]o\b|[續续][上前]?[頁页表]?|[接承][上下前次][頁页表]|続き";
@@ -20,18 +21,87 @@ fn pattern(text: &str) -> Regex {
     Regex::new(&text.replace("CUE", &cue)).unwrap()
 }
 
-static LABEL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\W{0,3}(?:(?:supplementary|supplemental|appendix|extended data)\s+)?(?:(?:table|tab\.|tabelle|tableau|tabla|tabela|quadro|cuadro)\s*([a-z]{0,2}[.-]?\s?\d+(?:[.–-]\d+)*[a-z]?|[ivxl]+)\b|(?:[續续]\s*)?表\s*([a-z]?\d+(?:[.–-]\d+)*))").unwrap()
-});
+/// An expression for the start of a text. Most of the work of building it goes
+/// into the signs of all scripts, and nearly every text that begins with one of
+/// its words is plain there: that asks the expression for ASCII alone, which is
+/// built in a tenth of the time.
+pub struct Start {
+    /// The expression, with `HAN` where the words in Chinese stand.
+    text: &'static str,
+    han: &'static str,
+    plain: OnceLock<Regex>,
+    whole: OnceLock<Regex>,
+}
 
-static OTHER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\W{0,3}(?:(?:supplementary|extended data)\s+)?(?:(?:figure|fig\.?|scheme|box|algorithm)\s*[a-z]?\d+\b|[圖图]\s*[a-z]?\d)").unwrap()
-});
+impl Start {
+    const fn new(text: &'static str, han: &'static str) -> Self {
+        Self {
+            text,
+            han,
+            plain: OnceLock::new(),
+            whole: OnceLock::new(),
+        }
+    }
+
+    fn whole(&self) -> &Regex {
+        let build = || Regex::new(&self.text.replace("HAN", self.han)).unwrap();
+        self.whole.get_or_init(build)
+    }
+
+    fn plain(&self) -> &Regex {
+        self.plain.get_or_init(|| {
+            let text = self.text.replace("HAN", "").replace('–', "");
+            let text = text.replace(r"\W", r"[\x00-/:-@\[-^`{-\x7f]");
+            let text = text.replace(r"\p{Lu}", "[A-Z]");
+            Regex::new(&format!("(?-u){text}")).unwrap()
+        })
+    }
+
+    /// What the expression finds. The part of the text before the first sign
+    /// outside ASCII decides if no expression can take that sign, and if it
+    /// has a letter or a digit: only the signs before the first word can be any.
+    pub fn captures<'t>(&self, text: &'t str) -> Option<Captures<'t>> {
+        let taken = |c: char| {
+            c.is_whitespace()
+                || c.is_numeric()
+                || c.is_uppercase()
+                || matches!(c, '–' | 'ſ' | '\u{2e80}'..='\u{9fff}')
+        };
+        let cut = text.bytes().position(|b| !b.is_ascii());
+        let plain = &text[..cut.unwrap_or(text.len())];
+        if !text[plain.len()..].starts_with(taken)
+            && (cut.is_none() || plain.contains(|c: char| c.is_ascii_alphanumeric()))
+        {
+            let found = self.plain().captures(plain);
+            // The next sign says whether a word ends there.
+            let open = |found: &Captures| cut.is_some() && found[0].len() == plain.len();
+            if !found.as_ref().is_some_and(open) {
+                return found;
+            }
+        }
+        self.whole().captures(text)
+    }
+
+    pub fn is_match(&self, text: &str) -> bool {
+        self.captures(text).is_some()
+    }
+}
+
+static LABEL: Start = Start::new(
+    r"(?i)^\W{0,3}(?:(?:supplementary|supplemental|appendix|extended data)\s+)?(?:(?:table|tab\.|tabelle|tableau|tabla|tabela|quadro|cuadro)\s*([a-z]{0,2}[.-]?\s?\d+(?:[.–-]\d+)*[a-z]?|[ivxl]+)\bHAN)",
+    r"|(?:[續续]\s*)?表\s*([a-z]?\d+(?:[.–-]\d+)*)",
+);
+
+static OTHER: Start = Start::new(
+    r"(?i)^\W{0,3}(?:(?:supplementary|extended data)\s+)?(?:(?:figure|fig\.?|scheme|box|algorithm)\s*[a-z]?\d+\bHAN)",
+    r"|[圖图]\s*[a-z]?\d",
+);
 
 /// Anything that has a number and a caption.
-static NUMBERED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\W{0,3}(?:(?:supplementary|supplemental|appendix|extended data)\s+)?(?:(?:table|tab\.|tabelle|tableau|tabla|tabela|quadro|cuadro|figure|fig\.?|figura|abbildung|abb\.|scheme|box|algorithm|chart|video|exhibit|plate)(?:\s+[a-z]{0,2}[.-]?\s?|[a-z]{0,2}[.-]?)\d+(?:[.–-]\d+)*[a-z]?\b|(?:[續续]\s*)?[表圖图]\s*[a-z]?\d+(?:[.–-]\d+)*)").unwrap()
-});
+static NUMBERED: Start = Start::new(
+    r"(?i)^\W{0,3}(?:(?:supplementary|supplemental|appendix|extended data)\s+)?(?:(?:table|tab\.|tabelle|tableau|tabla|tabela|quadro|cuadro|figure|fig\.?|figura|abbildung|abb\.|scheme|box|algorithm|chart|video|exhibit|plate)(?:\s+[a-z]{0,2}[.-]?\s?|[a-z]{0,2}[.-]?)\d+(?:[.–-]\d+)*[a-z]?\bHAN)",
+    r"|(?:[續续]\s*)?[表圖图]\s*[a-z]?\d+(?:[.–-]\d+)*",
+);
 
 /// The caption goes on with "(continued)" or "continued" and a new sentence.
 static AFTER: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)^[\s.:;–—|-]*CUE"));
@@ -54,9 +124,10 @@ static AHEAD: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// "4.2 Costs" or "Chapter 3" opens a section.
-pub static SECTION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:\d+(?:\.\d+)+\.?\s+\p{Lu}|(?i:chapter|section|part|appendix|annex)\s+[A-Z\d]+\b|第\s*[\d一二三四五六七八九十]+\s*[章節节])").unwrap()
-});
+pub static SECTION: Start = Start::new(
+    r"^(?:\d+(?:\.\d+)+\.?\s+\p{Lu}|(?i:chapter|section|part|appendix|annex)\s+[A-Z\d]+\bHAN)",
+    r"|第\s*[\d一二三四五六七八九十]+\s*[章節节]",
+);
 
 // How the words in the expressions above begin. Nearly no line of a document
 // has one of them in the right place. To look for them first spares most files
@@ -130,13 +201,13 @@ fn only_notice(text: &str) -> bool {
 /// Letters and digits without case, for comparisons.
 pub fn squeeze(text: &str) -> String {
     let mut key = String::with_capacity(text.len());
-    let letters = text.chars().filter(|c| c.is_alphanumeric());
+    let letters = text.chars().filter(|c| c.is_letter_or_digit());
     letters.for_each(|c| super::pdf_evidence::lower(&mut key, c));
     key
 }
 
 pub fn letters(text: &str) -> usize {
-    text.chars().filter(|c| c.is_alphabetic()).count()
+    text.chars().filter(|c| c.is_letter()).count()
 }
 
 pub fn numeric(text: &str) -> bool {
@@ -169,7 +240,7 @@ pub fn label(text: &str) -> Option<usize> {
     if ![TABLE, FIGURE, FURTHER].iter().any(|w| opens(text, 3, w)) {
         return None;
     }
-    let end = NUMBERED.find(text)?.end();
+    let end = NUMBERED.captures(text)?[0].len();
     (!spoken(&text[end..])).then_some(end)
 }
 
@@ -314,13 +385,14 @@ mod tests {
     }
 
     /// The words to look for first leave out no text that an expression finds.
-    #[test]
-    fn first_words_are_those_of_the_expressions() {
+    /// Texts of words, numbers and signs that captions have, or nearly.
+    fn draw_texts(count: usize, mut each: impl FnMut(&str)) {
         let parts = "Table|TAB.|tabelle|Tableau|Tabla|Tabela|Quadro|cuadro|Table|表|續|续|\
             Supplementary|ſupplemental|Extended Data|Appendix|Fig.|Figure|Figura|Abbildung|Abb.|\
             Scheme|Box|Algorithm|Chart|Video|Exhibit|Plate|圖|图|(|（|[|)|]|.|:|–|—|-|\u{301}|①|²|_|3|S4|\
             2.1|IV|a|continued|(continued)|Cont.|cont'd|Continuación|continuação|Fortsetzung|\
-            (Forts.)|(suite)|(ſegue)|續上頁|接下頁|承前頁|続き|to be|on next page|Costs|above|of|,| | | | ";
+            (Forts.)|(suite)|(ſegue)|續上頁|接下頁|承前頁|続き|to be|on next page|Costs|above|of|,| | | | |\
+            é|É|٣|７|K|ſ|“|\u{a0}|第|章|Chapter|Section|part|annex|12|7b";
         let parts: Vec<_> = parts.split('|').collect();
         let mut seed = 11u64;
         let mut draw = |count: usize| {
@@ -329,15 +401,48 @@ mod tests {
             seed ^= seed << 17;
             (seed >> 8) as usize % count
         };
-        let numbered = |text: &str| [TABLE, FIGURE, FURTHER].iter().any(|w| opens(text, 3, w));
-        let mut found = [0; 6];
-        for _ in 0..60_000 {
+        for _ in 0..count {
             let mut text = String::new();
             for _ in 0..draw(6) + 1 {
                 text.push_str(parts[draw(parts.len())]);
                 text.push_str(["", " "][draw(2)]);
             }
-            let text = text.as_str();
+            each(&text);
+        }
+    }
+
+    #[test]
+    fn plain_expressions_find_what_the_whole_ones_find() {
+        let groups = |found: Option<Captures>| -> Option<Vec<_>> {
+            let groups = found.as_ref()?.iter().enumerate();
+            Some(groups.filter_map(|(n, g)| Some((n, g?.range()))).collect())
+        };
+        let mut found = [0; 4];
+        draw_texts(100_000, |text| {
+            for (n, start) in [&LABEL, &OTHER, &NUMBERED, &SECTION].iter().enumerate() {
+                let whole = groups(start.whole().captures(text));
+                assert_eq!(groups(start.captures(text)), whole, "{n} and {text:?}");
+                found[n] += usize::from(whole.is_some());
+            }
+        });
+        assert!(found.iter().all(|n| *n > 200), "{found:?}");
+        // Only one of these needs the signs of all scripts.
+        for (text, plain) in [
+            ("Table 2. Größen", true),
+            ("Table 2 — costs", true),
+            ("Table 2–4", false),
+        ] {
+            let start = Start::new(LABEL.text, LABEL.han);
+            assert!(start.is_match(text));
+            assert_eq!(start.whole.get().is_none(), plain, "{text}");
+        }
+    }
+
+    #[test]
+    fn first_words_are_those_of_the_expressions() {
+        let numbered = |text: &str| [TABLE, FIGURE, FURTHER].iter().any(|w| opens(text, 3, w));
+        let mut found = [0; 6];
+        draw_texts(60_000, |text| {
             let pairs = [
                 (LABEL.is_match(text), table(text).is_some()),
                 (OTHER.is_match(text), opens(text, 3, FIGURE)),
@@ -350,7 +455,7 @@ mod tests {
                 assert!(quick || !known, "expression {n} and {text:?}");
                 found[n] += usize::from(known);
             }
-        }
+        });
         assert!(found.iter().all(|n| *n > 100), "{found:?}");
     }
 
