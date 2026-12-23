@@ -22,6 +22,7 @@ from ._native import (
     Loader,
     UnsupportedFormatError,
     _DeckArchive,
+    _json_left,
     _TokenCounter,
     count_tokens,
     route,
@@ -238,7 +239,7 @@ def _packets(doc, graph, size, kinds=None, meta=None):
         if p["text"].strip()
     ]
     # Each cited block gets its place in the passage, so that a unit can cite exactly its own blocks.
-    texts = {source._ids[b.id]: b.line for b in graph.blocks if b.text}
+    texts = {source._ids[b.id]: b.line if "level" in b.attributes else b.text for b in graph.blocks if b.text}
     for packet in packets:
         _finish(packet, name, texts, cost, size, budget)
         # Index the table heading once. The citation and the packet shown
@@ -267,7 +268,10 @@ def _finish(packet, name, texts, measure, size, budget):
         packet["document"]["title"] = name
     if index:
         packet["index_text"] = index
-    if not (placed or name) or _fits(packet, budget, measure):
+    left, packet._left = packet._left, None
+    if not (placed or name) or (left is not None and _roomy(packet, left, name, index)):
+        return
+    if _fits(packet, budget, measure):
         return
     if placed:
         for entry in packet["evidence"]:
@@ -283,6 +287,14 @@ def _finish(packet, name, texts, measure, size, budget):
             return
     if name:
         del packet["document"]["title"]
+
+
+def _roomy(packet, left, name, index):
+    """Whether what a packet gets at the end certainly fits into what it left of its budget: the title, the index text
+    that shows it, and the places."""
+    # `,"span":[12345,12345]`
+    left -= (12 + 2 * len(str(len(packet["text"])))) * len(packet["evidence"])
+    return left > 0 and _json_left({"title": name, "index_text": index or ""}, left) is not None
 
 
 def _renamed(value, key=None):

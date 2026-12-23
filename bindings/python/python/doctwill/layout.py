@@ -245,9 +245,10 @@ class DocumentGraph:
         if max_size < 1:
             raise ValueError("max_size must be positive")
         lookup = {b.id: b for b in self.blocks}
+        blank = self._blank()
         parents = set()
         for block in self.blocks:
-            if not block.text or block.kind in {"footer", "header", "notes"} or self._blank(block):
+            if not block.text or block.kind in {"footer", "header", "notes"} or block.id in blank:
                 continue
             ancestor = block.parent
             while ancestor and ancestor not in parents:
@@ -259,7 +260,7 @@ class DocumentGraph:
             k: v
             for k, v in captions.items()
             if lookup[k].text
-            and not self._blank(lookup[k])
+            and k not in blank
             and measure(v.text + "\n" + lookup[k].text[:1]) <= max_size
         }
         attached = {b.id for b in captions.values()}
@@ -268,7 +269,7 @@ class DocumentGraph:
         under = {k: lookup[self._lines[k]] for k in cut if not _kinds or "table" in _kinds}
         attached.update(b.id for b in under.values())
         if pack_neighbors:
-            titles = self._titles(captions, attached)
+            titles = self._titles(captions, attached, blank)
             captions.update(titles)
             attached.update(b.id for b in titles.values())
         # The native code puts the titles of a table above its rows. It knows them by the number of their block.
@@ -461,7 +462,7 @@ class DocumentGraph:
             heading = paths.get(b.parent)
             if heading is None:
                 heading = paths[b.parent] = path_of(b.parent)
-            if self._table(b) and (b.kind == "table" or b.id in captions):
+            if (b.kind == "table" or b.id in captions) and self._table(b):
                 title = [t for t in (captions.get(b.id), under.get(b.id)) if t]
                 names = naming.get(b.id)
                 parts = self._cut_table(b, heading, lookup, max_size, measure, title, names, numbers)
@@ -502,8 +503,9 @@ class DocumentGraph:
                 heading = "\n".join(filter(None, (heading, caption)))
                 if measure(heading + "\n" + b.text[:1]) > max_size:
                     heading = caption
-            text = b.line
-            if text != b.text:
+            text = b.text
+            if "level" in b.attributes and text != b.line:
+                text = b.line
                 self._headings.add(text.split("\n", 1)[0])
             if b.kind == "chart" and measure(f"{heading}\n{text}") > max_size:
                 flush()
@@ -630,7 +632,7 @@ class DocumentGraph:
             return enrich(self, chunks, max_size, measure, index_titles=index_titles)
         return chunks
 
-    def _titles(self, captions, attached):
+    def _titles(self, captions, attached, blank):
         """The short line right above each large table that has no caption, in its section and on its page or slide. It
         says what the table shows, so each part of the table repeats it as a caption. A small table takes the text
         beside it as a whole (`_beside`). The text of a note belongs to the text above it."""
@@ -645,8 +647,10 @@ class DocumentGraph:
             return not all(boxes) or (boxes[0][1] <= boxes[1][1] and near(*boxes))
 
         found, before = {}, None
+        if all(b.kind != "table" or b.id in captions for b in self.blocks):
+            return found
         for b in self.blocks:
-            if not b.text or b.kind in {"footer", "header", "notes"} or self._blank(b):
+            if not b.text or b.kind in {"footer", "header", "notes"} or b.id in blank:
                 continue
             if (
                 b.kind == "table"
@@ -667,9 +671,13 @@ class DocumentGraph:
             before = b
         return found
 
-    def _blank(self, block):
-        """Whether a table that the native document cuts has no text in any cell. It then has no passage either."""
-        return self._table(block) is not None and _BLANK.fullmatch(block.text) is not None
+    def _blank(self):
+        """The tables that the native document cuts and that have no text in any cell. They have no passage either."""
+        if not self._tables and not self._shown:
+            return frozenset()
+        # Such a text begins with a mark or a space. Any other needs no closer look.
+        blocks = (b for b in self.blocks if b.text and (b.text[0] in "|<" or b.text[0].isspace()))
+        return {b.id for b in blocks if self._table(b) is not None and _BLANK.fullmatch(b.text)}
 
     def _cut_table(self, b, lead, lookup, max_size, measure, title=(), names=None, numbers=None):
         """Whole rows below the title, the column names and the labels that they need. The first chunk also
@@ -862,10 +870,12 @@ def _field_runs(blocks):
         run.clear()
 
     for i, kind, _, source, text in blocks:
-        text = text.strip() if kind == "text" else ""
-        # A field ends with its number, and few lines of prose do.
-        number = text[-1:].isdecimal() or text.endswith((",", "%"))
-        pair = _NUMERIC_FIELD.fullmatch(text) if number else None
+        pair = None
+        if kind == "text":
+            text = text.strip()
+            # A field ends with its number, and few lines of prose do.
+            if text[-1:].isdecimal() or text.endswith((",", "%")):
+                pair = _NUMERIC_FIELD.fullmatch(text)
         if not pair:
             if run:
                 close()

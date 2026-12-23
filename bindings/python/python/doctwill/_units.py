@@ -122,18 +122,21 @@ def place(packet, texts) -> bool:
     if shared(packet) is not None:
         # The passage was put together from its blocks, each with its place.
         return True
-    found, at = [], 0
+    found, at, size = [], 0, len(text)
     for entry in packet.get("evidence", ()):
         body = texts.get(entry.get("id"))
         if not body:
             continue
         start = text.find(body, at)
-        if start >= 0 and not _whole(text, start, start + len(body)):
+        end = start + len(body)
+        # The same as `_whole`, which is asked for so many blocks nowhere else.
+        if start >= 0 and ((start and text[start - 1] != "\n") or (end < size and text[end] != "\n")):
             start = find(text, body, start + 1)
+            end = start + len(body)
         if start < 0:
             return False
-        found.append((entry, start, start + len(body)))
-        at = start + len(body)
+        found.append((entry, start, end))
+        at = end
     for entry, start, end in found:
         entry["span"] = [start, end]
     return bool(found)

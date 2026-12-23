@@ -13,6 +13,13 @@ pub(super) fn _fits_bytes(packet: &Bound<'_, PyDict>, limit: usize) -> bool {
     object(packet, limit, 0).is_some()
 }
 
+/// How many of these bytes compact JSON certainly leaves. Nothing where it may take more. What a packet
+/// gets later is then measured alone.
+#[pyfunction]
+pub(super) fn _json_left(packet: &Bound<'_, PyDict>, limit: usize) -> Option<usize> {
+    object(packet, limit, 0)
+}
+
 /// A value as `json.dumps` writes it with the separators `,` and `:` and every script as it is.
 /// Nothing for a value that only this encoder can judge: a number that JSON does not have, a key
 /// that is no text, text that UTF-8 cannot hold, a class of its own, or a value within itself.

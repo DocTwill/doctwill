@@ -1,6 +1,7 @@
 """The answer, its scope and its limitations must travel in the same evidence packet."""
 
 import json
+import random
 
 import doctwill
 import pytest
@@ -35,6 +36,99 @@ def test_compact_byte_bound_preserves_escaped_values_and_packet_limits(monkeypat
 
     monkeypatch.setattr(agent, "_encode", unnecessary)
     assert agent._fits(payload, 4096, measure)
+
+
+def _written(folder):
+    """Files whose packets meet all that a packet gets at its end: a title, places, the words of a drawing in lower
+    case, a table with the text beside it, cells, links between blocks."""
+    words = ['say "yes"', "a\\\\b", "naïve 🚰", "x\u0001y", "Ⱥ and İ", "see Table 2", "12.5 %"]
+    parts = ["<html><head><title>Pumps of the north</title></head><body><h1>Pumps of the north</h1>"]
+    for n in range(12):
+        parts.append(f"<h2>Part {n} › {words[n % 7]}</h2>")
+        parts += [f"<p>{' '.join(words[(n + k * j) % 7] for j in range(3 + 9 * k))}.</p>" for k in range(5)]
+        rows = "".join(f"<tr><td>{words[r % 7]}</td><td>{r * n}</td></tr>" for r in range(2 + 6 * (n % 4)))
+        parts.append(f"<table><tr><th colspan=2>Sizes {n}</th></tr><tr><th>Name</th><th>Size</th></tr>{rows}</table>")
+    (folder / "pumps.html").write_text("".join(parts), encoding="utf-8")
+    fields = [(0, "SECTION"), (2, "ENTITIES")]
+    for n in range(90):
+        text = ["PUMP HOUSE", "ȺȺȺȺ GROẞ", "İZMİR 5", 'VALVE "A"', "SEE ROOM 12", "DN 50"][n % 6]
+        place = [(10, n % 9 * 40), (20, n // 9 * 11), (30, 0), (40, 2.5)]
+        fields += [(0, "TEXT"), (5, f"{n + 256:X}"), (8, f"LAYER {n % 4}"), *place, (1, f"{text} {n}")]
+    fields += [(0, "ENDSEC"), (0, "EOF")]
+    (folder / "plan.dxf").write_text("".join(f"{code}\n{value}\n" for code, value in fields), encoding="utf-8")
+    return [folder / "pumps.html", folder / "plan.dxf"]
+
+
+@pytest.mark.parametrize("size", [4, 24, 90, 200, 280, 330, 420, 4096])
+def test_a_packet_measured_in_parts_is_the_same(size, monkeypatch, tmp_path):
+    from doctwill import agent
+
+    def packets():
+        return [[dict(c) for c in item.chunks] for item in doctwill.ingest(_written(tmp_path), chunk_size=size)]
+
+    found = packets()
+    assert all(found)
+    monkeypatch.setattr(agent, "_left", lambda *_: None)
+    assert packets() == found
+
+
+def test_a_packet_with_room_is_measured_as_a_whole_only_once(monkeypatch, tmp_path):
+    from doctwill import agent, ingestion
+
+    whole, again = [], []
+
+    def once(payload, limit, measure, left=agent._left):
+        whole.append(payload)
+        return left(payload, limit, measure)
+
+    def twice(payload, limit, measure, fits=agent._fits):
+        again.append(payload)
+        return fits(payload, limit, measure)
+
+    monkeypatch.setattr(agent, "_left", once)
+    monkeypatch.setattr(agent, "_fits", twice)
+    monkeypatch.setattr(ingestion, "_fits", twice)
+    found = [item.chunks for item in doctwill.ingest(_written(tmp_path))]
+    assert all(found) and len(whole) == sum(map(len, found))
+    assert not again
+
+
+def test_what_a_packet_leaves_of_its_budget_is_never_too_much():
+    from doctwill import agent, ingestion
+    from doctwill._native import _json_left
+
+    pick = random.Random(1223)
+    letters = ["a", "Ⱥ", '"', "\\", "\n", "\u0001", "🚰", "ß", " "]
+
+    def text(most):
+        return "".join(pick.choices(letters, k=pick.randrange(most)))
+
+    def size(value):
+        return len(agent._encode(value).encode())
+
+    yes = no = 0
+    for _ in range(3_000):
+        body = text(60)
+        blocks = [{"id": f"g{n}", "page": n, "box": [0.25, -1.5]} for n in range(pick.randrange(5))]
+        packet = {"document": {"name": text(9)}, "text": body, "evidence": blocks}
+        view, name, index = text(60), text(30), pick.choice([None, text(90)])
+        budget = pick.randrange(100, 700)
+        left = _json_left(packet, budget)
+        assert left is None or size(packet) + left <= budget
+        for more in ({"context_nodes": [], "index_text": view}, {"index_text": view}):
+            packet |= more
+            left = None if left is None else _json_left(more, left)
+            assert left is None or size(packet) + left <= budget
+        if left is None:
+            continue
+        roomy = ingestion._roomy(packet, left, name, index)
+        packet["document"]["title"] = name
+        packet["index_text"] = index or view
+        for block in blocks:
+            block["span"] = [len(body), len(body)]
+        assert not roomy or size(packet) <= budget
+        yes, no = yes + roomy, no + (not roomy)
+    assert yes > 200 and no > 200
 
 
 def test_native_schema_record_and_table():
