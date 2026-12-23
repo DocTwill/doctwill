@@ -21,6 +21,8 @@ const SHORT: f32 = 8.;
 pub(super) const TITLE: usize = 200;
 /// The lines that an entry of a table of contents can have above the one with its number.
 const ENTRY: usize = 4;
+/// So many entries around a line show that none of them begins in small letters.
+const ENTRIES: usize = 3;
 /// How far the lines of an item can hang behind its sign, in sizes of their letters.
 const HANG: f32 = 6.;
 /// How far the first line of a paragraph can be set in, in sizes of its letters.
@@ -497,22 +499,39 @@ impl<'a> Column<'a> {
         self.lines[near].iter().any(|l| l.stops && l.alike(em))
     }
 
-    /// Whether a line stands closer to the one above it than an entry with leaders and a number to
-    /// the one before it.
-    fn tight(&self, i: usize) -> bool {
+    /// Whether the step to a line is smaller than this part of each step around it from the number of
+    /// an entry to the next line.
+    fn within(&self, i: usize, part: f32) -> bool {
         let step = |i: usize| self.lines[i - 1].y - self.lines[i].y;
         let near = i.saturating_sub(NEAR).max(1)..self.lines.len().min(i + NEAR + 1);
         let entries = near.filter(|&i| self.lines[i - 1].leaders.1).map(step);
-        step(i) < 0.9 * entries.fold(0., |a: f32, b| if a > 0. { a.min(b) } else { b })
+        step(i) < part * entries.fold(0., |a: f32, b| if a > 0. { a.min(b) } else { b })
+    }
+
+    /// Whether no entry around a line begins in small letters, told from those behind a number.
+    fn capitals(&self, i: usize) -> bool {
+        let near = i.saturating_sub(NEAR).max(1)..self.lines.len().min(i + NEAR + 1);
+        let entries = near.filter(|&i| self.lines[i - 1].leaders.1);
+        let (small, all) = entries.fold((0, 0), |(small, all), i| {
+            (small + usize::from(self.lines[i].small), all + 1)
+        });
+        small == 0 && all >= ENTRIES
     }
 
     /// Whether a line is part of the same entry as the one above it: the number of its page stands at
-    /// the end of the last line.
-    fn entry(&self, i: usize) -> bool {
+    /// the end of the last line. `said` asks the words too: the first entry of a part can stand close
+    /// below the title of the part and further in, and all lines can be equally far apart.
+    fn entry(&self, i: usize, said: bool) -> bool {
         let goes_on = |i: usize| {
             let (a, b) = (&self.lines[i - 1], &self.lines[i]);
-            let level = (a.x0 - b.x0).abs() < 0.5 * a.em;
-            !a.leaders.1 && level && a.alike(b.em) && a.bold.1 == b.bold.0 && self.tight(i)
+            let inset = b.x0 - a.x0;
+            let hangs = || inset > 0. && b.x0 < a.x1 && (b.small || a.comma || a.hyphen);
+            !a.leaders.1
+                && (inset.abs() < 0.5 * a.em || said && hangs())
+                && a.alike(b.em)
+                && a.bold.1 == b.bold.0
+                && (self.within(i, 0.9)
+                    || said && b.small && self.within(i, 1.1) && self.capitals(i))
         };
         let lines = i..self.lines.len().min(i + ENTRY);
         let last = lines.clone().find(|&i| self.lines[i].leaders.1);
@@ -567,7 +586,7 @@ impl<'a> Column<'a> {
     fn turn(&self, i: usize) -> Turn {
         let (a, b) = (&self.lines[i - 1], &self.lines[i]);
         let em = a.em.max(b.em);
-        if self.entry(i) {
+        if self.entry(i, false) {
             return Turn::On;
         }
         let back = b.leaders.1 && a.x0 - b.x0 > 0.5 * a.em;
@@ -580,6 +599,9 @@ impl<'a> Column<'a> {
             return Turn::Entry;
         }
         let (sure, pitch) = (self.steps[i].is_some(), self.pitch(i, em));
+        if !sure && self.entry(i, true) {
+            return Turn::On;
+        }
         // A raised number or a formula can push a line down that goes on by its words.
         let most = if sure { 1.5 } else { 1.2 };
         if a.y - b.y > pitch.map_or(1.5 * em, |pitch| most * pitch) {
