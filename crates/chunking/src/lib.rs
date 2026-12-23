@@ -4,6 +4,7 @@ use serde::Serialize;
 use std::collections::HashSet;
 mod grid;
 mod index;
+mod sheets;
 mod table;
 mod titles;
 #[doc(hidden)]
@@ -193,6 +194,7 @@ pub fn passages(
             let style = Style {
                 caption: titles.of(at),
                 inside: titles.inside(at),
+                sheet: titles.sheet(at),
                 ..Style::default()
             };
             let pieces = titled_pieces(doc, at, &room, style)?;

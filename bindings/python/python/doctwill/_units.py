@@ -246,8 +246,13 @@ def units(packet, primary=None, size=UNIT, measure=None):
     written = {r: text[lines[r - 1][0] : lines[r - 1][1]] for r in headers}
     # The lines that name a table's columns and the rule below them, which a unit of its rows repeats.
     marks = {i for r in headers for i in (r - 1, r)}
-    # A table near the start: the lines above it name it too.
-    rule = next((r for r in headers if top <= r < top + 6), None)
+    # A table near the start: the lines above it name it too. The table of a worksheet can have many of them, since its
+    # titles stand above each other.
+    rule = next((r for r in headers if r >= top), None)
+    if rule is not None and rule >= top + 6:
+        rows = any(text.startswith("|", a) for a, _ in lines[top : rule - 1])
+        sheet = packet.get("kind") == "table" and any(e.get("type") == "sheet" for e in evidence)
+        rule = rule if sheet and not rows else None
     # Rows that go on from a table on an earlier page without names of their own repeat the names of that table,
     # which the packet cites as context.
     if goes_on := _continued(packet, text, lines, table_of, headers):
