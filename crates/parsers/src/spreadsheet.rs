@@ -418,16 +418,12 @@ fn read(
         });
         out.field("incomplete", true);
     }
-    // Of entries with one name, the first is the one that is read.
-    let mut again: HashSet<&str> = index.again.iter().map(String::as_str).collect();
-    again.retain(|&name| !visibility.contains_key(name));
-    let mut named = HashSet::new();
+    let again: HashSet<&str> = index.again.iter().map(String::as_str).collect();
     let mut names: Vec<_> = book
         .sheets_metadata()
         .iter()
         .filter(|s| s.visible == SheetVisible::Visible && s.typ == SheetType::WorkSheet)
         .filter(|s| !index.damaged.contains(&s.name) && !again.contains(s.name.as_str()))
-        .filter(|s| index.again.is_empty() || named.insert(s.name.clone()))
         .map(|s| s.name.clone())
         .collect();
     let (mut shapes, whole) = super::sheet_shapes::read(out, bytes, session, &names, &visibility)?;

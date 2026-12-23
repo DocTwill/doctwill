@@ -357,7 +357,12 @@ impl Sheets {
             return Err(invalid("the workbook holds no sheet that can be read"));
         }
         self.styles(looks)?;
-        tell_apart(self.list.iter_mut().map(|(name, _)| name));
+        let names = self.list.iter_mut();
+        tell_apart(
+            names
+                .map(|(name, state)| (name, *state == "visible"))
+                .collect(),
+        );
         let sheets = self.list.iter();
         let frame = Frame {
             date1904,

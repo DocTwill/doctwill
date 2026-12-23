@@ -2,7 +2,7 @@
 //! the first ones nor the opacity of the others.
 use super::notes::lies_over;
 use super::shape::Area;
-use super::{Drawn, Frame, Ink, Names, Paint, Scope, Source, State, Walk};
+use super::{Drawn, Frame, Names, Paint, Scope, Source, State, Walk};
 use crate::document::PdfDocument;
 use crate::geometry::Rect;
 use crate::object::Object;
@@ -52,9 +52,8 @@ impl PdfDocument {
         walk.read(0, State::new(area), 0);
         let is_picture = |paint: &Paint| {
             let picture = paint.picture.as_ref();
-            picture.map_or(paint.mark.0 == Ink::Unknown, |own| {
-                own.source != Source::Mask
-            })
+            let known = paint.mark.is_told() && !paint.mark.is_mixed();
+            picture.map_or(!known, |own| own.source != Source::Mask)
         };
         for (at, paint) in walk.paints.iter().enumerate() {
             let Area([x0, y0, x1, y1]) = paint.area;
@@ -65,7 +64,7 @@ impl PdfDocument {
             };
             let list = match paint {
                 _ if (x1 - x0).max(y1 - y0) > most => continue,
-                paint if paint.mark.1 < 0.5 => &mut small.faint,
+                paint if paint.mark.alpha < 0.5 => &mut small.faint,
                 paint if is_picture(paint) && !covered() => &mut small.pictures,
                 _ => continue,
             };
