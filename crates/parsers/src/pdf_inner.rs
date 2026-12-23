@@ -84,6 +84,14 @@ fn goes_on(a: &Piece, b: &Piece, dashes: bool) -> bool {
         || gap < 1.3 && left.ends_with(cjk) && right.starts_with(cjk)
 }
 
+/// Puts texts into a row from left to right.
+fn insert<'a>(row: &mut Row<'a>, cells: Vec<Cell<'a>>) {
+    for c in cells {
+        let at = row.cells.partition_point(|l| l.x0 < c.x0);
+        row.cells.insert(at, c);
+    }
+}
+
 fn first_word<'p>(line: &'p Piece) -> &'p str {
     line.bits[0].text.split_whitespace().next().unwrap_or("")
 }
@@ -234,7 +242,7 @@ impl<'a, 'b> Drawn<'a, 'b> {
         }
         let mut out: Vec<Row> = Vec::new();
         for r in weave::rows(groups).into_iter().flat_map(|g| g.rows) {
-            let r = self.fields(r);
+            let (r, beside) = self.raised(out.last(), self.fields(r));
             // Each row begins below the one before it. A label in the middle of several rows is
             // painted with the first of them.
             if out
@@ -244,7 +252,7 @@ impl<'a, 'b> Drawn<'a, 'b> {
                 return None;
             }
             match out.last_mut() {
-                Some(last) if self.goes_on(last, &r) => {
+                Some(last) if self.goes_on(last, &r.cells.iter().collect::<Vec<_>>()) => {
                     // One field from the sign of its first item to its last line.
                     let home = self.home(&r.cells[0]);
                     let at = last.cells.iter().position(|c| self.home(c) == home)?;
@@ -253,13 +261,9 @@ impl<'a, 'b> Drawn<'a, 'b> {
                     let lines = last.cells.drain(own).chain(r.cells);
                     let field = Cell::of(lines.flat_map(|c| c.lines).collect());
                     last.cells.insert(at, field);
+                    insert(last, beside);
                 }
-                Some(last) if self.staggered(last, &r) => {
-                    for c in r.cells {
-                        let at = last.cells.partition_point(|l| l.x0 < c.x0);
-                        last.cells.insert(at, c);
-                    }
-                }
+                Some(last) if self.staggered(last, &r) => insert(last, r.cells),
                 _ => out.push(r),
             }
         }
@@ -326,6 +330,33 @@ impl<'a, 'b> Drawn<'a, 'b> {
         Some(out)
     }
 
+    /// A row without the texts that stand higher than the others, and these texts, where the others go
+    /// on with a field of the row before it. A value is painted behind the last line of the field that
+    /// it stands beside, at the middle of its height.
+    fn raised(&self, last: Option<&Row>, row: Row<'a>) -> (Row<'a>, Vec<Cell<'a>>) {
+        let Some(last) = last else {
+            return (row, Vec::new());
+        };
+        let homes: HashSet<usize> = last.cells.iter().map(|c| self.home(c)).collect();
+        let shared = |c: &&Cell| homes.contains(&self.home(c));
+        let (own, beside): (Vec<&Cell>, Vec<&Cell>) = row.cells.iter().partition(shared);
+        let within = self.row(last.top());
+        let higher = |c: &&Cell| {
+            let line = &c.lines[c.lines.len() - 1];
+            line.y > own[0].lines[0].y + 0.5 * line.em && self.row(c.top()) == within
+        };
+        if own.is_empty()
+            || beside.is_empty()
+            || !beside.iter().all(higher)
+            || !self.goes_on(last, &own)
+        {
+            return (row, Vec::new());
+        }
+        let shared = |c: &Cell| homes.contains(&self.home(c));
+        let (cells, beside) = row.cells.into_iter().partition(shared);
+        (Row { cells }, beside)
+    }
+
     /// Whether two rows are the fields of one that stand at different heights: they have no drawn
     /// cell in common, and no rule stands between them.
     fn staggered(&self, last: &Row, row: &Row) -> bool {
@@ -340,8 +371,8 @@ impl<'a, 'b> Drawn<'a, 'b> {
 
     /// Whether a row is one more line of a field in the row before it: words alone in a drawn cell
     /// that is as wide as the table or stands behind the labels, or an item of a list there.
-    fn goes_on(&self, last: &Row, row: &Row) -> bool {
-        let (c, words) = match &row.cells[..] {
+    fn goes_on(&self, last: &Row, row: &[&Cell]) -> bool {
+        let (c, words) = match row {
             [c] => (c, c),
             [sign, words] if columns::item(&cell_text(sign)) => (sign, words),
             _ => return false,

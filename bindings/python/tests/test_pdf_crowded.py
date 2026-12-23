@@ -439,3 +439,51 @@ def test_numbers_in_circles_before_texts_are_a_list(tmp_path):
     assert [line for line in doc.content.split("\n") if line] == [
         f"{sign} {item}" for sign, item in zip("①②③④", items, strict=True)
     ]
+
+
+SHOPS = [
+    (1, ["Shops in the north:", "Artex", "Cortex", "Shops in the south:", "Enertex"], ["27.10."]),
+    (6, ["Shops in the east:", "Fresa", "Shops in the west:", "Tentex"], ["19.10. to", "27.10."]),
+]
+
+
+def shops(sign, numbers):
+    """Places and texts of a table with a list and a date in each row, field by field."""
+    middle = lambda first, shops, lines: first + (len(shops) - len(lines)) / 2
+    texts = [(0, 93, "Number"), (0, 190, "Shops"), (0, 283, "Until")]
+    if len(numbers) == 1:
+        texts.append((5, 93, numbers[0]))
+    for k, (first, shops, dates) in enumerate(SHOPS):
+        if len(numbers) > 1:
+            texts.append((middle(first, shops, [""]), 93, numbers[k]))
+        for n, shop in enumerate(shops, first):
+            texts += [(n, -134, shop)] if shop.endswith(":") else [(n, -134, sign), (n, -148, shop)]
+        texts += [(middle(first, shops, dates) + n, 283, date) for n, date in enumerate(dates)]
+    fields = [" ".join(s if s.endswith(":") else f"{sign} {s}" for s in shops) for _, shops, _ in SHOPS]
+    return texts, fields
+
+
+def paint(texts):
+    def words(page):
+        page.setFont("Helvetica", 9)
+        for n, x, text in texts:
+            place = page.drawString if x < 0 else page.drawCentredString
+            place(abs(x), 700 - n * STEP - 9, text)
+
+    return words
+
+
+@pytest.mark.parametrize("sign", ["\u2014", "\u2022"])
+def test_a_value_painted_behind_a_list_stands_beside_all_of_it(tmp_path, sign):
+    # The date stands at the middle of the list and not beside its last line.
+    texts, (north, east) = shops(sign, ["B 12"])
+    level = [(0, *SIDES), (1, *SIDES), (6, 130, 310), (10, *SIDES)]
+    walls = [(x, 0, 10) for x in [*SIDES, 130, 256]]
+    found = cells(load(draw(tmp_path / "list.pdf", [], level, walls, before=paint(texts))))
+    assert {c for c in found if c[0] > 1} == {
+        (2, 1, 2, 1, "B 12"),
+        (2, 2, 1, 1, north),
+        (2, 3, 1, 1, "27.10."),
+        (3, 2, 1, 1, east),
+        (3, 3, 1, 1, "19.10. to 27.10."),
+    }
