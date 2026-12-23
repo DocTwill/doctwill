@@ -31,7 +31,7 @@ use doctwill_pdf::{
     extractors::forms::{is_field, is_note},
     extractors::text::{ArtifactType, PaginationSubtype},
     geometry::Rect,
-    layout::TextSpan,
+    layout::{TextSpan, TurnedLine, is_slanted},
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -47,12 +47,15 @@ mod edge_rows;
 mod folios;
 #[path = "pdf_page_numbers.rs"]
 mod numbers;
+#[path = "pdf_stamps.rs"]
+mod stamps;
 #[path = "pdf_standing.rs"]
 mod standing;
 #[path = "pdf_stuck.rs"]
 mod stuck;
 pub(super) use folios::Labels;
 use numbers::{alone, parted, phrase, single, value};
+pub(super) use stamps::Stamps;
 use standing::Standing;
 
 /// The margins of a page: the top and the bottom 12 % of its height, a
@@ -1723,6 +1726,8 @@ pub(super) struct Furniture {
     titles: HashMap<String, Option<Rect>>,
     /// The page that a reader sees.
     visible: Option<Rect>,
+    /// Marks on the sheet that the pages around have too.
+    stamps: Vec<TurnedLine>,
     /// What was taken out of the text: the place, and the words.
     taken: Vec<(bool, String)>,
 }
@@ -2119,6 +2124,20 @@ impl Furniture {
                 ran.extend(self.lines.iter().map(|line| named(line.key.clone())));
             }
         }
+        // The first copy of a mark on the sheet stays too, whatever its numbers.
+        self.stamps.retain(|line| {
+            let mut words = String::new();
+            spell(&mut words, &line.text);
+            let ends = |rest: &str| rest.starts_with(|c: char| c == ' ' || c.is_ascii_digit());
+            let mut parts = words.split(|c: char| c.is_ascii_digit()).map(str::trim_end);
+            let mut shown = || {
+                parts.all(|part| {
+                    let mut found = before().match_indices(part);
+                    found.any(|(at, _)| ends(&before()[at + part.len()..]))
+                })
+            };
+            !told.insert(named(squeeze(&line.text))) || shown()
+        });
         let said = |named_alike: bool, part: &str| {
             told.contains(part) || named_alike && told.contains(&named(squeeze(part)))
         };
@@ -2209,10 +2228,77 @@ impl Furniture {
         })
     }
 
+    /// Keep the marks on the sheet that the pages around have too.
+    pub fn stamped(&mut self, stamps: Vec<TurnedLine>) {
+        self.stamps = stamps;
+    }
+
+    /// Whether a text has the words of such marks and no other ones, so that it
+    /// leaves the page.
+    fn stamp(&mut self, text: &str, at: Option<&Rect>) -> bool {
+        if self.stamps.is_empty() {
+            return false;
+        }
+        // The box of a paragraph that goes up the page begins at the foot of its
+        // first letter, and is as wide as its line is long.
+        let there = |line: &TurnedLine| {
+            let (b, space) = (&line.bbox, line.size);
+            let area = Rect::new(
+                b.x - space,
+                b.y - space,
+                b.width + 2. * space,
+                b.height + 2. * space,
+            );
+            at.is_none_or(|at| area.intersects(at))
+        };
+        let near = self
+            .stamps
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| there(line));
+        let mut near: Vec<(usize, String)> =
+            near.map(|(i, line)| (i, squeeze(&line.text))).collect();
+        let key = squeeze(&plain(text));
+        // Nothing else stands up the side of the page, so that pieces of a mark are the mark.
+        let upright = |(i, _): &(usize, String)| !is_slanted(self.stamps[*i].degrees);
+        let pieces = at.is_some() && letters(&key) >= MIN_LETTERS && near.iter().all(upright);
+        let mut gone = Vec::new();
+        if pieces && within(&key, near.iter().map(|(_, line)| line.as_str())) {
+            gone.extend(near.iter().map(|(i, _)| *i));
+        } else {
+            let mut rest = &*key;
+            while !rest.is_empty() {
+                let first =
+                    |(_, line): &(usize, String)| !line.is_empty() && rest.starts_with(&**line);
+                let Some(next) = near.iter().position(first) else {
+                    return false;
+                };
+                let (i, line) = near.swap_remove(next);
+                rest = &rest[line.len()..];
+                gone.push(i);
+            }
+        }
+        let middle = |r: &Rect| r.y + r.height / 2.;
+        for line in gone.iter().map(|i| &self.stamps[*i]) {
+            let header = self
+                .visible
+                .is_some_and(|v| middle(&line.bbox) > middle(&v));
+            let kept = (header, line.text.clone());
+            // A page can show a mark a second time.
+            if !self.taken.contains(&kept) {
+                self.taken.push(kept);
+            }
+        }
+        !gone.is_empty()
+    }
+
     /// Take the furniture out of a paragraph of the page that stands at
     /// `rect`, if known. Returns the rest of the paragraph, which can be
     /// empty, or nothing when the paragraph holds no furniture.
     pub fn take(&mut self, text: &str, rect: Option<Rect>) -> Option<String> {
+        if self.stamp(text, rect.as_ref()) {
+            return Some(String::new());
+        }
         if text.trim_start().starts_with(['|', '<']) {
             return self.take_table(text, &rect?);
         }
@@ -2488,6 +2574,11 @@ impl Desk {
     /// Whether a line that leaves the page stands in this box.
     pub fn crosses(&self, r: &Rect) -> bool {
         self.page.lines.iter().any(|line| r.intersects(&line.rect))
+    }
+
+    /// Take a line that is not level out of the page, if the pages around have it too.
+    pub fn stamp(&mut self, line: &str, at: Option<&Rect>) -> bool {
+        self.page.stamp(line, at)
     }
 
     pub fn stands(&self, run: &Rect) -> bool {

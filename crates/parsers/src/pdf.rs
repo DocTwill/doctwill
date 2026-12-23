@@ -2,7 +2,7 @@ use super::{
     media,
     pdf_accents::Loose,
     pdf_evidence::{self, Doubt, Secondary},
-    pdf_furniture::{Desk, Furniture, Labels, Margins},
+    pdf_furniture::{Desk, Furniture, Labels, Margins, Stamps},
     pdf_numbers,
     pdf_sheet::Sheet,
     picture, ruled,
@@ -1660,6 +1660,7 @@ fn write<'p>(
     let mut desk = Desk::default();
     let labels = Labels::new(pdf, pages);
     let mut margins: Option<Margins> = None;
+    let mut stamps: Option<Stamps> = None;
     let mut boxes = Map::new();
     let mut routes = Vec::new();
     let mut unread = Vec::new();
@@ -1994,6 +1995,7 @@ fn write<'p>(
                 let shown = Rect::from_points(vx, vy, vx2, vy2);
                 if margins.is_none() {
                     margins = pdf.band_runs().map(Margins::new);
+                    stamps = margins.as_ref().map(|_| Stamps::new(pdf.turned_lines()));
                 }
                 // The text of the pages close before.
                 let close = out.doc.blocks.iter().rev().take_while(
@@ -2010,6 +2012,10 @@ fn write<'p>(
                     !drawings.is_empty(),
                 );
                 found.beside(&drawings);
+                if let Some(stamps) = &stamps {
+                    let size = pdf.text_size();
+                    found.stamped(stamps.of(i, &spans, shown, size));
+                }
                 desk.start(found, close.unwrap_or_default());
             }
             wrapped.read(page, &spans);
@@ -2302,6 +2308,9 @@ fn write<'p>(
         }
         if !read {
             for (rect, line) in slanted {
+                if desk.stamp(&line, Some(&rect)) {
+                    continue;
+                }
                 bbox(&mut boxes, out.doc.blocks.len(), rect, height);
                 out.block(&line, Kind::Text, source.clone(), None)?;
             }
@@ -2351,7 +2360,7 @@ fn write<'p>(
                 desk.aside(y > height * 0.5, &side.text);
                 continue;
             }
-            if shown.lacks(side, &out.doc.content) {
+            if !desk.stamp(&side.text, None) && shown.lacks(side, &out.doc.content) {
                 boxes.insert(out.doc.blocks.len().to_string(), side.bbox.clone());
                 out.block(&side.text, Kind::Text, Source::Page { page }, None)?;
             }

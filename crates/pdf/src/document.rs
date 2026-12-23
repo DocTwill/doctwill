@@ -365,6 +365,14 @@ impl Drop for Resolving {
 /// with their boxes, indexed by page. See [`PdfDocument::band_runs`].
 pub type BandRuns = std::sync::Arc<Vec<Vec<(crate::geometry::Rect, String)>>>;
 
+/// Modified by DocTwill: the lines of each page that are not level, indexed by
+/// page. See [`PdfDocument::turned_lines`].
+pub type TurnedLines = std::sync::Arc<Vec<Vec<crate::layout::TurnedLine>>>;
+
+/// Modified by DocTwill: the most runs and lines of one page that are not level
+/// for these. A page with more is a drawing, or a table that lies on its side.
+const TURNED: (usize, usize) = (500, 32);
+
 /// Modified by DocTwill: the runs kept from the bands of one page, the first
 /// that the page draws with a finite box. Running lines take a few dozen runs;
 /// a hostile page can draw tens of thousands there, and the reader of running
@@ -989,6 +997,8 @@ pub struct PdfDocument {
     /// bottom bands of each page, with its box, indexed by page. A reader can
     /// compare the margins of pages close by without reading them again.
     running_band: Mutex<Option<BandRuns>>,
+    /// Modified by DocTwill: the lines that are not level, from the same pass.
+    running_turned: Mutex<TurnedLines>,
     /// Modified by DocTwill: the size of most letters of the document, to half
     /// a point, from the same pass. `None` until it has run, and for a
     /// document of one page.
@@ -1747,6 +1757,7 @@ impl PdfDocument {
             pending_spans: Mutex::default(),
             running_artifact_signatures: Mutex::new(None),
             running_band: Mutex::new(None),
+            running_turned: Mutex::default(),
             running_text_size: Mutex::new(None),
             article_threads_cache: std::sync::OnceLock::new(),
             output_intent_cmyk_profile_cache: Mutex::new(None),
@@ -16048,6 +16059,7 @@ impl PdfDocument {
             return Ok(empty);
         }
         let mut band: Vec<Vec<(crate::geometry::Rect, String)>> = vec![Vec::new(); page_count];
+        let mut turned: Vec<Vec<crate::layout::TurnedLine>> = vec![Vec::new(); page_count];
 
         // (count of distinct body-content pages seeing the signature, first
         // page it appeared on).
@@ -16095,6 +16107,16 @@ impl PdfDocument {
             let tall = (page_height - page_bottom).max(0.0);
             let deep = BAND_DEPTH * tall;
             let head = deep.max(BAND_POINTS.0.min(BAND_POINTS.1 * tall));
+            let runs = spans
+                .iter()
+                .filter(|s| s.rotation_degrees != 0.0 && !s.is_invisible);
+            let runs: Vec<_> = runs.take(TURNED.0 + 1).cloned().collect();
+            if (1..=TURNED.0).contains(&runs.len()) {
+                turned[pi] = crate::layout::turned_lines(runs);
+                if turned[pi].len() > TURNED.1 {
+                    turned[pi] = Vec::new();
+                }
+            }
             // The header pass uses raw runs, before postprocess_spans.
             let body = &spans[..body_len(spans)];
             let vertical = Self::page_is_vertical(body);
@@ -16238,6 +16260,7 @@ impl PdfDocument {
         *self.running_artifact_signatures.lock_or_recover() =
             Some(std::sync::Arc::clone(&signatures));
         *self.running_band.lock_or_recover() = Some(std::sync::Arc::new(band));
+        *self.running_turned.lock_or_recover() = std::sync::Arc::new(turned);
         let most = sizes.into_iter().max_by_key(|&(size, n)| (n, size));
         *self.running_text_size.lock_or_recover() = most.map(|(size, _)| size as f32 / 2.0);
         Ok(signatures)
@@ -16251,6 +16274,13 @@ impl PdfDocument {
     /// of one page.
     pub fn band_runs(&self) -> Option<BandRuns> {
         self.running_band.lock_or_recover().clone()
+    }
+
+    /// Modified by DocTwill: the lines of each page that go up, down or across
+    /// it, as the same pass read them. Empty until that pass has run, for a
+    /// document of one page, and for a page with very many of them.
+    pub fn turned_lines(&self) -> TurnedLines {
+        self.running_turned.lock_or_recover().clone()
     }
 
     /// Modified by DocTwill: the size of most letters of the document, to half
