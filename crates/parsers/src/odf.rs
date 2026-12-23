@@ -1862,7 +1862,10 @@ pub(super) fn parse(
             }
         }
         if !reader.styles.pictures {
-            let pages = body.descendants().filter(|n| tag(*n) == "page");
+            // No program writes a page inside another one, and each would be looked through again with
+            // all those around it.
+            let parts = body.children().flat_map(|part| part.children());
+            let pages = parts.filter(|n| tag(*n) == "page");
             let mut scenes = HashMap::new();
             let pictures = pages.map(|page| {
                 let scene = (!reader.skips(page)).then(|| reader.scene(page))?;
