@@ -1127,7 +1127,8 @@ fn goes_on(above: &[Line], below: &[Line]) -> bool {
 /// Whether one line is the last of its column and another one the first of its own, and both columns
 /// are in one language. Where the order of reading has torn a column, another line of it stands
 /// right below the one or right above the other. Two columns can also say the same in two languages.
-fn meet(lines: &[Line], last: usize, next: usize) -> bool {
+/// `level` tells whether a line is one of a text, and not turned to the side.
+fn meet(lines: &[Line], last: usize, next: usize, level: impl Fn(usize) -> bool) -> bool {
     let step = |i: usize, k: Option<usize>| {
         let step = k.and_then(|k| Some((lines[i].y - lines.get(k)?.y).abs()));
         let em = lines[i].em;
@@ -1141,10 +1142,45 @@ fn meet(lines: &[Line], last: usize, next: usize) -> bool {
     let (a, b) = (&lines[last], &lines[next]);
     !near(last).any(|i| over(a, &lines[i], down))
         && !near(next).any(|i| over(&lines[i], b, up))
+        && !titled(
+            (near(last).start..near(next).end)
+                .filter(|&i| level(i))
+                .map(|i| &lines[i]),
+            a,
+            b,
+        )
         && one_language(
             &lines[(last + 1).saturating_sub(PAGE)..=last],
             &lines[next..lines.len().min(next + PAGE)],
         )
+}
+
+/// Whether the title of another text stands between the foot of one column and the head of the next
+/// one. It reaches over both, so the columns below it are none of those above it. The words that a
+/// page shows in large letters in the middle of its text have lines of the text beside them, or they
+/// end as a sentence does.
+fn titled<'a>(lines: impl Iterator<Item = &'a Line> + Clone, a: &Line, b: &Line) -> bool {
+    let title = |l: &&Line| {
+        (a.y..b.y).contains(&l.y)
+            && l.x0 < a.x1 - 2. * b.em
+            && l.x1 > b.x0 + 2. * b.em
+            && (l.em > 1.08 * b.em || l.bold.1 && !b.bold.1)
+    };
+    let wide = |l: &&Line| l.x1 - l.x0;
+    let widest = lines.clone().filter(title);
+    let widest = widest.max_by(|k, l| wide(k).total_cmp(&wide(l)));
+    widest.is_some_and(|title| {
+        let own = |l: &Line| l.alike(title.em) && l.bold.1 == title.bold.1;
+        let beside = |l: &Line| {
+            let level = (l.y - title.y).abs() < title.em && l.alike(b.em);
+            level && !own(l) && l.x0 < b.x1 && l.x1 > a.x0
+        };
+        let ends = |l: &Line| {
+            let near = (l.y - title.y).abs() < 6. * title.em && l.ended;
+            near && own(l) && l.x0 < title.x1 && l.x1 > title.x0
+        };
+        !lines.clone().any(|l| beside(l) || ends(l))
+    })
 }
 
 /// Whether two texts can be in one language: they share half of its small words, or fewer where a
@@ -1246,8 +1282,8 @@ fn columns(lines: &[Line], parted: Vec<usize>, places: &mut [Option<Place>]) {
             continue;
         }
         let column = &lines[from..to];
-        let over =
-            before.filter(|(before, _)| goes_on(before, column) && meet(lines, from - 1, from));
+        let over = before
+            .filter(|(before, _)| goes_on(before, column) && meet(lines, from - 1, from, |_| true));
         let letters = Column::new(column).places(over.map(|(_, letters)| letters), places);
         // Names right below a title, each at a place of its own, are other letters than the title.
         let (first, above) = (&column[0], before.and_then(|(before, _)| before.last()));
@@ -1303,6 +1339,51 @@ mod tests {
         columns(&lines, Vec::new(), &mut places);
         spread(&lines, &mut places);
         places[rows[0].len() + 1].is_some_and(|place| place.on)
+    }
+
+    #[test]
+    fn a_title_over_both_columns_parts_them_and_a_quotation_does_not() {
+        type Row = (&'static str, f32, f32, f32, f32);
+        let parted = |between: &[Row]| {
+            let foot: Row = ("at the foot of the first column", 60., 290., 200., 10.);
+            let head: Row = ("and at the head of the next one", 320., 550., 700., 10.);
+            let rows = [foot].into_iter().chain(between.iter().copied());
+            let lines: Vec<_> = rows
+                .chain([head])
+                .enumerate()
+                .map(|(i, (text, x0, x1, y, em))| {
+                    Line::of(i, &Run::new(text, (x0, x1), y, em, false, |_, _| 0.))
+                })
+                .collect();
+            titled(lines.iter(), &lines[0], &lines[lines.len() - 1])
+        };
+        let title: Row = ("The council of the river", 60., 500., 450., 18.);
+        assert!(parted(&[title]));
+        // In one column alone, above both of them, or in the letters of the text.
+        assert!(!parted(&[("The council", 60., 160., 450., 18.)]));
+        assert!(!parted(&[(
+            "The council of the river",
+            60.,
+            500.,
+            760.,
+            18.
+        )]));
+        assert!(!parted(&[(
+            "The council of the river",
+            60.,
+            500.,
+            450.,
+            10.
+        )]));
+        // With a line of the text beside it, or with the end of a sentence below it.
+        assert!(!parted(&[
+            title,
+            ("the miller asked", 505., 550., 445., 10.)
+        ]));
+        assert!(!parted(&[
+            title,
+            ("let nobody in at night.", 60., 300., 428., 18.)
+        ]));
     }
 
     #[test]

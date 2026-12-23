@@ -787,6 +787,17 @@ def test_a_running_head_is_no_half_of_a_sentence(tmp_path):
     assert sorted(found, key=HEAD.__eq__) == [WORDS, MORE, THIRD, HEAD]
 
 
+def test_a_title_over_both_columns_parts_two_texts(tmp_path):
+    """Each column was painted at once, with its part of the text above the title and of the one below."""
+    left, right = [*broken(WORDS), *broken(MORE)[:3]], [*broken(MORE)[3:], *broken(LAST)[:3]]
+    title, down = "The council and the new school of the river", 12 * len(right) + 60
+    lower = [*broken(THIRD), *broken(FOURTH)[:3]], [*broken(FOURTH)[3:], *broken(FIFTH)]
+    others = [(60, 740 - down + 24, [title], 18), (60, 740 - down, lower[0], 10)]
+    others += [(320, 740, right, 10), (320, 740 - down, lower[1], 10)]
+    found = columns(tmp_path, left, [], others=others)
+    assert " ".join(found) == " ".join([WORDS, MORE, *broken(LAST)[:3], title, THIRD, FOURTH, FIFTH])
+
+
 def test_another_text_between_the_halves_stays_there(tmp_path):
     left = [*broken(WORDS), *broken(MORE)[:3], "", *broken(LAST)]
     right = [*broken(MORE)[3:], *broken(THIRD), *broken(FOURTH)]

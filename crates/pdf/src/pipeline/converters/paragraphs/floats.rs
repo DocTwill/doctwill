@@ -169,7 +169,7 @@ impl Lines {
             }
             let end = at;
             if self.alike(at, next) {
-                if goes_on(column(at), below) && meet(&self.all, at, next) {
+                if goes_on(column(at), below) && meet(&self.all, at, next, |i| !self.free[i]) {
                     let aside = |&i: &usize| self.outside(i, at, next);
                     return short.iter().all(aside).then_some(at);
                 }
