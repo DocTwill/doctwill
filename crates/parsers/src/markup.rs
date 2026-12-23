@@ -5,6 +5,7 @@ mod elements;
 mod html;
 mod lists;
 mod mail;
+mod nodes;
 mod rtf;
 mod shallow;
 mod sheets;
