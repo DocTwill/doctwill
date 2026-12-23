@@ -8599,25 +8599,34 @@ impl<'doc> TextExtractor<'doc> {
     }
 
     /// Modified by DocTwill: some programs turn the page upside down and set the letters
-    /// upright again by a negative size and a negative scale. While a text operator works,
-    /// both are positive here and the lines of text space count the other way, which paints
-    /// the same letters at the same places (ISO 32000-1, 9.4.4): every rule that measures by
-    /// the size of the letters needs the one that they have on the page.
+    /// upright again by a negative size and a negative scale, or by a negative size alone
+    /// where the page has half a turn. While a text operator works, both are positive here
+    /// and text space counts the other way, which paints the same letters at the same places
+    /// (ISO 32000-1, 9.4.4): every rule that measures by the size of the letters needs the
+    /// one that they have on the page.
     fn execute_operator(&mut self, op: Operator) -> Result<()> {
         if self.state_stack.current().font.is_none() {
             self.stand_in(&op)?;
         }
         let state = self.state_stack.current();
-        if state.font_size >= 0.0 || state.horizontal_scaling >= 0.0 {
+        if state.font_size >= 0.0 || state.horizontal_scaling == 0.0 {
             return self.carry_out(op);
         }
+        let is_mirrored = state.horizontal_scaling < 0.0;
+        let along = |x: f32| if is_mirrored { x } else { -x };
         let op = match op {
             Operator::Tm { a, b, c, d, e, f } => {
-                let (c, d) = (-c, -d);
+                let (a, b, c, d) = (along(a), along(b), -c, -d);
                 Operator::Tm { a, b, c, d, e, f }
             }
-            Operator::Td { tx, ty } => Operator::Td { tx, ty: -ty },
-            Operator::TD { tx, ty } => Operator::TD { tx, ty: -ty },
+            Operator::Td { tx, ty } => Operator::Td {
+                tx: along(tx),
+                ty: -ty,
+            },
+            Operator::TD { tx, ty } => Operator::TD {
+                tx: along(tx),
+                ty: -ty,
+            },
             Operator::DoubleQuote {
                 word_space,
                 char_space,
@@ -8633,9 +8642,9 @@ impl<'doc> TextExtractor<'doc> {
             | Operator::Quote { .. } => op,
             _ => return self.carry_out(op),
         };
-        self.state_stack.current_mut().turn_text_space();
+        self.state_stack.current_mut().turn_text_space(is_mirrored);
         let done = self.carry_out(op);
-        self.state_stack.current_mut().turn_text_space();
+        self.state_stack.current_mut().turn_text_space(is_mirrored);
         done
     }
 
