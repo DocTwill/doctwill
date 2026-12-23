@@ -27,6 +27,8 @@ use paint::{Bit, Cell, Group, Joints, Piece, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
+#[path = "pdf_from_right.rs"]
+mod from_right;
 #[path = "pdf_regions.rs"]
 mod regions;
 
@@ -2444,7 +2446,7 @@ fn compose<'a>(
     ctx: &Context,
     plain: &Plain,
 ) -> Option<(Vec<Part>, Evidence)> {
-    let pieces = paint::pieces_over(spans, ctx.blanks)?;
+    let pieces = paint::pieces_over(spans, ctx.blanks, plain.ordered)?;
     let mut headings = HashMap::new();
     for line in ctx.view.unwrap_or("").lines() {
         let title = line.trim_start_matches('#');
@@ -2584,7 +2586,11 @@ fn compose<'a>(
             first += 1;
             continue;
         }
-        let groups = gaps::beside(paint::groups(pieces), &composer.page);
+        let mut groups = paint::groups(pieces);
+        if plain.ordered {
+            groups = from_right::titled(groups);
+        }
+        let groups = gaps::beside(groups, &composer.page);
         let groups = gaps::ahead(groups, &composer.page);
         let groups = arrange::spread(arrange::threaded(groups));
         let (groups, covers) = weave::rows(groups, !plain.apart);
@@ -2782,6 +2788,8 @@ struct Plain {
     bands: Vec<(f32, f32)>,
     /// The rows of the first view of the page, whose order the bands take.
     first: Vec<String>,
+    /// Whether each run holds a whole stretch of a line, in the order in which it is read.
+    ordered: bool,
     /// Whether fields that cover rows of two blocks leave them apart.
     apart: bool,
 }
@@ -2821,6 +2829,7 @@ fn regions(breaks: &[crate::pdf_lines::Break], first: &[String]) -> Plain {
         region: region.collect(),
         bands,
         first: first.to_vec(),
+        ordered: false,
         apart: false,
     }
 }
@@ -3048,7 +3057,10 @@ pub(super) fn recover(
         };
         Some((reading, covers, cut))
     };
-    let (mut reading, covers, mut cut) = read(&plain)?;
+    let Some((mut reading, covers, mut cut)) = read(&plain) else {
+        let tables = from_right::tables(spans, &ctx);
+        return (!tables.is_empty()).then_some(Better::View(None, tables));
+    };
     // Where a line stays broken, blocks with fields that cover rows of the next one stay apart.
     if covers && reading.kept.broken() {
         plain.apart = true;
@@ -3280,7 +3292,7 @@ pub(super) fn keeps_lines(
     };
     let rows = |text: &str| rows_of_view(&displayed(text));
     let (before, after) = (rows(view), rows(reading));
-    let pieces: Vec<String> = paint::pieces_over(spans, blanks)
+    let pieces: Vec<String> = paint::pieces_over(spans, blanks, false)
         .into_iter()
         .flatten()
         .map(|p| displayed(&p.text()))
