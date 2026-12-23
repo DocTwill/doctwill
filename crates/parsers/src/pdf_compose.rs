@@ -244,12 +244,8 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
         let from = out.len();
         let level = r.top() - r.low() < 0.4 * r.em();
         if level {
-            let mut pieces: Vec<&Piece> = r.cells.iter().flat_map(|c| &c.lines).collect();
-            while let Some(end) = contents::beside(&pieces) {
-                let rest = pieces.split_off(end);
-                out.push(Line::new(std::mem::replace(&mut pieces, rest)));
-            }
-            out.push(Line::new(pieces));
+            let pieces = r.cells.iter().flat_map(|c| &c.lines).collect();
+            out.extend(contents::split(pieces).into_iter().map(Line::new));
         } else {
             let mut cells = &r.cells[..];
             // The sign of an item or the number of a section stands beside the first line of its text.

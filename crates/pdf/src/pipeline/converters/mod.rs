@@ -14,6 +14,7 @@ mod lists;
 mod markdown;
 mod marks;
 mod paragraphs;
+mod register;
 mod sections;
 mod tagged;
 
