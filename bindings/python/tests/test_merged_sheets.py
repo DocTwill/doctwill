@@ -1,5 +1,7 @@
 """Passages of worksheets with merged cells: each value stands below all of its names and beside its labels."""
 
+import re
+
 import doctwill
 import pytest
 
@@ -213,6 +215,35 @@ def test_a_block_without_names_repeats_only_headings_and_keeps_places_below_them
     assert "Quay | Hall\nRopes | 31 | Buoys | 41\nNets | 42" in text
 
 
+@pytest.mark.parametrize("long", [False, True])
+def test_each_unit_says_the_texts_that_reach_down_to_its_first_row(tmp_path, long):
+    """Its labels, also where long names of the columns leave the titles no room, and what stands behind them."""
+    names = ["Shore", "Yard", "Buoy", "Weight", "Keeper of the yard", "Price"]
+    if long:
+        names = [f"{name}, as the harbour office wrote it down in the book of the year before the flood" for name in names]
+        names += [f"Reading number {n} of the gauge at the old bridge below the weir" for n in range(12)]
+    shores, yards = ["North shore", "South shore"], ["Rope yard", "Weigh yard", "Lantern yard"]
+    rows, merges = [names], []
+    for n in range(360):
+        shore, yard = shores[n // 180], yards[n // 60 % 3]
+        keeper = f"{shore[:5]} {yard.split()[0]} keeper {n // 60}"
+        rows.append([shore, yard, f"Buoy {n}", n + 0.5, keeper, n + 0.25] + [n + k for k in range(12)] * long)
+        if n % 180 == 0:
+            merges.append(f"A{n + 2}:A{n + 181}")
+        if n % 60 == 0:
+            merges += [f"B{n + 2}:B{n + 61}", f"E{n + 2}:E{n + 61}"]
+    (item,) = doctwill.ingest(book(tmp_path / "a.xlsx", rows, merges, heads=1))
+    seen = set()
+    for packet in item.chunks:
+        for unit in packet.units:
+            found = [int(n) for n in re.findall(r"Buoy (\d+)\b", unit["text"])]
+            for n in found[:1]:
+                for text in (rows[n + 1][0], rows[n + 1][1], rows[n + 1][4]):
+                    assert text in unit["text"].partition(f"Buoy {n + 1}")[0], unit["text"][:300]
+            seen.update(found)
+    assert seen == set(range(360))
+
+
 def test_labels_that_reach_down_fill_the_places_of_a_block_without_names(tmp_path):
     rows = [
         ["Coast", None, "Harbour", None, "West", "open"],
@@ -285,6 +316,32 @@ def test_words_below_merged_headings_are_names(tmp_path):
     found = blocks(book(tmp_path / "b.xlsx", rows, ["B1:C1", "D1:E1"], heads=0), 96)
     names = "Hour | Monday Room | Monday Teacher | Tuesday Room | Tuesday Teacher"
     assert len(found) > 1 and all(block[1] == names for block in found)
+
+
+def test_amounts_that_are_stored_as_texts_are_no_names(tmp_path):
+    """A program that writes its report into a workbook often stores all of it as texts. Merged cells tie its
+    first sums to the names above them."""
+    rows = [["Code and name", None, "Paid in 2024", None, "Plan 2025", None, "Share"]]
+    rows += [["1", None, "2", None, "3", None, "3/2"]]
+    for code, name in [("6", "Income"), ("61", "Taxes"), ("611", "Tax on boats"), ("612", "Tax on yards")]:
+        n = len(rows)
+        rows.append([code, name, f"1.{n}57.507,79", None, f"2.{n}22.390,39", None, f"10{n},76%"])
+    rows += [[f"62{n}", f"Fee {n}", f"3{n}.458,80", None, f"3{n}.732,06", None, f"9{n},83%"] for n in range(6)]
+    merges = ["A1:B1", "A2:B2", *(f"{a}{r}:{b}{r}" for r in range(1, len(rows) + 1) for a, b in ("CD", "EF"))]
+    ((_, names, *lines),) = blocks(book(tmp_path / "a.xlsx", rows, merges, heads=5))
+    assert "Paid in 2024" in names and not any(word in names for word in ("Income", "507,79", "61"))
+    assert any(line.startswith("6 | Income | 1.257.507,79") for line in lines)
+    assert any(line.startswith("611 | Tax on boats | 1.457.507,79") for line in lines)
+    # A share above all columns and a dash in place of a unit belong to the names.
+    rows = [["Blend", None, None, None], ["0,5 %", None, None, None], ["Food", "Share", "Rate", "Price"], ["", "kg", "-", "-"]]
+    rows += [[f"Food {n}", n + 0.5, n + 0.25, n + 0.75] for n in range(6)]
+    ((_, names, *lines),) = blocks(book(tmp_path / "b.xlsx", rows, ["A1:D1", "A2:D2", "A3:A4"], heads=4))
+    assert "Share kg" in names and "Price -" in names and lines[0].startswith("Food 0 | 0.5")
+    # Numbers that go up one by one count the columns.
+    rows = [["Yard", "Tons in month", None, None, None], [None, "202411", "202412", "202501", "202502"]]
+    rows += [[f"Yard {n}", *(n + k + 0.5 for k in range(4))] for n in range(6)]
+    ((_, names, *lines),) = blocks(book(tmp_path / "c.xlsx", rows, ["A1:A2", "B1:E1"]))
+    assert "Tons in month 202412" in names and lines[0].startswith("Yard 0 | 0.5")
 
 
 def test_people_below_merged_headings_are_no_names(tmp_path):
