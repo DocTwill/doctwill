@@ -1156,6 +1156,67 @@ impl Bases {
     }
 }
 
+/// Off the base's line by half an em of the run or of the base.
+fn half_line(y_offset: f32, size: f32, base: f32) -> bool {
+    [size, base]
+        .iter()
+        .any(|size| (y_offset.abs() - size * 0.5).abs() <= PLACE_SLACK_PT)
+}
+
+/// The runs of a page by their baseline and size. On most pages no baseline is
+/// near enough to another one for a script, whatever stands on it, and there
+/// are far fewer of them than runs.
+struct Levels {
+    /// The level of each run.
+    of: Vec<usize>,
+    /// Whether a run of this level can be a script of any other one.
+    near: Vec<bool>,
+}
+
+impl Levels {
+    /// More levels than this are not compared: the runs themselves are.
+    const MOST: usize = 1 << 10;
+
+    /// Runs as (x, y, width, size), all of them finite numbers, and their order
+    /// by y. `None` if they have too many levels.
+    fn of(runs: &[(f32, f32, f32, f32)], by_order: &[usize]) -> Option<Self> {
+        let mut levels: Vec<(f32, f32)> = Vec::new();
+        let mut of = vec![0; runs.len()];
+        for &i in by_order {
+            let (_, y, _, size) = runs[i];
+            let same = levels.iter().rev().take_while(|level| level.0 == y);
+            let known = same.clone().position(|level| level.1 == size);
+            of[i] = known.map_or(levels.len(), |back| levels.len() - 1 - back);
+            if known.is_none() {
+                if levels.len() == Self::MOST || same.count() > SCRIPT_CHARS {
+                    return None;
+                }
+                levels.push((y, size));
+            }
+        }
+        // Farther away than this no base stands, with room for the rounding.
+        let reach = levels.iter().map(|level| level.1).fold(0.0, f32::max);
+        let near = levels.iter().map(|&(y, size)| {
+            let reach = f64::from(reach) + 1.0 + f64::from(y).abs() * 1e-5;
+            let from = levels.partition_point(|l| f64::from(l.0) < f64::from(y) - reach);
+            (levels[from..].iter())
+                .take_while(|l| f64::from(l.0) <= f64::from(y) + reach)
+                .any(|&(by, base)| Self::script(y - by, size, base))
+        });
+        let near = near.collect();
+        Some(Self { of, near })
+    }
+
+    /// Whether a run can be a script so far above or below the line of a base,
+    /// by the first tests that each pair of runs has to pass.
+    fn script(y_offset: f32, size: f32, base: f32) -> bool {
+        if base <= size * 1.15 {
+            return half_line(y_offset, size, base);
+        }
+        y_offset <= base * SCRIPT_RISE && y_offset >= -(base * 0.5 + PLACE_SLACK_PT)
+    }
+}
+
 /// Contiguous horizontal text runs on each baseline, built lazily for raised
 /// superscript verification in [`TextExtractor::snap_superscript_baselines`].
 ///
@@ -5491,6 +5552,14 @@ impl<'doc> TextExtractor<'doc> {
         let max_rise = max_fs * SCRIPT_RISE;
         let mut by_order: Vec<usize> = (0..n).collect();
         by_order.sort_by(|&a, &b| crate::utils::safe_float_cmp(snapshot[a].1, snapshot[b].1));
+        let finite = regular_sizes
+            && snapshot
+                .iter()
+                .all(|s| s.0.is_finite() && s.1.is_finite() && s.2.is_finite());
+        let levels = finite.then(|| Levels::of(&snapshot, &by_order)).flatten();
+        if levels.as_ref().is_some_and(|l| !l.near.contains(&true)) {
+            return Vec::new();
+        }
         let ys_sorted: Vec<f32> = by_order.iter().map(|&idx| snapshot[idx].1).collect();
         // The width of all runs on a baseline. A script of the body's size
         // stands on a baseline of its own that holds far less text than the
@@ -5538,11 +5607,7 @@ impl<'doc> TextExtractor<'doc> {
             let known = |s: &TextSpan| self.spacing_after.get(&s.sequence).copied();
             after.extend(spans.iter().map(|s| known(s).unwrap_or(0.0)));
         }
-        let bases = (regular_sizes
-            && snapshot
-                .iter()
-                .all(|s| s.0.is_finite() && s.1.is_finite() && s.2.is_finite()))
-        .then(|| {
+        let bases = finite.then(|| {
             let mut inked = snapshot.clone();
             for (run, after) in inked.iter_mut().zip(&after) {
                 run.2 -= after;
@@ -5565,7 +5630,7 @@ impl<'doc> TextExtractor<'doc> {
         };
         for i in 0..n {
             let (sx, sy, _sw, sfs) = snapshot[i];
-            if sfs <= 0.0 {
+            if sfs <= 0.0 || levels.as_ref().is_some_and(|l| !l.near[l.of[i]]) {
                 continue;
             }
             // Find the closest base candidate that satisfies the
@@ -5609,12 +5674,7 @@ impl<'doc> TextExtractor<'doc> {
                 let (bx, by, bw, bfs) = snapshot[j];
                 let y_offset = sy - by;
                 let smaller = bfs > sfs * 1.15;
-                // Off the base's line by half an em of the run or of the base.
-                let half_line = || {
-                    [sfs, bfs]
-                        .iter()
-                        .any(|size| (y_offset.abs() - size * 0.5).abs() <= PLACE_SLACK_PT)
-                };
+                let half_line = || half_line(y_offset, sfs, bfs);
                 // A run on or above the base's baseline is a script only when
                 // it is smaller or half an em above it: most pairs of a line
                 // leave here.
@@ -12686,6 +12746,58 @@ mod combined_tests {
                 .count();
         }
         assert!(moved > 300, "{moved}");
+    }
+
+    #[test]
+    fn lines_apart_from_all_others_are_left_out_of_the_search_for_scripts() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let (mut moved, mut left, mut empty) = (0, 0, 0);
+        for page in 0..400 {
+            let mut runs = Vec::new();
+            let mut y = 700.;
+            for _ in 0..1 + next(12) {
+                y -= [4., 6., 9., 11., 12., 14., 20., 30.][next(8)];
+                let size = [6., 8., 9., 10., 10., 12.][next(6)];
+                let mut x = 30.;
+                for _ in 0..1 + next(8) {
+                    runs.push(glyph_run(x, y, size, size, ["a", "2", "word"][next(3)]));
+                    x += size + [0., 0., 3.][next(3)];
+                    if next(12) == 0 {
+                        let shift = [-0.5, -0.45, -0.2, 0.2, 0.35, 0.5, 0.7][next(7)] * size;
+                        let small = size * [0.6, 0.7, 0.9, 1.][next(4)];
+                        runs.push(glyph_run(x, y + shift, small * 0.5, small, "2"));
+                        x += small * 0.5;
+                    }
+                }
+            }
+            // A place that is no number makes the extractor try every run.
+            let found = snapped_runs(runs.clone());
+            let mut tried = runs.clone();
+            tried.push(glyph_run(f32::NAN, -1e6, 0., 1., "z"));
+            let tried = snapped_runs(tried);
+            assert_eq!(found[..], tried[..found.len()], "page {page}");
+            moved += (runs.iter().zip(&tried))
+                .filter(|(run, new)| run.bbox.y != new.1)
+                .count();
+            let places: Vec<_> = (runs.iter())
+                .map(|run| (run.bbox.x, run.bbox.y, run.bbox.width, run.font_size))
+                .collect();
+            let mut by_order: Vec<usize> = (0..runs.len()).collect();
+            by_order.sort_by(|&a, &b| places[a].1.total_cmp(&places[b].1));
+            let near = Levels::of(&places, &by_order).unwrap().near;
+            left += usize::from(near.contains(&false));
+            empty += usize::from(!near.contains(&true));
+        }
+        assert!(
+            moved > 100 && left > 200 && empty > 40,
+            "{moved} {left} {empty}"
+        );
     }
 
     #[test]
