@@ -15,7 +15,7 @@ use crate::{
         sides_on_slide,
     },
     ppt_tables::{read_i32, shape_is_table, shape_wordart, wordart_paragraph},
-    slide_order::{self, Letters, Node, Order, Side, Thing},
+    slide_order::{self, Letters, Node, Order, Side, Thing, beside, share},
     slide_titles::{self, Hand},
 };
 use office_oxide::{
@@ -629,17 +629,6 @@ fn drawn(words: &str, [_, top, _, bottom]: [f64; 4]) -> Vec<slide_titles::Line> 
         hand.end(1.0, |_| 1.0, &mut lines);
     }
     lines
-}
-
-/// The share of the slide that a frame takes.
-fn share([left, top, right, bottom]: [f64; 4], [width, height]: [f64; 2]) -> f64 {
-    let wide = right.min(width) - left.max(0.0);
-    let high = bottom.min(height) - top.max(0.0);
-    wide.max(0.0) * high.max(0.0) / (width * height)
-}
-
-fn beside([left, top, right, bottom]: [f64; 4], [width, height]: [f64; 2]) -> bool {
-    left >= width || top >= height || right <= 0.0 && left < 0.0 || bottom <= 0.0 && top < 0.0
 }
 
 impl Page {

@@ -138,6 +138,8 @@ fn cells(body: &[u8]) -> Result<Option<Vec<u8>>> {
     if super::encoding::needs_conversion(body) {
         return Ok(None);
     }
+    // The places that the reader names leave out a byte order mark.
+    let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
     let mut reader = Reader::from_reader(body);
     let mut path = Vec::new();
     let mut last = None;

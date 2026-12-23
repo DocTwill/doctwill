@@ -146,8 +146,9 @@ impl Lines {
         });
     }
 
-    /// Make text of the headings that are none, and headings of the paragraphs that are some.
-    pub(super) fn settle(self, blocks: &mut Vec<Block>, links: &[String]) {
+    /// Make text of the headings that are none, and headings of the paragraphs that are some. One that
+    /// goes on in a second paragraph takes its words, and an empty block stays there.
+    pub(super) fn settle(self, blocks: &mut [Block], links: &[String]) {
         let (mut kept, mut longs) = (self.kept.iter().peekable(), self.longs.into_iter());
         let (mut lines, mut places) = (Vec::new(), Vec::new());
         for (at, block) in blocks.iter().enumerate() {
@@ -233,6 +234,5 @@ impl Lines {
             };
             above = Some(at);
         }
-        blocks.retain(|block| !matches!(block, Block::Text { text, .. } if text.is_empty()));
     }
 }
