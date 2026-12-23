@@ -10,11 +10,13 @@
 //!
 //! The levels of the headings come from the file as well: the same look has the same level, one step
 //! below the headings that such titles stand under. The levels that the tags of the author give stay.
+use super::looks;
 use super::pdf_caption::letters;
 use super::pdf_furniture::Desk;
 use super::pdf_sheet::{Area, Cell, Frame, Line, Sheet};
 use doctwill_core::letters::Letter;
 use doctwill_core::{Document, Kind, Source, parts, titles};
+use doctwill_pdf::Bookmark;
 use doctwill_pdf::extractors::forms::is_labels;
 use doctwill_pdf::geometry::Rect;
 use doctwill_pdf::pipeline::converters::{
@@ -29,8 +31,12 @@ use std::{
     ops::Range,
 };
 
+/// The authors of a paper stand on its first pages.
+const COVER: usize = 2;
+/// The most pages that the contents can give for the same words, as "Introduction" of each part.
+const SAME: usize = 64;
 /// Titles to remember from one file, and headings. Past them no more are found.
-const MAX_TITLES: usize = 50_000;
+pub const MAX_TITLES: usize = 50_000;
 /// The most words, signs and lines of a title.
 const WORDS: usize = 20;
 const SIGNS: usize = 160;
@@ -56,6 +62,10 @@ const RULES: usize = 8;
 const DRAWN: usize = 1_000_000;
 /// The same words at the same height of so many pages are a running head.
 const PAGES: usize = 3;
+/// A level with so many sentences among its headings is one of the text, if at least one in so many is a sentence.
+const SENTENCES: usize = 5;
+/// The letters of a sentence that is longer than most titles.
+const SENTENCE: usize = 50;
 /// So many titles that stand above running text show how the titles of a file look.
 const LIKE: usize = 2;
 /// So many titles and bold lines that look alike, with nothing between them, are a list.
@@ -108,6 +118,10 @@ struct Title {
     face: u32,
     /// It is a title only because the number of a part stands right above it.
     under: bool,
+    /// How deep the bookmark stands that has its words.
+    mark: Option<usize>,
+    /// Only the contents name it.
+    entry: bool,
     row: Row,
     side: bool,
     /// The page prints a star in it.
@@ -193,6 +207,17 @@ pub struct Titles {
     edges: Vec<Edge>,
     /// How many pages were read.
     pages: usize,
+    /// The words of the bookmarks that lead to a page, by its number, and how deep each bookmark stands.
+    marks: HashMap<usize, HashMap<String, usize>>,
+    /// The words of the contents and the numbers of the pages behind them.
+    entries: HashMap<String, BTreeSet<u32>>,
+    /// The headings and other lines with the words of an entry, each with the distance between the number of
+    /// its page and the place of this page in the file.
+    steps: Vec<(i64, usize)>,
+    /// The titles that were found with a bookmark, by their page.
+    met: HashSet<(usize, String)>,
+    /// How deep the bookmarks of the headings stand that are known without this pass.
+    depths: BTreeMap<usize, usize>,
 }
 
 /// A heading at the edge of its page.
@@ -210,9 +235,50 @@ struct Edge {
 }
 
 impl Titles {
-    /// Take some lines of the next page for no titles, such as those between entries of contents.
-    pub fn leave(&mut self, lines: HashSet<usize>) {
+    /// Look for the words of the bookmarks of the file as well. A file can have one for each paragraph.
+    pub fn look_for(&mut self, marks: &[Bookmark]) {
+        let titles = marks.iter().filter(|mark| title(mark.title.trim()));
+        if titles.count() * 2 < marks.len() {
+            return;
+        }
+        for mark in marks {
+            let page = self.marks.entry(mark.page + 1).or_default();
+            for name in names(&mark.title).into_iter().flatten() {
+                page.entry(name).or_insert(mark.depth);
+            }
+        }
+    }
+
+    /// How deep the bookmark stands that has these words and leads to a page, or to the one before it: a
+    /// place can be set at the end of that one. If the title stands there, these words are a running head.
+    fn mark(&self, page: usize, words: &str) -> Option<usize> {
+        let marks = [page, page.saturating_sub(1)];
+        let marks = marks.map(|at| Some((at, self.marks.get(&at)?)));
+        if marks.iter().all(Option::is_none) {
+            return None;
+        }
+        let names = names(words);
+        marks.into_iter().flatten().find_map(|(at, marks)| {
+            let depth = names.iter().flatten().find_map(|name| marks.get(name))?;
+            let met = at < page && self.met.contains(&(at, signs_of(words)));
+            (!met).then_some(*depth)
+        })
+    }
+
+    /// Take the entries of contents and the lines between them for no titles, but look for their words on the
+    /// pages behind them.
+    pub fn leave(&mut self, lines: HashSet<usize>, entries: Vec<(String, u32)>) {
         self.left = lines;
+        for (words, page) in entries {
+            for name in names(&words).into_iter().flatten() {
+                if self.entries.len() < MAX_TITLES {
+                    let pages = self.entries.entry(name).or_default();
+                    if pages.len() < SAME {
+                        pages.insert(page);
+                    }
+                }
+            }
+        }
     }
 
     /// Look at the headings of a page, and for titles among its other blocks. `boxes` are measured like
@@ -249,6 +315,10 @@ impl Titles {
             }
             if desk.first_copy(&place.rect(height)) {
                 self.running.insert(block);
+            }
+            if let Some(depth) = self.mark(sheet.page, words) {
+                self.met.insert((sheet.page, signs_of(words)));
+                self.depths.insert(block, depth);
             }
             let above = last.replace((block, place));
             let line = (words, place, height);
@@ -302,13 +372,22 @@ impl Titles {
             blocks: &blocks,
             weighs,
             face: OnceCell::new(),
+            size: OnceCell::new(),
             said: blocks.clone().map(|_| OnceCell::new()).collect(),
         };
         self.read_parts(&page, sheet.page);
+        self.read_marks(&page, sheet.page, from);
         self.read_light(&page, sheet.page, from);
-        if !weighs {
-            return;
+        if weighs {
+            self.read_bold(&page, sheet.page, from);
         }
+        self.read_entries(&page, sheet.page, from);
+    }
+
+    /// Look for titles in bold type.
+    fn read_bold(&mut self, page: &Parts, number: usize, from: usize) {
+        let (doc, boxes, blocks) = (page.doc, page.boxes, page.blocks);
+        let (frame, height, drawn) = (page.drawn.frame, page.height, page.drawn);
         let known: HashSet<_> = self.found[from..].iter().map(|title| title.block).collect();
         let mut count = 0;
         for block in blocks.start..blocks.end.saturating_sub(1) {
@@ -340,7 +419,7 @@ impl Titles {
             else {
                 continue;
             };
-            if desk.first_copy(&place.rect(height)) {
+            if page.desk.first_copy(&place.rect(height)) {
                 continue;
             }
             let weight = if marked { Weight::Known } else { Weight::Bold };
@@ -387,7 +466,7 @@ impl Titles {
             }
             self.found.push(Title {
                 block,
-                page: sheet.page,
+                page: number,
                 look: Look {
                     size: half_points(print.size),
                     light: false,
@@ -398,6 +477,8 @@ impl Titles {
                 shows: sure,
                 face: 0,
                 under: false,
+                mark: None,
+                entry: false,
                 row: Row::default(),
                 side: print.side,
                 star: print.star,
@@ -410,7 +491,79 @@ impl Titles {
         let page = (&frame.lines[..], height);
         for title in &mut self.found[from..] {
             let line = |block| Bold::of(doc, boxes, page, block);
-            title.row = Row::of(title.block, &blocks, page, line);
+            title.row = Row::of(title.block, blocks, page, line);
+        }
+    }
+
+    /// Look for the words of bookmarks.
+    fn read_marks(&mut self, page: &Parts, number: usize, from: usize) {
+        if self.marks.is_empty() {
+            return;
+        }
+        let known: HashSet<_> = self.found[from..].iter().map(|title| title.block).collect();
+        for block in page.blocks.clone() {
+            if self.found.len() >= MAX_TITLES {
+                break;
+            }
+            if self.left.contains(&block) || known.contains(&block) {
+                continue;
+            }
+            let Some(words) = page.plain(block).filter(|said| said.title) else {
+                continue;
+            };
+            let words = words.words.as_str();
+            let told = self.mark(number, words);
+            let told = told.and_then(|depth| Some((depth, page.told(block, words, number)?)));
+            if let Some((depth, mut title)) = told {
+                self.met.insert((number, signs_of(words)));
+                title.mark = Some(depth);
+                self.found.push(title);
+            }
+        }
+    }
+
+    /// Look for the words of the contents. Whether they are a title there depends on the numbers of the pages
+    /// of all of them.
+    fn read_entries(&mut self, page: &Parts, number: usize, from: usize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let known: HashSet<_> = self.found[from..].iter().map(|title| title.block).collect();
+        let (mut titles, mut lines) = (HashSet::new(), HashMap::new());
+        for block in page.blocks.clone() {
+            if self.steps.len() >= MAX_TITLES {
+                break;
+            }
+            if self.left.contains(&block) {
+                continue;
+            }
+            let given = heading(page.doc, block);
+            let title = given.is_some() || known.contains(&block);
+            let said = || page.plain(block).filter(|said| title || said.title);
+            let Some(words) = given.or_else(|| Some(said()?.words.as_str())) else {
+                continue;
+            };
+            let mut names = names(words).into_iter().flatten();
+            let Some(pages) = names.find_map(|name| self.entries.get(&name)) else {
+                continue;
+            };
+            let steps = pages.iter().map(|page| number as i64 - i64::from(*page));
+            if title {
+                self.steps.extend(steps.map(|step| (step, block)));
+                titles.insert(signs_of(words));
+            } else if let Some(told) = page.told(block, words, number) {
+                // A list in front of the titles of a page can have the same words: the last ones count.
+                lines.insert(signs_of(words), (told, steps.collect::<Vec<_>>()));
+            }
+        }
+        lines.retain(|words, _| !titles.contains(words));
+        let mut lines: Vec<_> = lines.into_values().collect();
+        lines.sort_unstable_by_key(|(title, _)| title.block);
+        for (mut title, steps) in lines {
+            let steps = steps.into_iter().map(|step| (step, title.block));
+            self.steps.extend(steps);
+            (title.sure, title.shows, title.entry) = (false, false, true);
+            self.found.push(title);
         }
     }
 
@@ -463,6 +616,8 @@ impl Titles {
                 shows,
                 face: print.face.max(1),
                 under: false,
+                mark: None,
+                entry: false,
                 row: Row::default(),
                 side: print.side,
                 star: print.star,
@@ -532,6 +687,8 @@ impl Titles {
                 shows: !last,
                 face: if print.bold { 0 } else { print.face.max(1) },
                 under: name.is_none(),
+                mark: None,
+                entry: false,
                 row: Row::default(),
                 side: print.side,
                 star: print.star,
@@ -560,6 +717,18 @@ impl Titles {
                 }
             }
         }
+        // Most pages with the words of the contents have the same distance to the number behind these.
+        let mut steps: HashMap<i64, HashSet<usize>> = HashMap::new();
+        for (step, block) in &self.steps {
+            steps.entry(*step).or_default().insert(*block);
+        }
+        let all: HashSet<_> = self.steps.iter().map(|(_, block)| *block).collect();
+        let most = steps
+            .into_iter()
+            .max_by_key(|(step, blocks)| (blocks.len(), Reverse(*step)));
+        let listed = most.map(|(_, blocks)| blocks);
+        let listed = listed.filter(|blocks| blocks.len() > LIKE && blocks.len() * 2 >= all.len());
+        let listed = listed.unwrap_or_default();
         let mut lists = Lists::of(doc, &self.found);
         for title in self.found.iter().filter(|title| title.shows) {
             let looks = (title.page, title.look, title.parts);
@@ -568,8 +737,11 @@ impl Titles {
         let mut titles = HashMap::new();
         for title in &self.found {
             let like = looks.get(&(title.look, title.parts, title.face));
-            let like = || like.is_some_and(|n| *n >= LIKE) && !lists.hold(title);
-            let known = (title.sure || like()) && !lists.contents(title) && !lists.field(title);
+            let like = || !title.entry && like.is_some_and(|n| *n >= LIKE) && !lists.hold(title);
+            let named = title.mark.is_some() || listed.contains(&title.block);
+            let known = (title.sure || named || like())
+                && !lists.contents(title)
+                && (named || !lists.field(title));
             let once = |words: &str, most: usize| {
                 let pages = places.get(&(words, title.top));
                 pages.is_none_or(|pages| pages.len() < most)
@@ -577,16 +749,28 @@ impl Titles {
             // Light type without a number says less of a title: on two pages it is a running head.
             let light = title.face != 0 && title.parts == PLAIN && !title.under;
             // So is a number that changes from page to page, beside words that do not.
-            let once = once(&title.key, PAGES - usize::from(light))
-                && (title.beside.is_empty() || once(&title.beside, 2));
+            let once = named
+                || once(&title.key, PAGES - usize::from(light))
+                    && (title.beside.is_empty() || once(&title.beside, 2));
             let above = title.block.wrapping_sub(1);
             let part = || titles.contains_key(&above) || heading(doc, above).is_some();
             if known && once && (!title.under || part()) {
                 titles.insert(title.block, title.look);
             }
         }
+        let marks = self
+            .found
+            .iter()
+            .filter_map(|title| Some((title.block, title.mark?)));
+        self.depths.extend(marks);
+        // Without bookmarks the numbers of the titles that the contents name say how deep these stand.
+        if self.depths.is_empty() {
+            let deep = |block: &usize| Some((*block, depth(&line(doc, *block)?)?));
+            self.depths = listed.iter().filter_map(deep).collect();
+        }
         let mut heads = Heads {
             running: self.running,
+            depths: self.depths,
             ..Heads::default()
         };
         // The title right below the number of a part belongs to it, unless it has a number of its own.
@@ -621,6 +805,7 @@ impl Titles {
             _ => false,
         };
         running.extend(self.strays.into_iter().filter(|block| !author(block)));
+        running.extend(clauses(doc));
         // On how many pages the same words are a heading, and the last of them.
         let mut again: HashMap<String, (usize, usize)> = HashMap::new();
         for (i, block) in doc.blocks.iter().enumerate() {
@@ -629,7 +814,7 @@ impl Titles {
             let known = || self.heads.get(&i).copied().unwrap_or(UNSEEN);
             let runs = running.contains(&i);
             match (title, given) {
-                (None, Some(level)) if tagged => drop(heads.given.insert(i, level)),
+                (None, Some(level)) if tagged && !runs => drop(heads.given.insert(i, level)),
                 (Some(_), _) | (_, Some(_)) if runs || tied.contains(&i) => {}
                 (Some(look), _) => heads.looks.entry(*look).or_default().push(i),
                 (None, Some(_)) => heads.looks.entry(known()).or_default().push(i),
@@ -683,8 +868,9 @@ struct Parts<'a> {
     blocks: &'a Range<usize>,
     /// Its weight tells a line from the others.
     weighs: bool,
-    /// The font in which most of it is set.
+    /// The font and the size in which most of it is set.
     face: OnceCell<u32>,
+    size: OnceCell<f32>,
     /// What each block says as a line of plain words, once somebody asks.
     said: Vec<OnceCell<Option<Said>>>,
 }
@@ -714,6 +900,52 @@ impl Parts<'_> {
             }
             let most = faces.into_iter().max_by_key(|(face, n)| (*n, *face));
             most.map_or(0, |(face, _)| face)
+        })
+    }
+
+    /// The size in which most of the page is set.
+    fn size(&self) -> f32 {
+        let size = || text_size(&self.drawn.frame.lines);
+        *self.size.get_or_init(size)
+    }
+
+    /// A line with the words of a bookmark or of the contents, if it can be a title there. The date and the
+    /// authors of a paper and the entries of a list can have bookmarks as well.
+    fn told(&self, block: usize, words: &str, number: usize) -> Option<Title> {
+        let place = Place::of(self.boxes, block)?;
+        let (small, parts) = look(words);
+        let print = self.print(place, parts)?;
+        let lines = &self.drawn.frame.lines;
+        let own = print.bold || print.face != self.face() || print.size > STEP * self.size();
+        let light = !own || number <= COVER && !print.bold;
+        let name = light && small && parts == PLAIN && names_or_values(words);
+        // Words beside others at the edge of a page are its running head, if no text is near below them.
+        let barred = person(words)
+            || parts == PLAIN && day(words)
+            || !own && !apart(lines, place, &print)
+            || print.edge && step_below(lines, place, &print) > 2.5 * print.size
+            || (print.edge || name) && !running_below(lines, (words, place, &print));
+        (!barred).then(|| Title {
+            block,
+            page: number,
+            look: Look {
+                size: half_points(print.size),
+                light: !print.bold,
+                small,
+            },
+            parts,
+            sure: true,
+            shows: own,
+            face: if print.bold { 0 } else { print.face.max(1) },
+            under: false,
+            mark: None,
+            entry: false,
+            row: Row::default(),
+            side: print.side,
+            star: print.star,
+            key: words.chars().filter(|c| c.is_alphabetic()).collect(),
+            top: place.y0.round() as i32,
+            beside: String::new(),
         })
     }
 
@@ -901,6 +1133,8 @@ struct Heads {
     titles: HashMap<usize, usize>,
     /// The numbers of parts above titles in larger type, by those: on the same step.
     numbers: HashMap<usize, usize>,
+    /// How deep the bookmarks stand that have the words of a heading.
+    depths: BTreeMap<usize, usize>,
 }
 
 impl Heads {
@@ -962,7 +1196,95 @@ impl Heads {
             chain[parts] = level.copied().unwrap_or(0);
             chain[parts + 1..].fill(0);
         }
+        self.follow(&mut out);
         out
+    }
+
+    /// Follow the bookmarks: most headings of one depth have one level, and that is the level of the others
+    /// that stand below it. The titles behind the last chapter often have smaller letters, so that those
+    /// with others under them say more. None goes down by itself, as an outline can hang the first title
+    /// under the one before it.
+    fn follow(&self, levels: &mut BTreeMap<usize, u8>) {
+        let mut depths: BTreeMap<usize, [[usize; 7]; 2]> = BTreeMap::new();
+        let mut next = 0;
+        for (block, depth) in self.depths.iter().rev() {
+            let level = levels.get(block).or_else(|| self.given.get(block));
+            if let Some(level) = level {
+                let level = usize::from(*level).min(6);
+                let [all, above] = depths.entry(*depth).or_default();
+                all[level] += 1;
+                above[level] += usize::from(next > *depth);
+                next = *depth;
+            }
+        }
+        let most = |levels: &[usize; 7]| {
+            let most = (0..7u8)
+                .rev()
+                .max_by_key(|level| levels[usize::from(*level)])?;
+            let count = levels[usize::from(most)];
+            (count * 2 >= levels.iter().sum::<usize>()).then_some((most, count))
+        };
+        // The level of each depth, and whether its headings look like those of the depth above it.
+        let mut steps: BTreeMap<usize, (u8, bool)> = BTreeMap::new();
+        let (mut last, mut high) = (0, 0);
+        for (depth, [all, above]) in &depths {
+            let chapters = most(above).filter(|(_, count)| *count >= LIKE);
+            let Some((level, count)) = chapters.or_else(|| most(all)) else {
+                return;
+            };
+            let alike = level <= last;
+            // An outline can have an order of its own, where titles stand under those of a lower level.
+            if level < high || alike && count < LIKE {
+                return;
+            }
+            high = level;
+            last = if alike { (last + 1).min(6) } else { level };
+            steps.insert(*depth, (last, alike));
+        }
+        if steps.len() < 2 {
+            return;
+        }
+        // Where the headings of a look and a level go, and how many of them there are.
+        let mut moves: HashMap<(Look, u8), ([usize; 7], usize)> = HashMap::new();
+        let looks = self.looks.iter();
+        let looks =
+            looks.flat_map(|(look, blocks)| blocks.iter().map(move |block| (*block, *look)));
+        let looks: HashMap<usize, Look> = looks.collect();
+        let before = levels.clone();
+        for (block, level) in levels.iter_mut() {
+            let moved = looks
+                .get(block)
+                .map(|look| moves.entry((*look, *level)).or_default());
+            let step = self.depths.get(block).and_then(|depth| steps.get(depth));
+            if let Some((step, alike)) = step {
+                *level = if *alike { *step } else { (*step).min(*level) };
+            }
+            if let Some((goals, all)) = moved {
+                *all += 1;
+                goals[usize::from(*level).min(6)] += usize::from(step.is_some());
+            }
+        }
+        // One without a bookmark goes with most of its look, or stays below the title that it stood under.
+        let mut path: Vec<(u8, u8)> = Vec::new();
+        let mut all = self.given.clone();
+        all.extend(&before);
+        for (block, old) in all {
+            while path.last().is_some_and(|(above, _)| *above >= old) {
+                path.pop();
+            }
+            let mut now = old;
+            if let Some(level) = levels.get_mut(&block) {
+                if !self.depths.contains_key(&block) {
+                    let moved = looks.get(&block).and_then(|look| moves.get(&(*look, old)));
+                    let goal =
+                        moved.and_then(|(goals, all)| most(goals).filter(|m| m.1 * 2 > *all));
+                    let least = path.last().map_or(0, |(_, above)| (above + 1).min(6));
+                    *level = goal.map_or(least.max(*level), |(level, _)| level);
+                }
+                now = *level;
+            }
+            path.push((old, now));
+        }
     }
 }
 
@@ -1120,6 +1442,24 @@ fn pieces<'a>(row: &[&'a Cell]) -> Vec<(f32, &'a str)> {
         end = Some(cell.x1);
     }
     out
+}
+
+/// The letters and digits of a title, and those behind its number, which its bookmark can leave out.
+fn names(words: &str) -> [Option<String>; 2] {
+    let words = words.trim();
+    let bare = numbered_title(words).or_else(|| lettered(words));
+    [Some(signs_of(words)), bare.map(signs_of)]
+}
+
+/// The letters and digits of a title in small letters.
+fn signs_of(words: &str) -> String {
+    let signs = words.chars().filter(|c| c.is_alphanumeric());
+    signs.flat_map(char::to_lowercase).collect()
+}
+
+/// Whether words are a day, perhaps with a place, or a month of a year: "Kiel, 14.05.2019", "July 2015".
+fn day(words: &str) -> bool {
+    looks::dated(words) || year(words) && looks::count(words) < 3
 }
 
 /// Whether a title has small letters, and how many numbers its number has.
@@ -1538,6 +1878,18 @@ fn notes(words: &str) -> bool {
     count > 1 && (same || notes)
 }
 
+/// Whether words can name a person, a firm or a day, as each of them begins with a capital or a digit, or are
+/// a value with its label: "Jane Doe", "Doe Labs, Ltd. - Kiel", "December 2004", "Present: Jane Doe".
+fn names_or_values(words: &str) -> bool {
+    let small = |word: &str| {
+        let first = word.chars().find(|c| c.is_alphanumeric());
+        first.is_some_and(|c| c.is_alphabetic() && !c.is_uppercase())
+    };
+    let mut others = words.split_whitespace().skip(1).peekable();
+    let labelled = words.trim_end().trim_end_matches(COLONS).contains(COLONS);
+    labelled || others.peek().is_some() && !others.any(small)
+}
+
 /// Whether a text begins with the name of a person that has an initial in it: "Dr. Jane A. Doe".
 fn person(text: &str) -> bool {
     let capital = |word: &str| word.starts_with(char::is_uppercase);
@@ -1783,6 +2135,14 @@ fn cell_below<'a>(lines: &'a [Line], title: Place, print: &Print) -> Option<&'a 
     let below = below.take_while(|line| y - line.y < 4.5 * print.size);
     let over = |c: &&Cell| c.x0 < title.x1 && c.x1 > title.x0 && letters(&c.text) > 1;
     below.filter_map(|line| line.cells.iter().find(over)).next()
+}
+
+/// How far the line right below a title is.
+fn step_below(lines: &[Line], title: Place, print: &Print) -> f32 {
+    let over = |c: &Cell| c.x0 < title.x1 && c.x1 > title.x0 && letters(&c.text) > 0;
+    let mut below = lines[print.lines.end..].iter().take(AROUND);
+    let below = below.find(|line| line.cells.iter().any(over));
+    below.map_or(f32::MAX, |line| lines[print.lines.end - 1].y - line.y)
 }
 
 /// The line above a title: how far it is, the first of its words that stand over the title, and all words
@@ -2268,6 +2628,42 @@ fn running_heads(edges: &[Edge], pages: usize) -> HashSet<usize> {
         (edge.small && edge.low || 2 * all > pages) && first < edge.page && n >= PAGES
     };
     edges.iter().filter(again).map(|edge| edge.block).collect()
+}
+
+/// The headings of a level that a file gives to its text, as the clauses of a contract often have the style of
+/// a heading for their numbers: many of them are whole sentences. What can be a title stays one.
+fn clauses(doc: &Document) -> Vec<usize> {
+    let words = |block: usize| {
+        let words = doc.block_text(&doc.blocks[block]).unwrap_or_default();
+        words
+            .trim_start_matches('#')
+            .replace('*', "")
+            .trim()
+            .to_owned()
+    };
+    let mut levels: BTreeMap<u8, (usize, Vec<usize>)> = BTreeMap::new();
+    for (i, block) in doc.blocks.iter().enumerate() {
+        if let Some(level) = block.level.filter(|_| block.kind == Kind::Heading) {
+            let (sentences, all) = levels.entry(level).or_default();
+            *sentences += usize::from(sentence(&words(i)));
+            all.push(i);
+        }
+    }
+    let text = |(sentences, all): &(usize, Vec<usize>)| {
+        *sentences >= SENTENCES && sentences * SENTENCES >= all.len()
+    };
+    let levels = levels.into_values().filter(text);
+    levels
+        .flat_map(|(_, all)| all)
+        .filter(|block| !title(&words(*block)))
+        .collect()
+}
+
+/// Whether words are a whole sentence, longer than most titles.
+fn sentence(words: &str) -> bool {
+    let end = words.trim_end_matches(CLOSING);
+    let capitals = words.chars().filter(|c| c.is_uppercase()).count();
+    end.ends_with(STOPS) && !end.ends_with("..") && letters(words) >= SENTENCE.max(2 * capitals)
 }
 
 /// The size in which most letters of a page are set.

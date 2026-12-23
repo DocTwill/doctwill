@@ -14,6 +14,7 @@ the stretch itself. Prose needs the heading above it. A row of a table needs wha
 names, the line that the passage writes them on, by which the index text found the unit. The stretch of an excerpt
 is the unit's own, widened with the lines around it in its passage until the excerpt holds about one unit of
 tokens: a unit is cut small so that the search finds it, and a reader of one hit also needs the lines beside it.
+The parts of a passage that is not longer than an excerpt are one unit, if all of them are short (`told`).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import itertools
 import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from functools import reduce
 
 from ._index import (
     _ADDRESS,
@@ -34,11 +36,22 @@ from ._index import (
     projections,
     shared,
     table,
+    typed,
+    typed_to_fit,
     unlinked,
     unsigned,
 )
 from ._merged import TITLE, wide
-from ._native import _shorter_names, _TokenCounter, _typed_scripts, count_tokens, token_ends
+from ._native import (
+    _costly_signs,
+    _held_signs,
+    _released_signs,
+    _shorter_names,
+    _TokenCounter,
+    _typed_scripts,
+    count_tokens,
+    token_ends,
+)
 from ._title import shows
 from ._workflows import stretch_view
 
@@ -211,6 +224,14 @@ def units(packet, primary=None, size=UNIT, measure=None):
         while k < len(lines) and lines[k][1] <= b:
             owner[k] = key
             k += 1
+    # A list of contents that fills a unit is found apart from the text beside it, so that it hides no text and can be
+    # ranked behind it. The titles of a shorter one, alone in a unit, would come before the sections that they name.
+    lists = [list_ for list_ in packet.get("contents") or () if count_tokens(text[slice(*list_)]) >= size]
+    ends_of = [b for _, b in lists]
+    listed = [
+        (at := bisect_left(ends_of, b)) < len(lists) and lists[at][0] <= a
+        for a, b in (lines if lists else ())
+    ]
     # The first line of the table, or the heading line right above it, and the first line below the table. That heading
     # names the text below the table too.
     top, below, over = 0, len(lines), ""
@@ -411,11 +432,15 @@ def units(packet, primary=None, size=UNIT, measure=None):
     # after the last line too, as required by the fit tests below.
     used = 0
 
+    def ruled(piece):
+        """Whether a piece of a unit is the rule of a table alone. The rows below it can be one piece with it."""
+        return piece[5] in rules and piece[1] == lines[piece[5]][1]
+
     def flush(part=None):
         nonlocal current, used
         # A stretch without text, such as the empty line after a passage's last line break, is no unit. Nor is the rule
         # below a row that ends the unit before it.
-        bare = all(s[5] in rules for s in current)
+        bare = all(map(ruled, current))
         if not bare and text[current[0][0] : current[-1][1]].strip():
             a, b = current[0][0], current[-1][1]
             owners = dict.fromkeys(s[3] for s in current if s[3])
@@ -455,7 +480,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
             else:
                 repeated = [*lead, beside_heading(own)] if names else [heading] if heading else []
                 kept = "\n".join(filter(None, [_names(repeated, tokens), inside]))
-            found = found or _compose(packet, stretch, lead, names, inside, bound)
+            found = found or _compose(packet, stretch, lead, names, inside, bound, size)
             result.append((found, a, b, cited, kept))
         current = []
         used = 0
@@ -538,13 +563,24 @@ def units(packet, primary=None, size=UNIT, measure=None):
         n = tokens(text[a:b])
         if i and i in (top, below):
             other = owner[i] in slide and showing() not in (None, slide[owner[i]])
-            flush()
+            # Between a list and a table, headings alone are no unit.
+            if not (listed and i == top and all(s[4] or s[5] in titles for s in current)):
+                flush()
             above = "" if other else over
         if current and owner[i] in slide and showing() not in (None, slide[owner[i]]):
             # A new slide starts a new unit; a heading line at the end goes with the slide below it. A
             # slide has its own title: a heading above an earlier slide is not repeated above it.
             above = ""
             carry_heading(slide)
+        if (
+            current
+            and listed
+            and a < b
+            and listed[i] != listed[current[-1][5]]
+            and (listed[i] or 4 * used >= size)
+        ):
+            # A heading above a list goes with it, and its last few lines with the text below them.
+            carry_heading()
         if current and i in ends and 2 * used >= size and fits_whole(i):
             # A question and its answers start a unit, rather than being cut.
             carry_heading()
@@ -571,12 +607,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
             # Titles alone can fill a unit too.
             if 2 * used >= size or used + n + 1 > room:
                 flush()
-        elif (
-            current
-            and (n > room or apart or not headers)
-            and is_row(i)
-            and all(s[5] in rules for s in current)
-        ):
+        elif current and (n > room or apart or not headers) and is_row(i) and all(map(ruled, current)):
             # The rule below a row that is longer than a unit has no text.
             current, used = [], 0
         elif current and apart:
@@ -640,10 +671,26 @@ def units(packet, primary=None, size=UNIT, measure=None):
     flush()
     if len(result) > 1 and (headers or packet.get("kind") == "table"):
         _distinguish(result, primary, lettering, size, tokens)
-    if "<su" in text and packet.get("kind") not in CODED:
-        # A unit that keeps its layout marks is still searched by `m2` and `10^3`, not by their tags.
-        result = [(_typed_scripts(index), *rest) for index, *rest in result]
+    if packet.get("kind") not in CODED and ("<su" in text or not text.isascii()):
+        # A unit that keeps its layout marks is still searched by `m2` and `10^3`, not by their tags or characters.
+        result = [(_typed(index, size), *rest) for index, *rest in result]
     return result
+
+
+def _typed(index, size):
+    """An index text with its raised and lowered figures as people type them. `10^2` and `m2` can take a token more than
+    `10²` and `㎡`, but not more than their tags: a full unit keeps such characters."""
+
+    def fits(view):
+        return count_tokens(view) <= size
+
+    view = _typed_scripts(index)
+    if view == index or not _costly_signs(index) or fits(view):
+        return view
+    view = typed_to_fit(index, _typed_scripts, fits)
+    if view is None and "<su" in index:
+        view = _released_signs(_typed_scripts(_held_signs(index, 0)))
+    return view or index
 
 
 def _procedure_headers(packet, text, lines, limit, tokens):
@@ -795,7 +842,9 @@ def _names(parts, measure):
 
 
 def _shorter(header, room, measure):
-    """A row of column names in at most `room` tokens, shortened where it takes more. Empty without room for all."""
+    """A row of column names in at most `room` tokens, shortened where it takes more. Empty without room for all. Above
+    the rows of each unit a name needs no address."""
+    header = unlinked(header)
     if measure(header) <= room:
         return header
     names = _shorter_names(_row_cells(header), max(0, room))
@@ -912,7 +961,7 @@ def _below(cells, tops):
     each in its place."""
     texts = [tops[k] if cell == "↑" and k < len(tops) else cell for k, cell in enumerate(cells)]
     texts = ["" if cell in ("←", "↑") else cell for cell in texts]
-    labels = [texts[k] if cell == "↑" else "" for k, cell in enumerate(cells)]
+    labels = [unlinked(texts[k]) if cell == "↑" else "" for k, cell in enumerate(cells)]
     labels = [label if len(label) <= _LABEL else _brief(label[: _LABEL - 2]) for label in labels]
     while labels and not labels[-1]:
         labels.pop()
@@ -996,13 +1045,29 @@ def _alone(text, a, b):
 def _label(text, a, b):
     """The first cell of a table row as a row of its own, if it is short."""
     pipe = _PIPE.search(text, a + 1, min(b, a + 2 * _LABEL))
-    cell = text[a + 1 : pipe.start()].strip() if pipe else ""
+    if text.find("](", a, pipe.start() if pipe else min(b, a + 2 * _LABEL)) >= 0:
+        cell, whole = _worded(text, a, b)
+        cell = cell if whole else ""
+    else:
+        cell = text[a + 1 : pipe.start()].strip() if pipe else ""
     return f"| {cell} |" if 0 < len(cell) <= _LABEL else ""
 
 
 def _start(text, a, b):
     """The start of the first cell of a table row, which is too long to be repeated, as a row of its own."""
-    return f"| {_brief(text[a + 1 : min(b, a + _LABEL)].strip())} |"
+    end = min(b, a + _LABEL)
+    if text.find("](", a, end + _LABEL) < 0:
+        return f"| {_brief(text[a + 1 : end].strip())} |"
+    cell, whole = _worded(text, a, b)
+    return f"| {cell if whole and len(cell) < _LABEL else _brief(cell[: _LABEL - 2])} |"
+
+
+def _worded(text, a, b):
+    """The first cell of a table row without the addresses of its links, which name no row, and whether all of it is
+    here. An address can be longer than the words of the cell by far."""
+    end = min(b, a + 40 * _LABEL)
+    pipe = _PIPE.search(text, a + 1, end)
+    return unlinked(text[a + 1 : pipe.start() if pipe else end].strip()), pipe is not None
 
 
 def _brief(cell):
@@ -1103,6 +1168,28 @@ def _pieces(text, a, b, budget, measure):
     for part in _split(text[a:b], "", budget, measure, sentences=True):
         yield at, at + len(part)
         at += len(part)
+
+
+def told(text, pieces, measure=count_tokens, slides=False):
+    """The units `pieces` of a passage, as one unit where each of them would give a reader the whole passage.
+
+    An excerpt gives the lines around its unit too, so that the parts of a short passage, such as a small table and the
+    few lines that explain it, all give the same text: the second hit tells its reader nothing. A part that fills half
+    a unit by itself is found better alone. The units of `slides` are never one: a slide has few words, which say best
+    by themselves what it is about."""
+    short = len(text) <= _WIDEST * EXCERPT and measure(text) <= EXCERPT
+    if slides or not short or len(pieces) < 2 or any(measure(piece[0]) >= UNIT // 2 for piece in pieces):
+        return pieces
+    return [reduce(_joined, pieces)]
+
+
+def _joined(first, second):
+    """Two units of a short passage that follow each other as one. What leads the second, such as the title and the
+    names of its columns, stands once. The passage has all that an excerpt would put above it."""
+    lines, more = first[0].split("\n"), second[0].split("\n")
+    led = next((k for k, line in enumerate(more) if line not in lines), len(more))
+    ids = list(dict.fromkeys([*first[3], *second[3]]))
+    return "\n".join([*lines, *more[led:]]), first[1], second[2], ids, ""
 
 
 def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=False, sheet=False):
@@ -1277,27 +1364,39 @@ def _unruled(text, line, end):
     return text.startswith(line, at) and not _ruled(text[below : _line_end(text, below)])
 
 
-def _compose(packet, stretch, lead, columns, inside, bound):
-    """The index text of a unit: what leads it, then its stretch without layout marks, unless dropping the
-    marks costs more tokens than keeping them, which cost `bound` tokens. `inside` are the rows that name the
-    group of its first row."""
+def _compose(packet, stretch, lead, columns, inside, bound, size):
+    """The index text of a unit of at most `size` tokens: what leads it, then its stretch without layout marks,
+    unless dropping the marks costs more tokens than keeping them, which cost `bound` tokens. `inside` are the
+    rows that name the group of its first row."""
     # The heading that a later unit repeats reads as it does in the first one.
     lead = [unsigned(line, getattr(packet, "_headings", ())) for line in lead]
     if packet.get("kind") not in LITERAL:
-        # It can be a row of the table above the names of the columns.
-        rows = projections(packet)[1]
+        # It can be a row of the table above the names of the columns, and a caption can have marks of its own.
+        prose, rows = projections(packet)
         lead = [
             "\n".join(rows(part) if part.startswith("| ") else part for part in line.split("\n"))
             for line in lead
         ]
-        lead = [_typed_scripts(unlinked(line)) for line in lead]
+        lead = [prose(unlinked(line)) for line in lead]
     if inside:
         stretch = f"{inside}\n{stretch}"
-    if columns:
-        named, rows = table(packet, columns, stretch.split("\n"))
-        body = "\n".join([named, *rows]) if named else "\n".join(rows)
-    else:
-        body = project(packet, stretch)
-    view = "\n".join([*lead, body])
+
+    def read(stretch):
+        if columns:
+            named, rows = table(packet, columns, stretch.split("\n"))
+            body = "\n".join([named, *rows]) if named else "\n".join(rows)
+        else:
+            body = project(packet, stretch)
+        return "\n".join([*lead, body])
+
+    view = read(stretch)
     plain = "\n".join([*lead, *([columns] if columns else []), stretch])
-    return view if view == plain or count_tokens(view) <= bound else plain
+    if view == plain or (cost := count_tokens(view)) <= bound:
+        return view
+    # `10^2` and `m2` can take more than `10²` and `㎡`, and do so with the marks as well.
+    marked = typed(packet, plain)
+    if marked == plain:
+        return plain
+    if cost > size:
+        return typed_to_fit(stretch, read, lambda view: count_tokens(view) <= size) or plain
+    return view if cost <= count_tokens(marked) else plain

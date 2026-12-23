@@ -162,7 +162,7 @@ fn class(c: char) -> char {
 }
 
 /// The sign that faces the other way.
-fn mirrored(c: char) -> Option<char> {
+pub(crate) fn mirrored(c: char) -> Option<char> {
     const PAIRS: [(char, char); 7] = [
         ('(', ')'),
         ('[', ']'),
@@ -650,6 +650,53 @@ fn upright(s: &TextSpan) -> bool {
         && s.bbox.y.is_finite()
         && s.bbox.width.is_finite()
         && !s.text.is_empty()
+}
+
+/// From this width on, in the size of its font, a blank is stretched over an indent or the gap
+/// between two columns, and no space between two words.
+const STRETCHED: f32 = 2.0;
+
+/// Whether a run is nothing but such a blank. The gap parts the words without it.
+fn stretched(s: &TextSpan) -> bool {
+    let blanks = s.text.chars().take_while(|c| c.is_whitespace()).count();
+    let wide = s.bbox.width > STRETCHED * s.font_size * blanks as f32;
+    wide && upright(s) && s.text.trim().is_empty()
+}
+
+/// Takes the room of such blanks off both ends of a run.
+fn end_at_words(run: &mut Run) {
+    let Run { span, shows } = run;
+    let blank = |c: &char| c.is_whitespace();
+    let count = shows.glyphs.len();
+    let front = span.text.chars().take_while(blank).count();
+    let back = span.text.chars().rev().take_while(blank).count();
+    if front + back == 0
+        || front >= count
+        || span.rtl_keep_order
+        || span.text.chars().count() != count
+    {
+        return;
+    }
+    let far = |g: &(f32, f32)| g.1 > STRETCHED * span.font_size;
+    let from = shows.glyphs[..front].iter().rposition(far);
+    let to = shows.glyphs[count - back..].iter().position(far);
+    if from.is_none() && to.is_none() {
+        return;
+    }
+    let (mut left, mut right) = (span.bbox.x, span.bbox.x + span.bbox.width);
+    let from = from.map_or(0, |n| n + 1);
+    if from > 0 {
+        left = shows.glyphs[from - 1].0 + shows.glyphs[from - 1].1;
+        shows.glyphs[..from].fill((left, 0.));
+    }
+    if let Some(n) = to.map(|n| count - back + n) {
+        right = shows.glyphs[n].0;
+        shows.glyphs[n..].fill((right, 0.));
+    }
+    span.bbox.x = left;
+    span.bbox.width = (right - left).max(0.);
+    span.char_widths = shows.glyphs.iter().map(|g| g.1).collect();
+    span.char_x_offsets.clear();
 }
 
 /// The parts of all lines from top to bottom, those of a line from the left.
@@ -1234,7 +1281,9 @@ fn painted_from_right(runs: &[Run], part: &Part) -> Option<bool> {
 /// `wide` is the gap from which two runs of a size stand in two columns. The
 /// runs keep their order from left to right; each of them tells its line and
 /// its place in it in `rtl_place`.
-pub(crate) fn order_lines(runs: Vec<Run>, wide: impl Fn(f32) -> f32) -> Vec<TextSpan> {
+pub(crate) fn order_lines(mut runs: Vec<Run>, wide: impl Fn(f32) -> f32) -> Vec<TextSpan> {
+    runs.retain(|run| !stretched(&run.span));
+    (runs.iter_mut().filter(|run| upright(&run.span))).for_each(end_at_words);
     let parts = parts(&runs, wide);
     let page = Page::of(&runs, &parts);
     let mut new: Vec<Option<Vec<TextSpan>>> = Vec::new();

@@ -7,16 +7,19 @@ use super::compose::{Body, LONG, runs_on, wraps};
 use super::covers::{self, Edges};
 use super::grow;
 use super::heads::{self, Rules};
-use super::paint::{Cell, Group, Piece, Row, cell_text};
+use super::paint::{Bit, Cell, Group, Piece, Row, cell_text};
 use super::{ranks, several};
 use doctwill_core::{Merge, Shown, is_currency};
+use doctwill_pdf::layout::TextSpan;
 use std::{collections::HashSet, ops::Range, sync::LazyLock};
 
 // How far the last row may stand from the place where a field which covers
 // several rows expects it.
-const NEAR: f32 = 0.55;
+pub(super) const NEAR: f32 = 0.55;
 /// How far the signs of one column can stand from each other, in ems.
 const EVEN: f32 = 0.3;
+/// Letters in a line up to which its amounts can be fields of their own.
+const MAX_LINE: usize = 1000;
 
 /// The number of a formula at the end of its line: "(12)", "(2.8a)" or "(A.3)".
 static NUMBER: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -834,6 +837,32 @@ pub(super) fn first_values(fields: &[Vec<String>]) -> usize {
     first.or_else(|| full().map(|row| row + 1)).unwrap_or(0)
 }
 
+/// How far apart two fields of a line stand at least, in ems. A space between two words is narrower.
+const FIELDS: f32 = 0.55;
+
+/// Whether two lines of a page have a number apart from the words before it, one below the other, as the
+/// rows of a table of values do. Signs alone, as of a currency or a leader, are no words.
+pub(super) fn has_values(spans: &[TextSpan]) -> bool {
+    let sign = |s: &TextSpan| !s.text.contains(char::is_alphanumeric);
+    let mut runs: Vec<&TextSpan> = spans.iter().filter(|s| !sign(s)).collect();
+    runs.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+    let near = |a: &&TextSpan, b: &&TextSpan| a.bbox.y - b.bbox.y < 0.2 * a.font_size;
+    let number = |line: &mut [&TextSpan]| {
+        line.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        let mut before: Option<f32> = None;
+        line.iter().find_map(|s| {
+            let (x0, x1) = (s.bbox.x, s.bbox.x + s.bbox.width);
+            let apart = before.is_some_and(|end| x0 - end > FIELDS * s.font_size);
+            before = Some(before.map_or(x1, |end| end.max(x1)));
+            let first = s.text.chars().find(|c| c.is_alphanumeric());
+            (apart && first.is_some_and(char::is_numeric)).then_some((x0, x1))
+        })
+    };
+    let numbers: Vec<(f32, f32)> = runs.chunk_by_mut(near).filter_map(number).collect();
+    let below = |w: &[(f32, f32)]| w[0].0 < w[1].1 && w[1].0 < w[0].1;
+    numbers.windows(2).any(below)
+}
+
 /// Whether some rows begin a table with a row of values, so that nothing names its columns. A label
 /// can stand above the first values.
 pub(super) fn unnamed(rows: &[Row]) -> bool {
@@ -1187,7 +1216,27 @@ pub(super) fn band(rows: &[Row]) -> Option<(usize, usize)> {
             }
         }
         if count >= 2 && count * 5 >= (end + 1 - start) * 2 {
-            return Some(unnumbered(rows, start, end));
+            let (from, mut to) = unnumbered(rows, start, end);
+            // The sums below the last amount, which often have no label. The number of the page can end
+            // there too, further down.
+            let pitch = gap(end);
+            let sum = |j: usize| {
+                let [Cell { lines, .. }] = &rows.get(j)?.cells[..] else {
+                    return None;
+                };
+                let [line] = &lines[..] else {
+                    return None;
+                };
+                let over = |c: &Cell| c.lines.last().is_some_and(|last| below(last, line));
+                let text = line.text();
+                let page = text.len() <= 4 && text.bytes().all(|b| b.is_ascii_digit());
+                let near = gap(j) < if page { 1.3 } else { 2. } * pitch;
+                (near && rows[j - 1].cells.iter().any(over)).then_some(())
+            };
+            while to > end && sum(to).is_some() {
+                to += 1;
+            }
+            return Some((from, to));
         }
         from = end + 1;
     }
@@ -1234,7 +1283,8 @@ pub(super) fn shares(row: &Row, others: &[Row]) -> bool {
 
 /// The last row which a field at the middle of several rows covers is as far
 /// below it as the first one is above. Its column is empty up to there. The
-/// page can end before that row.
+/// page can end before that row. The rest of the first row can be painted
+/// between the field and the next row, which begins at the left of the field.
 pub(super) fn covers<'a: 'b, 'b>(
     first: &Band,
     field: &Band,
@@ -1245,15 +1295,23 @@ pub(super) fn covers<'a: 'b, 'b>(
     if first.top - field.top < 0.4 * em {
         return false;
     }
-    let (mut last, mut pitch) = (first.top, 0f32);
+    let (mut last, mut pitch, mut rest) = (first.top, 0f32, false);
     for l in below
         .take(200)
         .flat_map(|r| &r.cells)
         .flat_map(|c| &c.lines)
     {
         if l.y > first.top - 0.4 * em {
+            if l.y < first.top + 0.4 * em && l.x0 >= field.x1 {
+                rest = true;
+                continue;
+            }
             break;
         }
+        if rest && l.x0 >= field.x1 {
+            return false;
+        }
+        rest = false;
         if l.y < foot - NEAR * em {
             return pitch > 0. && last - l.y > 1.4 * pitch;
         }
@@ -1309,6 +1367,27 @@ fn priced(row: &mut Row) {
     row.cells = cells;
 }
 
+/// Makes the amounts that share a field fields of their own, where signs of a currency stand between them.
+fn shared_out(row: &mut Row) {
+    let first = |c: &Cell| signed(c.lines[0].bits[0].text);
+    let before = row.cells.iter().any(first) && !row.cells.last().is_some_and(signs_last);
+    for i in (0..row.cells.len()).rev() {
+        if let Some(parts) = amounts(&row.cells[i], before) {
+            row.cells.splice(i..=i, parts);
+        }
+    }
+}
+
+/// Whether a field of one line ends with the sign of a currency.
+fn signs_last(c: &Cell) -> bool {
+    let [line] = &c.lines[..] else {
+        return false;
+    };
+    let last = |b: &Bit| b.text.trim_end().chars().next_back();
+    let last = line.bits.last().and_then(last);
+    last.is_some_and(|c| is_currency(c.encode_utf8(&mut [0; 4])))
+}
+
 fn signed(text: &str) -> bool {
     let first = text.trim_start().chars().next();
     first.is_some_and(|c| is_currency(c.encode_utf8(&mut [0; 4])))
@@ -1316,7 +1395,7 @@ fn signed(text: &str) -> bool {
 
 /// Whether a text is one amount, with or without the sign of a currency. A dash behind a number
 /// begins a range.
-fn amount(text: &str) -> bool {
+pub(super) fn amount(text: &str) -> bool {
     let sign = |c: char| c == ' ' || is_currency(c.encode_utf8(&mut [0; 4]));
     let text = text.trim_matches(sign);
     match Shown::of(text) {
@@ -1326,16 +1405,48 @@ fn amount(text: &str) -> bool {
     }
 }
 
+/// The words of a line, each sign of a currency that is painted right behind an amount cut from it.
+/// A line that is longer than any row of amounts stays as it is.
+fn tokens<'a>(line: &Piece<'a>) -> Option<Vec<Bit<'a>>> {
+    if line.bits.iter().map(|b| b.text.len()).sum::<usize>() > MAX_LINE {
+        return None;
+    }
+    let sign = |text: &str| {
+        let money = |&(at, c): &(usize, char)| {
+            // A short dash right before the sign says that the amount is a negative one.
+            let value = |c: char| c.is_ascii_digit() || matches!(c, ')' | '%' | '—');
+            is_currency(c.encode_utf8(&mut [0; 4])) && text[..at].trim_end().ends_with(value)
+        };
+        text.char_indices().find(money).map(|(at, _)| at)
+    };
+    let mut out = Vec::new();
+    for bit in line.words()?.into_iter().flat_map(|word| word.bits) {
+        let mut rest = line.with(vec![bit]);
+        while let Some((left, right)) = sign(rest.bits[0].text).and_then(|at| rest.parted(0, at)) {
+            out.extend(left.bits);
+            rest = right;
+        }
+        out.extend(rest.bits);
+    }
+    Some(out)
+}
+
 /// The amounts of a field in which each one has the sign of a currency before it, as fields of
-/// their own. A sign at the end stays with the last one.
-fn amounts<'a>(c: &Cell<'a>) -> Option<Vec<Cell<'a>>> {
+/// their own. That of the first one can stand in the field before, if the row has its signs `before`
+/// the amounts. A sign at the end stays with the last one.
+fn amounts<'a>(c: &Cell<'a>, before: bool) -> Option<Vec<Cell<'a>>> {
     let [line] = &c.lines[..] else {
         return None;
     };
-    if !line.bits.first().is_some_and(|b| signed(b.text)) {
+    let money = |c: char| {
+        let sign = c == '$' || !c.is_ascii();
+        sign && is_currency(c.encode_utf8(&mut [0; 4]))
+    };
+    let some = || line.bits.iter().any(|b| b.text.contains(money));
+    if !before && !line.bits.first().is_some_and(|b| signed(b.text)) || !some() {
         return None;
     }
-    let bits: Vec<_> = line.words()?.into_iter().flat_map(|w| w.bits).collect();
+    let bits = tokens(line)?;
     let mut parts: Vec<Vec<_>> = Vec::new();
     let last = bits.len() - 1;
     for (i, b) in bits.into_iter().enumerate() {
@@ -1351,23 +1462,9 @@ fn amounts<'a>(c: &Cell<'a>) -> Option<Vec<Cell<'a>>> {
 
 /// Puts the sign of a currency from the end of one amount before the next one, if it is that one's
 /// and stands closer to the wrong number: the first amount has a sign of its own or is a
-/// percentage, or signs before the amounts of other rows stand at the same place. Two amounts in one
-/// field become two fields.
+/// percentage, or signs before the amounts of other rows stand at the same place.
 fn handed(rows: &mut [Row]) {
-    let sign = |c: &Cell| match &c.lines[..] {
-        [line] => line.bits.last().is_some_and(|b| {
-            let last = b.text.trim_end().chars().next_back();
-            last.is_some_and(|c| is_currency(c.encode_utf8(&mut [0; 4])))
-        }),
-        _ => false,
-    };
-    for row in rows.iter_mut() {
-        for i in (0..row.cells.len()).rev() {
-            if let Some(parts) = amounts(&row.cells[i]) {
-                row.cells.splice(i..=i, parts);
-            }
-        }
-    }
+    let sign = signs_last;
     let behind = |r: &Row| r.cells.iter().rev().skip(1).any(sign);
     if !rows.iter().any(behind) {
         return;
@@ -1385,10 +1482,9 @@ fn handed(rows: &mut [Row]) {
             if !sign(c) || (c.lines[0].y - next.lines[0].y).abs() > 0.25 * c.em() {
                 continue;
             }
-            let Some(words) = c.lines[0].words() else {
+            let Some(mut bits) = tokens(&c.lines[0]) else {
                 continue;
             };
-            let mut bits: Vec<_> = words.into_iter().flat_map(|word| word.bits).collect();
             let Some(last) = bits.pop_if(|b| is_currency(b.text)) else {
                 continue;
             };
@@ -1411,7 +1507,7 @@ fn handed(rows: &mut [Row]) {
             // The sign stands at the end of the column before.
             let (left, x0) = (c.x0, next.x0);
             let next = Cell::of(lines);
-            let mut parts = match amounts(&next) {
+            let mut parts = match amounts(&next, true) {
                 Some(parts) => parts,
                 None if amount(&value) => vec![next],
                 None => continue,
@@ -1426,12 +1522,61 @@ fn handed(rows: &mut [Row]) {
     }
 }
 
+/// Whether two fields are amounts that end at the same place, as those of one column do. The bracket
+/// behind a negative one can stand further right.
+fn below(a: &Piece, b: &Piece) -> bool {
+    let written = |p: &Piece| {
+        let text = p.text();
+        amount(&text) && text.contains(|c: char| c.is_ascii_digit())
+    };
+    (a.x1 - b.x1).abs() < 0.5 * a.em.max(b.em) && written(a) && written(b)
+}
+
+/// The rows, each sum below them a row of its own. A sum without a label is painted right after the
+/// amount above it and looks like the second line of its field, but it stands as far below as the
+/// rows from each other. Amounts with nothing but a sign before them are a column of their own.
+fn summed(rows: Vec<Row>) -> Vec<Row> {
+    let mut out: Vec<Row> = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        let near = 0.25 * row.em();
+        let pitch = out.last().map(|above| above.low() - row.top());
+        let (last, others) = (row.cells.pop(), &row.cells);
+        let Some(mut c) = last else {
+            continue;
+        };
+        let level = others.iter().map(Cell::low).fold(f32::MAX, f32::min);
+        let apart = |w: &[Piece]| {
+            let pitch = pitch.filter(|p| *p > 0.).unwrap_or(1.3 * w[0].em);
+            below(&w[0], &w[1]) && w[0].y - w[1].y > 0.95 * pitch
+        };
+        let named = |c: &Cell| cell_text(c).contains(char::is_alphanumeric);
+        let sums = c.lines.len() > 1
+            && (level - c.lines[0].y).abs() < near
+            && others.iter().any(named)
+            && c.lines.windows(2).all(apart);
+        let more = if sums { c.lines.split_off(1) } else { vec![] };
+        row.cells.push(if more.is_empty() {
+            c
+        } else {
+            Cell::of(c.lines)
+        });
+        out.push(row);
+        let own = |line| Row {
+            cells: vec![Cell::of(vec![line])],
+        };
+        out.extend(more.into_iter().map(own));
+    }
+    out
+}
+
 /// A label can wrap before the rest of its row is painted. The other fields
 /// then start beside an earlier line of the label, or beside its centre.
 pub(super) fn settle<'a>(mut rows: Vec<Row<'a>>) -> Vec<Row<'a>> {
     rows.iter_mut().for_each(grow::cut);
+    rows.iter_mut().for_each(shared_out);
     rows.iter_mut().for_each(priced);
     handed(&mut rows);
+    let rows = summed(rows);
     let mut out: Vec<Row> = Vec::with_capacity(rows.len());
     let mut rows = rows.into_iter();
     while let Some(mut r) = rows.next() {
@@ -1838,6 +1983,130 @@ mod tests {
         };
         assert_eq!(page("$13.00")[1], "$13.00|$ 91|$ 85|$ 72");
         assert_eq!(page("$1.96 - $2.84")[1], "$1.96 - $2.84|$ 91|$ 85|$ 72");
+    }
+
+    #[test]
+    fn a_sign_between_two_amounts_parts_them_also_inside_a_run() {
+        // The columns end at 265, 320, 360 and 400.
+        let page = |rest: &[(&'static str, f32)]| {
+            let row = [("Net income", 72.), ("$ 523", 240.)];
+            let row: Vec<_> = row.iter().chain(rest).copied().collect();
+            let years = [
+                ("2017", 245.),
+                ("2016", 300.),
+                ("2015", 340.),
+                ("2014", 380.),
+            ];
+            let tax = [
+                ("Tax", 72.),
+                ("120", 250.),
+                ("110", 305.),
+                ("90", 350.),
+                ("85", 390.),
+            ];
+            let rent = [
+                ("Rent", 72.),
+                ("33", 255.),
+                ("34", 310.),
+                ("35", 350.),
+                ("36", 390.),
+            ];
+            table(&[&years, &row, &tax, &rent]).swap_remove(1)
+        };
+        // The sign of the first amount is a field, or the next one stands right behind the brackets.
+        let want = "Net income|$ 523|$ (59)|$ (157)|$ 205";
+        let row = [("$", 285.), ("(59) $ (157) $", 300.), ("205", 385.)];
+        assert_eq!(page(&row), want);
+        let row = [("$ (59)$", 290.), ("(157)$", 335.), ("205", 385.)];
+        assert_eq!(page(&row), want);
+        assert_eq!(
+            page(&[("$861,395$855,842$911,124", 280.)]),
+            "Net income|$ 523|$861,395|$855,842|$911,124"
+        );
+    }
+
+    #[test]
+    fn a_paragraph_with_its_first_words_apart_is_no_row_of_a_table() {
+        let rows = |values: [&'static str; 3], x: f32, texts: &[(&'static str, f32, f32)]| {
+            let mut all = vec![("Harbour", 72., 700.), ("Boats", 290., 700.)];
+            for (i, name) in ["Aberdeen", "Dundee", "Leith"].into_iter().enumerate() {
+                let y = 686. - 14. * i as f32;
+                all.extend([(name, 72., y), (values[i], x, y)]);
+            }
+            all.extend_from_slice(texts);
+            let parts = parts(&all, &[]);
+            let rows = parts.iter().find_map(|part| part.table());
+            let rows = rows.unwrap_or_default().iter().map(|row| row.join("|"));
+            rows.collect::<Vec<_>>()
+        };
+        let boats = |texts: &[_]| rows(["212", "148", "305"], 300., texts);
+        let own = ["Harbour|Boats", "Aberdeen|212", "Dundee|148", "Leith|305"];
+        let long = "The number of boats that came into each harbour in all months of the year";
+        // The last line of the caption stands nearer to the first one than to the names.
+        let caption = [
+            ("Table 4", 72., 731.),
+            (long, 117., 731.),
+            ("before the strike", 72., 720.),
+        ];
+        assert_eq!(boats(&caption), own);
+        let bold = [("Dundee and Leith:", 72., 644.), (long, 167., 644.)];
+        assert_eq!(boats(&bold), own);
+        assert_eq!(
+            boats(&[("(1)", 72., 644.), ("In May only", 97., 644.)]),
+            own
+        );
+        // A label with room behind it is one of a row, and so is one in front of figures.
+        assert_eq!(boats(&[("Ayr", 72., 644.), (long, 240., 644.)]).len(), 5);
+        let times = "ab 14.20 14.40 15.20 15.40 16.20 16.40 17.20 17.40 18.20 18.40";
+        let last = [("Montrose", 72., 644.), (times, 124., 644.)];
+        assert_eq!(rows([times; 3], 126., &last).len(), 5);
+    }
+
+    #[test]
+    fn a_sum_without_a_label_is_a_row_of_its_own() {
+        let page = |x: f32, sum: &'static str, low: f32| {
+            let mut texts = vec![("Year", 72., 714.), ("Amount", 290., 714.)];
+            let rows = [
+                ("2024", "2,511"),
+                ("2025", "1,644"),
+                ("2026", "3,010"),
+                ("Thereafter", "2,944"),
+            ];
+            for (i, (label, amount)) in rows.into_iter().enumerate() {
+                let y = 700. - 14. * i as f32;
+                texts.extend([(label, 72., y), (amount, 295., y)]);
+            }
+            texts.push((sum, x, 658. - low));
+            texts.push((
+                "The agreement ends when all of the notes are paid.",
+                72.,
+                600.,
+            ));
+            let parts = parts(&texts, &[]);
+            let rows = parts.iter().find_map(|part| part.table());
+            rows.unwrap_or_default()
+                .iter()
+                .map(|row| row.join("|"))
+                .collect::<Vec<_>>()
+        };
+        for (x, sum, low) in [
+            (290., "$8,109", 14.),
+            (285., "$ 8,109", 18.),
+            (290., "10,109", 14.),
+        ] {
+            let rows = page(x, sum, low);
+            assert_eq!(
+                rows[4..],
+                ["Thereafter|2,944".to_owned(), format!("|{sum}")]
+            );
+        }
+        // The number of the page ends there too, further down.
+        assert_eq!(page(310., "82", 30.).last().unwrap(), "Thereafter|2,944");
+        // The lines of one field stand closer to each other than the rows.
+        assert_eq!(
+            page(290., "(3.2%)", 9.).last().unwrap(),
+            "Thereafter|2,944 (3.2%)"
+        );
     }
 
     #[test]

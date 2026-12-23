@@ -5,8 +5,8 @@ use super::{
     services::Session,
     visibility::{Hidden, hider, left_out},
 };
+use crate::tree::Node;
 use doctwill_core::{Builder, Error, Result, Source, invalid};
-use roxmltree::Node;
 use std::{
     collections::{BTreeMap, HashMap},
     io::{Read, Seek},
@@ -342,6 +342,9 @@ pub fn extract<R: Read + Seek>(
                 part.again(out, session, &source)?;
                 continue;
             }
+            if session.full() {
+                continue;
+            }
             let read = Known::first(out, |out| {
                 let mut data = Vec::new();
                 let max = out.limits.max_media_bytes;
@@ -353,7 +356,8 @@ pub fn extract<R: Read + Seek>(
                     // A missing or damaged picture must not cost the cells.
                     Err(error) => session.skipped_image(out, &source, error),
                     Ok(_) if data.len() > max => {
-                        return Err(Error::Limit("max_media_bytes", max));
+                        let error = Error::Limit("max_media_bytes", max);
+                        super::media::refused(out, session, &source, error)?;
                     }
                     Ok(_) => super::media::embedded(out, session, source, &data)?,
                 }

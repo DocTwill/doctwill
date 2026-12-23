@@ -40,6 +40,8 @@ pub(super) struct Letter {
     /// Its number in the alphabet, and that of the letter it may be drawn like.
     pub id: usize,
     pub like: usize,
+    /// The number of the very character. A capital has another one than its small letter.
+    pub own: usize,
     /// Whether it is a sign such as a full stop. Signs look alike.
     pub sign: bool,
     /// Whether it may have parts beside each other.
@@ -87,11 +89,11 @@ struct Key {
 }
 
 impl Alphabet {
-    /// The number of a letter, and that of the one it may be drawn like. Capital
-    /// and small letters often have one shape, and a text of capitals is often
-    /// kept in small letters. An I is often drawn like an l or a 1, and an O
-    /// like a zero.
-    pub fn letter(&mut self, text: &str, sign: bool) -> (usize, usize) {
+    /// The number of a letter, that of the one it may be drawn like, and that of
+    /// the very character. Capital and small letters often have one shape, and a
+    /// text of capitals is often kept in small letters. An I is often drawn like
+    /// an l or a 1, and an O like a zero.
+    pub fn letter(&mut self, text: &str, sign: bool) -> [usize; 3] {
         let mut number = |text: String| {
             let new = self.ids.len();
             let id = *self.ids.entry(text).or_insert(new);
@@ -100,13 +102,14 @@ impl Alphabet {
             }
             id
         };
+        let own = number(text.to_owned());
         let id = number(text.to_lowercase());
         let like = match text {
             "l" | "1" | "|" => number("i".to_owned()),
             "0" => number("o".to_owned()),
             _ => id,
         };
-        (id, like)
+        [id, like, own]
     }
 
     /// The number of a shape, which is that of the first one like it. It is
@@ -155,7 +158,7 @@ impl Alphabet {
         if !may(1) {
             return;
         }
-        let mut count = vec![0; self.ids.len()];
+        let mut count = vec![[0; 2]; self.ids.len()];
         let told: Vec<_> = rows.iter().map(|row| row.told(&key, &mut count)).collect();
         let found = |row: &Row, told: &[i32]| {
             let drawn = row.letters.iter().zip(told).filter(|(l, _)| l.drawn);
@@ -184,11 +187,14 @@ impl Alphabet {
         // signs alone tell nothing.
         let unknown = sum(Found::Nothing);
         let few = unknown <= FEW || unknown * 4 <= sum(Found::Own);
+        // Most letters of a Chinese page come only once. They are read, unless those
+        // that come again have other shapes than their own.
+        let own = sum(Found::Own) >= 2 * sum(Found::Other);
         for (found, row, told) in &mut rows {
             let known = row.known_by(&key);
             let signs = || row.letters.iter().all(|letter| letter.sign);
             let read = match found {
-                Found::Nothing if !known => few || signs(),
+                Found::Nothing if !known => few || signs() || own && row.is_apart(),
                 found => known || *found == Found::Own,
             };
             if read {
@@ -486,11 +492,15 @@ impl Row {
     /// What the shape of each letter tells: more than nothing if it stands for
     /// the letter, less if it stands for another one. So does a letter that
     /// comes again in the text without a shape of its own. Half as much tells a
-    /// shape that stands for a sign, or lies at many letters. `count` holds
-    /// nothing before and after.
-    fn told(&self, key: &Key, count: &mut [usize]) -> Vec<i32> {
+    /// shape that stands for a sign, or lies at many letters, and a letter that
+    /// comes again as a capital only: some of them look like the small ones.
+    /// `count` holds nothing before and after.
+    fn told(&self, key: &Key, count: &mut [[usize; 2]]) -> Vec<i32> {
         let drawn = || self.letters.iter().filter(|letter| letter.drawn);
-        drawn().for_each(|letter| count[letter.id] += 1);
+        for letter in drawn() {
+            count[letter.own][0] += 1;
+            count[letter.id][1] += 1;
+        }
         let told = self.letters.iter().enumerate().map(|(i, letter)| {
             let shape = self.pairs[i].map(|pair| self.shapes[pair].1);
             match self.known(i, key) {
@@ -498,13 +508,34 @@ impl Row {
                 Some(id) if id == letter.like => 2,
                 Some(_) if shape.is_some_and(|shape| key.signs[shape]) => -1,
                 Some(_) => -2,
-                None if count[letter.id] > 1 => -2,
+                None if count[letter.own][0] > 1 => -2,
+                None if count[letter.id][1] > 1 => -1,
                 None => -i32::from(shape.is_some_and(|shape| key.mixed[shape])),
             }
         });
         let told = told.collect();
-        drawn().for_each(|letter| count[letter.id] = 0);
+        for letter in drawn() {
+            (count[letter.own], count[letter.id]) = ([0; 2], [0; 2]);
+        }
         told
+    }
+
+    /// Whether the text is of a script with so many letters that few come again, and
+    /// each of them has a shape of its own. Boxes and bars look like each other.
+    fn is_apart(&self) -> bool {
+        let letters = self.letters.iter().zip(&self.pairs);
+        let letters: Vec<_> = letters
+            .filter(|(letter, _)| letter.drawn && !letter.sign)
+            .collect();
+        let many = letters.iter().filter(|(letter, _)| letter.parts).count();
+        let mut shapes: Vec<_> = letters
+            .iter()
+            .filter_map(|(_, pair)| pair.map(|pair| self.shapes[pair].1))
+            .collect();
+        shapes.sort_unstable();
+        shapes.dedup();
+        let near = self.shapes.len().abs_diff(self.letters.len()) * 4 <= self.letters.len();
+        many * 2 > letters.len() && shapes.len() == letters.len() && near
     }
 
     /// Whether three of four letters lie at shapes that stand for them. Then the

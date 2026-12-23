@@ -10,7 +10,7 @@ use crate::folders::{
 };
 use regex::Regex;
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
     sync::LazyLock,
 };
@@ -19,14 +19,22 @@ const TEXT: usize = 1024;
 /// Names of one project that are kept with their judgement.
 const NAMES: usize = 1 << 14;
 pub(super) const HOME: &str = "[workbook folder]";
-/// Words for a password, a key or a token without the blanks between them.
+/// Words for a password without the blanks between them.
+macro_rules! passwords {
+    ($($more:literal)?) => {
+        concat!(
+            "(?i-u)", $($more,)?
+            r"pass(word|wd|phrase|code|key)|pwd|kennwort|passwort|wachtwoord|adgangskode|kodeord|salasana|motdepasse|",
+            r"contrasen[ay]|senha|katasandi|matkhau|jelszo|lozink|sifre|passord|losenord|haslo|hasla|hasle|heslo|hesla|",
+            r"hesle|heslu|geslo|gesla|geslu|parola|parole"
+        )
+    };
+}
+static PASSWORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(passwords!()).unwrap());
+/// Those, and the ones for a key or a token.
 static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i-u)pass(word|wd|phrase|code|key)|pwd|secret|token|bearer|privatekey|apikey|consumerkey|accesskey|accesscode|",
-        r"authorization|connectionstring|clientid|credential|uid=|userid=|username=|user=|usr=|login=|logon=|pass=|psw=|",
-        r"pw=|signature=|server=|host=|provider=|driver=|catalog=|database=|datasource=|dsn=|key=|auth=|://|@|",
-        r"kennwort|passwort|wachtwoord|adgangskode|kodeord|salasana|motdepasse|contrasen[ay]|senha|katasandi|matkhau|",
-        r"jelszo|lozink|sifre|passord|losenord|haslo|hasla|hasle|heslo|hesla|hesle|heslu|geslo|gesla|geslu|parola|parole"
+    Regex::new(passwords!(
+        r"secret|token|bearer|privatekey|apikey|consumerkey|accesskey|accesscode|authorization|connectionstring|clientid|credential|uid=|userid=|username=|user=|usr=|login=|logon=|pass=|psw=|pw=|signature=|server=|host=|provider=|driver=|catalog=|database=|datasource=|dsn=|key=|auth=|://|@|"
     ))
     .unwrap()
 });
@@ -66,14 +74,23 @@ static ASKS: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Whether a text speaks of a secret. `compact` is the text without blanks and some signs, which a macro
-/// can put between the parts of a word.
+/// A text without its blanks and the signs that a macro can put between the parts of a word.
+fn compact(text: &str) -> String {
+    let part = |c: &char| c.is_whitespace() || matches!(c, '_' | '-' | '"' | '\'' | &GAP | &OWN);
+    text.chars().filter(|c| !part(c)).collect()
+}
+
+/// Whether a text speaks of a secret, in its `compact` form.
 fn speaks(text: &str, compact: &str) -> bool {
+    speaks_of(&SECRET, text, compact)
+}
+
+fn speaks_of(words: &Regex, text: &str, compact: &str) -> bool {
     if foreign(compact) {
         return true;
     }
     let mut doubt = false;
-    for word in SECRET.find_iter(compact) {
+    for word in words.find_iter(compact) {
         doubt = DOUBT.is_match(word.as_str());
         if !doubt {
             return true;
@@ -95,6 +112,164 @@ pub(super) fn asks(text: &str) -> bool {
     ASKS.is_match(text)
         || DOUBT.is_match(text) && ALONE.is_match(text)
         || !text.is_ascii() && foreign(&text.split_whitespace().collect::<String>())
+        || names(text).any(|(name, _)| entry(name))
+}
+
+/// Whether a longer text can name a password. It is a quick look, which finds too many.
+pub(crate) fn mentions(text: &str) -> bool {
+    hints(text) || speaks(text, &compact(text))
+}
+
+/// Whether a text can hold one of the short words for a password: `pw`, `pin`, `haslo`.
+fn hints(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    (0..bytes.len()).any(|at| {
+        let is = |words: &[&str]| {
+            words.iter().any(|word| {
+                let found = bytes.get(at..at + word.len());
+                found.is_some_and(|found| found.eq_ignore_ascii_case(word.as_bytes()))
+            })
+        };
+        match bytes[at] | 0x20 {
+            b'p' => is(&["pw", "pin", "psw", "pass", "parol"]),
+            b'm' => is(&["mdp"]),
+            b'c' => is(&["clave"]),
+            b'l' => is(&["login"]),
+            b's' => is(&["slo", "sło", "sŁo"]),
+            b'i' => is(&["ifre"]),
+            b'e' => is(&["enord"]),
+            _ => false,
+        }
+    })
+}
+
+/// Whether a sign belongs to a word of a text or to a name of the code.
+fn part(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The words of a text that can be the name of a password, each with what stands behind it.
+fn names(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = if hints(text) { text } else { "" };
+    std::iter::from_fn(move || {
+        let word = rest.trim_start_matches(|c| !part(c));
+        let (word, after) = word.split_at(word.find(|c| !part(c)).unwrap_or(word.len()));
+        rest = after;
+        (!word.is_empty()).then_some((word, after))
+    })
+    .filter(|(word, _)| hints(word))
+}
+
+/// Whether a text tells the password that it names: `PIN: 1234`, `The gmailPw is x7Kq`. The longer
+/// words, such as `password`, hide a text on their own.
+fn tells(text: &str) -> bool {
+    // A name alone comes here again and again.
+    if !text.contains([' ', ':', '=', '-', '\t', '\n', '\r', GAP]) {
+        return false;
+    }
+    let digit = |s: &str| s.contains(|c: char| c.is_ascii_digit());
+    let long = |s: &str, least: usize| s.chars().nth(least - 1).is_some();
+    let words = || text.split(|c| !part(c));
+    if text.starts_with('=') {
+        // A formula compares it: `=IF(userPw="x7Kq",1,2)`
+        let number = |word: &str| word.len() > 3 && digits(word);
+        let mut quoted = text.split('"').skip(1).step_by(2);
+        return names(text).any(|(name, _)| entry(name))
+            && (words().any(number) || quoted.any(|value| long(value, 3)));
+    }
+    // `The PIN 1234 is wrong`, but not a name such as `Pin12`.
+    let numbered = OnceCell::new();
+    let numbered = || {
+        *numbered.get_or_init(|| words().any(|word| long(word, 4) && digit(word) && !hints(word)))
+    };
+    let odd = OnceCell::new();
+    let odd = || *odd.get_or_init(|| words().any(|word| odd_case(word) && !hints(word)));
+    names(text).any(|(name, rest)| {
+        let letters = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        let is = |word: &str| letters.eq_ignore_ascii_case(word);
+        let (value, link) = behind(rest);
+        if !entry(name) {
+            // `Pass: 12` counts, and `Login: maria` names a user.
+            let mixed = is("clave") || value.contains(char::is_alphabetic);
+            let alone = is("pass") || is("login") || is("clave");
+            return alone && link == Link::Sign && long(value, 4) && digit(value) && mixed;
+        }
+        // The pins of a chip have short numbers, and `PIN: wrong` says how it went.
+        let named = !is("pin") && (odd() || long(value, 3) && link != Link::Blank);
+        numbered() || named || long(value, 4) && (digit(value) || odd_case(value))
+    })
+}
+
+/// Words between the name of a password and its value. From `STATES` on they say what it is.
+const LINKS: [&str; 10] = [
+    "code", "number", "nr", "no", "is", "ist", "lautet", "est", "es", "jest",
+];
+const STATES: usize = 4;
+
+/// Whether a password follows where a text ends: `Your PIN is `, `Kennwort: `.
+pub(super) fn leads(text: &str) -> bool {
+    let quote = |c: char| c.is_whitespace() || "\"'“„([".contains(c);
+    let (mut rest, mut said) = (text.trim_end_matches(quote), false);
+    for _ in 0..3 {
+        let short = rest.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '='));
+        said |= short.len() < rest.trim_end().len();
+        let word = &short[short.trim_end_matches(part).len()..];
+        let is = |other: &&str| word.eq_ignore_ascii_case(other);
+        let Some(link) = LINKS.iter().position(&is) else {
+            return said && !["login", "clave"].iter().any(is) && asks(word);
+        };
+        said |= link >= STATES;
+        rest = &short[..short.len() - word.len()];
+    }
+    false
+}
+
+/// How a value stands behind its name.
+#[derive(Clone, Copy, PartialEq)]
+enum Link {
+    /// `PIN: x`, `PIN = x`
+    Sign,
+    /// `The PIN is x`
+    Word,
+    Blank,
+}
+
+/// What can be the value of a name in a text, and how it stands there.
+fn behind(rest: &str) -> (&str, Link) {
+    // No password is longer, and a text can hold many names.
+    let end = rest.char_indices().nth(96).map_or(rest.len(), |(at, _)| at);
+    let blank = |c: char| c.is_whitespace() || "\"'“”‘’„«»()[]{}<>.,".contains(c);
+    let mut link = Link::Blank;
+    let mut rest = rest[..end].trim_start_matches(blank);
+    for _ in 0..3 {
+        let word = &rest[..rest.find(|c| !part(c)).unwrap_or(rest.len())];
+        let Some(at) = LINKS.iter().position(|w| word.eq_ignore_ascii_case(w)) else {
+            break;
+        };
+        if at >= STATES {
+            link = Link::Word;
+        }
+        rest = rest[word.len()..].trim_start_matches(blank);
+    }
+    if rest.starts_with([':', '=']) {
+        link = Link::Sign;
+    }
+    let rest = rest.trim_start_matches(|c| blank(c) || ":=-–→".contains(c));
+    let ends = |c: char| c.is_whitespace() || "\"“”„«»()[]{}<>,;".contains(c) || c == GAP;
+    let value = &rest[..rest.find(ends).unwrap_or(rest.len())];
+    let value = value.trim_end_matches(['.', '!', '?', ':', '\'', '’']);
+    (value, link)
+}
+
+/// Whether a word has a capital behind a small letter, or small letters behind two capitals, which
+/// the words of a sentence do not have.
+fn odd_case(word: &str) -> bool {
+    let signs: Vec<_> = word.chars().take(64).collect();
+    signs
+        .windows(2)
+        .any(|two| two[0].is_lowercase() && two[1].is_uppercase())
+        || (signs.windows(3))
+            .any(|w| w[0].is_uppercase() && w[1].is_uppercase() && w[2].is_lowercase())
 }
 
 /// From which argument on a call can take a user, a key or a password. Only its name is known, so
@@ -189,15 +364,15 @@ pub(super) fn clean(s: &str) -> bool {
             .any(|(at, _)| word(s[..at].chars().next_back()) || word(s[at + 1..].chars().next()))
     };
     let alone = s.contains('@') && !signs(s);
-    let compact: String = s
-        .chars()
-        .filter(|&c| !(alone && c == '@'))
-        .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\'' | &GAP | &OWN))
-        .collect();
+    let compact = match alone {
+        true => compact(&s.replace('@', "")),
+        false => compact(s),
+    };
     // A key or a token has no backslash, but a long path has some.
     let mut words = s.split(|c: char| c.is_whitespace() || matches!(c, GAP | OWN | '\\'));
     !s.contains(odd)
         && !speaks(s, &compact)
+        && !tells(s)
         && !words.any(|word| {
             word.len() >= 32 && word.is_ascii() && word.bytes().any(|b| b.is_ascii_digit())
         })
@@ -206,9 +381,18 @@ pub(super) fn clean(s: &str) -> bool {
 /// A variable or a parameter whose name says that it holds something that nobody should read. Short
 /// names count only as a whole word: `pw`, `strPin`.
 pub(crate) fn private(name: &str) -> bool {
-    if !safe(name) {
-        return true;
-    }
+    !safe(name) || holds(name, true)
+}
+
+/// Whether a name of any length says that it holds a password. A long one with a number in it is no
+/// key. With `also` a key or a token counts too, and so do the short words that mean something else in
+/// most tables: how a test went, a user, a code or a week.
+pub(crate) fn password(name: &str, also: bool) -> bool {
+    let words = if also { &SECRET } else { &PASSWORD };
+    speaks_of(words, name, &compact(name)) || holds(name, also)
+}
+
+fn holds(name: &str, also: bool) -> bool {
     let mut words = vec![String::new()];
     let (mut small, mut large) = (false, false);
     let mut chars = name.chars().peekable();
@@ -228,12 +412,11 @@ pub(crate) fn private(name: &str) -> bool {
     }
     // Names come here in small letters too, so that `strpin` has to fall apart without them.
     let short = |word: &str| {
-        matches!(
-            word,
-            "pw" | "pass" | "psw" | "pswd" | "pin" | "kw" | "mdp" | "clave" | "login"
-        ) || ["sifre", "şifre", "passord", "losenord", "parola"]
-            .iter()
-            .any(|kind| word.starts_with(kind) || word.ends_with(kind))
+        matches!(word, "pw" | "psw" | "pswd" | "pin" | "mdp")
+            || also && matches!(word, "pass" | "kw" | "clave" | "login")
+            || ["sifre", "şifre", "passord", "losenord", "parola"]
+                .iter()
+                .any(|kind| word.starts_with(kind) || word.ends_with(kind))
             || ["haslo", "hasło", "heslo", "geslo"]
                 .iter()
                 .any(|kind| word.ends_with(kind))
@@ -366,7 +549,7 @@ pub(super) fn safe_formula(s: &str) -> bool {
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\''))
         .collect();
-    if speaks(s, &compact) {
+    if speaks(s, &compact) || tells(s) {
         return false;
     }
     let lower = s.to_ascii_lowercase();

@@ -75,8 +75,9 @@ def test_pdf_location_without_decoding_image(tmp_path):
     result = doctwill.load(path, image_references=True, max_pixels=50)
     assert not result.images and "Monthly figures" in result.content
     assert any(b["kind"] == "image" for b in result.blocks)
-    with pytest.raises(doctwill.LimitError, match="max_pixels"):
-        doctwill.load(path, extract_images=True, max_pixels=50)
+    result = doctwill.load(path, extract_images=True, max_pixels=50)
+    assert not result.images and "Monthly figures" in result.content and result.metadata["incomplete"]
+    assert result.warnings == ["Left out 1 picture, larger than max_pixels (50) allows: page 1."]
 
 
 def test_cached_presentation_series_align_by_index():

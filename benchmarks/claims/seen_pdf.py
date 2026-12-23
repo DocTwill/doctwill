@@ -18,11 +18,16 @@ A token of a seen word painted again over itself counts once: of two seen occurr
 word boxes overlap by IoU 0.3 or more, the later one is a `second paint`, looked for among the next 39 occurrences of
 the token. Everything else is seen, page numbers, running heads and watermarks included. The seen reference is the
 old reference less the tokens that are not seen, counted as a multiset.
+
+Since 23 December 2026 (rule 18 of CONDITIONS-040.md) it also names the seen words that belong to a later copy of a
+running head or foot, by Poppler's words and their places alone (later_copies()), and the two halves of the words that
+the end of a line divides, by Poppler's lines alone (rule 19, divided()).
 """
 
 from __future__ import annotations
 
 import html
+import itertools
 import math
 import re
 import subprocess
@@ -39,6 +44,13 @@ WORD = re.compile(
     r'<word xMin="(-?[\d.]+)" yMin="(-?[\d.]+)" xMax="(-?[\d.]+)" yMax="(-?[\d.]+)">(.*?)</word>'
 )
 BOX = re.compile(r"Page\s+(\d+)\s+(MediaBox|CropBox|rot):\s+(.*)")
+HEIGHT = re.compile(r'width="[\d.]+" height="([\d.]+)"')
+EDGE = 1 / 8  # running heads stand in the top eighth of a page, running feet in the bottom eighth
+LEVEL = 3.0  # points between the heights of two copies of a running head, at most
+COPIES = 3  # pages on which it stands, at least
+PART = 1.5  # a gap wider than this many heights of a word parts the left, the middle and the right of a head
+LINE_OR_WORD = re.compile(r"<(line)\b|<word [^>]*>([^<]*)</word>")
+HYPHENS = "-\u00ad\u2010"  # the hyphen, the soft hyphen and U+2010, at the end of a line
 
 
 def transparent(span):
@@ -87,12 +99,9 @@ def pgm(path):
     return np.frombuffer(data[at : at + wide * high], dtype=np.uint8).reshape(high, wide)
 
 
-def boxes(pdf, scratch):
-    """[(crop, [[x0, y0, x1, y1, word, diff, area], ...])] per page: pdftotext's words, and for each the pixels of
-    its box that change when Ghostscript renders the page without text (diff, area None where a page did not
-    render)."""
-    import numpy as np
-
+def printed(pdf):
+    """[(crop, [[x0, y0, x1, y1, word], ...], height)] per page: the crop box in pdftotext's frame (None where pdfinfo
+    gives none), pdftotext's words and the height of the page as pdftotext gives it."""
     found = subprocess.run(
         ["pdftotext", "-bbox", str(pdf), "-"], capture_output=True, text=True, timeout=TIMEOUT, check=False
     ).stdout
@@ -112,7 +121,17 @@ def boxes(pdf, scratch):
             [float(a), float(b), float(c), float(d), html.unescape(t)]
             for a, b, c, d, t in WORD.findall(chunk)
         ]
-        pages.append((crop_frame(frames.get(n, {})), words))
+        size = HEIGHT.match(chunk)
+        pages.append((crop_frame(frames.get(n, {})), words, float(size[1]) if size else 0.0))
+    return pages
+
+
+def boxes(pdf, scratch):
+    """The pages of printed(), each word with two values more: the pixels of its box that change when Ghostscript
+    renders the page without text, and all pixels of its box (both None where a page did not render)."""
+    import numpy as np
+
+    pages = printed(pdf)
     with (
         tempfile.TemporaryDirectory(dir=scratch) as with_text,
         tempfile.TemporaryDirectory(dir=scratch) as without,
@@ -126,7 +145,7 @@ def boxes(pdf, scratch):
                 *flags,
             ]
             subprocess.run([*command, str(pdf)], capture_output=True, timeout=TIMEOUT, check=False)
-        for i, (_crop, words) in enumerate(pages, 1):
+        for i, (_crop, words, _height) in enumerate(pages, 1):
             one, two = Path(with_text) / f"p{i:05d}.pgm", Path(without) / f"p{i:05d}.pgm"
             a = pgm(one) if one.exists() else None
             b = pgm(two) if two.exists() else None
@@ -203,7 +222,7 @@ def glyphs(pdf, pages):
 
     result = []
     with pymupdf.open(pdf) as doc:
-        for n, (_crop, words) in enumerate(pages):
+        for n, (_crop, words, _height) in enumerate(pages):
             if n >= doc.page_count:
                 result.append(None)
                 continue
@@ -352,14 +371,113 @@ def reason(row, diff, area, inside):
     return None
 
 
+def edge_lines(crop, found, height, words):
+    """The lines in the top and in the bottom eighth of a page (of its crop box, where it has one), parted at wide
+    gaps: [(edge, distance of the line's middle from that edge, its tokens, the indices of its words)]."""
+    top, bottom = (crop[1], crop[3]) if crop else (0.0, height)
+    middle = [(w[1] + w[3]) / 2 for w in found]
+    out = []
+    for edge in ("top", "bottom"):
+        away = [y - top if edge == "top" else bottom - y for y in middle]
+        rows = []  # [distance of the first word, its words]
+        for j in sorted(range(len(found)), key=lambda j: (middle[j], found[j][0])):
+            if not 0 <= away[j] <= EDGE * (bottom - top):
+                continue
+            if rows and abs(away[j] - rows[-1][0]) <= (found[j][3] - found[j][1]) / 2:
+                rows[-1][1].append(j)
+            else:
+                rows.append((away[j], [j]))
+        for _, row in rows:
+            row.sort(key=lambda j: found[j][0])
+            lines = [[row[0]]]
+            for a, b in itertools.pairwise(row):
+                high = max(found[a][3] - found[a][1], found[b][3] - found[b][1])
+                if found[b][0] - found[a][2] > PART * high:
+                    lines.append([])
+                lines[-1].append(b)
+            for line in lines:
+                tokens = [t for j in line for t in words(found[j][4])]
+                if tokens:
+                    out.append((edge, sum(away[j] for j in line) / len(line), tokens, line))
+    return out
+
+
+def head_names(tokens, page):
+    """The names under which a line may be the same as a line of another page: its tokens with every number as "#"; of
+    a line of numbers alone, each number as it is or, for a page number, less the number of the page."""
+    numbers = [t.isascii() and t.isdigit() for t in tokens]
+    if not all(numbers):
+        return [tuple("#" if n else t for t, n in zip(tokens, numbers))]
+    if len(tokens) > 3:
+        return []  # the row of a table
+    return list(itertools.product(*((("stays", int(t)), ("grows", int(t) - page)) for t in tokens)))
+
+
+def later_copies(pages, words):
+    """Per page, the indices of the words that belong to a later copy of a running head or foot.
+
+    A running head or foot is a line in the top or the bottom eighth of a page whose words, numbers aside, stand at
+    the same height (from that edge of the page, 3 points apart at most) on three pages or more. A wide gap parts a
+    line, so that the left, the middle and the right of a head are each judged alone. A line of numbers alone is one
+    where each number stays the same or grows with the pages, as a page number does. The first copy in the order of
+    the pages is no later copy. The rule reads the page and knows of no reader."""
+    groups = defaultdict(list)  # (edge, name) -> [[height of the first copy, {page: [copy, ...]}], ...]
+    for n, (crop, found, height, *_) in enumerate(pages):
+        for edge, away, tokens, line in edge_lines(crop, found, height, words):
+            for name in head_names(tokens, n):
+                for group in groups[edge, name]:
+                    if abs(group[0] - away) <= LEVEL:
+                        break
+                else:
+                    group = [away, defaultdict(list)]
+                    groups[edge, name].append(group)
+                group[1][n].append(line)
+    later = [set() for _ in pages]
+    for _, copies in (group for found in groups.values() for group in found):
+        if len(copies) >= COPIES:
+            for n, line in [(page, line) for page in sorted(copies) for line in copies[page]][1:]:
+                later[n].update(line)
+    return later
+
+
+def divided(pdf, words):
+    """The words that the end of a line divides, in the order of the pages: [(first half, second half), ...], by the
+    tokenizer `words`. The lines and their order are Poppler's (pdftotext -bbox-layout), over the ends of columns and
+    pages too. The last word of a line ends with a hyphen after a letter, and the next line begins with a letter; the
+    halves are the last token of the one word and the first of the other. The page does not say whether the hyphen
+    belongs to the word. The rule knows of no reader."""
+    found = subprocess.run(
+        ["pdftotext", "-bbox-layout", str(pdf), "-"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=TIMEOUT,
+        check=False,
+    ).stdout
+    pairs, last, begins = [], "", False
+    for line, text in LINE_OR_WORD.findall(found):
+        if line:
+            begins = True
+            continue
+        word = unicodedata.normalize("NFKC", html.unescape(text))
+        if begins and last[-1:] in HYPHENS and last[-2:-1].isalpha() and word[:1].isalpha():
+            pair = [*words(last)[-1:], *words(word)[:1]]
+            if len(pair) == 2 and words(" ".join(pair)) == pair:
+                pairs.append(tuple(pair))
+        last, begins = word, False
+    return pairs
+
+
 def places(pdf, scratch, words):
     """Every word of a PDF where pdftotext puts it: per page a list of {"page", "box", "word", "reason", "unseen"},
     with `reason` the cause by which the word is not seen (None where it is seen, "second paint" where every token
-    of it is one) and `unseen` the tokens of it that are not seen, by the tokenizer `words`."""
+    of it is one), `unseen` the tokens of it that are not seen, by the tokenizer `words`, and `copies` those that are
+    seen and belong to a later copy of a running head or foot (later_copies())."""
     pages = boxes(pdf, scratch)
     status = glyphs(pdf, pages)
+    later = later_copies(pages, words)
     out = []
-    for n, (crop, found) in enumerate(pages):
+    for n, (crop, found, _height) in enumerate(pages):
         rows = status[n] if n < len(status) and status[n] is not None else None
         tokens = []  # [token, word index, reason]
         for j, word in enumerate(found):
@@ -401,6 +519,7 @@ def places(pdf, scratch, words):
                     "word": word[4],
                     "reason": hidden,
                     "unseen": [t for t, why in parts if why is not None],
+                    "copies": [t for t, why in parts if why is None] if j in later[n] else [],
                 }
             )
         out.append(page)

@@ -164,25 +164,27 @@ impl<'p> Walk<'p> {
             .and_then(|r| r.get("XObject"))
             .and_then(|x| pdf.held(x).ok());
         let xobjects = list.as_ref().and_then(|x| x.as_dict());
-        // Each open marked-content sequence, and whether it hides what it holds.
+        // Whether each open marked-content sequence, or one around it, hides
+        // what it holds.
         let mut marks: Vec<bool> = Vec::new();
         for operator in operators {
             if self.omitted.is_some() {
                 return;
             }
-            let shut = hidden || marks.contains(&true);
+            let off = marks.last() == Some(&true);
+            let shut = hidden || off;
             match operator {
                 Operator::BeginMarkedContentDict { tag, properties } => {
-                    let off = tag == "OC"
+                    let own = tag == "OC"
                         && resolve_and_check_ocg_excluded(
                             &properties,
                             resources,
                             Some(self.pdf),
                             self.off,
                         );
-                    marks.push(off);
+                    marks.push(off || own);
                 }
-                Operator::BeginMarkedContent { .. } => marks.push(false),
+                Operator::BeginMarkedContent { .. } => marks.push(off),
                 Operator::EndMarkedContent => {
                     marks.pop();
                 }
@@ -212,7 +214,7 @@ impl<'p> Walk<'p> {
                 _ => {}
             }
         }
-        self.unsure |= marks.contains(&true);
+        self.unsure |= marks.last() == Some(&true);
     }
 
     fn draw(

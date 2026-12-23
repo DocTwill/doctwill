@@ -325,7 +325,7 @@ def _chart(package: Package, part: str, sheet: str, corners: dict[str, dict[str,
         elif "title" in path and "plotArea" not in path and "legend" not in path:
             if tag in ("t", "v"):
                 title.add(text)
-            elif tag == "p":
+            elif tag in ("p", "br"):
                 title.start("r", {})
                 title.add("\n")
         elif current is not None and "ser" in path:

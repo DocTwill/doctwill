@@ -6,6 +6,7 @@ use crate::{
     visibility::{Hidden, flagged},
 };
 mod analysis;
+mod container;
 mod describe;
 mod forms;
 mod lex;
@@ -23,7 +24,7 @@ use std::{
     io::{Cursor, Read},
     sync::LazyLock,
 };
-pub(crate) use values::private;
+pub(crate) use values::{mentions, password};
 use zip::ZipArchive;
 
 type Package<'a> = ZipArchive<Cursor<&'a [u8]>>;

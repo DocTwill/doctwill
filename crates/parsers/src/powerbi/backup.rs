@@ -1,7 +1,7 @@
 //! The MS-XLDM §2.1 header, virtual directory and log identify the catalogue.
 //! Only byte ranges are used. The server paths in the log are never opened.
 use super::*;
-use roxmltree::Node;
+use crate::tree::Node;
 use std::{io::Read, ops::Range};
 
 const SIGNATURE: &str = "STREAM_STORAGE_SIGNATURE_)!@#$%^&*(";

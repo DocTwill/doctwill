@@ -80,7 +80,7 @@ impl RangeEntry {
 #[derive(Clone, Debug)]
 pub struct CMap {
     /// Individual character mappings from bfchar sections
-    chars: HashMap<u32, String>,
+    chars: crate::NumberMap<u32, String>,
     /// In a mixed-width codespace, keep short sources independent of
     /// the two-byte sources containing a leading zero (ISO 32000-1 §9.7.5).
     short: Option<HashMap<u8, String>>,
@@ -175,6 +175,14 @@ impl CMap {
             signs.filter_map(|sign| Some((run.start + (sign - run.target), char::from_u32(sign)?)))
         });
         listed.chain(runs)
+    }
+
+    /// Added by DocTwill: whether a text of the table has such a character. Of a run of codes only the ends are asked.
+    pub(super) fn has(&self, is_such: impl Fn(char) -> bool) -> bool {
+        let ends = |run: &RangeEntry| [run.target, run.target.saturating_add(run.end - run.start)];
+        let runs = self.ranges.iter().flat_map(ends);
+        let mut runs = runs.filter_map(char::from_u32);
+        self.chars.values().any(|text| text.contains(&is_such)) || runs.any(&is_such)
     }
 
     /// The codes that stand for this character alone.
@@ -431,7 +439,7 @@ impl CMap {
     /// Create a new empty CMap.
     fn new() -> Self {
         CMap {
-            chars: HashMap::new(),
+            chars: Default::default(),
             short: None,
             empty_sources: Default::default(),
             ranges: Vec::new(),

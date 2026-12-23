@@ -9,6 +9,7 @@ import gzip
 import io
 import re
 import struct
+import time
 import zipfile
 
 import doctwill
@@ -149,6 +150,27 @@ def test_the_text_of_a_metafile_in_a_word_file_is_read_without_ocr():
     reader = Reader()
     doc = doctwill.load_bytes("plan.docx", data, ocr=reader)
     assert len(reader.seen) == 1 and "Gruppe" not in doc.content and "OCR answer" in doc.content
+
+
+def test_an_exponent_in_a_drawing_stays_with_its_number(tmp_path):
+    # Office draws it in smaller letters right behind the number, two fifths of a letter higher.
+    large, small = font(1, 20), font(2, 13)
+    drawing = emf(
+        emr(22, pack("I", 24)),  # The places of the texts are those of their baselines.
+        *(large, run(10, 40, "Load 10"), small, run(80, 32, "-6", 7), large, run(94, 40, " kg CO")),
+        *(small, run(154, 43, "2", 7), large, run(161, 40, ", 1"), small, run(191, 32, "st", 7)),
+        *(large, run(10, 90, "Costs 1,234"), small, run(120, 82, "2", 7)),
+        *(large, run(10, 140, "10"), small, run(30, 127, "3", 7)),  # As on the axis of a chart
+    )
+    path = tmp_path / "plan.docx"
+    path.write_bytes(word(("emf", drawing)))
+    doc = doctwill.load(path)
+    text = "Load 10<sup>-6</sup> kg CO<sub>2</sub>, 1st\nCosts 1,234<sup>2</sup>\n10<sup>3</sup>"
+    (block,) = [b for b in doc.to_dict()["blocks"] if b.get("reading") == 0]
+    assert doc.content[block["start"] : block["end"]] == text
+    assert "Load 10⁻⁶ kg CO₂, 1st\nCosts 1,234²\n10³" in doctwill.convert(path, to="text")
+    (item,) = doctwill.ingest(path)
+    assert any("Load 10^-6 kg CO2, 1st" in packet["index_text"] for packet in item.chunks)
 
 
 def test_a_picture_without_text_records_stays_a_picture():
@@ -827,6 +849,31 @@ def test_binary_ppt_reads_metafiles_and_withholds_what_is_cropped_or_drawn_at_no
         }
     )
     silent(deck_zero, "zero.ppt")
+
+
+def test_a_picture_that_many_shapes_show_is_read_once():
+    from test_hidden_pictures import compound_file, padded, ppt_slide
+
+    def deck(drawing, count):
+        shapes = b"".join([ppt_picture_shape(1)] * count)
+        slide = padded(ppt_slide("Intro", shapes))
+        return compound_file({"PowerPoint Document": slide, "Pictures": padded(ppt_emf_blip(drawing))})
+
+    # What may be hidden is not told, and nobody looks for it again in the next shape.
+    words = (run(20, 20 + n % 100, f"LEAK {n}") for n in range(6000))
+    covered = emf(font(1, 8), *words, box(0, 0, 319, 159))
+    start = time.process_time()
+    silent(deck(covered, 400), "covered.ppt")
+    assert time.process_time() - start < 4
+    # The runs without letters count once, as those that are read do.
+    signs = emf(font(1, 20, "Symbol", 2), run(10, 80, "abc"), run(10, 110, "def"))
+    for name, data in (("signs.ppt", deck(signs, 3)), ("signs.docx", word(*[("emf", signs)] * 3))):
+        doc = doctwill.load_bytes(name, data)
+        assert doc.warnings[0] == (
+            "Left out 2 runs of text in a picture: "
+            "a symbol font or glyph numbers do not say which characters they draw."
+        )
+        assert doc.metadata["incomplete"] and not doc.to_dict().get("readings")
 
 
 def test_binary_ppt_resolves_pib_through_bstore_fbse_offsets():

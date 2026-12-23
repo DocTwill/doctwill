@@ -14,6 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from ._contents import listed, stretches
 from ._convert import Source, _least, _limits, _parsed, _workers
 from ._index import passage
 from ._native import (
@@ -24,6 +25,7 @@ from ._native import (
     _DeckArchive,
     _json_left,
     _TokenCounter,
+    _typed_scripts,
     count_tokens,
     route,
     token_ends,
@@ -42,7 +44,12 @@ Status = Literal["ok", "partial", "needs_ocr", "empty", "unsupported", "failed",
 
 @dataclass
 class IngestedDocument:
-    """One input’s status, packets, warnings and hidden counts. Video processing can add metadata and readings."""
+    """One input’s status, packets, warnings and hidden counts.
+
+    With OCR or recordings, `readings` holds what was read, refused or left out, and `reading` in the evidence of
+    a packet counts in it from zero. `metadata` then has the counts of OCR and the tokens, or all that a recording
+    adds.
+    """
 
     path: str
     status: Status
@@ -66,6 +73,16 @@ class IngestedDocument:
 
 
 _ordinary = count_tokens
+
+# What OCR says of a whole document.
+_OCR = ("ocr", "token_usage", "token_usage_cached")
+
+
+def _told(meta):
+    """The metadata that the result of a document shows: all with recordings, else what OCR did."""
+    if "video" in meta:
+        return meta
+    return {key: meta[key] for key in _OCR if key in meta} if "ocr" in meta else {}
 
 
 def _broken_zip():
@@ -109,20 +126,20 @@ class _Name:
             self.name, self.suffix = name, name[dot:] if 0 < dot < len(name) - 1 else ""
 
 
-def _graph(doc, data, name, ocr, notes=()):
+def _graph(doc, data, name, ocr, notes=(), meta=None):
     # The passages give the speaker notes of each shown slide: what the speaker says there is part of what the
     # deck tells, as the notes of cells are part of what a workbook tells. The native reader gives them beside
     # its document.
-    meta = doc.metadata
+    meta = doc.metadata if meta is None else meta
     fmt = meta["format"]
     graph = DocumentGraph(name.name, meta["sha256"])
     if fmt == "pptx" and ocr is None:
         deck = data if isinstance(data, _DeckArchive) else io.BytesIO(data)
         _slides(graph, deck, None, True, native=doc, notes=notes)
     elif fmt in ("docx", "pdf"):
-        _pages(graph, name, ocr, doc)
+        _pages(graph, name, ocr, doc, meta)
     else:
-        _native_graph(graph, name, ocr, doc, notes)
+        _native_graph(graph, name, ocr, doc, notes, meta)
     return graph
 
 
@@ -221,7 +238,7 @@ def _packets(doc, graph, size, kinds=None, meta=None):
     # A page heading belongs to one report page. Joining adjacent pages,
     # model entries or expressions would also give them a shared citation.
     powerbi = meta.get("format") in {"pbix", "pbit", "pbip", "pbir", "bim", "tmdl"}
-    name = "" if powerbi else title(doc, graph)
+    name = "" if powerbi else title(doc, graph, meta)
     room = tokens(name) + 1 if name else 0
     if room > size // 4:
         name, room = "", 0
@@ -240,14 +257,17 @@ def _packets(doc, graph, size, kinds=None, meta=None):
     ]
     # Each cited block gets its place in the passage, so that a unit can cite exactly its own blocks.
     texts = {source._ids[b.id]: b.line if "level" in b.attributes else b.text for b in graph.blocks if b.text}
+    contents = {source._ids[key] for key in listed(graph.blocks)}
     for packet in packets:
-        _finish(packet, name, texts, cost, size, budget)
+        _finish(packet, name, texts, cost, size, budget, contents)
         # Index the table heading once. The citation and the packet shown
         # to readers still identify the table on every continuation.
         if powerbi and packet.get("kind") == "table" and packet.get("evidence"):
             ref = packet["evidence"][0]
             if ref.get("row", 0) > 2 and (index := packet.get("index_text")):
-                packet["index_text"] = index.removeprefix(f"Stored data · {ref.get('sheet')}\n")
+                packet["index_text"] = index.removeprefix(
+                    _typed_scripts(f"Stored data · {ref.get('sheet')}\n")
+                )
     separate_tables(packets)
     return packets
 
@@ -258,24 +278,31 @@ def _packet_budget(size):
     return min(sys.maxsize, max(4096, size * 8))
 
 
-def _finish(packet, name, texts, measure, size, budget):
-    """Add the title and the places of the cited blocks. Where the packet would exceed its budget, give up
-    what is worth least first: the places, then the title in the index text, then the title itself."""
+def _finish(packet, name, texts, measure, size, budget, contents=()):
+    """Add the title, the places of the cited blocks and those of `contents`. Where the packet would exceed its
+    budget, give up what is worth least first: the places, then the title in the index text, then the title itself."""
     before = packet.get("index_text")
     placed = place(packet, texts)
+    lists = stretches(packet, contents, texts) if contents else []
+    if lists:
+        packet["contents"] = lists
     index = lead(packet, name, measure, size) if name else None
     if name:
         packet["document"]["title"] = name
     if index:
         packet["index_text"] = index
     left, packet._left = packet._left, None
-    if not (placed or name) or (left is not None and _roomy(packet, left, name, index)):
+    if not (placed or name or lists) or (left is not None and _roomy(packet, left, name, index)):
         return
     if _fits(packet, budget, measure):
         return
     if placed:
         for entry in packet["evidence"]:
             entry.pop("span", None)
+        if _fits(packet, budget, measure):
+            return
+    if lists:
+        del packet["contents"]
         if _fits(packet, budget, measure):
             return
     if index:
@@ -292,8 +319,10 @@ def _finish(packet, name, texts, measure, size, budget):
 def _roomy(packet, left, name, index):
     """Whether what a packet gets at the end certainly fits into what it left of its budget: the title, the index text
     that shows it, and the places."""
-    # `,"span":[12345,12345]`
-    left -= (12 + 2 * len(str(len(packet["text"])))) * len(packet["evidence"])
+    # `,"span":[12345,12345]`, and `,"contents":[[12345,12345]]`
+    left -= (12 + 2 * len(str(len(packet["text"])))) * (
+        len(packet["evidence"]) + len(packet.get("contents", ())) + 1
+    )
     return left > 0 and _json_left({"title": name, "index_text": index or ""}, left) is not None
 
 
@@ -397,8 +426,8 @@ def _workbook(name, reader_name, size, notices, doc, packets, lost):
         chunks,
         list(dict.fromkeys([*notices, *lost, *doc.warnings])),
         hidden_content=meta.get("hidden_content", {}),
-        metadata=meta if "video" in meta else {},
-        readings=doc.readings if "video" in meta else [],
+        metadata=_told(meta),
+        readings=doc.readings,
     )
 
 
@@ -430,7 +459,7 @@ def _one(
         **(limits or {}),
     }
     # The native reader finds the text encoding the way load() does and says what it inferred.
-    if fmt in ("xlsx", "xlsm"):
+    if fmt in ("xlsx", "xlsm", "slk", "dif", "gnumeric"):
         loader = Loader(
             include_formulas=True,
             include_workflows=True,
@@ -465,16 +494,16 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         meta["sha256"],
         warnings=notices + list(doc.warnings),
         hidden_content=meta.get("hidden_content", {}),
+        metadata=_told(meta),
+        readings=doc.readings,
     )
-    if "video" in meta:
-        result.metadata, result.readings = meta, doc.readings
     if doc._is_picture() and not any(b.get("reading") is not None for b in doc.blocks):
         result.status = "needs_ocr"
         result.warnings.append("No usable image transcription.")
         return result
     linked = []
     try:
-        graph = _graph(doc, data, reader_name, ocr, notes)
+        graph = _graph(doc, data, reader_name, ocr, notes, meta)
         graph.filename = path.name
         result.chunks = _packets(doc, graph, size, meta=meta)
         if meta.get("format") == "xls" and "workflows" in meta:

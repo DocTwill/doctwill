@@ -5,30 +5,31 @@ pub use batch::{Batch, BatchItem, BatchOptions, InputFile, InputFiles, Timeout};
 #[doc(hidden)]
 pub use batch::{BatchInput, Inputs, before_ocr, start_ocr, stop_batch};
 pub use doctwill_chunking::{
-    Chunk, Passage, Piece, Room, Style, Titles, chunks, index_rows, index_text, passages,
+    Chunk, Pair, Passage, Piece, Room, Style, Titles, chunks, index_rows, index_text, passages,
     table_pieces, titled_pieces,
 };
 #[doc(hidden)]
 pub use doctwill_chunking::{plain_index_rows, plain_index_text, table_values};
 #[doc(hidden)]
 pub use doctwill_core::scripts::{
-    plain as plain_marks, plain_of as plain_scripts, typed_of as typed_scripts, typed_title,
+    costs as costly_signs, held as held_signs, plain as plain_marks, plain_of as plain_scripts,
+    released as released_signs, typed_of as typed_scripts, typed_signs, typed_title,
 };
 pub use doctwill_core::{
     AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,
     ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,
 };
 #[doc(hidden)]
-pub use doctwill_core::{plain::described, quietly, reading, shorter_names};
-#[doc(hidden)]
-pub use doctwill_parsers::route::input as route_input;
+pub use doctwill_core::{plain::described, quietly, reading, shorter_names, silent::cleared};
 pub use doctwill_parsers::route::{archive, describe, guess_encoding, label, route};
+#[doc(hidden)]
+pub use doctwill_parsers::route::{input as route_input, is_workbook};
 pub use doctwill_parsers::{
     Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff, workbooks,
     xls_book,
 };
 #[doc(hidden)]
-pub use doctwill_parsers::{Digest, beside, page_table, picture_titles};
+pub use doctwill_parsers::{Digest, beside, names_contents, page_table, picture_titles};
 pub use doctwill_renderers::{Output, render};
 pub use input::PathError;
 use input::{open_file, read_bytes};
@@ -83,12 +84,22 @@ impl Loader {
         doctwill_parsers::project_input(path, data, self.options.limits)
     }
 
-    /// [Self::load] for a caller that may need no more than the text. A digest that takes longer
-    /// than the document comes after it, and until then its place in the metadata is empty.
+    /// [Self::load] for a caller that may need no more than the text. The digest of the file comes
+    /// when it is asked for, and until then its place in the metadata is empty.
     #[doc(hidden)]
     pub fn begin(&self, path: impl AsRef<Path>) -> Result<(Document, Option<Digest>)> {
         let path = path.as_ref();
-        self.services.begin(path, self.read(path)?, self.options)
+        self.begin_bytes(path, self.read(path)?)
+    }
+
+    /// The same for buffered input.
+    #[doc(hidden)]
+    pub fn begin_bytes(
+        &self,
+        name: impl AsRef<Path>,
+        data: Vec<u8>,
+    ) -> Result<(Document, Option<Digest>)> {
+        self.services.begin(name.as_ref(), data, self.options)
     }
 
     /// Read buffered input. A signature takes precedence over the name. A known text

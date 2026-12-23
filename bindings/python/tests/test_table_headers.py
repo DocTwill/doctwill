@@ -296,6 +296,53 @@ def test_a_row_of_data_that_differs_by_chance_is_no_row_of_names(tmp_path, rows)
     assert read(tmp_path, rows)[1] == []
 
 
+HOURS = "9:00|9:30|10:00|10:30|11:00|Lunch|12:30|1:00"
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # Everybody has lunch at the same time.
+        [
+            f"Room|{HOURS}",
+            "4b||Ann|||Bob|Lunch|Bob|",
+            "5a|Cem||Ann|Ann||Lunch||Dora",
+            "5c||Bob|Bob|Cem||Lunch||",
+        ],
+        # A cross is the numeral of a month as well.
+        ["Part|I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII"]
+        + [f"{name}|{'|' * n}X|X{'|' * (10 - n)}" for n, name in enumerate(WORDS[:10])],
+        [
+            "Dial|Reach|01|02|03",
+            "Slow|2 to 40 s|05|10|03",
+            "Hold|1 to 60 s|10|10|06",
+            "Warn|0 to 10 s|03|04|03",
+        ],
+        ["Yard|Week 6|Week 8|Week 10|Week 12|Week 14"]
+        + [f"{name}|dry|dry|{'wet' if n % 3 else 'dry'}|dry|closed" for n, name in enumerate(WORDS)],
+        # The names count on above the second half of the values.
+        ["n|0|1|2|3|4|5", "2ⁿ|1|2|4|8|16|32", "n|6|7|8|9|10|11", "2ⁿ|64|128|256|512|1024|2048"],
+    ],
+)
+def test_cells_that_count_up_name_their_columns(tmp_path, rows):
+    assert read(tmp_path, rows) == (rows[0].split("|"), [1])
+
+
+def test_the_days_of_a_calendar_name_no_columns(tmp_path):
+    days = [*range(1, 32), *range(1, 5)]
+    weeks = [days[at : at + 7] for at in range(0, 35, 7)]
+    for form in ("{}", "{:02}"):
+        march = ["|".join(form.format(day) for day in week) for week in weeks]
+        assert read(tmp_path, march)[1] == []
+        names = "Mo|Tu|We|Th|Fr|Sa|Su"
+        assert read(tmp_path, [names, *march]) == (names.split("|"), [1])
+    # Neither do the times of the first ferry.
+    ferries = [
+        f"{name} quay|{'|'.join(f'{hour}:{n}5' for hour in range(6, 12))}" for n, name in enumerate(WORDS[:6])
+    ]
+    assert read(tmp_path, ferries)[1] == []
+
+
 def test_merged_names(tmp_path):
     writer = pytest.importorskip("xlsxwriter")
     path = tmp_path / "t.xlsx"
@@ -563,6 +610,39 @@ LOSS = ("Loss of power in percent, by the distance from the coast in kilometres"
             ["Page", "Speed / m/s", "Damping / by length / 900", "Damping / by length / 1500"],
             [1, 2, 3],
         ),
+        # The other names go on beside those that reach down.
+        (
+            [
+                ["No. of", ("Ship", 1, 2), ("Length", 1, 2), "Owner and", ("Crew", 1, 2)],
+                ["the list", "harbour"],
+            ]
+            + [[f"{n}", f"Boat {n}", f"{n}7.5", f"Town of Hook {n}", f"{n + 3}"] for n in range(1, 7)],
+            ["No. of / the list", "Ship", "Length", "Owner and / harbour", "Crew"],
+            [1, 2],
+        ),
+        (
+            [[("Name", 1, 2), ("Trip", 2, 1), ("Hours", 1, 2), ("Crew", 1, 2)], ["from", "to"]]
+            + [[f"Boat {n}", f"{n} May", f"{n + 2} May", f"{n}8", f"{n + 3}"] for n in range(1, 7)],
+            ["Name", "Trip / from", "Trip / to", "Hours", "Crew"],
+            [1, 2],
+        ),
+        (
+            [
+                ["Canton", ("People", 1, 2), ("Homes", 1, 2), ("Homes by number of people", 3, 1)],
+                ["", "1", "2", "3"],
+            ]
+            + [[f"Town {n}", f"{n}7,833", f"{n},420", f"{n}86", f"{n}10", f"{n}39"] for n in range(1, 7)],
+            ["Canton", "People", "Homes", *(f"Homes by number of people / {n}" for n in (1, 2, 3))],
+            [1, 2],
+        ),
+        # Fewer than half of them reach down, beside the first of the values.
+        (
+            [[("Region", 1, 3), ("Year", 1, 3), "Ship", "Harbour", "Owner"]]
+            + [[f"Boat {n}", f"Hook {n}", f"Town {n}"] for n in range(1, 3)]
+            + [["South", "2024", f"Raft {n}", f"Quay {n}", f"Firm {n}"] for n in range(1, 6)],
+            ["Region", "Year", "Ship", "Harbour", "Owner"],
+            [1],
+        ),
         # Each record says in its first row how it is divided.
         (
             [["Site", "Shops", "Doors"]]
@@ -579,6 +659,154 @@ LOSS = ("Loss of power in percent, by the distance from the coast in kilometres"
 @pytest.mark.parametrize("marked", [0, 1])
 def test_names_end_where_their_merged_cells_end(tmp_path, rows, names, header, marked):
     assert of_merged(tmp_path, rows, marked) == (names, header)
+
+
+COUNT = ["", "(1)", "(2)", "(3)", "(4)"]
+KINDS = ["", "OLS", "IV", "OLS", "IV"]
+WAGES = ["", ("Log of wage", 2, 1), ("Hours of work", 2, 1)]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        [COUNT],
+        [["Variable", *COUNT[1:]]],
+        [["", "Model 1", "Model 2", "Model 3", "Model 4"]],
+        [COUNT, KINDS],
+        [WAGES, COUNT],
+        [WAGES, COUNT, KINDS],
+        [["", ("Dependent variable", 4, 1)], COUNT],
+    ],
+)
+@pytest.mark.parametrize("star", ["*", "†", "\u2217", "<sup>*</sup>"])
+def test_numbers_with_the_stars_of_a_test_are_values(tmp_path, names, star):
+    rows = [
+        ["Education", f"0.081{star}{star}", f"0.112{star}", "0.104", f"0.093{star}"],
+        ["", "(0.012)", "(0.031)", "(0.029)", "(0.041)"],
+        ["Experience", f"-0.022{star}", "0.019", f"-0.020{star}{star}", "0.018"],
+        ["", "(0.010)", "(0.011)", "(0.012)", "(0.013)"],
+        ["Observations", "1,204", "1,204", "988", "988"],
+    ]
+    assert of_merged(tmp_path, [*names, *rows])[1] == [*range(1, len(names) + 1)]
+
+
+def test_numbers_in_brackets_name_columns_only_if_they_count_them(tmp_path):
+    def of(*numbers):
+        rows = [["Harbours", *numbers], *([f"Berths {n}", f"{n}7", f"{n}2", f"{n}9"] for n in range(3, 9))]
+        return of_merged(tmp_path, rows)[1]
+
+    assert of("(1)", "(2)", "(3)") == [1]
+    # Losses, and the numbers of notes
+    assert not of("(4)", "(5)", "(6)") and not of("(1)", "(3)", "(5)") and not of("1", "2", "3")
+
+
+def balance(fields, *counts):
+    """A balance sheet as offices print it: fields of the form above it, and a row that counts its columns."""
+
+    def line(code, label, *values, end):
+        return [code, (label, 5, 1), *values, (end, 3, 1)]
+
+    count = [line("", *counts[:-1], end=counts[-1])] if counts else []
+    return [
+        *fields,
+        line("", "Assets", "Line", "At the start of the year", end="At its end"),
+        *count,
+        ["", ("I. Fixed assets", 10, 1)],
+        *(
+            line(str(n), f"Asset {n}", str(n), f"{n + 7},134", end=f"{n * 2},569")
+            for n in range(1000, 1040, 10)
+        ),
+    ]
+
+
+BLANK = [""] * 5
+DATE = [
+    ["", "", "", "as of", "2025-12-31", "(day)", *BLANK],
+    [*BLANK, "Form 1", "", "Code", ("1801001", 3, 1)],
+]
+BUDGET = [["", ("on 1 April 2026", 6, 1), "Form no.", ("2 (budget)", 3, 1)], ["", ("Office: Ferries", 10, 1)]]
+
+
+@pytest.mark.parametrize("fields", [DATE, BUDGET])
+@pytest.mark.parametrize(
+    "counts",
+    [
+        ("1", "2", "3", "4"),
+        ("1", "2", "3", "4 = 3 + 2"),
+        ("1.", "2.", "3.", "4."),
+        ("A", "B", "1", "2"),
+        ("А", "Б", "1", "2 (1+3)"),
+    ],
+)
+def test_the_names_stand_above_the_row_that_counts_the_columns(tmp_path, fields, counts):
+    names, header = of_merged(tmp_path, balance(fields, *counts))
+    assert header == [3]
+    assert names == ["", *["Assets"] * 5, "Line", "At the start of the year", *["At its end"] * 3]
+
+
+@pytest.mark.parametrize("counts", [("1", "2", "4", "5"), ("0", "1", "2", "3"), ("1.1", "1.2", "1.3", "1.4")])
+def test_other_numbers_below_a_row_of_words_count_no_columns(tmp_path, counts):
+    without = of_merged(tmp_path, balance(DATE))
+    assert of_merged(tmp_path, balance(DATE, *counts)) == without
+
+
+def test_the_names_above_the_count_can_leave_rows_empty_beside_taller_ones(tmp_path):
+    rows = [
+        [("Item", 1, 3), "Code", ("Line", 1, 3), ("Approved for the year", 1, 3), ("Paid", 2, 1)],
+        ["or", ("in the period", 2, 1)],
+        ["part", ("", 2, 1)],
+        ["1", "2", "3", "4", ("5", 2, 1)],
+        *([f"Wages {n}", f"{n}100", f"{n}0", f"{n}6,100", (f"{n}3,054", 2, 1)] for n in range(2, 8)),
+    ]
+    names, header = of_merged(tmp_path, rows)
+    assert header == [1, 2, 3]
+    assert names == [
+        "Item",
+        "Code / or / part",
+        "Line",
+        "Approved for the year",
+        *["Paid / in the period"] * 2,
+    ]
+    # A row with a gap right above the count is no part of such names.
+    log = [
+        ["a", "b", "c", "d"],
+        ["Some", "Log", "", "bold"],
+        ["1", "2", "3", "4"],
+        ["fixed", "20", "30", "40"],
+    ]
+    assert of_merged(tmp_path, log)[1] == [1]
+
+
+def test_a_note_beside_many_rows_makes_no_names_of_them_above_a_count(tmp_path):
+    rows = [["Ship", "Harbour", ("Kept by the guard", 1, 10)]]
+    rows += [[f"Boat {name}", f"{name} town"] for name in (*MEMBERS, *MEMBERS)][:9]
+    rows += [["1", "2", "3"], *([f"Raft {n}", f"{n}7", f"{n}2"] for n in range(1, 5))]
+    assert len(of_merged(tmp_path, rows)[1]) < 2
+
+
+def test_a_table_keeps_its_names_above_another_one_whose_columns_are_counted(tmp_path):
+    first = [["Ship", "Crew", "Length", "Year"]]
+    first += [[f"Boat {n}", f"{n + 3}", f"{n}7.5", f"19{n}5"] for n in range(1, 9)]
+    second = [["Harbour", "Depth", "Berths", "Owner"], ["1", "2", "3", "4"], ["Hook", "11", "7", "town"]]
+    assert of_merged(tmp_path, [*first, *second]) == (first[0], [1])
+
+
+def test_a_calendar_keeps_the_days_of_the_week_above_its_first_month(tmp_path):
+    def month(name, first, last):
+        days = [""] * first + [f"{n:02}" for n in range(1, last + 1)]
+        return [[name], [*"MTWTFSS"], *(days[at : at + 7] for at in range(0, len(days), 7)), [""]]
+
+    # The first of May is a Monday, so its first week counts the columns.
+    rows = [*month("January", 6, 31), *month("May", 0, 31), *month("September", 4, 30)]
+    assert of_merged(tmp_path, rows)[1] == [2]
+
+
+def test_the_names_of_one_table_of_a_form_name_no_columns_of_the_next(tmp_path):
+    costs = balance(DATE, "1", "2", "3", "4")
+    goals = [[cell if cell != ("Assets", 5, 1) else ("Goals", 5, 1) for cell in row] for row in costs[2:]]
+    assert of_merged(tmp_path, [*costs, *goals])[1] != [3]
+    # The same names can come again on the next page.
+    assert of_merged(tmp_path, [*costs, *costs[2:]])[1] == [3]
 
 
 JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:", "Ruler, pencil"]]
@@ -838,6 +1066,45 @@ MEMBERS = ["Ada Berg", "Ben Dale", "Cleo Fox", "Dan Holm", "Eva Lund", "Finn Moe
         # A unit, or where to sign and write a name, explains no names.
         ([[("5.", 1, 2), ("What the money is spent on:", 3, 1)], ["(in euros)", "", ""]], []),
         ([[("Head of the yard", 1, 2), "________", "A. Berg"], ["(signature)", "(name)"]], []),
+        # Nobody has filled in the bill, and only the sums stand in several cells.
+        (
+            [["Number", ("What it is", 2, 1), "Price", "Pieces", ("Total", 3, 1)]]
+            + [["", ("", 2, 1), "", "", ("- €", 3, 1)]] * 8
+            + [["", "", (text, 3, 1), ("- €", 3, 1)] for text in ("Sum", "Tax of 20 %", "To be paid")],
+            [1],
+        ),
+        # The amounts of several lines stand in one cell, some behind the sign of the currency.
+        (
+            [[("What it is", 2, 1), ("Harbour fund", 3, 1), ("Water fund", 3, 1), ("Total", 2, 1)]]
+            + [
+                [
+                    (f"To {name}", 3, 1),
+                    "$",
+                    f"{n},200 - 300",
+                    (f"- {n}45 60", 3, 1),
+                    (f"{n},200 45 360", 2, 1),
+                ]
+                for n, name in enumerate(MEMBERS, 1)
+            ],
+            [1],
+        ),
+        # Below the first rows another part has names of its own.
+        (
+            [bold(*pairs("Property", "Value"))]
+            + [pairs(f"{text} of the yard", f"{text} oak") for text in ("Floor", "Roof", "Gate", "Fence")]
+            + [bold("Property", ("Measured", 2, 1), "Unit")]
+            + [[f"Length {name}", (f"about {n}0", 2, 1), "mm"] for n, name in enumerate(MEMBERS, 1)],
+            [1],
+        ),
+        # A line of a form stands above the names.
+        (
+            [[("Second year, spring", 4, 1)], pairs("Fee for the boat", "Yes")]
+            + [["Course", ("Title", 2, 1), "Hours"]]
+            + [
+                [f"SE {n}601", (f"Sailing with {name}", 2, 1), f"{n}.00"] for n, name in enumerate(MEMBERS, 1)
+            ],
+            [3],
+        ),
         # The answers of a form name nothing, also where they are numbers.
         (
             [
@@ -853,6 +1120,40 @@ MEMBERS = ["Ada Berg", "Ben Dale", "Cleo Fox", "Dan Holm", "Eva Lund", "Finn Moe
     ],
 )
 def test_names_stay_above_cells_that_are_cut_in_other_places(tmp_path, rows, header):
+    assert of_merged(tmp_path, rows)[1] == header
+
+
+CHANCES = "Many people at the harbour know the boats and would like to learn how to mend them."
+
+
+@pytest.mark.parametrize(
+    ("rows", "header"),
+    [
+        ([[("Outside", 1, 2), "Chances", "Risks"], [CHANCES, CHANCES.replace("Many", "Few")]], [1]),
+        # Nothing stands above the codes beside the label.
+        (
+            [[("Shutter", 1, 9), "", "60 pictures", "50 pictures", ("Iris", 1, 6), "", ""]]
+            + [[f"1{n:X}", f"1/{20 - n}000", f"1/{20 - n}00", f"{n}", f"F{14 - n}"] for n in range(8, 13)]
+            + [[f"0{n:X}", f"1/{n}00", f"1/{n}0"] for n in (12, 11, 10)],
+            [1],
+        ),
+        (
+            [[("Depth", 1, 6), "North", "South", ("Width", 1, 6)]]
+            + [[f"{n}2", f"{n}8"] for n in range(1, 6)]
+            + [[f"Hook {n}", f"{n}30", f"{n}41", f"{n}9"] for n in range(1, 6)],
+            [1],
+        ),
+        # A single text goes on from the page before.
+        (
+            [[("b) c) d)", 1, 4), "", "and written down"]]
+            + [[f"Rule {name}", f"The {name} is kept in the shed"] for name in WORDS[:3]]
+            + [[("e) f)", 1, 3), f"Rule {WORDS[3]}", "The key is kept by the guard"]]
+            + [[f"Rule {name}", f"The {name} is kept in the hall"] for name in WORDS[4:6]],
+            [],
+        ),
+    ],
+)
+def test_names_beside_a_label_that_reaches_down(tmp_path, rows, header):
     assert of_merged(tmp_path, rows)[1] == header
 
 

@@ -22,6 +22,7 @@ LATER = [
     ["שישי", "152", "5093", "שביתה קצרה"],
     ["שביעי", "188", "6621", "קיץ ארוך"],
 ]
+SEASONS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שביעי", "שמיני"]
 
 
 def grid(rows, *, first, top=250, spans=None):
@@ -119,3 +120,35 @@ def test_the_names_go_on_with_a_table_that_begins_on_the_same_side(tmp_path, the
     else:
         assert links == []
         assert fields(doc) == [HEAD, *ROWS, *LATER], doc.content
+
+
+@pytest.mark.parametrize("first", ["right", "left"])
+@pytest.mark.parametrize("around", [True, False], ids=["Hebrew page", "alone"])
+def test_a_table_without_rules_begins_where_its_rows_are_begun(tmp_path, first, around):
+    """Most of its cells are numbers, so that it is found by their places."""
+    names = ["רבעון", "ספינות", "מטען", "עובדים"]
+    rows = [
+        names,
+        *([word, str(128 + 37 * n), str(4310 + 91 * n), str(31 + 11 * n)] for n, word in enumerate(SEASONS)),
+    ]
+    _, shows = grid(rows, first=first, top=240)
+    lines = ["הדוח השנתי של הנמל מציג את הפעילות בשנה", "לפי רבעונים והטבלה מסכמת את מספר הספינות"]
+    shows += [(line, 380, 282 - 14 * n) for n, line in enumerate(lines)] * around
+    doc = load(tmp_path, ([], shows))
+    assert fields(doc) == rows, doc.content
+
+
+@pytest.mark.parametrize("first", ["right", "left"])
+@pytest.mark.parametrize("rules", ["columns", "broken"])
+def test_a_grid_that_is_not_closed_begins_where_its_rows_are_begun(tmp_path, first, rules):
+    """No rules between the rows, or upright ones that do not reach those between the rows."""
+    lines, shows = grid([HEAD, *ROWS], first=first)
+    level = [line for line in lines if line.split()[1] == line.split()[4]]
+    upright = [line for line in lines if line not in level]
+    if rules == "columns":
+        level = [level[0], level[-1]]
+    else:
+        ends = [[int(line.split()[k]) for k in (0, 1, 4)] for line in upright]
+        upright = [b"%d %d m %d %d l S" % (x, top - 3, x, foot + 3) for x, top, foot in ends]
+    doc = load(tmp_path, ([*level, *upright], shows))
+    assert fields(doc) == [HEAD, *ROWS], doc.content

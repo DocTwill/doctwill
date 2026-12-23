@@ -5,6 +5,7 @@ mod cad;
 mod captions;
 mod charts;
 mod data;
+mod data_cut;
 mod data_tables;
 mod digest;
 mod display;
@@ -44,7 +45,7 @@ pub use markup::workbooks;
 pub use media_files::client as video_client;
 pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 #[doc(hidden)]
-pub use pdf::page_table;
+pub use pdf::{names_contents, page_table};
 pub use picture_signs::unread as unread_pictures;
 pub use picture_titles::picture_titles;
 pub use services::{Beside, Scope};
@@ -79,6 +80,7 @@ mod pdf_held;
 mod pdf_layers;
 mod pdf_ligatures;
 mod pdf_lines;
+mod pdf_linked;
 mod pdf_marks;
 mod pdf_numbers;
 mod pdf_parts;
@@ -127,6 +129,7 @@ mod services;
 mod sheet_media;
 mod sheet_shapes;
 mod slide_feet;
+mod slide_heads;
 mod slide_order;
 mod slide_titles;
 mod small_lists;
@@ -138,6 +141,7 @@ mod threads;
 mod to_png;
 mod tree;
 mod uncached;
+mod unread_pictures;
 mod unseen;
 mod usual;
 mod usual_cells;
@@ -146,10 +150,54 @@ mod word_pictures;
 mod wordml;
 pub mod workbook;
 mod xml_salvage;
-use doctwill_core::{Builder, Format, Result, invalid};
+use doctwill_core::{Builder, Error, Format, Result, invalid};
 pub use route::Route;
 pub use services::{Answer, Recognizer, Services, Tesseract};
 pub use to_png::to_png;
+
+/// Reads a workbook that the shared reader does not know, or not well, by way of the package that it
+/// is written as.
+fn foreign(out: &mut Builder, bytes: &[u8], session: &mut services::Session) -> Result<()> {
+    let format = out.doc.metadata.format;
+    let name = std::path::Path::new(&out.doc.metadata.filename).file_stem();
+    let name = name.unwrap_or_default().to_string_lossy().into_owned();
+    let limits = &mut out.limits;
+    let caps = xls_book::Caps {
+        sheets: limits.max_entries,
+        cells: limits.max_cells,
+        merges: limits.max_cells,
+        annotations: limits.max_cells,
+        bytes: limits.max_archive_bytes,
+        points: 0,
+    };
+    let formulas = session.options.include_formulas || session.book.is_some();
+    let book = match format {
+        Format::Xls => xls_book::read(bytes, &caps, formulas),
+        _ => markup::workbooks::read(bytes, format, &name, caps, formulas),
+    };
+    let book = match book {
+        Err(Error::Limit("max_total_bytes", most)) => {
+            return Err(Error::Limit("max_archive_bytes", most));
+        }
+        Err(Error::Limit("max_sheets", most)) => return Err(Error::Limit("max_entries", most)),
+        Err(Error::Limit("max_merges" | "max_annotations", most)) => {
+            return Err(Error::Limit("max_cells", most));
+        }
+        book => book?,
+    };
+    limits.max_archive_bytes -= book
+        .package
+        .len()
+        .next_multiple_of(16)
+        .min(limits.max_archive_bytes);
+    for warning in book.warnings {
+        out.warn(warning);
+    }
+    out.doc.metadata.format = Format::Xlsx;
+    let result = office::parse(out, book.package.into(), session);
+    out.doc.metadata.format = format;
+    result
+}
 
 fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session) -> Result<()> {
     #[cfg(test)]
@@ -267,18 +315,30 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
         }
         Format::Pdf => pdf::parse(out, bytes, session)?,
         f if f.is_picture() => media::standalone(out, session, &bytes)?,
-        f if office::reads(f) => office::parse(out, bytes, session).map_err(|error| {
-            // All Office streams come from the bytes already in memory.
-            // A failed checksum or decompression is a document error.
-            match error {
-                doctwill_core::Error::Io(cause)
-                    if cause.kind() != std::io::ErrorKind::Interrupted =>
-                {
-                    invalid(cause)
+        Format::Xls if xls_book::is_of_excel_2(&bytes) => match foreign(out, &bytes, session) {
+            // The shared reader says what is wrong with a file that is cut.
+            Err(Error::Invalid(_)) => office::parse(out, bytes, session)?,
+            read => read?,
+        },
+        f if office::reads(f) => {
+            let file = session.ocr().then(|| bytes.clone());
+            office::parse(out, bytes, session).map_err(|error| {
+                // All Office streams come from the bytes already in memory.
+                // A failed checksum or decompression is a document error.
+                match error {
+                    doctwill_core::Error::Io(cause)
+                        if cause.kind() != std::io::ErrorKind::Interrupted =>
+                    {
+                        invalid(cause)
+                    }
+                    other => other,
                 }
-                other => other,
+            })?;
+            if let Some(file) = file {
+                unread_pictures::tell(out, session, &file);
             }
-        })?,
+        }
+        Format::Slk | Format::Dif | Format::Gnumeric => foreign(out, &bytes, session)?,
         Format::Eml => markup::mail(out, session, &bytes)?,
         Format::Rtf => markup::rtf(out, session, &bytes)?,
         Format::Csv | Format::Tsv => {

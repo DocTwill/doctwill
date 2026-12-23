@@ -5,6 +5,7 @@ from struct import pack
 
 import doctwill
 import pytest
+from test_pdf_cff_ascii import LETTER
 from test_pdf_characters import stream, to_unicode, write
 
 
@@ -212,8 +213,8 @@ def cff_program(*, blank=False, names=(b"uni0E01", b"uni0E32"), box=False):
     strings = index(*names) + b"\0\0"
     encoding = bytes([0, 2, 80, 81])
     charset = pack(">BHH", 0, 391, 392)
-    # A move and three lines, so an unmapped glyph is visibly distinct from a space.
-    ink = bytes([139, 139, 21, 239, 139, 139, 239, 39, 139, 5, 14])
+    # Something is drawn, so an unmapped glyph is visibly distinct from a space.
+    ink = LETTER
     glyphs = index(ink if box else b"\x0e", b"\x0e" if blank else ink, ink)
     start = len(prefix + index(bytes(6)) + strings)
     top = index(bytes([139 + start, 16, 139 + start + 4, 15, 139 + start + 9, 17]))
@@ -269,8 +270,7 @@ def cff_predefined_program(*, num_glyphs=229, encoding_id=None, charset_id=None)
 
     prefix = bytes([1, 0, 4, 2]) + index(b"PredefFace")
     strings_and_subrs = b"\x00\x00\x00\x00"
-    ink = bytes([139, 139, 21, 239, 139, 139, 239, 39, 139, 5, 14])
-    glyphs = index(b"\x0e", *(ink for _ in range(num_glyphs - 1)))
+    glyphs = index(b"\x0e", *(LETTER for _ in range(num_glyphs - 1)))
 
     def top_dict(charstrings_offset):
         body = b""
@@ -863,7 +863,7 @@ def test_compatibility_forms_are_one_letter_in_a_pdf_subset(tmp_path, aliases, e
 def test_embedded_control_slots_without_ink_do_not_require_ocr(tmp_path, kind):
     subtype, key = b"Type1", b"FontFile"
     if kind == "cff":
-        key, data = b"FontFile3", stream(cff_program(), b"/Subtype/Type1C")
+        key, data = b"FontFile3", stream(cff_program(names=(b"A", b"B")), b"/Subtype/Type1C")
     elif kind == "ttf":
         key, subtype = b"FontFile2", b"TrueType"
         data = stream(program([(65, 1), (66, 2)], [b"A", b"B"]))
