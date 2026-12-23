@@ -409,22 +409,34 @@ fn raised(units: &[Unit]) -> usize {
     early.min(late.map(|(u, _)| u.count()).sum())
 }
 
-// The producer may have painted the page backwards, or its lower part before the upper one. A step up
-// belongs to the next column; only a few blocks, such as captions, are painted later. Lists that have
-// got their figures are no columns of text: beside each other they need an order without any step up.
+// The producer may have painted the page backwards. A step up belongs to the next column; only a few
+// blocks, such as captions, are painted later. Or it painted the lower part before the upper one: then one
+// step, or two or three, bring up much of the page. The products of a catalogue are painted one by one, in
+// many steps, and each of them stays whole. Lists that have got their figures are no columns of text: beside
+// each other they need an order without any step up.
 fn plausible(units: &[Unit]) -> bool {
-    let all: usize = units.iter().map(Unit::count).sum();
-    if units.len() <= PAIRED && 3 * raised(units) > all {
-        return false;
-    }
     let back = units
         .windows(2)
         .filter(|w| w[1].top() > w[0].top() + 2. && w[1].rect.x <= w[0].right() - 2.)
         .count();
+    if back == 0 {
+        return true;
+    }
+    if !parallel(units, |u| !u.table) {
+        return false;
+    }
+    if back <= 3 && units.len() <= PAIRED {
+        let all: usize = units.iter().map(Unit::count).sum();
+        let raised = raised(units);
+        return if back == 1 {
+            3 * raised <= all
+        } else {
+            5 * raised <= 2 * all
+        };
+    }
     // A table that is read line by line has many blocks of its own.
     let blocks = units.iter().filter(|u| !u.table).count();
-    let few = back <= 3 || back * 4 <= blocks;
-    back == 0 || few && parallel(units, |u| !u.table)
+    back <= 3 || back * 4 <= blocks
 }
 
 // Running headers and footers stand alone in their band of the page.
@@ -575,6 +587,25 @@ mod tests {
         };
         assert_eq!(page(20), [0, 4, 1, 2, 3]);
         assert_eq!(page(4), [0, 1, 2, 3, 4]);
+    }
+
+    /// The products of a catalogue are painted one by one, each with its text before its title or its price above it.
+    #[test]
+    fn products_that_are_painted_one_by_one_stay_whole() {
+        let unit = |x: f32, low: f32, lines| Unit {
+            rect: Rect::new(x, low, 200., 12. * lines as f32),
+            lines,
+            chars: 40 * lines,
+            item: false,
+            table: false,
+        };
+        let page = [
+            unit(50., 500., 5),
+            unit(50., 600., 3),
+            unit(300., 500., 5),
+            unit(300., 600., 3),
+        ];
+        assert_eq!(order(&page), [0, 1, 2, 3]);
     }
 
     /// Items with a box of three lines or more are running text, however few letters a line of a narrow

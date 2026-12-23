@@ -549,6 +549,14 @@ def test_a_second_part_that_is_a_text_by_itself_takes_the_first_part(tmp_path):
     assert any(" ".join(t.split()).endswith("On the next day they weigh the") for t in texts), texts
 
 
+def test_a_text_of_two_words_does_not_give_away_both(tmp_path):
+    """Its first word belongs to the text above it, and the text below it could go on with its last one."""
+    first = ["The decomposition of the solid needs heat.", *PROSE, "On the next day they weigh the decompo-"]
+    texts = far_apart(tmp_path / "both.pdf", first, ["sition decompo-", "sition"], PROSE)
+    assert any("they weigh the decomposition" in " ".join(t.split()) for t in texts), texts
+    assert "decompo-" in texts and "sition" in texts, texts
+
+
 def test_a_page_with_a_plate_stands_between_the_two_parts(tmp_path):
     first = ["The decomposition of the solid needs heat.", *PROSE, "On the next day they weigh the decompo-"]
     last = ["sition gases again and close the book.", *PROSE]

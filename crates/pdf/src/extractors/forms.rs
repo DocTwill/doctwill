@@ -498,12 +498,8 @@ impl PdfDocument {
         for square in boxes.unwrap_or_default() {
             let at = square.place.center();
             if !fields.iter().any(|field| field.place.contains_point(&at)) {
-                let place = Rect {
-                    y: square.place.y + square.lift,
-                    ..square.place
-                };
                 fields.push(Field {
-                    place,
+                    place: square.place,
                     content: None,
                     shows: Shows::Button(square.marked),
                     note: None,
