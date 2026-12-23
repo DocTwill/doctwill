@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import doctwill
 import pytest
+from test_pdf_mapping import composite, page, to_unicode
 from test_pdf_scripts import read, stream, w, write
 
 BLANK = w(b" ", 1) * 1000
@@ -104,3 +105,19 @@ def test_the_next_letter_may_reach_into_a_joined_one(tmp_path, shown, words):
         },
     )
     assert words in doctwill.load(path).content
+
+
+@pytest.mark.parametrize("rest", [["i", "s", "t"], ["t", "ti", "s", "t"]])
+def test_a_joined_letter_further_on_changes_nothing(tmp_path, rest):
+    """The list of a composite font gives one glyph two letters, which have one width. The blank stands at the start
+    of the second run and lies over the fl."""
+    codes = {" ": 3, "fl": 4, "ti": 5} | {c: ord(c) for c in "aeistu"}
+    told = b"\n".join(b"<%04x> <%s>" % (n, c.encode("utf-16-be").hex().encode()) for c, n in codes.items())
+    first, second = (
+        b"".join(b"%04x" % codes[c] for c in run) for run in (["a", "fl"], [" ", "u", "t", "e", *rest])
+    )
+    font = composite(extra=b"/ToUnicode 9 0 R", descriptor=b"/W[3[250]]")
+    more = {9: stream(to_unicode(b"%d beginbfchar\n%s\nendbfchar" % (len(codes), told), width=2))}
+    # A letter is 6 wide and the blank 2.5.
+    path = page(tmp_path / "list.pdf", font, b"/Ink 10 Tf <%s> Tj 9.5 0 Td <%s> Tj" % (first, second), more)
+    assert doctwill.load(path).content.strip() == "aflute" + "".join(rest)

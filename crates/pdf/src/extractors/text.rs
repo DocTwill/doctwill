@@ -2570,7 +2570,15 @@ fn drop_blanks_over_letters(last: &mut TextSpan, next: &mut TextSpan) {
     let is_covered = touches(gap / last.font_size, joined);
     let span = if behind { last } else { next };
     let letters = span.char_widths.len();
-    if blanks <= 0.1 * span.font_size || !is_covered || letters != span.text.chars().count() {
+    // The letters of a joined one can have one width in common. The widths at the ends are
+    // right all the same if all of them add up to the run.
+    let adds_up = || {
+        let rest = span.char_widths.iter().sum::<f32>() - span.bbox.width;
+        rest.abs() <= COVERED_BLANK * span.font_size
+    };
+    let count_of_letters = span.text.chars().count();
+    let is_told = letters == count_of_letters || letters < count_of_letters && adds_up();
+    if blanks <= 0.1 * span.font_size || !is_covered || !is_told {
         return;
     }
     if behind {
