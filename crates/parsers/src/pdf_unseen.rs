@@ -10,13 +10,18 @@
 //! The text of a field or a note stands in its entries and once more in its
 //! appearance. If a part of the appearance is hidden, a stamp that looks the
 //! same takes its place. It has no text but that of its appearance.
-use super::{pdf_update::Update, services::Session};
+use super::{
+    pdf_update::Update,
+    pdf_upright::{Look, Looks},
+    services::Session,
+};
 use doctwill_core::{Builder, cancel, quietly};
 use doctwill_pdf::{
     PdfDocument, ShownForm, ShownPage,
     object::{Object, ObjectRef},
 };
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Entries that describe the data of a stream as the file holds it.
 const DATA: [&str; 7] = [
@@ -64,9 +69,22 @@ impl Unseen {
 }
 
 /// The document without hidden text. With `steady`, other threads may read
-/// its pages in any order.
-pub(super) fn shown(pdf: PdfDocument, pages: usize, steady: bool) -> (PdfDocument, Unseen) {
-    let read = |page| quietly(|| pdf.shown_page(page)).ok().flatten();
+/// its pages in any order. They look for turned text at once then, which
+/// serves as long as the document stays as it is.
+pub(super) fn shown(
+    pdf: PdfDocument,
+    pages: usize,
+    steady: bool,
+) -> (PdfDocument, Unseen, Vec<Look>) {
+    let mut seen = Vec::new();
+    let update = steady.then(|| Update::new(&pdf)).flatten();
+    let (looks, changed) = (update.as_ref().map(Looks::of), AtomicBool::new(false));
+    let read = |page| {
+        let shown = quietly(|| pdf.shown_page(page)).ok().flatten();
+        changed.fetch_or(shown.is_some(), Relaxed);
+        let looks = looks.as_ref().filter(|_| !changed.load(Relaxed));
+        (shown, looks.map(|looks| looks.page(page)))
+    };
     let mut unseen = Unseen::default();
     let mut found = Vec::new();
     // A page is written before the next one is looked at, so that no more of
@@ -74,7 +92,9 @@ pub(super) fn shown(pdf: PdfDocument, pages: usize, steady: bool) -> (PdfDocumen
     let copies = super::pdf_ahead::in_order(pages, steady, read, |read| {
         let mut copies = None;
         for page in (0..pages).take_while(|_| cancel::check().is_ok()) {
-            let Some(shown) = read(page) else {
+            let (shown, look) = read(page);
+            seen.extend(look);
+            let Some(shown) = shown else {
                 continue;
             };
             found.push(page);
@@ -91,14 +111,16 @@ pub(super) fn shown(pdf: PdfDocument, pages: usize, steady: bool) -> (PdfDocumen
         }
         copies.flatten()
     });
+    drop(looks);
+    drop(update);
     if found.is_empty() {
-        return (pdf, unseen);
+        return (pdf, unseen, seen);
     }
     match copies.and_then(|copies| copies.update.open_pages(pages)) {
-        Some(copy) => (copy, unseen),
+        Some(copy) => (copy, unseen, Vec::new()),
         None => {
             unseen.closed = found;
-            (pdf, unseen)
+            (pdf, unseen, Vec::new())
         }
     }
 }

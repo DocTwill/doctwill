@@ -16,7 +16,7 @@ use doctwill_pdf::{
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Bytes of page content to inspect in one file. Forms count each time.
 const MAX_WORK: usize = 1 << 28;
@@ -426,7 +426,7 @@ struct Form {
 /// Finds the direction of all text on a page and in its forms.
 struct Scan<'a> {
     update: &'a Update<'a>,
-    forms: HashMap<ObjectRef, Option<Rc<Form>>>,
+    forms: HashMap<ObjectRef, Option<Arc<Form>>>,
     /// Forms without text that runs along the side.
     flat: HashMap<ObjectRef, Option<Flat>>,
     /// Bytes searched for turned text.
@@ -444,6 +444,53 @@ struct Scan<'a> {
     /// These forms by their places, while they are told apart.
     places: HashSet<Placed>,
     apart: bool,
+    /// What it finds on a page can depend on the pages that it has seen before: a form without
+    /// resources was read with those of another page, or forms lie too deep.
+    depends: bool,
+}
+
+/// What a scan has found on one page.
+pub(super) struct Look {
+    turn: Option<Turn>,
+    stamps: Vec<Stamp>,
+    searched: usize,
+    work: usize,
+    kept: usize,
+    depends: bool,
+}
+
+/// Scans for threads that look at the pages in any order, each with what it knows of the forms.
+pub(super) struct Looks<'a> {
+    update: &'a Update<'a>,
+    idle: Mutex<Vec<Scan<'a>>>,
+}
+
+impl<'a> Looks<'a> {
+    pub fn of(update: &'a Update<'a>) -> Self {
+        let idle = Mutex::default();
+        Self { update, idle }
+    }
+
+    fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Scan<'a>>> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What a scan finds on a page that comes first.
+    pub fn page(&self, page: usize) -> Look {
+        let scan = self.idle().pop();
+        let mut scan = scan.unwrap_or_else(|| Scan::of(self.update));
+        let turn = scan.page(page);
+        let look = Look {
+            turn,
+            stamps: std::mem::take(&mut scan.stamps),
+            searched: std::mem::take(&mut scan.searched),
+            work: std::mem::take(&mut scan.work),
+            kept: std::mem::take(&mut scan.kept),
+            depends: scan.depends,
+        };
+        self.idle().push(scan);
+        look
+    }
 }
 
 fn number(value: &Object) -> Option<f32> {
@@ -451,7 +498,25 @@ fn number(value: &Object) -> Option<f32> {
     number.map(|v| v as f32)
 }
 
-impl Scan<'_> {
+impl<'a> Scan<'a> {
+    fn of(update: &'a Update<'a>) -> Self {
+        Self {
+            update,
+            forms: HashMap::new(),
+            flat: HashMap::new(),
+            searched: 0,
+            around: Vec::new(),
+            sizes: [0; 4],
+            lines: HashSet::new(),
+            stamps: Vec::new(),
+            work: 0,
+            kept: 0,
+            places: HashSet::new(),
+            apart: false,
+            depends: false,
+        }
+    }
+
     /// The forms that a page or form can draw, and whether it has any or fonts.
     fn names(&self, owner: &Object) -> Option<(Dict, bool)> {
         let pdf = self.update.pdf;
@@ -468,11 +533,11 @@ impl Scan<'_> {
         Some((names, kept))
     }
 
-    fn load(&mut self, id: ObjectRef, outer: &Content) -> Option<Rc<Form>> {
+    fn load(&mut self, id: ObjectRef, outer: &Content) -> Option<Arc<Form>> {
         if let Some(form) = self.forms.get(&id) {
             return form.clone();
         }
-        let form = self.form(id, outer).map(Rc::new);
+        let form = self.form(id, outer).map(Arc::new);
         self.forms.insert(id, form.clone());
         form
     }
@@ -490,6 +555,7 @@ impl Scan<'_> {
         let matrix = entries.get("Matrix").and_then(Object::as_array);
         let matrix = matrix.and_then(|items| items.iter().map(number).collect::<Option<Vec<_>>>());
         let names = self.names(&object);
+        self.depends |= names.is_none();
         Some(Form {
             bare: names.is_none(),
             kept: names.as_ref().is_some_and(|(_, kept)| *kept),
@@ -517,6 +583,7 @@ impl Scan<'_> {
         };
         for name in flat(&content.data)? {
             let name = std::str::from_utf8(name).ok()?;
+            self.depends |= depth >= MAX_DEPTH;
             if depth >= MAX_DEPTH || name.contains(|c| "()<>[]{}%#".contains(c)) {
                 return None;
             }
@@ -542,7 +609,7 @@ impl Scan<'_> {
     }
 
     fn flat_form(&mut self, id: ObjectRef, outer: &Content, depth: usize) -> Option<Flat> {
-        let form = self.form(id, outer).map(Rc::new);
+        let form = self.form(id, outer).map(Arc::new);
         // The names in a form without resources depend on where it is drawn.
         if form.as_ref().is_some_and(|form| form.bare) {
             return None;
@@ -684,6 +751,28 @@ impl Scan<'_> {
         true
     }
 
+    /// Takes over what other scans have found on all pages, one look for each. Nothing where one
+    /// scan that goes from page to page could find something else.
+    fn take(&mut self, looks: Vec<Look>, pages: usize) -> Option<Vec<(usize, Turn)>> {
+        let sum =
+            |count: fn(&Look) -> usize| looks.iter().map(count).fold(0, usize::saturating_add);
+        let (work, searched) = (sum(|look| look.work), sum(|look| look.searched));
+        if looks.len() != pages
+            || looks.iter().any(|look| look.depends)
+            || work.max(searched) > MAX_WORK
+            || sum(|look| look.stamps.len()) > MAX_ITEMS
+        {
+            return None;
+        }
+        (self.work, self.searched, self.kept) = (work, searched, sum(|look| look.kept));
+        let mut turns = Vec::new();
+        for (page, look) in looks.into_iter().enumerate() {
+            self.stamps.extend(look.stamps);
+            turns.extend(look.turn.map(|turn| (page, turn)));
+        }
+        Some(turns)
+    }
+
     /// How to turn a page so that its text is upright.
     fn page(&mut self, page: usize) -> Option<Turn> {
         let pdf = self.update.pdf;
@@ -697,6 +786,7 @@ impl Scan<'_> {
         }
         let first = self.stamps.len();
         self.read(page, &content, Matrix::identity());
+        self.depends |= self.stamps.len() - first >= MAX_ITEMS;
         if self.work > MAX_WORK {
             self.stamps.truncate(first);
             return None;
@@ -967,25 +1057,17 @@ pub(super) struct Upright {
     pub steady: bool,
 }
 
-pub(super) fn open(pdf: PdfDocument, pages: usize) -> Upright {
+/// With the `looks` of other threads at this document, if there are any.
+pub(super) fn open(pdf: PdfDocument, pages: usize, looks: Vec<Look>) -> Upright {
     let (mut turns, mut found) = (BTreeMap::new(), BTreeMap::new());
     let (mut copy, mut steady) = (None, false);
     if let Some(mut update) = Update::new(&pdf) {
-        let mut scan = Scan {
-            update: &update,
-            forms: HashMap::new(),
-            flat: HashMap::new(),
-            searched: 0,
-            around: Vec::new(),
-            sizes: [0; 4],
-            lines: HashSet::new(),
-            stamps: Vec::new(),
-            work: 0,
-            kept: 0,
-            places: HashSet::new(),
-            apart: false,
-        };
-        turns.extend((0..pages).filter_map(|page| Some((page, scan.page(page)?))));
+        let mut scan = Scan::of(&update);
+        let seen = scan.take(looks, pages);
+        turns.extend(seen.unwrap_or_else(|| {
+            let pages = (0..pages).filter_map(|page| Some((page, scan.page(page)?)));
+            pages.collect()
+        }));
         let stamps = std::mem::take(&mut scan.stamps);
         let whole = scan.work.max(scan.searched) <= MAX_WORK;
         // A page that is turned draws its forms at other places.
@@ -1019,6 +1101,101 @@ mod tests {
     use super::super::pdf_update::sample::{encrypted, pages, stream};
     use super::*;
     use doctwill_pdf::{encryption::Algorithm, geometry::Rect};
+
+    /// The document as one scan sees it, which is as others see it in another order of the pages. And
+    /// whether what they find serves.
+    fn both(pdf: PdfDocument, count: usize) -> (Upright, bool) {
+        let told = |doc: &Upright| {
+            let turns = doc.turns.iter();
+            let turns =
+                turns.map(|(page, turn)| (*page, turn.way as usize, turn.shown, turn.media));
+            let sides = doc.sides.iter().flat_map(|(page, sides)| {
+                let tell =
+                    |s: &Side| format!("{page} {} {} {:?} {:?}", s.text, s.bbox, s.place, s.base);
+                sides.iter().map(tell).collect::<Vec<_>>()
+            });
+            (
+                turns.collect::<Vec<_>>(),
+                sides.collect::<Vec<_>>(),
+                doc.steady,
+            )
+        };
+        let copy = PdfDocument::from_bytes(pdf.source_bytes.clone()).unwrap();
+        let update = Update::new(&copy).unwrap();
+        let looks = Looks::of(&update);
+        let mut seen: Vec<_> = (0..count)
+            .rev()
+            .map(|page| {
+                // Every third page gets a scan that has seen nothing.
+                if page % 3 == 0 {
+                    looks.idle().clear();
+                }
+                looks.page(page)
+            })
+            .collect();
+        seen.reverse();
+        drop(looks);
+        drop(update);
+        let serves = seen.iter().all(|look| !look.depends);
+        let others = open(copy, count, seen);
+        let alone = open(pdf, count, Vec::new());
+        assert_eq!(told(&others), told(&alone));
+        (alone, serves)
+    }
+
+    #[test]
+    fn looks_in_any_order_find_what_one_scan_finds() {
+        let mut state = 13_u64;
+        let mut below = |n: usize| {
+            state = (state.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407);
+            (state >> 33) as usize % n
+        };
+        let form = |resources: &str, data: &str| {
+            let entries = format!("/Subtype/Form/BBox[0 0 600 800]/Resources<<{resources}>>");
+            stream(entries.trim_end_matches("/Resources<<>>"), data)
+        };
+        let line = |way: &str, x: usize, y: usize| {
+            format!("BT /F 10 Tf {way} {x} {y} Tm (A line from {x} {y}) Tj ET ")
+        };
+        let (level, up, down) = ("1 0 0 1", "0 1 -1 0", "0 -1 1 0");
+        let fonts = "/Font<</F 3 0 R>>";
+        let inner = format!("{fonts}/XObject<</X 5 0 R/Y 7 0 R>>");
+        let objects = [
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_owned(),
+            form(fonts, &line(level, 40, 100)),
+            form(fonts, &line(up, 20, 200)),
+            // It takes the font of the page, and draws nothing more.
+            form("", &line(down, 580, 300)),
+            // It draws another form, and would draw itself.
+            form(&inner, "/X Do q 0 1 -1 0 500 0 cm /X Do Q /Y Do"),
+        ];
+        let names = format!("{fonts}/XObject<</A 4 0 R/B 5 0 R/C 6 0 R/D 7 0 R>>");
+        let mut found = [0; 4];
+        for round in 0..300 {
+            let mut page = |_| {
+                let mut show = String::new();
+                for _ in 0..below(6) {
+                    let (x, y) = (30 + below(500), 30 + below(700));
+                    show += &match below(6) {
+                        0 => line(level, x, y),
+                        1 => (0..4).map(|i| line(up, x + 12 * i, y)).collect(),
+                        2 => (0..4).map(|i| line(down, x + 12 * i, y)).collect(),
+                        3 => "/A Do ".to_owned(),
+                        4 if round % 3 == 0 => "/C Do ".to_owned(),
+                        _ => format!("q 1 0 0 1 {} 0 cm /{} Do Q ", x % 9, ["B", "D"][y % 2]),
+                    };
+                }
+                (format!("/Resources<<{names}>>"), show)
+            };
+            let count = 1 + round % 7;
+            let all: Vec<_> = (0..count).map(&mut page).collect();
+            let (doc, serves) = both(pages(&all, &objects), count);
+            found[0] += doc.turns.len();
+            found[1] += doc.sides.len();
+            found[2 + usize::from(serves)] += 1;
+        }
+        assert!(found.iter().all(|n| *n > 40), "{found:?}");
+    }
 
     #[test]
     fn boxes_return_to_their_place() {
@@ -1195,7 +1372,7 @@ mod tests {
                     (names.clone(), format!("{before}{first}{draw}"))
                 };
                 let all: Vec<_> = (0..count).map(page).collect();
-                open(pages(&all, &objects), count).steady
+                both(pages(&all, &objects), count).0.steady
             };
             let aside = "1 0 0 1 .01 0 cm";
             assert!(steady("X", 512, 2, aside));
@@ -1214,7 +1391,7 @@ mod tests {
         for (count, steady) in [(1000, true), (1200, false)] {
             let names = "/Resources<</XObject<</X 3 0 R>>>>".to_owned();
             let all = vec![(names, format!("/X Do {lines}")); count];
-            let result = open(pages(&all, &objects), count);
+            let (result, _) = both(pages(&all, &objects), count);
             assert_eq!((result.turns.len(), result.steady), (count, steady));
         }
     }
@@ -1249,7 +1426,7 @@ mod tests {
             page.insert("Annots".into(), Object::Array(vec![note]));
             update.replace(id, &Object::Dictionary(page.into()));
             let pdf = update.open(1).unwrap();
-            let result = open(pdf, 1);
+            let (result, _) = both(pdf, 1);
             assert!(result.turns.contains_key(&0), "{algorithm:?}");
             let text = result.pdf.extract_text(0).unwrap();
             assert_eq!(text.matches("Boston").count(), 8, "{algorithm:?}: {text}");

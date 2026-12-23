@@ -59,6 +59,11 @@ fn cores() -> usize {
 pub struct Helpers(pub usize);
 
 impl Helpers {
+    /// Whether another thread may help now.
+    pub fn free() -> bool {
+        HELPING.load(Relaxed) < cores().min(THREADS) - 1
+    }
+
     pub fn claim(wanted: usize) -> Self {
         if wanted == 0 {
             return Self(0);

@@ -279,6 +279,7 @@ impl Titles {
             blocks: &blocks,
             weighs,
             face: OnceCell::new(),
+            said: blocks.clone().map(|_| OnceCell::new()).collect(),
         };
         self.read_parts(&page, sheet.page);
         self.read_light(&page, sheet.page, from);
@@ -298,11 +299,15 @@ impl Titles {
             let known = numbered(doc, block);
             let words = known.map(|words| (words.to_owned(), true));
             let words = words.or_else(|| {
-                let (words, marked) = plain(doc, block)?;
-                let words = unstopped(&words);
+                let said = page.plain(block)?;
+                let words = unstopped(&said.words);
                 // The first line of the title of an act can end in a comma.
-                let whole = title(words.strip_suffix(',').unwrap_or(words));
-                whole.then(|| (words.to_owned(), marked))
+                let bare = words.strip_suffix(',').unwrap_or(words);
+                let whole = match bare.len() == said.words.len() {
+                    true => said.title,
+                    false => title(bare),
+                };
+                whole.then(|| (words.to_owned(), said.marked))
             });
             let Some((words, marked)) = words else {
                 continue;
@@ -402,12 +407,13 @@ impl Titles {
             if known || text.is_some_and(|text| text.trim().contains('\n')) {
                 continue;
             }
-            let words = plain(page.doc, block).filter(|(words, marked)| !marked && title(words));
-            let Some(((words, _), place)) = words.zip(Place::of(page.boxes, block)) else {
+            let said = page.plain(block).filter(|said| !said.marked && said.title);
+            let Some((said, place)) = said.zip(Place::of(page.boxes, block)) else {
                 continue;
             };
+            let words = said.words.as_str();
             count += 1;
-            let (small, parts) = look(&words);
+            let (small, parts) = look(words);
             let Some(print) = page.print(place, parts).filter(|print| !print.bold) else {
                 continue;
             };
@@ -418,7 +424,7 @@ impl Titles {
             if above.is_some_and(|above| unfinished(page.doc, page.boxes, above, size)) {
                 continue;
             }
-            let Some((sure, shows)) = page.light((&words, place, &print), parts) else {
+            let Some((sure, shows)) = page.light((words, place, &print), parts) else {
                 continue;
             };
             self.found.push(Title {
@@ -631,6 +637,14 @@ impl Titles {
     }
 }
 
+/// A short paragraph: its words without the signs of bold type, whether all of them are in bold type, and
+/// whether they can be a title.
+struct Said {
+    words: String,
+    marked: bool,
+    title: bool,
+}
+
 /// A page with lines that name and number the parts of the text.
 struct Parts<'a> {
     doc: &'a Document,
@@ -643,9 +657,26 @@ struct Parts<'a> {
     weighs: bool,
     /// The font in which most of it is set.
     face: OnceCell<u32>,
+    /// What each block says as a line of plain words, once somebody asks.
+    said: Vec<OnceCell<Option<Said>>>,
 }
 
 impl Parts<'_> {
+    /// The words of a block of the page, if it is a short paragraph.
+    fn plain(&self, block: usize) -> Option<&Said> {
+        let said = || {
+            let (words, marked) = plain(self.doc, block)?;
+            let title = title(&words);
+            Some(Said {
+                words,
+                marked,
+                title,
+            })
+        };
+        let known = self.said.get(block.checked_sub(self.blocks.start)?)?;
+        known.get_or_init(said).as_ref()
+    }
+
     /// The font in which most of the page is set.
     fn face(&self) -> u32 {
         *self.face.get_or_init(|| {

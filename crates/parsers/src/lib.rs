@@ -261,7 +261,7 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
                 media::linked(out, session);
             }
         }
-        Format::Pdf => pdf::parse(out, bytes.into(), session)?,
+        Format::Pdf => pdf::parse(out, bytes, session)?,
         f if f.is_picture() => media::standalone(out, session, &bytes)?,
         f if office::reads(f) => office::parse(out, bytes, session).map_err(|error| {
             // All Office streams come from the bytes already in memory.

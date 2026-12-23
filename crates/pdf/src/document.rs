@@ -8,6 +8,7 @@ use crate::extractors::scopes::Key;
 use crate::layout::{slanted::body_len, slanted_lines, TextChar, TextSpan};
 use crate::object::{Dict, Held, Object, ObjectRef};
 use crate::parser::parse_object;
+use bytes::Bytes;
 
 use crate::pipeline::{
     converters::OutputConverter, MarkdownOutputConverter, ReadingOrderContext, TextPipeline,
@@ -661,6 +662,12 @@ fn from_the_lowest(letters: &mut [u32], y: impl Fn(u32) -> f32) {
     }
 }
 
+/// How many of the heights, which are numbers in rising order, lie closer than `reach` to a place.
+fn count_near(heights: &[f32], place: f32, reach: f32) -> usize {
+    let start = heights.partition_point(|y| y - place <= -reach);
+    heights[start..].partition_point(|y| y - place < reach)
+}
+
 /// Modified by DocTwill: the letters of a page by their height, to find those
 /// that stand on the line of a piece of text.
 struct Baselines<'a> {
@@ -759,7 +766,7 @@ pub struct PdfDocument {
     load_lock: Mutex<()>,
     /// The source is shared by all readers. A lookup has no shared cursor
     /// that another thread inspecting an XObject could move.
-    pub source_bytes: Vec<u8>,
+    pub source_bytes: Bytes,
     /// Live uncompressed objects in file order. This also bounds recovery
     /// when a stream declares the wrong length or is missing its terminator.
     object_offsets: Vec<u64>,
@@ -1467,8 +1474,8 @@ impl PdfDocument {
     /// # Errors
     ///
     /// Returns an error if the PDF data is invalid, unsupported, or cannot be parsed.
-    pub fn from_bytes(data: Vec<u8>) -> Result<Self> {
-        Self::open_bytes(data)
+    pub fn from_bytes(data: impl Into<Bytes>) -> Result<Self> {
+        Self::open_bytes(data.into())
     }
 
     /// Deprecated alias for `from_bytes`.
@@ -1495,7 +1502,7 @@ impl PdfDocument {
         Self::from_bytes(data)
     }
 
-    fn open_bytes(source_bytes: Vec<u8>) -> Result<Self> {
+    fn open_bytes(source_bytes: Bytes) -> Result<Self> {
         let mut reader = Cursor::new(&source_bytes[..]);
         // Parse header with lenient mode by default (handle PDFs with binary prefixes)
         let (major, minor, header_offset) = parse_header(&mut reader, true)?;
@@ -16148,11 +16155,12 @@ impl PdfDocument {
         // rule can require a candidate to stand ALONE on its line (#553): a
         // digit adjacent to other text — e.g. the "8" in "8th" — is content,
         // not a page number.
-        let occupied_baselines: Vec<f32> = spans
+        let mut occupied_baselines: Vec<f32> = spans
             .iter()
             .filter(|s| !s.text.trim().is_empty())
             .map(|s| s.bbox.y)
             .collect();
+        let mut in_order = false;
         // Signature set may be empty (no repeated headers/footers); the
         // bare-page-number rule below still runs.
         let signatures = self.ensure_running_artifact_signatures(page_index)?;
@@ -16179,11 +16187,13 @@ impl PdfDocument {
             // never dropped.
             if Self::is_bare_page_number_text(trimmed) {
                 let line_tol = s.font_size.max(6.0);
-                let on_line = occupied_baselines
-                    .iter()
-                    .filter(|&&oy| (oy - s.bbox.y).abs() < line_tol)
-                    .count();
-                if on_line <= 1 {
+                // Modified by DocTwill: a long page can have a number in every row.
+                if !in_order {
+                    occupied_baselines.retain(|y| !y.is_nan());
+                    occupied_baselines.sort_unstable_by(f32::total_cmp);
+                    in_order = true;
+                }
+                if count_near(&occupied_baselines, s.bbox.y, line_tol) <= 1 {
                     // Modified by DocTwill: marked as a guess, not as a tag.
                     s.artifact_type = Some(crate::extractors::text::ArtifactType::Pagination(
                         crate::extractors::text::PaginationSubtype::Guessed,
@@ -21776,7 +21786,7 @@ pub(crate) mod tree_tests {
 
     #[test]
     fn an_early_xref_entry_does_not_cut_off_the_previous_stream() {
-        let mut pdf = from_objects(&[
+        let pdf = from_objects(&[
             "<</Type/Catalog/Pages 2 0 R>>".into(),
             "<</Type/Pages/Count 0/Kids[]>>".into(),
             "<</Length 32>>\nstream\nabcdefghijklmnopqrstuvwxyz012345\nendstream".into(),
@@ -21785,8 +21795,9 @@ pub(crate) mod tree_tests {
         let offset = pdf.xref.get(4).unwrap().offset;
         let entry = format!("{offset:010} 00000 n");
         let pos = memchr::memmem::find(&pdf.source_bytes, entry.as_bytes()).unwrap();
-        pdf.source_bytes[pos..pos + 10].copy_from_slice(format!("{:010}", offset - 30).as_bytes());
-        let pdf = PdfDocument::from_bytes(pdf.source_bytes).unwrap();
+        let mut data = pdf.source_bytes.to_vec();
+        data[pos..pos + 10].copy_from_slice(format!("{:010}", offset - 30).as_bytes());
+        let pdf = PdfDocument::from_bytes(data).unwrap();
         assert_eq!(
             pdf.load_object(ObjectRef::new(3, 0))
                 .unwrap()
@@ -21915,7 +21926,7 @@ pub(crate) mod tree_tests {
             "<</Subtype/Image>>".into(),
             "(one endobj two)".into(),
         ]);
-        let mut raw = pdf.source_bytes;
+        let mut raw = pdf.source_bytes.to_vec();
         for byte in &mut raw {
             if *byte == b'\n' {
                 *byte = b'\r';
@@ -22926,6 +22937,39 @@ mod header_pass_tests {
 #[cfg(test)]
 mod resolving_tests {
     use super::*;
+
+    #[test]
+    fn heights_near_a_place_are_counted_as_one_by_one() {
+        let mut state = 11u32;
+        let mut below = |n: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % n
+        };
+        let mut found = [0; 3];
+        for _ in 0..20_000 {
+            let mut height = || match below(40) {
+                0 => f32::INFINITY,
+                1 => f32::NEG_INFINITY,
+                2 => f32::NAN,
+                3 => 8.0e8,
+                v => (v * 7) as f32 / 3.0 + below(3) as f32 * 1.0e-5,
+            };
+            let mut heights: Vec<f32> = (0..12).map(|_| height()).collect();
+            let place = height();
+            let reach = [6.0, 9.0, 7.0 / 3.0, f32::INFINITY][below(4) as usize];
+            let near = heights.iter().filter(|y| (*y - place).abs() < reach);
+            let near = near.count();
+            heights.retain(|y| !y.is_nan());
+            heights.sort_unstable_by(f32::total_cmp);
+            assert_eq!(
+                count_near(&heights, place, reach),
+                near,
+                "{heights:?} {place} {reach}"
+            );
+            found[near.min(2)] += 1;
+        }
+        assert!(found.iter().all(|n| *n > 1000), "{found:?}");
+    }
 
     #[test]
     fn a_panic_leaves_no_object_marked() {
