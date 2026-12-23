@@ -1466,6 +1466,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(worksheet::xls_package, m)?)?;
     m.add_function(wrap_pyfunction!(worksheet::text_package, m)?)?;
     m.add_function(wrap_pyfunction!(worksheet::unseen, m)?)?;
+    m.add_function(wrap_pyfunction!(worksheet::sheet_names, m)?)?;
     m.add_class::<PyDocument>()?;
     m.add_class::<PyRows>()?;
     m.add_class::<PyRecords>()?;
