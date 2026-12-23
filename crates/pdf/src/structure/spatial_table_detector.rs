@@ -9,6 +9,10 @@ use crate::layout::text_block::TextSpan;
 use crate::structure::table_extractor::{Table, TableCell, TableRow};
 use std::collections::HashMap;
 
+mod words;
+pub use words::PageWords;
+use words::Words;
+
 /// Disjoint-set (union-find) with path compression.
 struct UnionFind {
     parent: Vec<usize>,
@@ -94,7 +98,7 @@ pub struct TableDetectionConfig {
     /// Enable text-only spatial detection as a fallback when no ruling lines are found.
     ///
     /// When `true` and the page has no table-relevant paths (no ruling lines or
-    /// rectangles), the detector falls through to `detect_tables_from_spans_column_aware`
+    /// rectangles), the detector falls through to `PageWords::tables`
     /// rather than returning an empty result.  This is the right default for structured
     /// output callers (`to_markdown`, `to_html`) that explicitly want tabular layout
     /// and is also relied on by the public `extract_tables` API for line-less PDFs.
@@ -704,74 +708,40 @@ fn detect_page_columns(spans: &[TextSpan]) -> Vec<(f32, f32)> {
     columns
 }
 
-/// Column-aware text-only table detection.
-///
-/// Detects page columns first (via X-projection histogram), then runs
-/// `detect_tables_from_spans()` independently on each column partition.
-/// This prevents multi-column academic layouts from being misinterpreted
-/// as wide tables spanning the whole page.
-pub fn detect_tables_from_spans_column_aware(
-    spans: &[TextSpan],
-    config: &TableDetectionConfig,
-) -> Vec<Table> {
-    if !config.enabled || spans.is_empty() {
-        return Vec::new();
-    }
-
-    let page_cols = detect_page_columns(spans);
-
-    // Single column (or none) → delegate directly.
-    if page_cols.len() <= 1 {
-        return detect_tables_from_spans(spans, config);
-    }
-
-    // Multiple columns → partition spans and detect per column.
-    let mut all_tables = Vec::new();
-    for &(col_x_min, col_x_max) in &page_cols {
-        let col_spans: Vec<TextSpan> = spans
-            .iter()
-            .filter(|s| {
-                let span_center = s.bbox.x + s.bbox.width / 2.0;
-                span_center >= col_x_min && span_center <= col_x_max
-            })
-            .cloned()
-            .collect();
-        if col_spans.is_empty() {
-            continue;
-        }
-        let mut tables = detect_tables_from_spans(&col_spans, config);
-        all_tables.append(&mut tables);
-    }
-
-    all_tables
-}
-
 /// Detect tables from spatial layout of text spans.
 pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfig) -> Vec<Table> {
     if !config.enabled || spans.is_empty() {
         return Vec::new();
     }
+    tables_of(&Words::new(spans, config.row_tolerance), config)
+}
 
+/// The table that the words of a page, or of one of its columns, form without any line.
+fn tables_of(words: &Words, config: &TableDetectionConfig) -> Vec<Table> {
+    let spans = &words.spans[..];
     // Several steps below ask for the rows, and most pages end before that.
-    let found_rows = std::cell::OnceCell::new();
-    let rows = || found_rows.get_or_init(|| detect_rows(spans, config.row_tolerance));
-    let edge_columns = detect_text_edge_columns(spans, config);
+    let rows = || words.rows();
+    let edge_columns = detect_text_edge_columns(words, config);
     // The table of a grid, if it passes the gates of a probe. The columns that
     // are taken in the end pass the same ones, so what a probe found is kept.
-    let passes = |grid: &GridStructure| {
-        if !validate_table_structure_internal(grid, config) {
+    // The gates read the texts of the cells, and only the last table gets its words.
+    let passes = |grid: GridStructure| {
+        if !validate_table_structure_internal(&grid, config) {
             return None;
         }
-        let table = grid_to_table(grid, spans, None);
+        let merged = detect_merged_cells(&grid, spans);
+        let table = texts_of_grid(&grid, spans, &merged);
         let holds = is_valid_table(&table)
             && passes_spatial_quality_gate(&table)
             && !looks_like_prose_paragraph(&table);
-        holds.then_some(table)
+        holds.then_some(Found {
+            grid,
+            merged,
+            table,
+        })
     };
-    let table_of = |columns: &[ColumnCluster]| {
-        let grid = assign_spans_to_cells(spans, columns, rows());
-        passes(&grid).map(|table| (grid, table))
-    };
+    let table_of =
+        |columns: &[ColumnCluster]| passes(assign_spans_to_cells(spans, columns, rows()));
     let mut known = None;
 
     // The pitch cap is a REFINEMENT, so probe it the same way the finer
@@ -785,7 +755,7 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
     // produced a table. Measured across the corpus, the cap moved 255 table
     // pages to prose and 59 the other way — the same mechanism in both
     // directions, so the gains were not evidence the rule was right.
-    let clusters = cluster_columns(spans, config.column_tolerance);
+    let clusters = cluster_columns(words, config.column_tolerance);
     let threshold = config.column_merge_threshold;
     let capped_threshold = threshold_on_pitch(threshold, &edge_columns);
     let mut columns = if capped_threshold == threshold {
@@ -879,7 +849,7 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
     // lists and right_to_left_01.pdf Arabic prose in the 70-PDF sweep).
     let list = |table: &Table| looks_like_bulleted_list(table) || looks_like_cjk_prose(table);
     let known = known.or_else(|| table_of(&columns));
-    let Some((mut grid, mut found)) = known.filter(|(_, table)| !list(table)) else {
+    let Some(mut found) = known.filter(|found| !list(&found.table)) else {
         return Vec::new();
     };
 
@@ -899,23 +869,32 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
         }
         // With all columns kept, the grid is the one that passed.
         if kept.len() < columns.len() {
-            match table_of(&kept).filter(|(_, table)| !list(table)) {
-                Some(new) => (grid, found) = new,
+            match table_of(&kept).filter(|found| !list(&found.table)) {
+                Some(new) => found = new,
                 None => return Vec::new(),
             }
         }
     }
-    if lines_of_text(&grid, spans) {
+    if lines_of_text(&found.grid, spans) {
         return Vec::new();
     }
     // The words of one text are one column, unless there is no table then. A table that still
     // divides texts reads the page badly, and stays as it is, so that this can be seen.
-    let joined = join_word_columns(&grid, spans).filter(|joined| {
+    let joined = join_word_columns(&found.grid, spans).filter(|joined| {
         joined.columns.len() >= config.min_table_columns.max(2)
             && divided_texts(joined, spans) * 10 <= joined.rows.len()
     });
-    let joined = joined.and_then(|joined| passes(&joined));
-    vec![joined.filter(|table| !list(table)).unwrap_or(found)]
+    let joined = joined.and_then(passes);
+    let mut last = joined.filter(|found| !list(&found.table)).unwrap_or(found);
+    add_words(&mut last.table, &last.grid, spans, &last.merged);
+    vec![last.table]
+}
+
+/// A table that passed the gates, with the grid that it was made of.
+struct Found {
+    grid: GridStructure,
+    merged: Vec<Vec<CellMergeInfo>>,
+    table: Table,
 }
 
 #[derive(Debug, Clone)]
@@ -1119,16 +1098,10 @@ fn matching_cluster<'a, T>(
 }
 
 /// The left edges of the runs in clusters, from left to right.
-fn cluster_columns(spans: &[TextSpan], column_tolerance: f32) -> Vec<ColumnCluster> {
-    // Sort span indices by X coordinate before clustering for deterministic results.
-    let mut sorted_indices: Vec<usize> = (0..spans.len()).collect();
-    sorted_indices
-        .sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[a].bbox.left(), spans[b].bbox.left()));
-
+fn cluster_columns(words: &Words, column_tolerance: f32) -> Vec<ColumnCluster> {
     let mut columns: Vec<ColumnCluster> = Vec::new();
     let mut first = 0;
-    for idx in sorted_indices {
-        let x = spans[idx].bbox.left();
+    for (x, idx) in words.lefts() {
         if let Some(col) = matching_cluster(&mut columns, &mut first, x, column_tolerance, |c| {
             c.x_center
         }) {
@@ -1336,22 +1309,20 @@ fn is_regular_lattice(cols: &[ColumnCluster]) -> bool {
 /// centre. Visit prospective centres in input order and mark their whole
 /// neighbourhood in sorted order. Centres are at least one tolerance
 /// apart, so a point can be visited by at most two neighbourhoods.
-fn edge_row_ids(spans: &[TextSpan], tolerance: f32) -> Vec<usize> {
-    let y = |i: usize| spans[i].bbox.center().y;
-    let mut order: Vec<_> = (0..spans.len()).collect();
-    order.sort_unstable_by(|&a, &b| crate::utils::safe_float_cmp(y(a), y(b)));
-    let mut ids = vec![usize::MAX; spans.len()];
+fn edge_row_ids(words: &Words, tolerance: f32) -> Vec<usize> {
+    let order = words.middles();
+    let mut ids = vec![usize::MAX; order.len()];
     let mut next = 0;
-    for i in 0..spans.len() {
+    for (i, span) in words.spans.iter().enumerate() {
         if ids[i] != usize::MAX {
             continue;
         }
-        let center = y(i);
+        let center = span.bbox.center().y;
         ids[i] = next;
         if center.is_finite() && tolerance > 0.0 {
-            let start = order.partition_point(|&j| center - probe(y(j)) >= tolerance);
-            for &j in &order[start..] {
-                let delta = (probe(y(j)) - center).abs();
+            let start = order.partition_point(|&(y, _)| center - probe(y) >= tolerance);
+            for &(y, j) in &order[start..] {
+                let delta = (probe(y) - center).abs();
                 if delta.is_nan() || delta >= tolerance {
                     break;
                 }
@@ -1363,10 +1334,8 @@ fn edge_row_ids(spans: &[TextSpan], tolerance: f32) -> Vec<usize> {
     ids
 }
 
-fn detect_text_edge_columns(
-    spans: &[TextSpan],
-    config: &TableDetectionConfig,
-) -> Vec<ColumnCluster> {
+fn detect_text_edge_columns(words: &Words, config: &TableDetectionConfig) -> Vec<ColumnCluster> {
+    let spans = &words.spans[..];
     if spans.is_empty() {
         return Vec::new();
     }
@@ -1377,18 +1346,9 @@ fn detect_text_edge_columns(
     // --- 1. Collect (x, y_row_key) for left and right edges ----------
     // We bucket Y into rows using row_tolerance so that we can count
     // *distinct* rows per X cluster.
-    let row_ids = edge_row_ids(spans, config.row_tolerance);
+    let row_ids = words.row_ids();
 
-    // --- 2. Build edge observations: (x_value, row_id) ---------------
-    let mut edge_obs: Vec<(f32, usize)> = Vec::with_capacity(spans.len() * 2);
-    for (i, span) in spans.iter().enumerate() {
-        edge_obs.push((span.bbox.left(), row_ids[i]));
-        edge_obs.push((span.bbox.right(), row_ids[i]));
-    }
-    // Sort by X for deterministic clustering.
-    edge_obs.sort_by(|a, b| crate::utils::safe_float_cmp(a.0, b.0));
-
-    // --- 3. Cluster X positions (snap within tolerance) ---------------
+    // --- 2. Cluster X positions (snap within tolerance) ---------------
     struct XCluster {
         x_center: f32,
         count: usize,
@@ -1397,7 +1357,8 @@ fn detect_text_edge_columns(
 
     let mut x_clusters: Vec<XCluster> = Vec::new();
     let mut first = 0;
-    for &(x, rid) in &edge_obs {
+    for &(x, at) in words.edges() {
+        let rid = row_ids[at / 2];
         if let Some(cl) = matching_cluster(&mut x_clusters, &mut first, x, snap_tolerance, |c| {
             c.x_center
         }) {
@@ -1414,7 +1375,7 @@ fn detect_text_edge_columns(
         }
     }
 
-    // --- 4. Filter: keep edges that appear in >= min_row_count distinct rows
+    // --- 3. Filter: keep edges that appear in >= min_row_count distinct rows
     let mut edges: Vec<f32> = Vec::new();
     for cl in &mut x_clusters {
         cl.rows.sort_unstable();
@@ -1440,7 +1401,7 @@ fn detect_text_edge_columns(
         }
     }
 
-    // --- 5. Convert surviving edges to ColumnClusters ----------------
+    // --- 4. Convert surviving edges to ColumnClusters ----------------
     // Each edge becomes a column; assign spans whose left-edge is closest.
     let mut columns: Vec<ColumnCluster> = deduped
         .iter()
@@ -1474,17 +1435,10 @@ fn detect_text_edge_columns(
     columns
 }
 
-fn detect_rows(spans: &[TextSpan], row_tolerance: f32) -> Vec<RowCluster> {
-    // Sort span indices by Y coordinate before clustering for deterministic results.
-    let mut sorted_indices: Vec<usize> = (0..spans.len()).collect();
-    sorted_indices.sort_by(|&a, &b| {
-        crate::utils::safe_float_cmp(spans[a].bbox.center().y, spans[b].bbox.center().y)
-    });
-
+fn detect_rows(words: &Words, row_tolerance: f32) -> Vec<RowCluster> {
     let mut rows: Vec<RowCluster> = Vec::new();
     let mut first = 0;
-    for idx in sorted_indices {
-        let y = spans[idx].bbox.center().y;
+    for &(y, idx) in words.middles() {
         if let Some(row) = matching_cluster(&mut rows, &mut first, y, row_tolerance, |r| r.y_center)
         {
             row.span_indices.push(idx);
@@ -4125,17 +4079,16 @@ fn detect_tables_from_horizontal_rules(
 
 /// Detect tables using vector lines and text spans (main entry point for hybrid detection).
 pub fn detect_tables_with_lines(
-    spans: &[TextSpan],
+    words: &PageWords,
     lines: &[crate::elements::PathContent],
     config: &TableDetectionConfig,
 ) -> Vec<Table> {
+    let spans = words.spans;
     if !config.enabled || spans.is_empty() {
         return Vec::new();
     }
     match (config.horizontal_strategy, config.vertical_strategy) {
-        (TableStrategy::Text, TableStrategy::Text) => {
-            return detect_tables_from_spans_column_aware(spans, config)
-        }
+        (TableStrategy::Text, TableStrategy::Text) => return words.tables(config),
         (TableStrategy::Lines, TableStrategy::Lines) => {
             // Try intersection-based detection first; fall back to cluster-based.
             let tables = detect_tables_from_intersections(spans, lines, config);
@@ -4293,8 +4246,7 @@ pub fn detect_tables_with_lines(
         && config.vertical_strategy != TableStrategy::Lines;
 
     if allow_text_fallback {
-        let text_candidates = detect_tables_from_spans_column_aware(spans, config);
-        for text_table in text_candidates {
+        for text_table in words.tables(config) {
             if !passes_spatial_quality_gate(&text_table) {
                 continue;
             }
@@ -4330,52 +4282,83 @@ fn grid_to_table(
     spans: &[TextSpan],
     visual_merge_info: Option<Vec<Vec<CellMergeInfo>>>,
 ) -> Table {
+    let merged = visual_merge_info.unwrap_or_else(|| detect_merged_cells(grid, spans));
+    let mut table = texts_of_grid(grid, spans, &merged);
+    add_words(&mut table, grid, spans, &merged);
+    table
+}
+
+/// The table of a grid, of whose words the cells have only the text.
+fn texts_of_grid(
+    grid: &GridStructure,
+    spans: &[TextSpan],
+    merge_info: &[Vec<CellMergeInfo>],
+) -> Table {
     let num_rows = grid.cells.len();
     let num_cols = grid.columns.len();
-    let merge_info = visual_merge_info.unwrap_or_else(|| detect_merged_cells(grid, spans));
-    let header_row_idx = detect_header_row(grid, spans);
     let mut table_rows = Vec::new();
     for (row_idx, row) in grid.cells.iter().enumerate() {
-        let is_header = header_row_idx == Some(row_idx);
-        let mut table_row = TableRow::new(is_header);
+        let mut table_row = TableRow::new(false);
         for (col_idx, cell_span_indices) in row.iter().enumerate() {
             let mi = &merge_info[row_idx][col_idx];
             if mi.covered {
                 continue;
             }
-            let cell_text = extract_cell_text(cell_span_indices, spans);
-            let mut cell_bbox = None;
+            table_row.cells.push(TableCell {
+                text: extract_cell_text(cell_span_indices, spans),
+                spans: Vec::new(),
+                colspan: mi.colspan.min((num_cols - col_idx) as u32),
+                rowspan: mi.rowspan.min((num_rows - row_idx) as u32),
+                mcids: Vec::new(),
+                bbox: None,
+                is_header: false,
+            });
+        }
+        table_rows.push(table_row);
+    }
+    Table {
+        rows: table_rows,
+        has_header: false,
+        col_count: num_cols,
+        bbox: None,
+    }
+}
+
+/// Puts the words into the cells of a table of [`texts_of_grid`], and all that they tell.
+fn add_words(
+    table: &mut Table,
+    grid: &GridStructure,
+    spans: &[TextSpan],
+    merge_info: &[Vec<CellMergeInfo>],
+) {
+    let header_row_idx = detect_header_row(grid, spans);
+    table.has_header = header_row_idx.is_some();
+    let rows = table.rows.iter_mut().zip(&grid.cells).zip(merge_info);
+    for (row_idx, ((table_row, row), merged)) in rows.enumerate() {
+        let is_header = header_row_idx == Some(row_idx);
+        table_row.is_header = is_header;
+        let shown = row.iter().zip(merged).filter(|(_, mi)| !mi.covered);
+        for (cell, (cell_span_indices, _)) in table_row.cells.iter_mut().zip(shown) {
             if !cell_span_indices.is_empty() {
                 let mut b = spans[cell_span_indices[0]].bbox;
                 for &idx in &cell_span_indices[1..] {
                     b = b.union(&spans[idx].bbox);
                 }
-                cell_bbox = Some(b);
+                cell.bbox = Some(b);
             }
-            let mcids = cell_span_indices
+            cell.mcids = cell_span_indices
                 .iter()
                 .filter_map(|&idx| spans.get(idx).and_then(|s| s.mcid))
-                .collect::<Vec<_>>();
-            let cell_spans = words_of_cell(cell_span_indices, spans);
-
-            table_row.cells.push(TableCell {
-                text: cell_text,
-                spans: cell_spans,
-                colspan: mi.colspan.min((num_cols - col_idx) as u32),
-                rowspan: mi.rowspan.min((num_rows - row_idx) as u32),
-                mcids,
-                bbox: cell_bbox,
-                is_header,
-            });
+                .collect();
+            cell.spans = words_of_cell(cell_span_indices, spans);
+            cell.is_header = is_header;
         }
-        table_rows.push(table_row);
     }
     let all_span_indices: Vec<usize> = grid
         .cells
         .iter()
         .flat_map(|row| row.iter().flat_map(|cell| cell.iter().copied()))
         .collect();
-    let mut bbox = None;
     if !all_span_indices.is_empty() {
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
@@ -4389,18 +4372,12 @@ fn grid_to_table(
                 max_y = max_y.max(s.bbox.y + s.bbox.height);
             }
         }
-        bbox = Some(crate::geometry::Rect::new(
+        table.bbox = Some(crate::geometry::Rect::new(
             min_x,
             min_y,
             max_x - min_x,
             max_y - min_y,
         ));
-    }
-    Table {
-        rows: table_rows,
-        has_header: header_row_idx.is_some(),
-        col_count: num_cols,
-        bbox,
     }
 }
 
@@ -4421,9 +4398,6 @@ fn words_of_cell(indices: &[usize], spans: &[TextSpan]) -> Vec<TextSpan> {
 }
 
 fn extract_cell_text(cell_span_indices: &[usize], spans: &[TextSpan]) -> String {
-    if cell_span_indices.is_empty() {
-        return String::new();
-    }
     // Keep the span reference (not just text) so we can decide spacing based
     // on the geometric gap and CJK/fullwidth-operator boundary state, exactly
     // like the inline-flow path does in pipeline/converters/mod.rs.  Without
@@ -4431,19 +4405,12 @@ fn extract_cell_text(cell_span_indices: &[usize], spans: &[TextSpan]) -> String 
     // space between every adjacent span on the same row, splitting compound
     // tokens like `40000≤Q＜55000` into `40000≤Q ＜55000` and dropping word-F1
     // for table-heavy CJK documents (issue 484, issue-336).
-    let mut span_entries: Vec<(f32, &TextSpan, String)> = cell_span_indices
+    let mut words: Vec<&TextSpan> = cell_span_indices
         .iter()
-        .filter_map(|&idx| {
-            spans
-                .get(idx)
-                .map(|s| (s.bbox.center().y, s, s.text.clone()))
-        })
+        .filter_map(|&idx| spans.get(idx))
         .collect();
-    if span_entries.is_empty() {
-        return String::new();
-    }
-    if span_entries.len() == 1 {
-        return span_entries.remove(0).2;
+    if let [word] = words[..] {
+        return word.text.clone();
     }
     // Order the cell's members by row band, then left to right — the same
     // comparator the reading-order passes use.
@@ -4458,50 +4425,33 @@ fn extract_cell_text(cell_span_indices: &[usize], spans: &[TextSpan]) -> String 
     // Keying on the baseline was tried before the glyph-width fix and had to be
     // reverted; with widths taken from the measured offsets the geometry this
     // sees is no longer distorted.
-    span_entries.sort_by(|a, b| {
-        crate::utils::row_aware_span_cmp(a.1.bbox.y, a.1.bbox.x, b.1.bbox.y, b.1.bbox.x)
-    });
+    words.sort_by(|a, b| crate::utils::row_aware_span_cmp(a.bbox.y, a.bbox.x, b.bbox.y, b.bbox.x));
 
     // Group into rows by y proximity, then within a row decide separator per
     // pair of spans using the same gap/CJK rules as inline text assembly.
-    let mut lines: Vec<Vec<(&TextSpan, String)>> = Vec::new();
-    let mut current_line: Vec<(&TextSpan, String)> =
-        vec![(span_entries[0].1, span_entries[0].2.clone())];
-    let mut current_y = span_entries[0].0;
-    for (y, span, text) in &span_entries[1..] {
-        if (current_y - y).abs() <= 2.0 {
-            current_line.push((span, text.clone()));
-        } else {
-            lines.push(current_line);
-            current_line = vec![(span, text.clone())];
-            current_y = *y;
+    let mut out = String::new();
+    let mut from = 0;
+    while from < words.len() {
+        if from > 0 {
+            out.push('\n');
         }
-    }
-    lines.push(current_line);
-
-    // Words of a line that was put in reading order know their place in it.
-    for line in &mut lines {
-        if line.iter().all(|(span, _)| span.rtl_place.is_some()) {
-            line.sort_by_key(|(span, _)| span.rtl_place);
+        let y = words[from].bbox.center().y;
+        let beside = |word: &&&TextSpan| (y - word.bbox.center().y).abs() <= 2.0;
+        let to = from + 1 + words[from + 1..].iter().take_while(beside).count();
+        let line = &mut words[from..to];
+        // Words of a line that was put in reading order know their place in it.
+        if line.iter().all(|word| word.rtl_place.is_some()) {
+            line.sort_by_key(|word| word.rtl_place);
         }
-    }
-
-    lines
-        .iter()
-        .map(|line| {
-            let mut out = String::new();
-            for (i, (span, text)) in line.iter().enumerate() {
-                if i > 0 {
-                    let (prev_span, _) = line[i - 1];
-                    let separator = cell_span_separator(prev_span, span);
-                    out.push_str(separator);
-                }
-                out.push_str(text);
+        for (i, word) in line.iter().enumerate() {
+            if i > 0 {
+                out.push_str(cell_span_separator(line[i - 1], word));
             }
-            out
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+            out.push_str(&word.text);
+        }
+        from = to;
+    }
+    out
 }
 
 /// Decide what (if any) separator to put between two spans within the same
@@ -4884,14 +4834,15 @@ mod spatial_search_tests {
         // equal to the tolerance always starts another row.
         let ys = [1.0, 4.0, 3.0, 7.0, 2.0, -2.0, f32::NAN, f32::INFINITY];
         let spans = ys.map(|y| span(0.0, y));
-        assert_eq!(edge_row_ids(&spans, 3.0), [0, 1, 0, 2, 0, 3, 4, 5]);
-        assert_eq!(edge_row_ids(&spans, 0.0), [0, 1, 2, 3, 4, 5, 6, 7]);
+        let words = Words::new(&spans[..], 3.0);
+        assert_eq!(edge_row_ids(&words, 3.0), [0, 1, 0, 2, 0, 3, 4, 5]);
+        assert_eq!(edge_row_ids(&words, 0.0), [0, 1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[test]
     fn moving_centres_keep_the_original_average_and_strict_boundary() {
         let spans = [5.0, 2.0, 0.0, 3.0, 8.0].map(|y| span(0.0, y));
-        let rows = detect_rows(&spans, 3.0);
+        let rows = detect_rows(&Words::new(&spans[..], 3.0), 3.0);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].span_indices, [4]);
         assert_eq!(rows[1].span_indices, [0]);
@@ -4932,10 +4883,11 @@ mod spatial_search_tests {
             .collect();
         let config = TableDetectionConfig::default();
         TABLE_PROBES.with(|count| count.set(0));
-        let edges = detect_text_edge_columns(&spans, &config);
-        let clusters = cluster_columns(&spans, config.column_tolerance);
+        let words = Words::new(&spans[..], config.row_tolerance);
+        let edges = detect_text_edge_columns(&words, &config);
+        let clusters = cluster_columns(&words, config.column_tolerance);
         let columns = merge_columns(clusters, config.column_merge_threshold);
-        let rows = detect_rows(&spans, config.row_tolerance);
+        let rows = detect_rows(&words, config.row_tolerance);
         assign_spans_to_cells(&spans, &columns, &rows);
         assert_eq!(
             filter_columns_by_row_coverage(&columns, &rows, &spans).len(),
