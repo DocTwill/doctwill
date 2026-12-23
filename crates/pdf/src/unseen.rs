@@ -67,7 +67,7 @@ const SAME: f32 = 0.04;
 const SMALLEST: f32 = 1.0;
 /// How many of the nine points of a glyph must show.
 const ENOUGH: u32 = 3;
-/// How many of them must lie on the scan that shows a glyph of its text layer. At
+/// How many of them must lie on the scan that shows a letter of its text layer. At
 /// the edge of a scan stand specks that were taken for letters.
 const MOST: usize = 5;
 /// All points of a glyph.
@@ -2885,11 +2885,17 @@ impl<'d> Walk<'d> {
                 _ => Seen::Nothing,
             }
         };
+        // The ink of a dash or a rule lies in one row of the points.
+        let flat = |glyph: &Glyph| {
+            let dashes = |text: GlyphText| text.chars().all(|c| matches!(c, '-' | '_' | '–' | '—'));
+            run.kind.text(glyph).is_some_and(dashes)
+        };
         let (mut letters, mut pictured, mut next) = (0, 0, 0);
         run.kind.write(self.operands(run), |glyph| {
             let seen = run.spots(&glyph).map(at);
             let count = |what| seen.iter().filter(|seen| **seen == what).count();
-            let shows = count(Seen::Picture) >= MOST;
+            let most = count(Seen::Picture);
+            let shows = most >= MOST || most >= ENOUGH as usize && flat(&glyph);
             let hidden = !shows && count(Seen::Cover) > 0;
             if !hidden && !run.kind.blank(&glyph) {
                 letters += 1;

@@ -1274,6 +1274,13 @@ UNSEEN = {
 }
 
 
+def test_a_rule_of_a_text_layer_may_lie_at_the_edge_of_its_scan(tmp_path):
+    # The scan ends right above the rule, below most points that stand for a sign.
+    content = BODY + "q 612 0 0 180 0 423 cm /X1 Do Q 3 Tr " + _t(72, 600, "____")
+    path = _page(tmp_path / "page.pdf", content, FORM, "", {6: _scan()})
+    assert "____" in doctwill.load(path).content
+
+
 def test_a_dash_of_a_text_layer_may_be_as_small_as_its_ink(tmp_path):
     # Some programs that read scans give each sign the size of its ink.
     dash = "BT /F1 1.4 Tf 1 0 0 1 142 604 Tm (-) Tj ET\n"
