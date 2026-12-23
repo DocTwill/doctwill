@@ -196,7 +196,7 @@ def test_the_names_of_columns_right_over_their_rows_stay(tmp_path):
 def test_a_line_on_all_pages_right_over_short_lines(tmp_path):
     def each(page, n):
         text(page, n, lines=30, top=716, count=3)
-        page.setFont("Helvetica", 10)
+        page.setFont("Helvetica-Bold", 10)
         page.drawString(100, 732, "ADA: 69084691O8-5D1")
 
     doc = draw(tmp_path / "act.pdf", 6, each)

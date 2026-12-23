@@ -167,8 +167,9 @@ def test_a_running_head_with_wide_blanks_over_the_text_leaves(tmp_path):
     path = tmp_path / "journal.pdf"
     page = canvas(str(path), pagesize=(612, 792))
     for n in range(1, 9):
+        page.setFont("Helvetica-Bold", 8)
+        page.drawString(54, 720, f"<< Back{' ' * 70}HARBOUR JOURNAL{' ' * 70}Next >>")
         page.setFont("Helvetica-Bold", 10)
-        page.drawString(54, 720, f"<< Back{' ' * 60}HARBOUR JOURNAL{' ' * 60}Next >>")
         if n % 2:
             page.drawString(54, 708, f"{words(n, 60).title()}")
         page.setFont("Helvetica", 10)
