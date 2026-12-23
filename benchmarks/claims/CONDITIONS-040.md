@@ -253,7 +253,10 @@ the evidence beside it has the plain form of that name. The program did not see 
 at every value; now it does. This helps DocTwill only, as rule 6 speaks of no other reader. In one workbook of the
 rehearsal the program had counted 2.2 million words in place of 319,000. The passages of 0.3.2 have no such names: the
 repaired program gave the same text for each of the 453 workbooks on which we tried it, among them all four of the 5,586
-in the rehearsal whose passages have such marks at all.
+in the rehearsal whose passages have such marks at all. *Added at 13:52:* the program kept the names of a table's columns
+without an order. A name that a passage shortens with "…" and that fits several columns was then written out as another
+one in every run: the text of 5 of the 5,586 workbooks varied, by at most 97 of 102,114 words. Now it is the first
+that fits, in the order of the cells; read twice, all 5,586 workbooks gave the same text both times.
 
 **Both values.** `seen.py score --as-032` counts without rules 16 to 19; on the 8,904 PDF and PPTX files of the
 rehearsal it gave the numbers of 0.3.2 again, file by file. Wherever the results page gives the words found or the words
