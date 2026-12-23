@@ -962,7 +962,11 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
                     continue;
                 }
                 b"q" => {
-                    saved.save(&(ctm, current_font_idx, text));
+                    // The parser of the whole stream knows how to stop.
+                    if saved.is_full() {
+                        return None;
+                    }
+                    saved.compare_and_save(&(ctm, current_font_idx, text));
                 }
                 b"Q" => {
                     if let Some(state) = saved.restore() {

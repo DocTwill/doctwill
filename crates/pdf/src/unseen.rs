@@ -1278,6 +1278,8 @@ struct Walk<'d> {
     runs: Vec<Run>,
     known: usize,
     replaced: Vec<Replaced>,
+    /// Where the reading of a frame stopped. What follows is left out.
+    ends: Vec<(usize, usize)>,
     notes: Vec<Note>,
     /// What a shape as large as the page hid, as it was before, and the part of
     /// the page that pictures have covered since then.
@@ -1325,6 +1327,7 @@ impl<'d> Walk<'d> {
             runs: Vec::new(),
             known: 0,
             replaced: Vec::new(),
+            ends: Vec::new(),
             notes: Vec::new(),
             sheet: Vec::new(),
             scan: Area::NONE,
@@ -1363,14 +1366,20 @@ impl<'d> Walk<'d> {
         let mut sequences: Vec<Sequence> = Vec::new();
         // Where the current path starts, and the rule by which it clips.
         let (mut path, mut clip) = (None, None);
+        let mut before: &[u8] = b"";
         while let Some((op, operands)) = scan.next() {
             let args = &data[operands.clone()];
             let bytes = operands.start..scan.at;
+            let same = std::mem::replace(&mut before, op) == b"q";
             match op {
                 b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
                     path.get_or_insert(operands.start);
                 }
-                b"q" => saved.save(&state),
+                b"q" if saved.is_full() => {
+                    self.ends.push((frame, operands.start));
+                    break;
+                }
+                b"q" => saved.save(&state, same),
                 b"Q" => state = saved.restore().unwrap_or(state),
                 b"cm" => {
                     if let Some([a, b, c, d, e, f]) = numbers(args) {
@@ -2652,7 +2661,7 @@ impl<'d> Walk<'d> {
                 missing.fill(None);
             }
         }
-        if missing.iter().flatten().count() == 0 {
+        if missing.iter().flatten().count() == 0 && self.ends.is_empty() {
             return None;
         }
         let pairs = self.runs.iter().zip(&missing);
@@ -2666,6 +2675,9 @@ impl<'d> Walk<'d> {
                 cuts[run.frame].push((run.bytes.clone(), text));
             }
         }
+        for (frame, end) in &self.ends {
+            cuts[*frame].push((*end..self.frames[*frame].content.len(), Vec::new()));
+        }
         // A replacement text would still say what the glyphs did.
         for mark in &self.replaced {
             if missing[mark.runs.clone()].iter().any(Option::is_some) {
@@ -2678,7 +2690,10 @@ impl<'d> Walk<'d> {
                 cuts[mark.frame].push((mark.bytes.clone(), text));
             }
         }
-        let hidden = |note: &&Note| missing[note.runs.clone()].iter().any(Option::is_some);
+        let hidden = |note: &&Note| {
+            missing[note.runs.clone()].iter().any(Option::is_some)
+                || self.ends.iter().any(|end| note.frame == Some(end.0))
+        };
         let notes = Vec::from_iter(self.notes.iter().filter(hidden));
         let mut looks: HashMap<usize, ShownForm> = HashMap::new();
         let mut forms: Vec<Vec<ShownForm>> = Vec::new();
@@ -2726,7 +2741,9 @@ impl<'d> Walk<'d> {
                         forms: inner,
                         notes: notes.collect(),
                         withheld,
-                        unclear: !self.may(0) || traced.is_some_and(|traced| traced.unclear),
+                        unclear: !self.may(0)
+                            || !self.ends.is_empty()
+                            || traced.is_some_and(|traced| traced.unclear),
                     });
                 }
             };

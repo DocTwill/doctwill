@@ -386,49 +386,57 @@ impl Default for GraphicsState {
 pub struct GraphicsStateStack {
     current: GraphicsState,
     saved: Saved<GraphicsState>,
+    /// Whether nothing was set since the last state was saved.
+    same: bool,
 }
 
-/// Modified by DocTwill: how many states are kept. Pages nest a few dozen,
-/// and one state can take half a kilobyte: a small file that holds nothing but
-/// `q` could fill the memory.
-const DEEPEST: usize = 10_000;
+/// Modified by DocTwill: more different states than any page has open. One of
+/// them can take half a kilobyte, and a small file can ask for millions.
+const DEEPEST: usize = 100_000;
 
 /// Modified by DocTwill: the states that a page has saved (`q`) and not yet
-/// taken back (`Q`), with a limit. Levels above the limit are only counted, so
-/// that each `Q` still belongs to its `q`; they all share one state.
+/// taken back (`Q`), each with the number of levels that saved it one after
+/// the other: a file that holds nothing but `q` must not fill the memory.
 #[derive(Debug, Clone)]
-pub struct Saved<T> {
-    states: Vec<T>,
-    above: usize,
-}
+pub struct Saved<T>(Vec<(T, usize)>);
 
 impl<T> Default for Saved<T> {
     fn default() -> Self {
-        Self {
-            states: Vec::new(),
-            above: 0,
-        }
+        Self(Vec::new())
     }
 }
 
 impl<T: Clone> Saved<T> {
-    /// Save a copy of the current state.
-    pub fn save(&mut self, state: &T) {
-        if self.states.len() < DEEPEST {
-            self.states.push(state.clone());
-        } else {
-            self.above += 1;
+    /// Save a copy of the current state. If nothing has changed since the last
+    /// one was saved, it is the `same`.
+    pub fn save(&mut self, state: &T, same: bool) {
+        match self.0.last_mut().filter(|_| same) {
+            Some((_, levels)) => *levels += 1,
+            None => self.0.push((state.clone(), 1)),
         }
     }
 
-    /// Take the last state back. None, if the current one stays: nothing is
-    /// saved, or this level is above the limit.
+    /// Take the last state back. None, if nothing is saved.
     pub fn restore(&mut self) -> Option<T> {
-        if self.above > 0 {
-            self.above -= 1;
-            return None;
+        let (state, levels) = self.0.last_mut()?;
+        if *levels == 1 {
+            return self.0.pop().map(|(state, _)| state);
         }
-        self.states.pop()
+        *levels -= 1;
+        Some(state.clone())
+    }
+
+    /// Whether a reader should stop here, because no page needs so many states.
+    pub fn is_full(&self) -> bool {
+        self.0.len() >= DEEPEST
+    }
+}
+
+impl<T: Clone + PartialEq> Saved<T> {
+    /// Save a copy of the current state, with a look at the last one.
+    pub fn compare_and_save(&mut self, state: &T) {
+        let same = self.0.last().is_some_and(|(last, _)| last == state);
+        self.save(state, same);
     }
 }
 
@@ -438,6 +446,7 @@ impl GraphicsStateStack {
         Self {
             current: GraphicsState::new(),
             saved: Saved::default(),
+            same: false,
         }
     }
 
@@ -448,6 +457,7 @@ impl GraphicsStateStack {
 
     /// Get a mutable reference to the current graphics state.
     pub fn current_mut(&mut self) -> &mut GraphicsState {
+        self.same = false;
         &mut self.current
     }
 
@@ -455,7 +465,8 @@ impl GraphicsStateStack {
     ///
     /// Pushes a copy of the current state onto the stack.
     pub fn save(&mut self) {
-        self.saved.save(&self.current);
+        self.saved.save(&self.current, self.same);
+        self.same = true;
     }
 
     /// Restore the previous graphics state (Q operator).
@@ -466,13 +477,19 @@ impl GraphicsStateStack {
         if let Some(state) = self.saved.restore() {
             self.current = state;
         }
+        self.same = false;
+    }
+
+    /// Modified by DocTwill: whether a reader should stop here ([`Saved::is_full`]).
+    pub fn is_full(&self) -> bool {
+        self.saved.is_full()
     }
 
     /// Get the current stack depth.
     ///
     /// The depth is always at least 1 (the initial state).
     pub fn depth(&self) -> usize {
-        1 + self.saved.states.len() + self.saved.above
+        1 + self.saved.0.iter().map(|(_, levels)| levels).sum::<usize>()
     }
 }
 
@@ -495,13 +512,31 @@ mod tests {
         for _ in 0..1_000_000 {
             states.save();
         }
-        assert!(states.saved.states.len() <= DEEPEST);
+        assert_eq!(states.saved.0.len(), 2);
         assert_eq!(states.depth(), 1_000_002);
+        // What is set above so many levels is taken back like anything else.
+        states.save();
+        states.current_mut().font_size = 11.0;
+        states.restore();
+        assert_eq!(states.current().font_size, 9.0);
+        states.current_mut().font_size = 12.0;
         for _ in 0..1_000_000 {
             states.restore();
+            assert_eq!(states.current().font_size, 9.0);
         }
-        assert_eq!(states.current().font_size, 9.0);
         states.restore();
         assert_eq!(states.current().font_size, 7.0);
+        assert!(!states.is_full());
+    }
+
+    #[test]
+    fn a_state_that_was_changed_is_saved_anew() {
+        let mut saved = Saved::default();
+        for state in [1, 1, 2, 2, 2, 1] {
+            saved.compare_and_save(&state);
+        }
+        assert_eq!(saved.0, [(1, 2), (2, 3), (1, 1)]);
+        let back = std::iter::from_fn(|| saved.restore());
+        assert_eq!(back.collect::<Vec<_>>(), [1, 2, 2, 2, 1, 1]);
     }
 }
