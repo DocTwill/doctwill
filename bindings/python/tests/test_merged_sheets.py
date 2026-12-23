@@ -6,17 +6,18 @@ import pytest
 writer = pytest.importorskip("xlsxwriter")
 
 
-def book(path, rows, merges=(), sheet="Yard"):
-    """Rows as texts and numbers, None for an empty cell. A merged range shows the value of its first cell."""
+def book(path, rows, merges=(), sheet="Yard", heads=2):
+    """Rows as texts and numbers, None for an empty cell, the first ones in bold. A merged range shows the
+    value of its first cell."""
     with writer.Workbook(path) as wb:
         page = wb.add_worksheet(sheet)
         bold = wb.add_format({"bold": True})
         for r, row in enumerate(rows):
-            page.write_row(r, 0, row, bold if r < 2 else None)
+            page.write_row(r, 0, row, bold if r < heads else None)
         for area in merges:
             page.merge_range(area, "")
             (row, column, *_) = writer.utility.xl_cell_to_rowcol(area.partition(":")[0])
-            page.write(row, column, rows[row][column], bold if row < 2 else None)
+            page.write(row, column, rows[row][column], bold if row < heads else None)
     return path
 
 
@@ -213,7 +214,11 @@ def test_a_block_without_names_repeats_only_headings_and_keeps_places_below_them
 
 
 def test_labels_that_reach_down_fill_the_places_of_a_block_without_names(tmp_path):
-    rows = [["Coast", None, "Harbour", None, "West", "open"], [None] * 5 + ["shut"], [None] * 4 + ["East", None]]
+    rows = [
+        ["Coast", None, "Harbour", None, "West", "open"],
+        [None] * 5 + ["shut"],
+        [None] * 4 + ["East", None],
+    ]
     rows += [[None] * 5 + ["sold"]]
     path = book(tmp_path / "a.xlsx", rows, ["A1:B4", "C1:D4"])
     ((_, *lines),) = blocks(path)
@@ -261,3 +266,52 @@ def test_a_heading_inside_a_table_says_how_far_it_reaches(tmp_path):
         "Mon: Fair | ← | ←",
         long,
     ]
+
+
+def test_words_below_merged_headings_are_names(tmp_path):
+    rows = [
+        ["Crew", None, "Days off", None, None, None],
+        ["Name", "Yard", "From", "To", "Reason", "Signed"],
+    ]
+    for i, name in enumerate(["Ada", "Ben", "Cleo", "Dan", "Eva", "Finn"]):
+        rows.append([name, "Quay", ["May", "June"][i % 2], "July", ["trip", "rest"][i % 2], "yes"])
+    path = book(tmp_path / "a.xlsx", rows, ["A1:B1", "C1:F1"], heads=0)
+    found = blocks(path, 96)
+    names = "Crew Name | Crew Yard | Days off From | Days off To | Days off Reason | Days off Signed"
+    assert len(found) > 1 and all(block[1] == names for block in found)
+    # The corner above the labels can be empty, and so can cells of the last rows.
+    rows = [[None, "Monday", None, "Tuesday", None], ["Hour", "Room", "Teacher", "Room", "Teacher"]]
+    rows += [[f"Lesson {i}", *["Lab", "Ms Rossi", "Hall", "Mr Osei"][: 4 - i % 3]] for i in range(9)]
+    found = blocks(book(tmp_path / "b.xlsx", rows, ["B1:C1", "D1:E1"], heads=0), 96)
+    names = "Hour | Monday Room | Monday Teacher | Tuesday Room | Tuesday Teacher"
+    assert len(found) > 1 and all(block[1] == names for block in found)
+
+
+def test_people_below_merged_headings_are_no_names(tmp_path):
+    # Two lists side by side: what stands below their headings is of the same kind as the rest.
+    towns = [["Ada", "Oslo", "Eva", "Rome"], ["Ben", "Rome", "Finn", "Oslo"], ["Cleo", "Oslo", "Gus", "Rome"]]
+    rows = [["Team A", None, "Team B", None], *towns, ["Dan", "Bergen", "Ida", "Turin"]]
+    ((_, *lines),) = blocks(book(tmp_path / "a.xlsx", rows, ["A1:B1", "C1:D1"], heads=0))
+    assert "Ada | Oslo | Eva | Rome" in lines
+
+
+def test_long_questions_above_answers_are_names(tmp_path):
+    names = [
+        "Which office did you visit in the last twelve months, and on which day of the week was that?",
+        "How did you like the service of our staff?",
+        "Any other remarks",
+    ]
+    answers = [
+        ["The one at the quay", "So so", "Open longer"],
+        ["Hill", "Very much", None],
+        [None, "Not at all", "More seats"],
+    ]
+    rows = [names, *([text and f"{text} ({i})" for text in answers[i % 3]] for i in range(12))]
+    found = blocks(book(tmp_path / "a.xlsx", rows, heads=0), 128)
+    assert len(found) > 1 and all(block[1] == " | ".join(names) for block in found)
+    # In a list of questions the first one names nothing.
+    rows = [
+        [*names[:2], f"Remark {i}"] if i % 4 == 0 else [f"Who has {i}?", f"Why {i}?", "me"] for i in range(9)
+    ]
+    ((_, *lines),) = blocks(book(tmp_path / "b.xlsx", rows, heads=0))
+    assert len(lines) == 9
