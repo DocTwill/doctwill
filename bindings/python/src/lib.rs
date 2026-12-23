@@ -573,6 +573,9 @@ impl PyDocument {
         // Only a table that is part of a cell needs the titles of the whole document for this.
         let inner = (doc.tables.get(table)).is_some_and(|table| table.parent_cell.is_some());
         let inside = (inner).then(|| self.titles().inside(table)).flatten();
+        let sheet = (doc.tables.get(table))
+            .is_some_and(|table| matches!(table.source, doctwill::Source::Sheet { .. }));
+        let sheet = (sheet).then(|| self.titles().sheet(table));
         let pieces = py.detach(|| {
             let failed = Cell::new(None);
             let tokens = std::cell::RefCell::new(shared);
@@ -599,6 +602,7 @@ impl PyDocument {
                 caption,
                 inside,
                 names: names.as_deref(),
+                sheet: sheet.unwrap_or_default(),
             };
             let pieces = doctwill::titled_pieces(doc, table, &room, style);
             failed.take().map_or_else(|| pieces.map_err(exception), Err)

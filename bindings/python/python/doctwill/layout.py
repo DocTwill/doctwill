@@ -465,8 +465,9 @@ class DocumentGraph:
                 title = [t for t in (captions.get(b.id), under.get(b.id)) if t]
                 names = naming.get(b.id)
                 parts = self._cut_table(b, heading, lookup, max_size, measure, title, names, numbers)
+                # What the first part shows from above the table needs no passage of its own.
                 shown = parts[0].block_ids[1:] if parts else []
-                while chunks and chunks[-1].block_ids == shown:
+                while chunks and set(chunks[-1].block_ids) <= set(shown):
                     chunks.pop()
                 parts[:0] = [
                     LayoutChunk(text, [t.id], [t.source], b.parent, 0)
