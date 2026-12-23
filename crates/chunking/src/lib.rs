@@ -144,6 +144,44 @@ fn word_end(text: &str, end: usize) -> Option<usize> {
     word.max(line).filter(|at| *at > end / 2 + 1)
 }
 
+/// Where to cut a text that has formulas between dollar signs: before the one that would be cut in two.
+/// An amount opens none: a blank stands before the next dollar sign, or a digit behind it.
+fn before_formula(text: &str, cut: usize) -> usize {
+    let mut at = 0;
+    while let Some(start) = text[at..cut].find('$').map(|found| at + found) {
+        let sign = if text[start..].starts_with("$$") {
+            "$$"
+        } else {
+            "$"
+        };
+        let inner = &text[start + sign.len()..];
+        let length = inner.find(sign).filter(|length| {
+            let (formula, rest) = (&inner[..*length], &inner[length + sign.len()..]);
+            let edges =
+                formula.starts_with(char::is_whitespace) || formula.ends_with(char::is_whitespace);
+            sign == "$$"
+                || !(edges
+                    || formula.contains('\n')
+                    || rest.starts_with(|c: char| c.is_ascii_digit()))
+        });
+        let Some(length) = length else {
+            at = start + sign.len();
+            if at >= cut {
+                break;
+            }
+            continue;
+        };
+        at = start + length + 2 * sign.len();
+        if at > cut {
+            return if start > 0 { start } else { cut };
+        }
+        if at == cut {
+            break;
+        }
+    }
+    cut
+}
+
 pub fn passages(
     doc: &Document,
     max_chars: usize,
@@ -160,6 +198,8 @@ pub fn passages(
         Format::Md | Format::Txt => index::Written::Markdown,
         _ => index::Written::Plain,
     };
+    // Whether the text has formulas as LaTeX.
+    let latex = doc.metadata.fields.contains_key("math");
     let mut result: Vec<Passage> = Vec::new();
     let mut headings: Vec<(u8, &str)> = vec![];
     let mut boundary = 0usize;
@@ -299,6 +339,9 @@ pub fn passages(
                 .map_or(text.len(), |(at, _)| at);
             if cut < text.len() {
                 cut = word_end(text, cut).unwrap_or(cut);
+                if latex {
+                    cut = before_formula(text, cut);
+                }
             }
             let (part, rest) = text.split_at(cut);
             let mut parts = index::Parts::default();

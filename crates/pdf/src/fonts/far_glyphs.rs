@@ -169,7 +169,7 @@ impl Font {
     }
 
     /// Whether a glyph is drawn like a character and as wide.
-    fn is_right(&self, glyph: &Shown, c: char) -> Option<bool> {
+    pub fn is_right(&self, glyph: &Shown, c: char) -> Option<bool> {
         if let Some(known) = glyph.known {
             return Some(is_same(known, c));
         }

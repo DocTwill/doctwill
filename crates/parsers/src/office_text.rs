@@ -138,6 +138,8 @@ pub(super) struct Writer {
     aside: HashMap<(bool, u32), Note>,
     calls: VecDeque<(bool, u32)>,
     pub(super) chunks: super::altchunk::Chunks,
+    /// What was written about the pictures of the file themselves, in this order.
+    pub(super) said: Vec<String>,
 }
 
 impl Writer {
@@ -152,6 +154,7 @@ impl Writer {
             aside: HashMap::new(),
             calls: VecDeque::new(),
             chunks: super::altchunk::Chunks::default(),
+            said: Vec::new(),
         }
     }
 
@@ -308,7 +311,15 @@ impl Writer {
             }
             Element::Footnote(note) => self.note(note, false),
             Element::Endnote(note) => self.note(note, true),
-            Element::Image(image) => picture(image),
+            Element::Image(image) => {
+                let own = image.source_url.is_none();
+                let words = picture(image);
+                if own && !words.is_empty() {
+                    let shown = marks::markdown(&words, marks::Place::Lines);
+                    self.said.push(shown.into_owned());
+                }
+                words
+            }
             Element::TextBox(frame) => {
                 let content = frame.content.iter_mut().map(|e| self.markdown(e));
                 let content: Vec<_> = content.filter(|text| !text.trim().is_empty()).collect();

@@ -17,9 +17,9 @@ POWER, RAISED = [("10", b""), ("3", SUPERSCRIPT), (" m", BOLD)], "10<sup>3</sup>
 MANY = 20_000
 
 
-def written(*paragraphs, times=1):
+def written(*paragraphs, times=1, styles=((0, "Normal"),), marks=()):
     """A file of these paragraphs, each of runs with their words and properties, on as many pages as it takes. A fast
-    save can use the same bytes several `times`."""
+    save can use the same bytes several `times`. `marks` has the number of the style of each paragraph."""
     runs = [run for runs in paragraphs for run in [*runs, ("\r", b"")]]
     text = "".join(words for words, _ in runs)
     head, body = bytearray(2048), text.encode("cp1252")
@@ -48,14 +48,14 @@ def written(*paragraphs, times=1):
     cuts = struct.pack(f"<{times + 1}I", *(i * len(text) for i in range(times + 1)))
     cuts += struct.pack("<HIH", 0, 2 * len(head) | 0x40000000, 0) * times
     for pair, record in [
-        (0xA2, style_sheet([(0, "Normal")])),
+        (0xA2, style_sheet(styles)),
         (0xFA, struct.pack(f"<{2 * len(pages) + 1}I", *firsts, at, *range(number, number + len(pages)))),
         (0x102, struct.pack("<III", stops[0], stops[-1], number + len(pages))),
         (0x1A2, struct.pack("<BI", 2, len(cuts)) + cuts),
     ]:
         struct.pack_into("<II", head, pair, len(table), len(record))
         table += record
-    pages.append(paragraph_page(stops, [(0, b"")] * (len(stops) - 1)))
+    pages.append(paragraph_page(stops, [(style, b"") for style in marks or [0] * (len(stops) - 1)]))
     stream = bytes(head) + body + b"".join(pages)
     return compound_file({"WordDocument": stream, "0Table": bytes(table).ljust(4096, b"\0")})
 
@@ -64,15 +64,23 @@ def link(words, address="https://example.org"):
     return f'\x13 HYPERLINK "{address}" \x14{words}\x15'
 
 
-def test_a_paragraph_with_very_many_looks_keeps_its_words_and_hides_what_word_hides():
+def test_a_paragraph_with_very_many_looks_keeps_them_and_hides_what_word_hides():
     looks = [(f"w{i} ", BOLD if i % 2 else b"") for i in range(MANY)]
     at = MANY // 2
     looks[at:at] = [("LEAK ", HIDDEN), *POWER, (" ", b"")]
     doc = doctwill.load_bytes("a.doc", written(POWER, looks, POWER))
-    words = [f"w{i}" for i in range(MANY)]
-    words[at:at] = ["103", "m"]
+    words = [f"**w{i}**" if i % 2 else f"w{i}" for i in range(MANY)]
+    words[at:at] = [RAISED]
     assert doc.content.split("\n\n") == [RAISED, " ".join(words), RAISED]
-    assert LOOKS.format("1 paragraph") in doc.warnings
+    assert not any("were not read" in warning for warning in doc.warnings)
+
+
+@pytest.mark.parametrize(("look", "mark"), [(0x0835, "**"), (0x0836, "*"), (0x0837, "~~"), (0x2A53, "~~")])
+def test_letters_that_change_their_look_very_often_keep_it(look, mark):
+    looks = [(f"w{i} ", struct.pack("<HB", look, 1) if i % 2 else b"") for i in range(MANY)]
+    doc = doctwill.load_bytes("a.doc", written(looks))
+    assert doc.content.split() == [f"{mark}w{i}{mark}" if i % 2 else f"w{i}" for i in range(MANY)]
+    assert doc.warnings == []
 
 
 def test_runs_that_show_no_other_look_are_no_change_of_it():
@@ -90,11 +98,11 @@ def test_very_many_lines_are_read_as_they_are_but_not_with_very_many_looks():
     alone = doctwill.load_bytes("a.doc", written([lines], POWER))
     told = "  \n".join(f"w{i}" for i in range(4 * MANY))
     assert (alone.content, alone.warnings) == (f"{told}\n\n{RAISED}", [])
-    looks = [(f"v{i}", BOLD if i % 2 else b"") for i in range(MANY // 4)]
+    looks = [(f"v{i} ", BOLD if i % 2 else b"") for i in range(MANY // 4)]
     both = doctwill.load_bytes("a.doc", written([lines, *looks], [*looks, lines], POWER))
-    more = "".join(words for words, _ in looks)
-    assert both.content == f"{told}  \n{more}\n\n{more}{told}\n\n{RAISED}"
-    assert both.warnings == [LOOKS.format("2 paragraphs")]
+    more = " ".join(f"**{words.strip()}**" if look else words.strip() for words, look in looks)
+    assert both.content == f"{told}  \n{more}\n\n{more} {told}\n\n{RAISED}"
+    assert both.warnings == []
 
 
 def test_very_many_links_give_their_words():
@@ -132,5 +140,5 @@ def test_letters_that_stand_in_several_places():
         doctwill.load_bytes("a.doc", written([(links, b"")], times=2))
     looks = [(f"w{i} ", BOLD if i % 2 else b"") for i in range(MANY)]
     doc = doctwill.load_bytes("a.doc", written(looks, times=2))
-    assert doc.content.split() == [f"w{i}" for i in range(MANY)] * 2
-    assert doc.warnings == [LOOKS.format("2 paragraphs")]
+    assert doc.content.split() == [f"**w{i}**" if i % 2 else f"w{i}" for i in range(MANY)] * 2
+    assert doc.warnings == []

@@ -9,8 +9,8 @@
 //! takes the outline and all slides of earlier saves for the deck: hidden words would come back, deleted
 //! ones would appear, and all pictures would stand on one slide. So a deck without a text gets a blank one.
 use crate::ppt_pictures::{
-    CLIENT_ANCHOR, DeckStreams, FLAGS, FSP, GROUP_SPACE, properties, record, records,
-    sides_on_slide,
+    CLIENT_ANCHOR, DeckStreams, FLAGS, FSP, GROUP_SPACE, is_table, properties, record, records,
+    sides_on_slide, tables,
 };
 use doctwill_core::Builder;
 use std::{
@@ -29,7 +29,6 @@ pub(crate) const TEXT_BYTES: u16 = 0x0FA8;
 const GROUP: u16 = 0xF003;
 const CHILD_ANCHOR: u16 = 0xF00F;
 const CLIENT_DATA: u16 = 0xF011;
-const PROPERTIES: [u16; 3] = [0xF00B, 0xF121, 0xF122];
 /// The words of WordArt, and a whole shape as a package: `gtextUNICODE` and `metroBlob`.
 const WORDED: [u16; 2] = [0x00C0, 0x03A9];
 /// What hides a shape whose flags cannot be read.
@@ -168,15 +167,12 @@ pub(crate) fn whole(shape: &[u8]) -> bool {
         let length = shape[at + 4..at + 8]
             .try_into()
             .map_or(0, u32::from_le_bytes);
-        if length as usize != body.len()
-            || PROPERTIES.contains(&kind) && body.len() < 6 * usize::from(count)
-        {
+        if length as usize != body.len() || is_table(kind) && body.len() < 6 * usize::from(count) {
             return false;
         }
         at = next;
     }
-    let tables = records(shape).filter(|record| PROPERTIES.contains(&record.2));
-    !properties(tables).any(|(id, complex, _)| id == FLAGS && complex)
+    !properties(tables(shape)).any(|(id, complex, _)| id == FLAGS && complex)
 }
 
 /// Whether the shared reader finds a text on a slide. It does not count the text of tables, which are
@@ -229,7 +225,7 @@ impl Covered {
                     OBJECT_REFERENCE => true,
                     // A table is told by the places of its cells.
                     CHILD_ANCHOR => grouped,
-                    _ if PROPERTIES.contains(&kind) => {
+                    _ if is_table(kind) => {
                         let table = std::iter::once((version, count, kind, body));
                         let holds = properties(table)
                             .any(|(id, complex, _)| complex && WORDED.contains(&id));

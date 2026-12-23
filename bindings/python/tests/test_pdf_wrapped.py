@@ -479,9 +479,10 @@ def test_pictures_between_two_pages_part_no_word(tmp_path, pictures, known):
         assert "they weigh the decomposition gases again" in text and "decompo-" not in text, text
 
 
-def far_apart(path, first, between, *others):
+def far_apart(path, first, between, *others, feet=()):
     """A page that ends inside a word, texts below it, and pages of which one goes on with it. What stands
-    behind "**" is bold."""
+    behind "**" is bold. `feet` are the numbers at both sides of the foot of each page."""
+    feet = iter(feet)
     canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
         str(path), pagesize=(612, 792), invariant=1
     )
@@ -496,6 +497,8 @@ def far_apart(path, first, between, *others):
         canvas.setFont("Times-Roman", 9)
         for i, note in enumerate(notes):
             canvas.drawString(72, 560 - 40 * i, note)
+        for x, number in zip((72, 520), next(feet, ()), strict=False):
+            canvas.drawString(x, 30, str(number))
         canvas.showPage()
     canvas.save()
     doc = doctwill.load(path)
@@ -582,6 +585,26 @@ def test_a_note_does_not_take_the_second_part_of_a_word_above_it(tmp_path, notes
     texts = far_apart(tmp_path / "claim.pdf", first, notes, second)
     assert any(t.endswith("Commu-") for t in texts), texts
     assert not any("ommuods" in t for t in texts), texts
+
+
+@pytest.mark.parametrize(
+    ("feet", "joined"),
+    [
+        ([(22, 39), (38, 23)], False),
+        ([(22, 23), (24, 25)], True),
+        ([(22, 73), (24, 25)], True),
+        ([(22,), (23,)], True),
+    ],
+    ids=["booklet", "double pages", "a number read wrongly", "pages"],
+)
+def test_the_next_sheet_of_a_booklet_does_not_go_on_with_a_word(tmp_path, feet, joined):
+    """Two pages that do not follow each other stand on each sheet, and their numbers have the same sum on all of them. The
+    next sheet begins with another page. The file knows none of the words."""
+    first = [*PROSE, "On the next day the unions wrote to all of their undersi-"]
+    second = ["gned members, and nobody answered before noon.", *PROSE]
+    texts = far_apart(tmp_path / "sheet.pdf", first, ["Plate 4 The lamp."], second, feet=feet)
+    assert any("undersigned" in t for t in texts) == joined, texts
+    assert any(t.endswith("undersi-") for t in texts) != joined, texts
 
 
 def test_a_word_by_itself_is_no_second_part_of_a_compound(tmp_path):

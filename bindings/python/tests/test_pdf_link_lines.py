@@ -356,3 +356,31 @@ def test_an_amount_is_no_address(tmp_path):
     assert "the paper doi.org.10.1136" in text
     assert "the harbour [quay.example](https://quay.example)" in text
     assert "the lamp [192.0.2.7:8080](http://192.0.2.7:8080/lamp)" in text
+
+
+@pytest.mark.parametrize(
+    ("printed", "address", "rest"),
+    [
+        ("(see https://example.org/a)", "https://example.org/a", ")"),
+        ("(see https://example.org/a).", "https://example.org/a", ")."),
+        ('"https://example.org/log"', "https://example.org/log", '"'),
+        # A bracket that the address opens is a part of it.
+        ("(see https://example.org/a_(b))", "https://example.org/a_(b)", ")"),
+        ("https://example.org/a_(b) and", "https://example.org/a_(b)", " and"),
+    ],
+)
+def test_a_printed_address_ends_before_what_closes_the_text_around_it(tmp_path, printed, address, rest):
+    """The bracket went into the address, and a viewer showed it twice."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    path = tmp_path / "address.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Times-Roman", 11)
+    canvas.drawString(72, 700, f"The lamps of the harbour {printed}")
+    for line in range(4):
+        canvas.drawString(
+            72, 660 - 14 * line, "The pumps were painted and tested in spring, and all of them run."
+        )
+    canvas.save()
+    text = doctwill.load(path).content.split("\n")[0]
+    assert f"[{address}]({address}){rest}" in text.replace("\\", ""), text
+    assert "".join(doctwill.convert(path, to="text").split()).count("".join(printed.split())) == 1

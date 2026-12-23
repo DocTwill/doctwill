@@ -43,6 +43,11 @@ _TARGET = (
 )
 _LINK = re.compile(r"!?\[([^\[\]\n]*)\]" + _TARGET)
 _AFTER = re.compile(r"(?<=\])" + _TARGET)
+# The sign of a picture that the caller gets: `![a pump](img-3f9c2a81b04d.png)`. What describes the picture is text.
+_PICTURE = re.compile(
+    r"(?:^!\[\]\(img-[0-9a-f]{12}\.png\)(?:\n+|\Z))|!\[((?:(?!!\[)[^\n])*?)\]\(img-[0-9a-f]{12}\.png\)",
+    re.MULTILINE,
+)
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _SIGNS = re.compile(r"#{1,6} ")
 _EMPTY = re.compile(r"\n{2,}")
@@ -60,11 +65,17 @@ def unsigned(text: str, headings) -> str:
     `# 3 of 4`, keeps it."""
     if not headings or "# " not in text:
         return text
-    if "\n#" in text:
-        return "\n".join(heading_text(line) if line in headings else line for line in text.split("\n"))
-    # Most passages have one heading, and begin with it.
-    first = text.split("\n", 1)[0]
-    return heading_text(first) + text[len(first) :] if first in headings else text
+    parts, done, at = [], 0, 0
+    while True:
+        end = text.find("\n", at)
+        line = text[at:] if end < 0 else text[at:end]
+        if line in headings:
+            parts.append(text[done:at])
+            done = at + len(line) - len(heading_text(line))
+        # Most lines begin with a letter.
+        at = text.find("\n#", at) + 1
+        if not at:
+            return "".join([*parts, text[done:]]) if parts else text
 
 
 def signs(packet: dict) -> set[str]:
@@ -79,7 +90,7 @@ def signs(packet: dict) -> set[str]:
 
 def path_line(titles) -> str:
     """The headings above a text as one line. A title that its section says again right below it stands there once."""
-    return " › ".join(title for title, _ in groupby(titles))
+    return " › ".join([title for title, _ in groupby(titles)])
 
 
 def headed(packet: dict, line: str) -> bool:
@@ -227,8 +238,8 @@ def _tabular(packet, text, rows):
 def passage(packet: dict) -> str:
     """The stored index text, or the same view of a packet that had no room to repeat itself."""
     if packet.get("index_text"):
-        return packet["index_text"]
-    text = packet["text"]
+        return pictured(packet["index_text"])
+    text = pictured(packet["text"])
     plain = project(packet, text)
     if plain == text:
         return plain
@@ -247,10 +258,16 @@ def table(packet: dict, header: str, lines: list[str]) -> tuple[str, list[str]]:
     return (body[0], body[1:]) if re.search(r"\w", header) else ("", body)
 
 
+def pictured(text):
+    """A text without the ids of its pictures, which no question asks for."""
+    return _PICTURE.sub(lambda sign: sign[1] or "", text) if "](img-" in text else text
+
+
 def unlinked(text):
     """Links without their targets, outside fenced code. A label of its own brackets loses them too."""
     if "](" not in text:
         return text
+    text = pictured(text)
     lines, code = text.split("\n"), False
     for i, line in enumerate(lines):
         if _FENCE.match(line):

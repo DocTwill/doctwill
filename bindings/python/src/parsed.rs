@@ -107,7 +107,9 @@ impl Parsed {
         // Stored model rows are flat, and each passage already retains
         // the complete text. Avoid a second copy of millions of cells.
         loader.options.include_table_cells = !is_book && routed.format != Format::Pbix;
-        loader.options.image_references = routed.format == Format::Pdf;
+        // A caller who gets the pictures has their signs instead.
+        let hands = loader.options.extract_images;
+        loader.options.image_references = routed.format == Format::Pdf && !hands;
         let mut notes = Vec::new();
         let (read, package) = if routed.format == Format::Pbix && !convert {
             let doc = loader
@@ -126,11 +128,12 @@ impl Parsed {
                 }),
             };
             (Read::Workbook(Box::new(book?)), None)
-        } else if Beside::format(routed.format) {
-            // The passages give the notes of each shown slide, and those of the cells of a sheet.
+        } else if Beside::format(routed.format) || routed.format == Format::Ods {
+            // The passages give the notes of each shown slide, and those of the cells of a sheet. The
+            // links on these cells give their words alone.
             let file = Bytes::from(bytes);
             let (path, slides) = (Path::new(&name), routed.format == Format::Pptx);
-            let read = || (loader.services).noted(path, file.clone(), loader.options);
+            let read = || (loader.services).noted(path, file.clone(), loader.options, true);
             // Where OCR reads the pictures, nobody asks for the shapes.
             let (read, ahead) = match slides && loader.services.ocr.is_none() {
                 true => doctwill::beside(read, || Package::ahead(file.clone())),
@@ -148,6 +151,13 @@ impl Parsed {
                 Read::Document(Box::new(loader.load_bytes(&name, bytes)?)),
                 None,
             )
+        };
+        let read = match read {
+            Read::Document(mut doc) => {
+                doctwill::name_pictures(&mut doc);
+                Read::Document(doc)
+            }
+            book => book,
         };
         Ok(Self {
             read,

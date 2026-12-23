@@ -1320,10 +1320,12 @@ pub(super) fn paired<'a>(
     if order.len() != pieces.len() {
         return (pieces, false);
     }
+    let named = |row: usize| rows.pieces[row].clone().any(|at| !behind[at].is_empty());
     let joint = |at: usize| match free[at] && rows.pieces[rows.of[at]].start == at {
         true => match place[rows.of[at]] {
             Place::Behind(_) => Joint::Behind,
             Place::Above(_) | Place::Below(_) => Joint::Row,
+            Place::Own if named(rows.of[at]) => Joint::Name,
             Place::Own | Place::More(_) => Joint::Painted,
         },
         false => Joint::Painted,

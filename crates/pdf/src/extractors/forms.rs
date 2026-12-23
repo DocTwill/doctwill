@@ -507,7 +507,10 @@ impl PdfDocument {
                 named.for_each(|(square, word)| square.named = word.is_some());
             }
             printed::see(&mut squares, pictures);
-            printed::boxes(squares, spans, paths)
+            let (round, squares) = squares.into_iter().partition(|square| square.round);
+            let mut boxes = printed::boxes(squares, spans, paths);
+            boxes.extend(printed::boxes(round, spans, paths));
+            boxes
         };
         let boxes = self.with_paths(page, |paths| {
             let boxes = find(paths, &[]);
@@ -525,8 +528,12 @@ impl PdfDocument {
         for square in boxes.unwrap_or_default() {
             let at = square.place.center();
             if !fields.iter().any(|field| field.place.contains_point(&at)) {
+                let place = Rect {
+                    y: square.place.y + square.lift,
+                    ..square.place
+                };
                 fields.push(Field {
-                    place: square.place,
+                    place,
                     content: None,
                     shows: Shows::Button(square.marked),
                     note: None,

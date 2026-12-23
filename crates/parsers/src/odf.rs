@@ -7,7 +7,7 @@ use super::{
     slide_feet::Feet,
     small_lists::{Inner, LONG},
     symbol_fonts::{Font, drawn, exists},
-    without_text::{Shows, WithoutText},
+    without_text::{Shows, WithoutText, only_pictures, silent},
 };
 use crate::tree::{Node, NodeId};
 use doctwill_core::{
@@ -18,6 +18,7 @@ use doctwill_renderers::{Grid, Look, shows};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::num::IntErrorKind;
 
 mod level;
 mod lists;
@@ -51,13 +52,25 @@ pub(super) fn tag<'a>(node: Element<'a>) -> &'a str {
 }
 
 /// How many rows or cells an element stands for, or covers.
+/// How often a cell, a row or a column stands there, or how many of them it takes.
 pub(super) fn count(node: Element<'_>, key: &str) -> Result<usize> {
-    attr(node, key)
-        .unwrap_or("1")
-        .parse()
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| invalid("invalid OpenDocument repetition"))
+    let count = attr(node, key).map_or(Some(1), times);
+    count.ok_or_else(|| invalid("invalid OpenDocument repetition"))
+}
+
+/// Far more rows and columns than any table has, and few enough to be added up
+const MOST: usize = u32::MAX as usize;
+
+/// A number of repetitions. Some programs write 0 or less, which others read as 1.
+pub(crate) fn times(text: &str) -> Option<usize> {
+    match text.parse::<usize>() {
+        Ok(count) => Some(count.max(1)),
+        Err(error) if *error.kind() == IntErrorKind::PosOverflow => Some(MOST),
+        Err(_) => {
+            let less = text.strip_prefix('-')?;
+            (!less.is_empty() && less.bytes().all(|sign| sign.is_ascii_digit())).then_some(1)
+        }
+    }
 }
 
 /// The level of a heading, from 1.
@@ -89,12 +102,39 @@ fn description<'a>(node: Element<'a>) -> Option<&'a str> {
                     | "http://www.w3.org/2000/svg"
             )
         )
-        || !node.parent_element().is_some_and(is_drawing)
+        || !node
+            .parent_element()
+            .is_some_and(|parent| is_drawing(parent) && !holds_text(parent))
     {
         return None;
     }
     let text = node.text()?.trim();
     crate::office::pictures::written(text).then_some(text)
+}
+
+/// Whether a frame is a text box and no picture. Its words stand in it, and no program shows what is
+/// said about it, which can be a note of another program for itself.
+fn holds_text(frame: Element<'_>) -> bool {
+    let holds = |name: &str| frame.children().any(|child| tag(child) == name);
+    holds("text-box")
+        && !["image", "object", "object-ole"]
+            .iter()
+            .any(|name| holds(name))
+}
+
+/// The title and the description of the frame around a picture.
+pub(super) fn described<'a>(image: Element<'a>) -> Vec<&'a str> {
+    let frame = image.parent_element().filter(|n| tag(*n) == "frame");
+    let words = frame.map(|frame| frame.children().filter_map(description).collect());
+    let mut words: Vec<&str> = words.unwrap_or_default();
+    words.dedup();
+    words
+}
+
+/// What somebody wrote about a picture, as one text.
+pub(super) fn words(image: Element<'_>) -> Option<String> {
+    let words = described(image);
+    (!words.is_empty()).then(|| words.join(". "))
 }
 
 /// The family of the style that a drawing names.
@@ -443,6 +483,8 @@ pub(super) struct Styles<'a> {
     default_cropped: bool,
     /// With OCR, pictures in a paragraph stand apart from it, to be read.
     pub pictures: bool,
+    /// The caller gets the pictures, and nobody reads them.
+    pub hands: bool,
     /// Without OCR, embedded EMF/WMF metafiles can carry vector text of their own.
     pub metafiles: bool,
     /// Rendered text of embedded MathML formula subdocuments (`Object N/content.xml`).
@@ -987,6 +1029,21 @@ impl<'a> Styles<'a> {
         vanishes(node)
             || !self.layers.is_empty()
                 && attr(node, "layer").is_some_and(|layer| self.layers.contains(layer))
+    }
+
+    /// Whether an element shows a picture.
+    fn shows_picture(&self, node: Element<'_>) -> bool {
+        let mut next = vec![node];
+        while let Some(node) = next.pop() {
+            if self.gone(node) {
+                continue;
+            }
+            if tag(node) == "image" && is_drawing(node) {
+                return true;
+            }
+            next.extend(node.children().filter(|n| n.is_element()));
+        }
+        false
     }
 
     /// Counts the pictures in what does not show.
@@ -1777,6 +1834,7 @@ pub(super) fn parse(
         shared_tree.map(|tree| tree.root_element()),
     );
     styles.pictures = pictures.as_ref().is_some_and(|p| p.session.ocr());
+    styles.hands = !styles.pictures && pictures.as_ref().is_some_and(|p| p.session.hands());
     styles.metafiles = want_metafiles;
     styles.formulas = (!formulas.is_empty()).then_some(formulas);
     if shared_tree.is_none() {
@@ -1826,6 +1884,7 @@ pub(super) fn parse(
         later: Vec::new(),
         note: None,
         known: Map::default(),
+        signed: HashSet::new(),
     };
     if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
         if styles_broken || pictures.session.cut.as_ref().is_some_and(Option::is_none) {
@@ -1915,6 +1974,7 @@ pub(super) fn parse(
             let ms = (!masters.is_empty()).then(|| {
                 let mut s = Styles::new(shared.root_element(), None);
                 s.pictures = reader.styles.pictures;
+                s.hands = reader.styles.hands;
                 s.metafiles = reader.styles.metafiles;
                 s.formulas = reader.styles.formulas;
                 s
@@ -1960,6 +2020,26 @@ pub(super) fn parse(
     }
     if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
         crate::media::drawn_report(out, pictures.session);
+    }
+    // With OCR the pictures were read, and their readings say what they gave.
+    if format == Format::Odt && !reader.styles.pictures {
+        let doc = &out.doc;
+        let says = |b: &&doctwill_core::Block| {
+            b.kind != Kind::Image && !silent(doc.block_text(b).unwrap_or_default())
+        };
+        let (mut margins, mut body_says) = (false, false);
+        for block in doc.blocks.iter().filter(says) {
+            match block.source {
+                Source::Header { .. } | Source::Footer { .. } => margins = true,
+                _ => {
+                    body_says = true;
+                    break;
+                }
+            }
+        }
+        if !body_says && reader.styles.shows_picture(body) {
+            only_pictures(out, margins, true);
+        }
     }
     crate::visibility::left_out(out, "text", reader.styles.concealed.get());
     crate::visibility::left_out(out, "pictures", reader.styles.unseen.get());
@@ -2043,6 +2123,8 @@ fn worded(node: Element<'_>) -> bool {
 struct Reader<'a, 's, 'v, 'p> {
     /// With OCR, what reads the pictures at their place.
     pictures: Option<Pictures<'s, 'v, 'p>>,
+    /// The frames whose description is in the sign of their picture.
+    signed: HashSet<NodeId>,
     styles: Styles<'a>,
     master_styles: Option<Styles<'a>>,
     markers: bool,
@@ -2267,6 +2349,10 @@ impl<'a> Reader<'a, '_, '_, '_> {
             }
             "page" => return self.page(out, node, depth),
             "title" | "desc" if !self.styles.gone(node) => {
+                let signed = |frame: Element<'_>| self.signed.contains(&frame.id());
+                if node.parent_element().is_some_and(signed) {
+                    return Ok(());
+                }
                 if let Some(text) = description(node) {
                     let source = self.source(out);
                     out.prose(&breaks(text), Kind::Image, source, None)?;
@@ -2302,11 +2388,25 @@ impl<'a> Reader<'a, '_, '_, '_> {
         let sign = (self.signs).of(self.slide - 1, id, words.as_deref());
         let source = self.source(out);
         let start = out.doc.blocks.len();
+        if self.styles.hands {
+            for child in frame.children().filter(|n| n.is_element()) {
+                if description(child).is_none() {
+                    self.block(out, child, depth + 1)?;
+                }
+            }
+            let told = out.doc.blocks.len() > start && words.is_none();
+            if told || self.signed.contains(&frame.id()) {
+                return Ok(());
+            }
+        }
         if let Some(words) = &words {
             out.picture(words, &breaks(words), source.clone())?;
+            // What somebody wrote about a picture shows on no slide.
+            self.bare += out.doc.blocks.len() - start;
         }
         let own = out.doc.blocks.len();
-        for child in frame.children().filter(|n| n.is_element()) {
+        let rest = frame.children().filter(|n| n.is_element());
+        for child in rest.filter(|_| !self.styles.hands).collect::<Vec<_>>() {
             if description(child).is_none() {
                 self.block(out, child, depth + 1)?;
             }
@@ -2427,6 +2527,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
 
     /// A picture, by the part of the package that holds it or written in.
     fn picture(&mut self, out: &mut Builder, node: Element<'a>) -> Result<()> {
+        if self.styles.hands {
+            return self.hand(out, node);
+        }
         if !self.styles.pictures {
             if !self.styles.metafiles {
                 return Ok(());
@@ -2474,6 +2577,54 @@ impl<'a> Reader<'a, '_, '_, '_> {
             return pictures.inline(out, data.text().unwrap_or_default(), source);
         }
         Ok(())
+    }
+
+    /// The same for a caller who gets it: its sign with the words of its frame, and what a drawing says itself.
+    fn hand(&mut self, out: &mut Builder, node: Element<'a>) -> Result<()> {
+        let source = self.source(out);
+        let frame = node.parent_element().map(|frame| frame.id());
+        let name = attr(node, "href").filter(|h| !h.is_empty());
+        let is_cut =
+            name.is_some_and(|name| self.cut_hrefs.contains(name.trim_start_matches("./")));
+        let is_cut = is_cut || frame_is_cut(node, &self.styles);
+        let Some(pictures) = self.pictures.as_mut() else {
+            return Ok(());
+        };
+        let words = words(node);
+        let Some(name) = name else {
+            if let Some(data) = node.children().find(|n| tag(*n) == "binary-data") {
+                pictures.session.handed.words = words;
+                pictures.session.handed.signed = false;
+                pictures.inline(out, data.text().unwrap_or_default(), source)?;
+                pictures.session.handed.words = None;
+                let signed = pictures.session.handed.signed;
+                self.signed.extend(frame.filter(|_| signed));
+            }
+            return Ok(());
+        };
+        if name.contains(':') || name.starts_with('/') || name.contains("..") {
+            let reason = format!("it is the separate file {name}, which is not opened");
+            pictures.session.not_read(out, &source, reason);
+            return Ok(());
+        }
+        let bytes = match (pictures.parts)(name.trim_start_matches("./")) {
+            Ok(bytes) => bytes,
+            Err(reason) => {
+                pictures.session.skipped_image(out, &source, reason);
+                return Ok(());
+            }
+        };
+        if crate::media::given(out, pictures.session, &source, words.as_deref(), &bytes)? {
+            // Its sign has the words of the frame.
+            self.signed.extend(frame);
+        }
+        if !self.styles.metafiles || !crate::pictures::is_metafile(&bytes) {
+            return Ok(());
+        }
+        if is_cut && let Some(Some(cut)) = pictures.session.cut.as_mut() {
+            cut.add(doctwill_core::sha256(&bytes), None);
+        }
+        crate::media::drawn(out, pictures.session, source, &bytes)
     }
 
     fn paragraph(

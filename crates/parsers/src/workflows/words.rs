@@ -486,9 +486,19 @@ impl<'a> Teller<'a> {
     }
 
     fn operand(&mut self, t: &Words, depth: usize) -> Option<(Said, usize)> {
+        // A password that the macro hands on.
+        if self.places.values.hides(t.raw(0)) {
+            let number = |at: usize| numeral(t.raw(at));
+            let n = match t.key(1) {
+                "." if number(0) && number(2) => 3,
+                _ => 1 + usize::from(t.key(0) == "&"),
+            };
+            self.gap();
+            return Some((atom("a value that is not shown")?, n));
+        }
         if t.key(0) == "string literal" {
             let text = self.built.quoted(t.raw(0))?;
-            if self.places.values.kept.texts.contains(&text) {
+            if self.places.values.kept.tells(&text) {
                 return None;
             }
             self.quotes.push_str(&text);
@@ -993,7 +1003,7 @@ impl<'a> Teller<'a> {
         if let Some(value) = self.places.values.constants.get(key)
             && public(value)
             && !private(t.raw(0))
-            && !self.places.values.secret(key)
+            && !self.places.values.silent(key)
             && let Some(value) = self.visible(t.raw(0), value)
         {
             let number = value.bytes().all(|c| c.is_ascii_digit() || c == b'.');

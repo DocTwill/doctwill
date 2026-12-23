@@ -280,6 +280,14 @@ impl Document {
         }
         let blocks = self.blocks.iter_mut().map(|block| &mut block.source);
         let tables = self.tables.iter_mut().map(|table| &mut table.source);
+        for place in self
+            .images
+            .iter_mut()
+            .flat_map(|picture| &mut picture.places)
+        {
+            again += place.source.clear();
+            again += place.alt.as_mut().map_or(0, clear_in);
+        }
         let pictures = self.images.iter_mut().map(|picture| &mut picture.source);
         let readings = self.readings.iter_mut().map(|reading| &mut reading.source);
         for source in blocks.chain(tables).chain(pictures).chain(readings) {

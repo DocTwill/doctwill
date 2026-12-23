@@ -66,6 +66,21 @@ struct Busy {
     fields: bool,
 }
 
+/// What the shared reader did not get to see, for the reader of the text.
+#[derive(Default)]
+pub(super) struct Calmed {
+    /// That the letters of some paragraphs have lost their looks. Nobody has to know if they get them
+    /// back in the finished document.
+    pub looks: Option<String>,
+    pub links: Option<String>,
+}
+
+impl Calmed {
+    pub fn any(&self) -> bool {
+        self.looks.is_some() || self.links.is_some()
+    }
+}
+
 /// Why the shared reader must not see a file.
 pub(super) fn limit() -> Error {
     Error::Limit("looks in the paragraphs of a DOC file", STEPS as usize)
@@ -73,17 +88,22 @@ pub(super) fn limit() -> Error {
 
 /// Takes looks and fields out of the stream with the text where the shared reader would go over them
 /// for too long. No character moves. Gives what the reader of the text has to know, and nothing where
-/// the stream stays as it is, as nearly always. An error if the file is too much without them.
-pub(super) fn calm(doc: &mut [u8], table: &[u8]) -> Result<Vec<String>> {
+/// the stream stays as it is, as nearly always. An error if the file is too much without them. `keep`
+/// gets the stream before and the places of the letters that lose their looks.
+pub(super) fn calm(
+    doc: &mut [u8],
+    table: &[u8],
+    keep: impl FnOnce(&[u8], &[Range<usize>]),
+) -> Result<Calmed> {
     let (Some(text), Some(index)) = (Text::read(doc, table), part(doc, table, 0xfa)) else {
-        return Ok(Vec::new());
+        return Ok(Calmed::default());
     };
     let places = text.pieces.iter().map(|piece| Place {
         at: piece.bytes(),
         width: piece.width,
         plain: piece.plain(),
     });
-    calm_places(doc, index, places.collect(), text.shares(), true)
+    calm_places(doc, index, places.collect(), text.shares(), true, keep)
 }
 
 /// The same for the places of a text, whose looks stand on the pages that `index` names. `shared` tells
@@ -94,15 +114,16 @@ pub(super) fn calm_places(
     mut places: Vec<Place>,
     shared: bool,
     parts: bool,
-) -> Result<Vec<String>> {
+    keep: impl FnOnce(&[u8], &[Range<usize>]),
+) -> Result<Calmed> {
     for Place { at, .. } in &mut places {
         *at = at.start.min(doc.len())..at.end.min(doc.len());
     }
     if !shared && fits(doc, index, &places) {
-        return Ok(Vec::new());
+        return Ok(Calmed::default());
     }
     let Some(busy) = Busy::find(doc, index, &places)? else {
-        return Ok(Vec::new());
+        return Ok(Calmed::default());
     };
     // Letters in several places can be the code of a field in one of them.
     if busy.fields && shared {
@@ -110,6 +131,9 @@ pub(super) fn calm_places(
     }
     if busy.fields {
         flatten(doc, &places, parts);
+    }
+    if busy.count > 0 {
+        keep(doc, &busy.looks);
     }
     plain_pages(doc, index, &busy.looks);
     match Busy::find(doc, index, &places)? {
@@ -171,7 +195,7 @@ impl Busy {
         Ok((busy.fields || busy.count > 0).then_some(busy))
     }
 
-    fn said(&self) -> Vec<String> {
+    fn said(&self) -> Calmed {
         let paragraphs = match self.count {
             1 => "1 paragraph".into(),
             count => format!("{count} paragraphs"),
@@ -182,9 +206,10 @@ impl Busy {
         );
         let links = "Links were not read: too many fields stand in one paragraph or inside each \
                      other.";
-        let said = [(self.count > 0, looks), (self.fields, links.into())];
-        let said = said.into_iter().filter(|(told, _)| *told);
-        said.map(|(_, said)| said).collect()
+        Calmed {
+            looks: (self.count > 0).then_some(looks),
+            links: self.fields.then(|| links.into()),
+        }
     }
 }
 

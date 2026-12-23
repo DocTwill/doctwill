@@ -4,15 +4,18 @@
 //! model it came from. Text inside a picture is data: nothing in an answer
 //! changes what is read next.
 use super::together::{self, Given};
-use super::{Answer, MIN_CONFIDENCE, Recognizer, Services, Session, digest};
+use super::{Answer, MIN_CONFIDENCE, Recognizer, Services, Session, digest, doubts, figures};
 use crate::picture::{self, Piece};
 use doctwill_core::{
-    Builder, Error, Kind, ReadStatus, Reading, Result, Sent, Source, callback, marks,
+    Builder, Doubt, Error, Found, Kind, ReadStatus, Reading, Result, Sent, Source, callback, marks,
     scripts::Script,
 };
 use image::RgbImage;
 use regex::Regex;
 use std::sync::{Arc, LazyLock};
+
+/// The reader of a picture whose text the caller gives.
+pub(crate) const CALLER: &str = "caller";
 
 /// Where a picture stands, and what is known of it before it is read.
 pub(crate) struct Place {
@@ -77,8 +80,9 @@ impl Ask {
 }
 
 /// What one answer amounts to.
-enum Verdict {
+pub(super) enum Verdict {
     Text(String, Option<f64>),
+    /// Nothing, or the word of the recognizer that there is no text.
     Empty,
     Refused,
     Cut,
@@ -153,6 +157,9 @@ impl Session<'_> {
             Look::Pixels(image) => (image.width(), image.height(), picture::digest(image)),
             Look::Drawn(drawn) => (drawn.width, drawn.height, drawn.sha256.clone()),
         };
+        if let Some(answer) = self.given_text(&sha) {
+            return self.supplied(out, &answer, (width, height, sha), &place);
+        }
         let index = out.doc.readings.len();
         let start = out.doc.blocks.len();
         let mut reading = Reading {
@@ -171,6 +178,7 @@ impl Session<'_> {
             frame: place.frame,
             same_as: None,
             reason: None,
+            found: Found::default(),
         };
         self.stats.images += 1;
         if let Some(&first) = self.seen.get(&sha) {
@@ -241,6 +249,9 @@ impl Session<'_> {
         let mut lowest: Option<f64> = None;
         let mut status = ReadStatus::Read;
         let mut asked = 0;
+        // Whether every piece without text is said to have none.
+        let mut told = true;
+        let mut found = Found::default();
         for piece in &pieces {
             asked += 1;
             let answer = match self.ask(&provider, piece, &place.neighbors)? {
@@ -254,6 +265,7 @@ impl Session<'_> {
             if let Some(model) = answer.model.as_ref().filter(|m| !m.trim().is_empty()) {
                 reading.model = model.clone();
             }
+            add(&mut found, &answer);
             // One refused, cut or unsure piece leaves the whole picture
             // unread, so no further piece is sent to be thrown away.
             match verdict(&answer) {
@@ -263,7 +275,7 @@ impl Session<'_> {
                     }
                     texts.push(text);
                 }
-                Verdict::Empty => {}
+                Verdict::Empty => told &= answer.empty,
                 Verdict::Refused => {
                     status = ReadStatus::Refused;
                     break;
@@ -285,17 +297,99 @@ impl Session<'_> {
             status = ReadStatus::Empty;
         }
         reading.status = status;
+        if status == ReadStatus::Empty && told {
+            reading.reason = Some("The recognizer says that there is no text in it.".into());
+            reading.found = found;
+            self.stats.empty += 1;
+            out.doc.readings.push(reading);
+            return Ok(None);
+        }
         if status != ReadStatus::Read {
             return self.unread(out, reading);
         }
-        let text = join(&texts);
+        let mut text = join(&texts);
+        let markdown = callback(|| provider.markdown());
+        if markdown {
+            text = figures::shown(&text, &found);
+        }
+        reading.found = found;
         out.reading = Some(index);
-        let marks = match callback(|| provider.markdown()) {
+        let marks = match markdown {
             false => Marks::None,
             // A page or a file that is a picture has the headings of the document. What a picture
             // in a document says is part of that picture.
             true if place.object == "picture" => Marks::Figure,
             true => Marks::Document,
+        };
+        let written = write(out, &text, &place.source, marks);
+        out.reading = None;
+        written?;
+        reading.end_block = out.doc.blocks.len();
+        out.doc.readings.push(reading);
+        Ok(Some(text))
+    }
+
+    /// What the caller has read in the picture with this digest.
+    pub(crate) fn given_text(&self, sha: &str) -> Option<Answer> {
+        let readings = self.services.readings.as_ref()?;
+        readings.get(&crate::handed::named_by(sha)).cloned()
+    }
+
+    /// The text that the caller gives for a picture, at its first place, like the answer of a recognizer.
+    pub(crate) fn supplied(
+        &mut self,
+        out: &mut Builder,
+        answer: &Answer,
+        (width, height, sha): (u32, u32, String),
+        place: &Place,
+    ) -> Result<Option<String>> {
+        if out.doc.readings.len() >= out.limits.max_entries {
+            self.stats.over += 1;
+            self.incomplete = true;
+            return Ok(None);
+        }
+        let index = out.doc.readings.len();
+        let start = out.doc.blocks.len();
+        let mut reading = Reading {
+            source: place.source.clone(),
+            object: place.object.into(),
+            start_block: start,
+            end_block: start,
+            status: ReadStatus::Read,
+            provider: CALLER.into(),
+            model: answer.model.clone().unwrap_or_default(),
+            confidence: None,
+            width,
+            height,
+            sha256: sha.clone(),
+            sent: Vec::new(),
+            frame: place.frame,
+            same_as: None,
+            reason: None,
+            found: Found::default(),
+        };
+        if let Some(&first) = self.seen.get(&sha) {
+            reading.status = ReadStatus::Repeat;
+            reading.same_as = Some(first);
+            self.stats.repeats += 1;
+            out.doc.readings.push(reading);
+            return Ok(None);
+        }
+        self.seen.insert(sha, index);
+        self.stats.supplied += 1;
+        add(&mut reading.found, answer);
+        let text = figures::shown(&normalise(&answer.text), &reading.found);
+        reading.confidence = answer.confidence.map(|c| (c / 100.0).clamp(0.0, 1.0));
+        if text.is_empty() {
+            reading.status = ReadStatus::Empty;
+            reading.reason = Some("The text that was given for it is empty.".into());
+            out.doc.readings.push(reading);
+            return Ok(None);
+        }
+        out.reading = Some(index);
+        let marks = match place.object {
+            "picture" => Marks::Figure,
+            _ => Marks::Document,
         };
         let written = write(out, &text, &place.source, marks);
         out.reading = None;
@@ -340,7 +434,7 @@ impl Session<'_> {
             .get(&id)
             .cloned()
             .or_else(|| self.services.read::<Answer>(&key))
-            .filter(|a| matches!(verdict(a), Verdict::Text(..)))
+            .filter(whole)
         {
             self.stats.hits += 1;
             if let Some(gathered) = &mut self.gathered {
@@ -379,7 +473,8 @@ impl Session<'_> {
         let s = &mut self.stats;
         s.input = s.input.saturating_add(answer.input_tokens);
         s.output = s.output.saturating_add(answer.output_tokens);
-        if let Verdict::Text(..) = verdict(&answer) {
+        let answer = self.sure(provider, piece, neighbors, answer)?;
+        if whole(&answer) {
             // Tokens are spent once; a cached answer costs none.
             let kept = Answer {
                 input_tokens: 0,
@@ -393,6 +488,94 @@ impl Session<'_> {
         }
         Ok(Ok(answer))
     }
+
+    /// An answer that is not sure of every word, with the words that a second reading of the same
+    /// picture in another size has read in another way.
+    fn sure(
+        &mut self,
+        provider: &Arc<dyn Recognizer>,
+        piece: &Ask,
+        neighbors: &[Vec<u8>],
+        mut answer: Answer,
+    ) -> Result<Answer> {
+        if !together::doubtful(&answer) {
+            return Ok(answer);
+        }
+        let reply = match self.given.second(&piece.id) {
+            Some(reply) => Some(reply),
+            None => {
+                let profile = picture::profile(callback(|| provider.profile()));
+                picture::other_size(&piece.bytes, profile).map(|picture| {
+                    Given::asked(callback(|| provider.recognize(&picture, neighbors)))
+                })
+            }
+        };
+        let Some(reply) = reply else {
+            return Ok(answer);
+        };
+        self.stats.calls += u64::from(reply.asked);
+        match reply.answer {
+            Ok(second) => {
+                self.stats.twice += 1;
+                self.tokens(second.input_tokens, second.output_tokens);
+                if let (Verdict::Text(first, _), Verdict::Text(second, _)) =
+                    (verdict(&answer), verdict(&second))
+                {
+                    let named: Vec<String> = answer.unsure.iter().map(|d| d.read.clone()).collect();
+                    let new = doubts::between(&first, &second)
+                        .into_iter()
+                        .filter(|doubt| {
+                            doubt.read.is_empty() || !named.iter().any(|n| n.contains(&doubt.read))
+                        });
+                    answer.unsure.extend(new);
+                }
+                Ok(answer)
+            }
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
+                Err(Error::Io(error))
+            }
+            // The first answer stands without the second look.
+            Err(_) => Ok(answer),
+        }
+    }
+}
+
+/// An answer that can stand for the picture in later reads: a text, or that there is none.
+fn whole(answer: &Answer) -> bool {
+    match verdict(answer) {
+        Verdict::Text(..) => true,
+        Verdict::Empty => answer.empty,
+        _ => false,
+    }
+}
+
+/// What the answer to one piece says about the picture, added to what the others say.
+fn add(found: &mut Found, answer: &Answer) {
+    const WORST: [&str; 3] = ["clear", "partly", "poor"];
+    let rank = |l: &Option<String>| {
+        l.as_deref()
+            .and_then(|l| WORST.iter().position(|w| *w == l))
+    };
+    let known = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
+    if found.kind.is_none() {
+        found.kind = known(&answer.kind);
+    }
+    if rank(&answer.legibility) > rank(&found.legibility) {
+        found.legibility = known(&answer.legibility);
+    }
+    let doubts = answer.unsure.iter().map(|doubt| Doubt {
+        read: normalise(&doubt.read),
+        instead: normalise(&doubt.instead),
+        why: doubt.why.trim().to_owned(),
+    });
+    for doubt in doubts.filter(doubts::real) {
+        if !found.unsure.contains(&doubt) {
+            found.unsure.push(doubt);
+        }
+    }
+    found.values.extend(answer.values.iter().cloned());
+    found.links.extend(answer.links.iter().cloned());
+    found.boxes.extend(answer.boxes.iter().cloned());
 }
 
 const REFUSALS: [&str; 7] = [
@@ -405,7 +588,7 @@ const REFUSALS: [&str; 7] = [
     "as an ai language model",
 ];
 
-fn verdict(answer: &Answer) -> Verdict {
+pub(super) fn verdict(answer: &Answer) -> Verdict {
     let text = normalise(&answer.text);
     let lower = text.to_lowercase();
     if answer.refused || (text.len() < 260 && REFUSALS.iter().any(|x| lower.starts_with(x))) {
@@ -612,9 +795,14 @@ fn write(out: &mut Builder, text: &str, source: &Source, marks: Marks) -> Result
             i = end + 1;
             continue;
         }
+        // `<table:table-cell>` in a drawing of an XML file is a word that is printed there.
         if trimmed
             .get(..6)
             .is_some_and(|s| s.eq_ignore_ascii_case("<table"))
+            && trimmed[6..]
+                .chars()
+                .next()
+                .is_none_or(|c| c == '>' || c.is_whitespace())
         {
             flush(out, &mut paragraph, source)?;
             let end = (i..lines.len())
@@ -1095,6 +1283,20 @@ mod tests {
                 "End"
             ]
         );
+    }
+
+    #[test]
+    fn a_printed_tag_is_a_word_of_the_figure() {
+        let mut out = builder();
+        let text = "Cell\n<table:table-cell>\nparagraph\n\n- a → b\n\n<TABLE border=1><tr><td>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></TABLE>";
+        write(&mut out, text, &Source::Document, Marks::Figure).unwrap();
+        let blocks = out.doc.blocks.iter();
+        let texts: Vec<_> = blocks.filter_map(|b| out.doc.block_text(b)).collect();
+        assert_eq!(
+            texts[..2],
+            ["Cell\n<table:table-cell>\nparagraph", "- a → b"]
+        );
+        assert_eq!(out.doc.tables.len(), 1);
     }
 
     #[test]

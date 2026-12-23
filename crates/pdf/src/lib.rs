@@ -45,6 +45,7 @@ pub mod encryption;
 mod error;
 pub mod extractors;
 pub mod fonts;
+pub mod formulas;
 mod functions;
 pub mod geometry;
 pub mod layout;

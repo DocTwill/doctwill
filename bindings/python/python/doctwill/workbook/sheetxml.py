@@ -21,6 +21,13 @@ def _without_width(attributes: dict, key: str = "width") -> bool:
         return False
 
 
+def _columns(attributes: dict) -> tuple[int, int] | None:
+    """The first and the last column that an entry is for, unless it does not say them."""
+    ends = [attributes.get(key, "") for key in ("min", "max")]
+    first, last = (int(end) if end.isdecimal() and len(end) < 6 else 0 for end in ends)
+    return (first, last) if 1 <= first <= last <= 16_384 else None
+
+
 class SheetXml:
     """One pass over a worksheet part.
 
@@ -40,9 +47,10 @@ class SheetXml:
         self.merges: list[str] = []
         self.links: list[tuple[str, str | None, str | None]] = []  # range, relationship id, location
         self.hidden_columns: list[tuple[int, int]] = []
-        # The columns that entries show, and whether the others have no width.
-        self._open: list[tuple[int, int]] = []
-        self._bare = False
+        # Whether a column without an entry has no width, None where the part has not said so yet, and the
+        # entries of columns that show as long as it can matter.
+        self._bare: bool | None = None
+        self._open: list[dict] = []
         self.drawing: str | None = None  # relationship id
 
     def rows(self) -> Iterator[tuple[int, bool, list[RawCell]]]:
@@ -92,7 +100,7 @@ class SheetXml:
     def _others(self) -> Iterator[tuple[int, int]]:
         """The columns that no entry shows."""
         after = 1
-        for first, last in sorted(self._open):
+        for first, last in sorted(filter(None, map(_columns, self._open))):
             if after < first:
                 yield after, first - 1
             after = max(after, last + 1)
@@ -101,7 +109,16 @@ class SheetXml:
 
     def _around(self, tag: str, attributes: dict) -> None:
         """An element outside the rows."""
-        if tag == "mergeCell":
+        if tag == "col":
+            if flagged(attributes.get("hidden")) or _without_width(attributes):
+                columns = _columns(attributes)
+                # A caller would take the columns that the file means for ones that show.
+                if columns is None or len(self.hidden_columns) >= 16_384:
+                    raise InvalidWorkbookError(f"{self._where}: it does not say which columns it hides")
+                self.hidden_columns.append(columns)
+            elif self._bare is not False and len(self._open) < 16_384:
+                self._open.append(attributes)
+        elif tag == "mergeCell":
             if len(self.merges) >= self._limits.max_merges:
                 raise WorkbookLimitError("max_merges", self._limits.max_merges)
             self.merges.append(attributes.get("ref", ""))
@@ -111,16 +128,5 @@ class SheetXml:
             self.links.append((attributes.get("ref", ""), attributes.get("r:id"), attributes.get("location")))
         elif tag == "sheetFormatPr":
             self._bare = _without_width(attributes, "defaultColWidth")
-        elif tag == "col":
-            ends = [attributes.get(key, "") for key in ("min", "max")]
-            first, last = (int(end) if end.isdecimal() and len(end) < 6 else 0 for end in ends)
-            named = 1 <= first <= last <= 16_384
-            if flagged(attributes.get("hidden")) or _without_width(attributes):
-                # A caller would take the columns that the file means for ones that show.
-                if not named or len(self.hidden_columns) >= 16_384:
-                    raise InvalidWorkbookError(f"{self._where}: it does not say which columns it hides")
-                self.hidden_columns.append((first, last))
-            elif named and len(self._open) < 16_384:
-                self._open.append((first, last))
         elif tag == "drawing":
             self.drawing = self.drawing or attributes.get("r:id")

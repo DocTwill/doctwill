@@ -147,12 +147,14 @@ def test_pictures_end_where_max_media_bytes_is_reached(fmt):
     assert second.endswith(f" on: max_media_bytes ({room}) is reached.")
 
 
-def test_one_picture_at_many_places_ends_there_too():
-    file = docx([data(photo(60, 50))] * 9)
-    document = doctwill.load_bytes("steps.docx", file, extract_images=True, max_media_bytes=30_000)
-    assert len(document.images) == 3 and whole(document, 9)
-    (warning,) = left_out(document)
-    assert warning.startswith("Left out 6 pictures from element ")
+def test_one_picture_at_many_places_counts_once():
+    file = docx([data(photo(70, 60))] * 9)
+    document = doctwill.load_bytes("steps.docx", file, extract_images=True, max_media_bytes=14_000)
+    (picture,) = document.images
+    assert len(picture["places"]) == 9 and whole(document, 9) and not left_out(document)
+    assert document.content.count(f"({picture['id']}.png)") == 9
+    document = doctwill.load_bytes("steps.docx", file, extract_images=True, max_media_bytes=5_000)
+    assert not document.images and whole(document, 9)
 
 
 def test_behind_the_end_no_picture_comes_again():

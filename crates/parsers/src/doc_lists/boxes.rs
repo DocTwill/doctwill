@@ -7,7 +7,7 @@ use super::{
     pictures::escher_complete,
     records::{Part, State, long, part, word},
 };
-use crate::ppt_pictures::{FLAGS, FSP, GROUP, HIDDEN, PROPERTIES, SHAPE, properties, records};
+use crate::ppt_pictures::{FLAGS, FSP, GROUP, HIDDEN, SHAPE, properties, records, tables};
 use doctwill_core::Builder;
 use office_oxide::{DocumentIR, ir::Element};
 use std::collections::HashMap;
@@ -203,7 +203,7 @@ fn shape(body: &[u8]) -> Option<(u32, u32, State)> {
     let deleted = long(about, 4)? & DELETED != 0;
     let mut state = [State::Shown, State::Deleted][usize::from(deleted)];
     let mut number = 0;
-    let tables = || records(body).filter(|record| PROPERTIES.contains(&record.2));
+    let tables = || tables(body);
     // What is missing may hide the shape.
     if !escher_complete(body) || tables().any(|table| table.3.len() < 6 * usize::from(table.1)) {
         return None;

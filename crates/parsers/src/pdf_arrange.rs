@@ -72,18 +72,23 @@ struct Block {
 }
 
 /// Whether the rows of a block are further ones of a table with others above and below them, which have
-/// several fields: they stand as close as the rows of one block do, in type of the same size. A line
-/// without letters is a rule. Lines of a text stand as close to those around them as its lines do.
+/// several fields: they stand as close as the rows of one block do, in type of the same size. The names
+/// of the columns can be a little larger than the rows. A line without letters is a rule. Lines of a text
+/// stand as close to those around them as its lines do.
 fn joins((above, rows, below): (&[Row], &[Row], &[Row])) -> bool {
-    let next = |a: Option<&Row>, b: Option<&Row>, reach: f32| {
+    let next = |a: Option<&Row>, b: Option<&Row>, reach: f32, sizes: f32| {
         a.zip(b).is_some_and(|(a, b)| {
             let em = a.em().max(b.em());
-            a.low() - b.top() < reach * em && (a.em() - b.em()).abs() < 0.1 * em
+            a.low() - b.top() < reach * em && (a.em() - b.em()).abs() < sizes * em
         })
     };
-    let near =
-        |reach| next(above.last(), rows.first(), reach) && next(rows.last(), below.first(), reach);
     let fields = |row: Option<&Row>| row.is_some_and(|row| row.cells.len() > 1);
+    let first = above.iter().filter(|row| fields(Some(row))).count() == 1 && fields(above.last());
+    let names = if first { 0.2 } else { 0.1 };
+    let near = |reach| {
+        next(above.last(), rows.first(), reach, names)
+            && next(rows.last(), below.first(), reach, 0.1)
+    };
     let mut lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
     (fields(above.last()) && fields(below.first()) && near(4.5) || near(1.7))
         && lines.any(|line| line.text().contains(char::is_alphanumeric))
@@ -409,34 +414,128 @@ fn raised(units: &[Unit]) -> usize {
     early.min(late.map(|(u, _)| u.count()).sum())
 }
 
-// The producer may have painted the page backwards. A step up belongs to the next column; only a few
-// blocks, such as captions, are painted later. Or it painted the lower part before the upper one: then one
-// step, or two or three, bring up much of the page. The products of a catalogue are painted one by one, in
-// many steps, and each of them stays whole. Lists that have got their figures are no columns of text: beside
-// each other they need an order without any step up.
-fn plausible(units: &[Unit]) -> bool {
+/// For each block the ones that have to come before it by their places: those above it in its column, and the left one of
+/// two columns of text of one width if the right one was painted before any of it. A foot note is painted behind the
+/// text of both columns.
+fn held(units: &[Unit]) -> Vec<Vec<bool>> {
+    let ends = |a: &Unit, b: &Unit| {
+        let shared = a.right().min(b.right()) - a.rect.x.max(b.rect.x);
+        let (narrow, wide) = (
+            a.rect.width.min(b.rect.width),
+            a.rect.width.max(b.rect.width),
+        );
+        (shared > 0.2 * narrow, narrow > 0.8 * wide)
+    };
+    // The first painted block of the column above each block, or itself.
+    let begins: Vec<usize> = (units.iter().enumerate())
+        .map(|(n, a)| {
+            let above = |b: &&Unit| ends(a, b) == (true, true) && b.top() >= a.top() - 2.;
+            units.iter().position(|b| above(&b)).unwrap_or(n)
+        })
+        .collect();
+    let before = |(m, a): (usize, &Unit), (n, b): (usize, &Unit)| match ends(a, b) {
+        (true, _) => a.rect.y > b.top() - 2.,
+        (_, alike) => {
+            let left = alike && a.rect.x < b.rect.x && (m < n || begins[m] > n);
+            left && a.beside(b) > 24. && a.prose() && b.prose()
+        }
+    };
+    let row = |b| units.iter().enumerate().map(|a| before(a, b)).collect();
+    units.iter().enumerate().map(row).collect()
+}
+
+/// The blocks that stand at a wrong place among the painted ones: those that have to be taken out until each of the others
+/// comes behind the ones that it has to follow. First goes the block with the most lines against each of its own, as the
+/// number of the page that was painted before all of its text.
+fn misplaced(units: &[Unit], held: &[Vec<bool>]) -> Vec<usize> {
+    let wrong = |a: usize, b: usize| held[a.min(b)][a.max(b)];
+    let others = |a: usize| (0..units.len()).filter(move |&b| b != a);
+    let mut against: Vec<usize> = (0..units.len())
+        .map(|a| {
+            let against = others(a).filter(|&b| wrong(a, b));
+            against.map(|b| units[b].count()).sum()
+        })
+        .collect();
+    let mut out = Vec::new();
+    loop {
+        let weight = |a: usize| against[a] as f32 / units[a].count().max(1) as f32;
+        let left = (0..units.len()).filter(|&a| against[a] > 0);
+        let Some(most) = left.max_by(|&a, &b| weight(a).total_cmp(&weight(b))) else {
+            out.sort_unstable();
+            return out;
+        };
+        out.push(most);
+        against[most] = 0;
+        for b in others(most).filter(|&b| wrong(most, b)) {
+            against[b] = against[b].saturating_sub(units[most].count());
+        }
+    }
+}
+
+/// The blocks as they were painted, but these ones each at its place: behind the last one that they have to follow and
+/// before the first one below them, as a title that was painted last, or behind all if they stand below all running text.
+fn placed(units: &[Unit], held: &[Vec<bool>], moved: &[usize]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..units.len()).filter(|n| !moved.contains(n)).collect();
+    let text = order.iter().map(|&n| &units[n]).filter(|u| u.prose());
+    let text: Vec<&Unit> = text.collect();
+    let above = |a: &Unit, b: &Unit| a.rect.y > b.top() - 2.;
+    for &m in moved {
+        let this = &units[m];
+        let next = order.iter().position(|&n| held[n][m]);
+        let last = order.iter().rposition(|&n| held[m][n]);
+        let last = last.map(|last| last + 1);
+        let at = match (last, next) {
+            _ if text.iter().all(|u| above(u, this)) => order.len(),
+            (Some(last), Some(next)) if last < next => {
+                let below = |n: &usize| above(this, &units[*n]);
+                let between = order[last..next].iter().position(below);
+                between.map_or(next, |n| last + n)
+            }
+            _ => next.or(last).unwrap_or(order.len()),
+        };
+        order.insert(at, m);
+    }
+    order
+}
+
+/// The blocks in the order of painting, if that is one to read.
+///
+/// The producer may have painted the page backwards. A step up belongs to the next column; only a few blocks, such as
+/// captions, are painted later. Or one step, or two or three, bring up much of the page: then it painted the lower part
+/// before the upper one, and the places decide, or a title last. If no more than a fifth of the lines stand at a wrong
+/// place, only these go to theirs: the white of the page would cut the columns where a picture stands at one height in
+/// both. The products of a catalogue are painted one by one, in many steps, and each of them stays whole. Lists that
+/// have got their figures are no columns of text: beside each other they need an order without any step up.
+fn as_painted(units: &[Unit]) -> Option<Vec<usize>> {
+    let painted = || (0..units.len()).collect();
     let back = units
         .windows(2)
         .filter(|w| w[1].top() > w[0].top() + 2. && w[1].rect.x <= w[0].right() - 2.)
         .count();
     if back == 0 {
-        return true;
+        return Some(painted());
     }
     if !parallel(units, |u| !u.table) {
-        return false;
+        return None;
     }
     if back <= 3 && units.len() <= PAIRED {
         let all: usize = units.iter().map(Unit::count).sum();
         let raised = raised(units);
-        return if back == 1 {
-            3 * raised <= all
+        let much = if back == 1 {
+            3 * raised > all
         } else {
-            5 * raised <= 2 * all
+            5 * raised > 2 * all
         };
+        if much {
+            let held = held(units);
+            let moved = misplaced(units, &held);
+            let lines: usize = moved.iter().map(|&n| units[n].count()).sum();
+            return (5 * lines <= all).then(|| placed(units, &held, &moved));
+        }
     }
     // A table that is read line by line has many blocks of its own.
     let blocks = units.iter().filter(|u| !u.table).count();
-    back <= 3 || back * 4 <= blocks
+    (back <= 3 || back * 4 <= blocks).then(painted)
 }
 
 // Running headers and footers stand alone in their band of the page.
@@ -522,16 +621,25 @@ fn cut(units: &[Unit], mut set: Vec<usize>, depth: usize, out: &mut Vec<usize>) 
     out.extend(set);
 }
 
+/// The blocks as the white of the page parts them, from top to bottom and from left to right.
+fn in_bands(units: &[Unit]) -> Vec<usize> {
+    let mut sorted = Vec::with_capacity(units.len());
+    cut(units, (0..units.len()).collect(), 0, &mut sorted);
+    sorted
+}
+
 /// Indices of the blocks, which are given in paint order.
 pub(super) fn order(units: &[Unit]) -> Vec<usize> {
-    let mut out: Vec<usize> = (0..units.len()).collect();
-    if parallel(units, |_| true) && plausible(units) {
-        margins(units, &mut out);
-        return out;
-    }
-    let mut sorted = Vec::with_capacity(units.len());
-    cut(units, out, 0, &mut sorted);
-    sorted
+    let painted = if parallel(units, |_| true) {
+        as_painted(units)
+    } else {
+        None
+    };
+    let Some(mut order) = painted else {
+        return in_bands(units);
+    };
+    margins(units, &mut order);
+    order
 }
 
 #[cfg(test)]
@@ -587,6 +695,39 @@ mod tests {
         };
         assert_eq!(page(20), [0, 4, 1, 2, 3]);
         assert_eq!(page(4), [0, 1, 2, 3, 4]);
+    }
+
+    /// Titles that are painted after all text bring up most of a page, but only they go to their places: a picture at one
+    /// height in both columns does not cut these, nor do the notes at the foot of the left one come before the right one.
+    #[test]
+    fn titles_painted_last_leave_the_columns_whole() {
+        let unit = |x: f32, low: f32, top: f32, lines| Unit {
+            rect: Rect::new(x, low, 230., top - low),
+            lines,
+            chars: 40 * lines,
+            item: false,
+            table: false,
+        };
+        // The number of the page is painted first.
+        let number = || unit(50., 30., 42., 1);
+        let halves = [
+            number(),
+            unit(50., 500., 700., 16),
+            unit(50., 100., 400., 24),
+            unit(320., 500., 700., 16),
+            unit(320., 100., 400., 24),
+            unit(50., 410., 422., 1),
+            unit(320., 410., 422., 1),
+        ];
+        assert_eq!(order(&halves), [1, 5, 2, 3, 6, 4, 0]);
+        let notes = [
+            number(),
+            unit(50., 300., 700., 32),
+            unit(320., 100., 700., 48),
+            unit(50., 200., 260., 6),
+            unit(50., 720., 732., 1),
+        ];
+        assert_eq!(order(&notes), [4, 1, 2, 3, 0]);
     }
 
     /// The products of a catalogue are painted one by one, each with its text before its title or its price above it.

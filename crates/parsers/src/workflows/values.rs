@@ -18,6 +18,8 @@ use std::{
 const TEXT: usize = 1024;
 /// Names of one project that are kept with their judgement.
 const NAMES: usize = 1 << 14;
+/// Passwords of one project that are looked for in longer texts.
+const MARKS: usize = 64;
 pub(super) const HOME: &str = "[workbook folder]";
 /// Words for a password without the blanks between them.
 macro_rules! passwords {
@@ -297,14 +299,117 @@ pub(super) fn asked(call: &str, args: &Words) -> usize {
                 false => 3,
             }
         }
-        _ if ["crypt", "login", "logon", "signin"]
-            .iter()
-            .any(|part| call.contains(part)) =>
-        {
-            0
-        }
+        _ if signs_in(call) => 0,
         _ => usize::MAX,
     }
+}
+
+/// Whether a call opens something with a password or a key, by its name. `LogInfo`, `AssignInstance`
+/// and `CryptoPrice` do not.
+fn signs_in(call: &str) -> bool {
+    let has = |part: &str, others: &[&str]| {
+        let mut rest = call;
+        while let Some(at) = rest.find(part) {
+            let end = at + part.len();
+            let other =
+                |other: &&str| rest[end..].starts_with(*other) || rest[..at].ends_with(*other);
+            if !others.iter().any(other) {
+                return true;
+            }
+            rest = &rest[end..];
+        }
+        false
+    };
+    has("crypt", &["ocom", "ocu", "oco", "opr", "oas"])
+        || has("login", &["f", "it", "put", "sert"])
+        || has("signin", &["as", "de"])
+        || call.contains("logon")
+}
+
+/// Which arguments of a call are the password itself. `asked` also has what stands beside one, such
+/// as a user or a server.
+pub(super) fn passwords(call: &str, args: usize) -> &'static [usize] {
+    match call {
+        // The others say what stays open.
+        "protect" | "unprotect" | "unprotectsharing" => &[0, 2],
+        "protectsharing" => &[1, 2, 5],
+        "saveas" | "saveas2" => &[2, 3, 5],
+        // A connection, a request to the web, a workbook and a document of Word.
+        "open" => &[2, 4, 5, 7, 8],
+        // That of Windows has a request, a target and a scheme before the user.
+        "setcredentials" if args > 3 => &[4],
+        "setcredentials" => &[1],
+        "opencurrentdatabase" | "createworkspace" | "opendsobject" => &[2],
+        "opendatabase" | "connectserver" => &[3],
+        "mapnetworkdrive" => &[4],
+        "connect" | "sendkeys" => &[],
+        // `Login(user, password)`, `Decrypt(text, key)`. Those of Windows begin with `Crypt`.
+        _ if call.starts_with("crypt") => &[],
+        _ if args < 2 => &[0],
+        _ => &[1, 2],
+    }
+}
+
+/// Whether a name says that all that it holds is a password or a key. A token or a connection can
+/// be anything else, and so can what is said about a password: `passwordPrompt`.
+pub(super) fn holds_one(name: &str) -> bool {
+    let small = compact(name).to_lowercase();
+    let key = |kind: &&str| small.contains(kind);
+    let about = |kind: &&str| small.ends_with(kind);
+    let keys = [
+        "apikey",
+        "accesskey",
+        "privatekey",
+        "consumerkey",
+        "secretkey",
+        "clientsecret",
+    ];
+    name.len() < 256
+        && (password(name, false) || keys.iter().any(key))
+        && !["change", "check", "reset", "verify", "validate", "show"]
+            .iter()
+            .any(|verb| small.starts_with(verb))
+        && ![
+            "title",
+            "label",
+            "caption",
+            "prompt",
+            "hint",
+            "message",
+            "msg",
+            "text",
+            "ok",
+            "valid",
+            "length",
+            "len",
+            "count",
+            "form",
+            "dialog",
+            "char",
+            "required",
+            "protected",
+            "error",
+            "attempts",
+            "tries",
+            "policy",
+            "column",
+            "col",
+            "row",
+            "cell",
+            "sheet",
+            "range",
+            "problem",
+            "characters",
+            "chars",
+            "strength",
+            "button",
+            "btn",
+            "url",
+            "path",
+            "file",
+        ]
+        .iter()
+        .any(about)
 }
 
 /// What a whole project uses as passwords, and in its paths.
@@ -313,6 +418,10 @@ pub(super) struct Kept {
     /// Variables and constants that modules declare outside of their procedures.
     pub names: HashSet<String>,
     pub texts: HashSet<String>,
+    /// Those of the texts that look like nothing else, so that a longer text can tell them.
+    marks: Vec<String>,
+    /// Variables that hold a password which comes from somewhere else. Their values are not told.
+    pub veiled: HashSet<String>,
     /// The same variables, and functions.
     pub routes: Routes,
     /// Names that were judged before. The code uses them again and again.
@@ -321,12 +430,27 @@ pub(super) struct Kept {
 
 impl Kept {
     pub fn new(names: HashSet<String>, texts: HashSet<String>, routes: Routes) -> Self {
+        let mark = |text: &&String| {
+            let letters = text.chars().any(char::is_alphabetic);
+            let digits = text.chars().any(|c| c.is_ascii_digit());
+            text.chars().nth(3).is_some() && (letters && digits || odd_case(text))
+        };
         Self {
+            marks: texts.iter().filter(mark).take(MARKS).cloned().collect(),
             names,
             texts,
             routes,
-            judged: RefCell::default(),
+            ..Self::default()
         }
+    }
+    /// Whether a text is a password of the project, or tells one beside other words.
+    pub fn tells(&self, text: &str) -> bool {
+        let tells = |mark: &String| {
+            text.match_indices(mark.as_str()).any(|(at, _)| {
+                !text[..at].ends_with(part) && !text[at + mark.len()..].starts_with(part)
+            })
+        };
+        self.texts.contains(text) || self.marks.iter().any(tells)
     }
 }
 
@@ -646,6 +770,10 @@ pub(super) struct Values {
     pub unknown: HashSet<String>,
     /// Variables of this procedure whose value is a password, by what the macro does with them.
     pub secrets: HashSet<String>,
+    /// Those that hold one which comes from somewhere else, and the texts and numbers of this line
+    /// that are one, by where they stand.
+    pub veiled: HashSet<String>,
+    pub veils: HashSet<usize>,
     /// What its variables have to do with local paths.
     pub routes: Routes,
     /// The same for all procedures.
@@ -671,7 +799,7 @@ impl Values {
             "+" => (1, &t[1..]),
             _ => (1, t),
         };
-        if rest.len() != 1 {
+        if rest.len() != 1 || self.hides(rest.raw(0)) {
             return None;
         }
         self.get(rest.key(0))
@@ -683,6 +811,14 @@ impl Values {
     /// Whether a variable or a constant, in lower case, is used as a password.
     pub fn secret(&self, name: &str) -> bool {
         self.secrets.contains(name) || self.kept.names.contains(name)
+    }
+    /// Whether a text or a number of this line is a password.
+    pub fn hides(&self, raw: &str) -> bool {
+        !self.veils.is_empty() && self.veils.contains(&paths::at(raw))
+    }
+    /// Whether the value of a variable or a constant, in lower case, stays untold.
+    pub fn silent(&self, name: &str) -> bool {
+        self.secret(name) || self.veiled.contains(name) || self.kept.veiled.contains(name)
     }
     /// What a variable, or the text that a function gives, has to do with local paths.
     pub fn facts(&self, name: &str) -> Facts {
@@ -701,7 +837,7 @@ impl Values {
         }
     }
     pub fn get(&self, k: &str) -> Option<&str> {
-        if self.secret(k) {
+        if self.silent(k) {
             return None;
         }
         self.local
@@ -743,11 +879,14 @@ impl Values {
     pub fn expression(&self, mut t: &Words, file: bool) -> Option<String> {
         let mut value = String::new();
         loop {
+            if self.hides(t.raw(0)) {
+                return None;
+            }
             let n = match (t.key(0), t.key(1), t.key(2)) {
                 ("string literal", _, _) => {
                     let raw = t.raw(0);
                     let text = raw[1..raw.len() - 1].replace("\"\"", "\"");
-                    if self.kept.texts.contains(&text) {
+                    if self.kept.tells(&text) {
                         return None;
                     }
                     value.push_str(&text);

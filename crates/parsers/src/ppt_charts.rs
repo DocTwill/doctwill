@@ -4,7 +4,7 @@
 //! take the place of that picture, in the form of the charts of later decks.
 use crate::{
     charts::StandIns,
-    ppt_pictures::records,
+    ppt_pictures::{inflated, records},
     ppt_tables::{Live, read_u32},
     room::Limit,
     xls_book::plots::{Alone, CHART, points},
@@ -93,10 +93,18 @@ impl<'a> Charts<'a> {
         let mut whole = true;
         if instance > 0 {
             // Its size stands in front of what is packed.
-            let packed = ZlibDecoder::new(body.get(4..)?).take(most as u64 + 1);
-            let mut plain = Vec::new();
-            whole = { packed }.read_to_end(&mut plain).is_ok();
-            file = plain.into();
+            let (size, packed) = body.split_first_chunk()?;
+            let size = u32::from_le_bytes(*size) as usize;
+            let plain = (size <= most).then(|| inflated(packed, size)).flatten();
+            file = plain.map_or_else(
+                || {
+                    let mut plain = Vec::new();
+                    let packed = ZlibDecoder::new(packed).take(most as u64 + 1);
+                    whole = { packed }.read_to_end(&mut plain).is_ok();
+                    plain.into()
+                },
+                Cow::Owned,
+            );
         }
         self.bytes = self.bytes.saturating_sub(file.len());
         if file.len() > most {

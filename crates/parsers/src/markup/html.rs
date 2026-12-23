@@ -33,6 +33,8 @@ type Tables = (usize, Vec<Option<Result<Plan>>>);
 /// Pictures written into a page as `data:` addresses: their Base64 data,
 /// and the number of pictures it shows from other addresses.
 type Written = Arc<Mutex<Pictures>>;
+/// What a page writes at the place of each of its pictures.
+type Said = Arc<Mutex<Vec<String>>>;
 
 #[derive(Default)]
 struct Pictures {
@@ -41,11 +43,47 @@ struct Pictures {
     /// Finish the surrounding link, emphasis or heading before inserting
     /// the separate paragraphs with its picture readings.
     defer: bool,
+    /// The caller gets the pictures and nobody reads them: a sign stands in the line of each.
+    signs: Option<Signs>,
 }
 
 struct InlineImage {
     data: String,
     alternative: Option<String>,
+    /// It has a place of its own in the text. Any other one has its sign in the line, or none.
+    slot: bool,
+}
+
+/// How a picture gets its sign while the page is converted.
+#[derive(Clone)]
+struct Signs {
+    limits: Limits,
+    /// Also the small ones.
+    all: bool,
+    /// Whether the caller gets the pictures, and not only gives what is read in them.
+    shown: bool,
+    readings: Option<Arc<HashMap<String, crate::Answer>>>,
+}
+
+/// What stands in the text for a picture of a page.
+enum Shown {
+    Sign(String),
+    /// A place of its own for the text that the caller gives.
+    Slot,
+    Nothing,
+}
+
+impl Signs {
+    fn of(&self, base64: &str) -> Shown {
+        let bytes = crate::media::unpacked(base64);
+        let named = bytes.and_then(|b| crate::handed::named(&b, &self.limits, self.all));
+        let known = |id: &String| self.readings.as_ref().is_some_and(|r| r.contains_key(id));
+        match named {
+            Some((id, _)) if known(&id) => Shown::Slot,
+            Some((id, true)) if self.shown => Shown::Sign(id),
+            _ => Shown::Nothing,
+        }
+    }
 }
 
 /// The Base64 data of a `data:` address of a picture. Nothing else is
@@ -96,7 +134,29 @@ fn slot(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<Handle
     } else {
         None
     };
-    found.images.push(InlineImage { data, alternative });
+    if let Some(signs) = &found.signs {
+        let shown = match el.context.literal {
+            true => Shown::Nothing,
+            false => signs.of(&data),
+        };
+        let words = elements::label(alternative.as_deref().unwrap_or_default());
+        let slot = matches!(shown, Shown::Slot);
+        found.images.push(InlineImage {
+            data,
+            alternative,
+            slot,
+        });
+        return match shown {
+            Shown::Sign(id) => Some(format!("![{words}]({id}.png)").into()),
+            Shown::Slot => Some(marker(found.images.len() - 1).into()),
+            Shown::Nothing => elements::image(handlers, el),
+        };
+    }
+    found.images.push(InlineImage {
+        data,
+        alternative,
+        slot: true,
+    });
     if found.defer {
         return Some(" ".into());
     }
@@ -182,12 +242,17 @@ fn cell_pictures(node: &Node, found: &Written, slots: &mut String) {
         && let Some(data) = img.attr("src").as_deref().and_then(written)
         && let Ok(mut pictures) = found.lock()
     {
-        if !pictures.defer {
+        let shown = pictures.signs.as_ref().map(|signs| signs.of(&data));
+        let slot = matches!(shown, None | Some(Shown::Slot));
+        if let Some(Shown::Sign(id)) = shown {
+            slots.push_str(&format!("\n\n![]({id}.png)\n\n"));
+        } else if slot && !pictures.defer {
             slots.push_str(&marker(pictures.images.len()));
         }
         pictures.images.push(InlineImage {
             data,
             alternative: None,
+            slot,
         });
     }
     for child in node.children() {
@@ -218,6 +283,17 @@ impl Reader {
     /// With OCR: the pictures written into the page are read where they stand.
     pub(super) fn reading(limits: Limits) -> Self {
         Self(Some(Kit::build(limits, Some(Written::default()))))
+    }
+
+    /// For a caller who gets the pictures: each of them has its sign in the text.
+    fn signing(signs: Signs) -> Self {
+        let limits = signs.limits;
+        let written = Pictures {
+            signs: Some(signs),
+            ..Pictures::default()
+        };
+        let written = Arc::new(Mutex::new(written));
+        Self(Some(Kit::build(limits, Some(written))))
     }
 
     /// Convert one document or fragment. `left` is the number of table cells
@@ -258,8 +334,9 @@ struct Kit {
     converter: HtmlToMarkdown,
     limits: Limits,
     tables: Arc<Mutex<Tables>>,
-    /// The pictures shown in the page being converted.
+    /// The pictures shown in the page being converted, and what stands for each of them.
     pictures: Arc<AtomicUsize>,
+    said: Said,
     /// With OCR, the pictures written into the page.
     written: Option<Written>,
 }
@@ -268,12 +345,14 @@ impl Kit {
     fn build(limits: Limits, written: Option<Written>) -> Self {
         let tables = Arc::new(Mutex::new((0, Vec::new())));
         let pictures = Arc::new(AtomicUsize::new(0));
-        let converter = converter(limits, &tables, &pictures, &written, &[], &[]);
+        let said = Said::default();
+        let converter = converter(limits, &tables, (&pictures, &said), &written, &[], &[]);
         Self {
             converter,
             limits,
             tables,
             pictures,
+            said,
             written,
         }
     }
@@ -286,7 +365,10 @@ impl Kit {
         mut links: Option<&mut citations::Html>,
     ) -> Result<Page> {
         let (text, changes) = super::shallow::prepare(text);
-        let text = elements::parted(text);
+        let text = match changes.buttons {
+            true => elements::parted(text),
+            false => text,
+        };
         let tree = self.converter.html_to_tree(&text)?;
         // What nothing on the page can show is left out of all that reads it.
         let mut unseen = Unseen::find(&tree.root(), changes.styled.then_some(&*text));
@@ -307,6 +389,7 @@ impl Kit {
             .replace('\n', " ");
         self.lock()?.0 = *left;
         self.pictures.store(0, Ordering::Relaxed);
+        self.said()?.clear();
         let skipping;
         let converter = if unseen.tags.is_empty() && lifted.tags.is_empty() {
             &self.converter
@@ -314,7 +397,7 @@ impl Kit {
             skipping = converter(
                 self.limits,
                 &self.tables,
-                &self.pictures,
+                (&self.pictures, &self.said),
                 &self.written,
                 &lifted.tags,
                 &unseen.tags,
@@ -323,6 +406,9 @@ impl Kit {
         };
         let text = converter.convert(&tree)?;
         let mut text = scripts::tagged(&text).into_owned();
+        if changes.beside {
+            text = elements::joined(text);
+        }
         // A hint where a word may break is not part of the word.
         if text.contains('\u{ad}') {
             text = text.replace('\u{ad}', "");
@@ -340,6 +426,7 @@ impl Kit {
             text,
             tables,
             pictures: self.pictures.load(Ordering::Relaxed),
+            said: std::mem::take(&mut *self.said()?),
             written: pictures.images,
             linked: pictures.linked,
             unseen: std::mem::take(&mut unseen.counts),
@@ -351,6 +438,11 @@ impl Kit {
         self.tables
             .lock()
             .map_err(|_| invalid("invalid table collector"))
+    }
+
+    fn said(&self) -> Result<std::sync::MutexGuard<'_, Vec<String>>> {
+        let said = self.said.lock();
+        said.map_err(|_| invalid("invalid picture collector"))
     }
 }
 
@@ -435,13 +527,14 @@ fn stated(head: &htmd::node::Node) -> Vec<(&'static str, String)> {
 fn converter(
     limits: Limits,
     tables: &Arc<Mutex<Tables>>,
-    pictures: &Arc<AtomicUsize>,
+    (pictures, said): (&Arc<AtomicUsize>, &Said),
     written: &Option<Written>,
     lifted: &[&'static str],
     skipped: &[String],
 ) -> HtmlToMarkdown {
     let store = tables.clone();
     let shown = pictures.clone();
+    let said = said.clone();
     let found = written.clone();
     let in_table = written.clone();
     let mut builder = elements::register(HtmlToMarkdown::builder())
@@ -452,6 +545,13 @@ fn converter(
                 Some(found) => slot(found, handlers, el),
                 None => elements::image(handlers, el),
             };
+            // With OCR a slot stands at the place of a picture, and no words.
+            let slots = |found: &Written| found.lock().is_ok_and(|found| found.signs.is_none());
+            if !found.as_ref().is_some_and(slots)
+                && let (Some(picture), Ok(mut said)) = (&picture, said.lock())
+            {
+                said.push(picture.content.trim().to_owned());
+            }
             if picture.is_some() {
                 shown.fetch_add(1, Ordering::Relaxed);
             }
@@ -493,7 +593,8 @@ fn converter(
                 Some(slots.into())
             },
         );
-    if let Some(found) = written.clone() {
+    let apart = |found: &Written| found.lock().is_ok_and(|found| found.signs.is_none());
+    if let Some(found) = written.clone().filter(apart) {
         builder = builder.add_handler(
             vec![
                 "a", "em", "strong", "i", "b", "s", "del", "strike", "h1", "h2", "h3", "h4", "h5",
@@ -577,6 +678,8 @@ pub(super) struct Page {
     text: String,
     tables: Vec<Option<Result<Plan>>>,
     pictures: usize,
+    /// Without OCR, what the page writes at the place of each picture.
+    said: Vec<String>,
     /// With OCR, the pictures written into the page, by slot, and the
     /// number of pictures it shows from other addresses.
     written: Vec<InlineImage>,
@@ -593,6 +696,8 @@ pub(crate) enum Shows {
     Words,
     /// Pictures without words, and nothing else.
     Pictures,
+    /// Pictures, and nothing but what somebody wrote about them, which shows on no page.
+    Described,
     Nothing,
 }
 
@@ -615,6 +720,11 @@ impl Page {
         }
         rest.push_str(text);
         match (crate::without_text::silent(&rest), self.pictures > 0) {
+            (false, true)
+                if crate::without_text::described(std::iter::once(&*self.text), &self.said) =>
+            {
+                Shows::Described
+            }
             (false, _) => Shows::Words,
             (true, true) => Shows::Pictures,
             (true, false) => Shows::Nothing,
@@ -681,18 +791,22 @@ impl Page {
                             },
                         };
                         let index = out.doc.readings.len();
+                        pictures.session.handed.words = image.alternative.clone();
                         pictures.inline(out, &image.data, source.clone())?;
+                        let said = pictures.session.handed.words.take().is_none();
                         // An alternative belongs to the page. Preserve it
                         // if the picture produced no reading of its own. One
                         // placeholder often stands for many pictures: what
                         // counts for a repeat is what the first one gave.
                         let readings = &out.doc.readings;
-                        let read = readings[index..].iter().any(|r| {
-                            let first = r.same_as.and_then(|i| readings.get(i)).unwrap_or(r);
-                            matches!(first.status, doctwill_core::ReadStatus::Read)
-                        });
+                        let read = pictures.session.ocr()
+                            && readings[index..].iter().any(|r| {
+                                let first = r.same_as.and_then(|i| readings.get(i)).unwrap_or(r);
+                                matches!(first.status, doctwill_core::ReadStatus::Read)
+                            });
                         if let Some(alt) = &image.alternative
                             && !read
+                            && !said
                         {
                             out.prose(alt, Kind::Text, source, None)?;
                         }
@@ -1300,6 +1414,23 @@ pub(crate) fn html(out: &mut Builder, text: &str) -> Result<Shows> {
     html_reading(out, None, text)
 }
 
+/// Gives the pictures that are written into a page to the caller. Their signs stand in the text already.
+fn give(out: &mut Builder, session: &mut Session, written: Vec<InlineImage>) -> Result<()> {
+    let element = out.doc.blocks.len().max(1);
+    for image in written {
+        session.handed.words = image.alternative;
+        session.handed.aside = Some(Vec::new());
+        let mut pictures = crate::media::Pictures {
+            session,
+            parts: &mut |name: &str| Err(format!("the picture {name} is not in the file")),
+        };
+        pictures.inline(out, &image.data, Source::Element { element })?;
+        session.handed.words = None;
+        session.handed.aside = None;
+    }
+    Ok(())
+}
+
 /// HTML; with OCR, the pictures written into it as `data:` addresses are
 /// read where they stand. A picture that is only linked is never fetched.
 pub(crate) fn html_reading(
@@ -1308,18 +1439,27 @@ pub(crate) fn html_reading(
     text: &str,
 ) -> Result<Shows> {
     let mut text = markup(text);
-    let session = session.filter(|s| s.ocr());
+    let mut session = session.filter(|s| s.media());
     if session.is_some() && text.contains('\u{1}') {
         // U+0001 marks the place of a picture here; a page never shows it.
         text = Cow::Owned(text.replace('\u{1}', ""));
     }
     let mut left = out.limits.max_cells;
     let mut links = text.contains('#').then(citations::Html::default);
-    let reader = match session {
-        Some(_) => Reader::reading(out.limits),
-        None => Reader::new(out.limits),
+    let signs = session.as_ref().filter(|session| !session.ocr());
+    let signs = signs.map(|session| Signs {
+        limits: out.limits,
+        all: session.wants_all(),
+        shown: session.options.extract_images,
+        readings: session.services.readings.clone(),
+    });
+    let signing = signs.is_some();
+    let reader = match (&session, signs) {
+        (_, Some(signs)) => Reader::signing(signs),
+        (Some(_), None) => Reader::reading(out.limits),
+        (None, None) => Reader::new(out.limits),
     };
-    let page = reader.read(&text, out.limits, &mut left, links.as_mut())?;
+    let mut page = reader.read(&text, out.limits, &mut left, links.as_mut())?;
     page.note_unseen(out);
     // The subject of a message stands above a title inside of it.
     let mail = out.doc.metadata.format == Format::Eml;
@@ -1343,15 +1483,38 @@ pub(crate) fn html_reading(
     // is a slot, so such a page only shows pictures from other addresses,
     // which are never fetched: OCR counts them.
     if shows == Shows::Pictures && !mail {
-        match session {
-            Some(session) => session.linked(page.linked),
-            None => crate::without_text::pictures(out, "the document"),
+        match &mut session {
+            Some(session) if session.ocr() => session.linked(page.linked),
+            _ => crate::without_text::pictures(out, "the document"),
         }
-        return Ok(shows);
+        if !signing || !page.text.contains(['\u{1}', '(']) {
+            return Ok(shows);
+        }
     }
-    page.write_reading(out, session)?;
+    let ocr = session.as_ref().is_some_and(|session| session.ocr());
+    let mut rest = Vec::new();
+    if signing {
+        for image in &mut page.written {
+            if !image.slot {
+                let data = std::mem::take(&mut image.data);
+                let alternative = image.alternative.take();
+                rest.push(InlineImage {
+                    data,
+                    alternative,
+                    slot: false,
+                });
+            }
+        }
+    }
+    page.write_reading(out, session.as_deref_mut())?;
+    if let Some(session) = session {
+        give(out, session, rest)?;
+    }
     if let Some(links) = links {
         links.finish(out);
+    }
+    if shows == Shows::Described && !mail && !ocr {
+        crate::without_text::pictures(out, "the document");
     }
     Ok(shows)
 }

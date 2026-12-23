@@ -1429,7 +1429,7 @@ pub fn words(field: &str) -> Cow<'_, str> {
 }
 
 /// A text without the marks of its links. What stands around the description of a picture stays.
-fn wordy(field: &str) -> Cow<'_, str> {
+pub fn wordy(field: &str) -> Cow<'_, str> {
     if !field.contains("](") {
         return field.into();
     }

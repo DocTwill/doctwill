@@ -577,7 +577,9 @@ fn open_ends(h: &[Edge], v: &[Edge], texts: &Texts, sheet: &Range<f32>) -> Vec<E
 // the column between them has its own text.
 //
 // The first rows can name several columns up to the side: the rule at the edge begins below these
-// names, and another one goes on beside them. Whether a side is one behind such names.
+// names, and another one goes on beside them. Whether a side is one behind such names. Then the
+// rules at the top and at the bottom are enough for the other side, if it has one text in each row:
+// the rows are only drawn beside their labels.
 fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> (Vec<Edge>, bool) {
     let (xs, ys) = (axes(v), axes(h));
     let (mut sides, mut named) = (vec![], false);
@@ -587,7 +589,8 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> (Vec<Edge>, bool) {
     if ys.len() * h.len() > 4_000_000 {
         return (sides, named);
     }
-    for (inner, sign) in [(left, -1.), (right, 1.)] {
+    let mut close = |inner: f32, sign: f32, named: &mut bool| {
+        let alone = *named;
         // Distances grow outwards on both sides.
         let reach = |y: f32| {
             let rules = h.iter().filter(|e| (e.axis - y).abs() < 1.5);
@@ -612,15 +615,22 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> (Vec<Edge>, bool) {
             let x = p.x * sign;
             inner * sign < x && x < outer && low < p.y && p.y < top
         };
+        let held = || (texts.all().iter()).filter(|(p, s)| own(p) && !s.text.trim().is_empty());
+        let labels = || {
+            let mut runs: Vec<_> = held().map(|(_, s)| (s.bbox, s.font_size)).collect();
+            runs.sort_by(|(a, _), (b, _)| b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x)));
+            runs.windows(2).all(|pair| {
+                let [(a, em), (b, _)] = [pair[0], pair[1]];
+                let apart = (b.x - a.x - a.width).max(a.x - b.x - b.width);
+                (a.y - b.y).abs() > 0.5 * em || apart < em
+            })
+        };
+        let inside = || ys[1..ys.len() - 1].iter().any(|y| level(*y));
         if (whole || behind_names())
             && outer > inner * sign + 6.
             && level(low)
-            && ys[1..ys.len() - 1].iter().any(|y| level(*y))
-            && (texts.all().iter())
-                .filter(|(p, s)| own(p) && !s.text.trim().is_empty())
-                .take(2)
-                .count()
-                == 2
+            && held().take(2).count() == 2
+            && (inside() || alone && labels())
         {
             let side = behind(texts.all(), (inner * sign, outer), sign, (low, top));
             sides.push(Edge {
@@ -628,8 +638,16 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> (Vec<Edge>, bool) {
                 lo: low,
                 hi: top,
             });
-            named |= !whole;
+            *named |= !whole;
+            return true;
         }
+        false
+    };
+    let closed = close(left, -1., &mut named);
+    let other = close(right, 1., &mut named);
+    if named && closed != other {
+        let (inner, sign) = if other { (left, -1.) } else { (right, 1.) };
+        close(inner, sign, &mut named);
     }
     (sides, named)
 }

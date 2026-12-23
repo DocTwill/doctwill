@@ -42,7 +42,8 @@ def test_a_table_at_the_start_of_an_item_leaves_the_mark_with_its_words(read):
         ("<b>Alerts</b><button>Ada</button>", "Alerts Ada"),
         # Signs stay beside it.
         ("(<button>Reset</button>), <button>Done</button>.", "(Reset), Done."),
-        ("a<button></button>b", "ab"),
+        ("a<button></button>b", "a b"),
+        ("<span>a<button><b>Ada</b></button></span>b", "a Ada b"),
     ],
 )
 def test_the_words_of_a_button(read, html, shown):

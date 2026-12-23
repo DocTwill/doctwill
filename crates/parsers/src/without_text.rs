@@ -129,11 +129,32 @@ pub(crate) fn ranges(numbers: &[usize]) -> String {
     text
 }
 
-/// Nothing but space and the frame of empty tables.
+/// Nothing but space, breaks of a line and the frame of empty tables.
 pub(crate) fn silent(content: &str) -> bool {
-    content
-        .chars()
-        .all(|c| c.is_whitespace() || matches!(c, '|' | '-' | ':'))
+    content.chars().all(frame)
+}
+
+fn frame(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '|' | '-' | ':' | '\\')
+}
+
+/// Whether these texts say nothing but what somebody wrote about the pictures between them: `said` has
+/// each description as it was written, in the order of the texts. No page shows such words.
+pub(crate) fn described<'a>(texts: impl Iterator<Item = &'a str>, said: &[String]) -> bool {
+    let mut said = said.iter().map(|words| words.trim_start_matches(frame));
+    let mut found = false;
+    for text in texts {
+        let mut rest = text.trim_start_matches(frame);
+        while !rest.is_empty() {
+            let next = said.by_ref().filter(|words| !words.is_empty());
+            let Some(after) = next.into_iter().find_map(|words| rest.strip_prefix(words)) else {
+                return false;
+            };
+            rest = after.trim_start_matches(frame);
+            found = true;
+        }
+    }
+    found
 }
 
 /// What a PDF page without text shows.
@@ -188,6 +209,17 @@ fn paints(content: &[u8]) -> bool {
                     | b"b*"
             )
         })
+}
+
+/// A document whose text, or at least that of its body, says nothing, but which shows pictures. `ocr`
+/// says whether the caller could still ask for OCR.
+pub(crate) fn only_pictures(out: &mut Builder, body: bool, ocr: bool) {
+    let place = match body {
+        true => "The body of the document has no text,",
+        false => "No text in the document:",
+    };
+    let hint = if ocr { " OCR may be required." } else { "" };
+    out.warn(format!("{place} only pictures.{hint}"));
 }
 
 /// A page, document or message that shows pictures and nothing else, as a
@@ -292,8 +324,30 @@ mod tests {
 
     #[test]
     fn an_empty_grid_is_not_text() {
-        assert!(silent("") && silent(" \n\n| | |\n| --- | :-: |\n"));
+        assert!(silent("") && silent(" \n\n| | |\n| --- | :-: |\n") && silent("\\\n"));
         assert!(!silent("| | 0 |") && !silent("\u{2026}"));
+    }
+
+    #[test]
+    fn a_description_is_no_text_of_a_page() {
+        let said = |all: &[&str]| all.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let only = |texts: &[&str], all: &[&str]| described(texts.iter().copied(), &said(all));
+        assert!(only(
+            &["*1*", "", "*A mill*\\\n*2*"],
+            &["*1*", "*A mill*", "*2*"]
+        ));
+        assert!(only(
+            &["| *1* | *2* |\n| --- | --- |"],
+            &["*logo*", "*1*", "*2*"]
+        ));
+        assert!(only(
+            &["![one](cid:a) ![](b)"],
+            &["![one](cid:a)", "![](b)"]
+        ));
+        // A word beside a picture, one word too many, and pictures that nobody described.
+        assert!(!only(&["*1*", "Fig. 1"], &["*1*"]));
+        assert!(!only(&["*1*", "*1*"], &["*1*"]));
+        assert!(!only(&["", "\\"], &["*1*"]) && !only(&[], &[]));
     }
 
     #[test]

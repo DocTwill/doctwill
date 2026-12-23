@@ -238,6 +238,9 @@ struct Torn {
     below: bool,
     /// The second part begins a line of the next page, and nothing goes on with the first one.
     turned: bool,
+    /// One of them stands on a sheet of a booklet, see [`sheet`]: the next page of the file is not the
+    /// next one of the text.
+    folded: bool,
 }
 
 impl Torn {
@@ -276,7 +279,8 @@ impl Torn {
             }
             _ => false,
         };
-        (self.alike && self.small == 0 && self.turned && is_shown).then_some(2)
+        let goes_on = self.small == 0 && self.turned && !self.folded;
+        (self.alike && goes_on && is_shown).then_some(2)
     }
 }
 
@@ -286,6 +290,24 @@ struct Claim {
     first: usize,
     /// One of them stands on the page of the second part.
     beside: bool,
+}
+
+/// The sum of the two page numbers on a sheet that can be one of a booklet: it is the same on all of
+/// them, as 22 and 39, 20 and 41. The numbers are all that stands in the lowest or the highest row.
+fn sheet(rows: &[Row]) -> Option<u32> {
+    let number = |text: &str| text.parse::<u32>().ok().filter(|_| text.len() <= 4);
+    let two = |row: &Row| {
+        let words = row.spans.iter().flat_map(|s| s.text.split_whitespace());
+        let words: Vec<&str> = words.take(3).collect();
+        let &[a, b] = &words[..] else {
+            return None;
+        };
+        let (a, b) = number(a).zip(number(b))?;
+        (a.abs_diff(b) > 1).then_some(a + b)
+    };
+    let lowest = rows.iter().min_by(|a, b| a.y.total_cmp(&b.y));
+    let highest = rows.iter().max_by(|a, b| a.y.total_cmp(&b.y));
+    lowest.and_then(two).or_else(|| highest.and_then(two))
 }
 
 /// Two words of which the first one ends as another word behind the second one.
@@ -730,6 +752,9 @@ pub(super) struct Wrapped {
     starts: HashSet<String>,
     /// The places of both kinds, see [`mark`].
     marks: HashSet<u64>,
+    /// The sums of the page numbers of sheets, see [`sheet`], and how often each one comes.
+    sheets: HashMap<usize, u32>,
+    sums: HashMap<u32, u32>,
     /// Words with hyphens inside a line, in lower case, and how often.
     compounds: BTreeMap<String, u32>,
     /// Pairs as "vor- und" inside a line, in lower case, and how often. The end of
@@ -767,6 +792,10 @@ impl Wrapped {
         let rows = rows(spans);
         if rows.len() > MAX_ROWS {
             return;
+        }
+        if let Some(sum) = sheet(&rows).filter(|_| !self.sheets.contains_key(&page)) {
+            self.sheets.insert(page, sum);
+            *self.sums.entry(sum).or_default() += 1;
         }
         // From the top of the page. The lower lines of one row can stand below the next one.
         let mut pieces: Vec<Piece> = rows.iter().flat_map(pieces).collect();
@@ -1142,6 +1171,11 @@ impl Wrapped {
             Source::Page { page } => *page,
             _ => 0,
         };
+        let folded = |source: &Source| {
+            let sum = self.sheets.get(&page(source));
+            let sheets = sum.and_then(|sum| self.sums.get(sum));
+            sheets.is_some_and(|sheets| *sheets > 1)
+        };
         let marks = ['*', '_'];
         let mut out = Vec::new();
         for (i, block) in doc.blocks.iter().enumerate() {
@@ -1212,6 +1246,7 @@ impl Wrapped {
                 out.push(Torn {
                     below: self.marks.contains(&below),
                     turned: pages == 1 && is_open && self.starts.contains(&right),
+                    folded: [&block.source, &next.source].into_iter().any(folded),
                     left: pair.clone(),
                     right,
                     hyphen: hyphen.clone(),

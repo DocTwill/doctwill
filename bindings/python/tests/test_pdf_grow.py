@@ -314,6 +314,60 @@ def test_years_among_the_values_begin_no_other_table(tmp_path):
     assert len(document.tables) == 1
 
 
+PLATES = [("At 1 kHz", "6.03", "6.03"), ("At 8 GHz", "5.67", "5.67")]
+RODS = [("Strength of plates", "9.4 kV/mm", "785 V/mil"), ("Strength of rods", "62.4 kV/mm", "5,206 V/mil")]
+
+
+def test_rows_go_on_in_their_columns_behind_a_line_above_the_next_head(tmp_path):
+    path = tmp_path / "ceramics.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 9)
+    head = ("", "Metric", "Imperial")
+    solid = [("Density", "2.52", "157"), ("Porosity", "0%", "0%"), ("Hardness", "250", "250")]
+    lines = [
+        head,
+        ("Constant",),
+        *PLATES,
+        ("At 25 degrees",),
+        *RODS,
+        ("Mechanical properties",),
+        head,
+        *solid,
+    ]
+    for i, (name, *amounts) in enumerate(lines):
+        page.drawString(72, 700 - 14 * i, name)
+        for x, amount in zip([380, 470], amounts):
+            page.drawCentredString(x, 700 - 14 * i, amount)
+    page.save()
+    text = doctwill.load(path).content
+    found = [tuple(row) for row in rows(text)]
+    assert all(row in found for row in [*PLATES, *RODS, *solid])
+    assert "Mechanical properties" in text and not any("Mechanical" in row[0] for row in found)
+
+
+def test_the_second_line_of_the_last_row_stays_above_the_next_head(tmp_path):
+    path = tmp_path / "race.pdf"
+    page = canvas(path)
+    head = ("Place", "Boat", "Crew", "Miles", "Speed")
+    first = [
+        ("1", "Herring", "R. Summer", "2,954", "123.0"),
+        ("", "", "L. Kinney", "", ""),
+        ("2", "Cod", "Cortes", "2,927", "121.9"),
+        ("", "", "Guido", "", ""),
+        ("3", "Eel", "Lewis", "2,441", "101.7"),
+        ("", "", "Rose", "", ""),
+    ]
+    late = [("A", "Perch", "Cairns", "428", "88.1"), ("B", "Pike", "Vernon", "497", "85.2")]
+    for i, row in enumerate([head, *first, ("Did not arrive",), head, *late]):
+        page.setFont("Helvetica-Bold" if row == head else "Helvetica", 10)
+        for x, text in zip([72, 140, 240, 360, 440], row):
+            page.drawString(x, 700 - 14 * i, text)
+    page.save()
+    document = doctwill.load(path)
+    assert [tuple(row) for row in rows(document.content)] == [head, *first, head, *late]
+    assert len(document.tables) == 2 and "Did not arrive" in document.content
+
+
 def test_a_part_without_the_names_of_the_groups_above_begins_no_other_table(tmp_path):
     path = tmp_path / "groups.pdf"
     page = canvas(path)

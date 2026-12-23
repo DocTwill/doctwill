@@ -99,57 +99,46 @@ fn cut_names(names: &[String], most: usize) -> Vec<String> {
         .collect()
 }
 
-/// A line of names that nobody reads and a search looks through, and the shorter ones that stand for it.
-/// Where the names need more room than there is, a word that several of them hold stands once, and a name
-/// without a word of its own goes. Then they get shorter as those of [`shorter_names`] do. The units of a
-/// table ask for the same names with other rooms, so each line is made and measured only once.
-#[derive(Default)]
+/// A line of names that nobody reads and a search looks through. A word that several of them hold stands
+/// once, and a name without a word of its own goes: said again it would make the text longer and tell a
+/// search nothing. Where there is little room, the longest names end early. The units of a table ask for the
+/// same names with other rooms, so each line is made and measured only once.
 pub struct Sought {
-    /// The line itself and the first shorter ones, each with what it takes.
-    lines: Vec<(String, usize)>,
-    /// The names of the second line, and those of the last one without tags.
-    once: Vec<String>,
+    /// The line as the table has it.
+    whole: String,
+    /// The names without tags, each with its own words.
     names: Vec<String>,
+    /// The line of all these words and what it takes.
+    line: (String, usize),
     /// The lines with cut names, by the most characters of a name.
     cut: BTreeMap<usize, (String, usize)>,
 }
 
 impl Sought {
-    /// `size` is what the line takes.
-    pub fn new(names: &str, size: usize) -> Self {
-        let lines = vec![(names.to_owned(), size)];
+    /// `size` measures a line.
+    pub fn new(names: &str, size: impl Fn(&str) -> usize) -> Self {
+        let own = once(names);
+        let line = own.join(SIDE);
+        let size = size(&line);
+        let plain = own.iter().map(|name| scripts::untagged(name).into_owned());
         Self {
-            lines,
-            ..Default::default()
+            whole: names.to_owned(),
+            names: plain.collect(),
+            line: (line, size),
+            cut: BTreeMap::new(),
         }
     }
 
     /// Whether this is the line of these names.
     pub fn is(&self, names: &str) -> bool {
-        self.lines[0].0 == names
+        self.whole == names
     }
 
     /// The longest line that takes no more than `room` by `size`. It is empty where the names would name
     /// nothing.
     pub fn within(&mut self, room: usize, size: impl Fn(&str) -> usize) -> &str {
-        for step in 0..4 {
-            if step == self.lines.len() {
-                let line = if step == 1 {
-                    self.once = once(&self.lines[0].0);
-                    self.once.join(SIDE)
-                } else {
-                    let once: Vec<_> = self.once.iter().map(String::as_str).collect();
-                    let names = brief_names(&once, step == 3);
-                    let plain = names.iter().map(|name| scripts::untagged(name));
-                    self.names = plain.map(Cow::into_owned).collect();
-                    names.join(SIDE)
-                };
-                let size = size(&line);
-                self.lines.push((line, size));
-            }
-            if self.lines[step].1 <= room {
-                return &self.lines[step].0;
-            }
+        if self.line.1 <= room {
+            return &self.line.0;
         }
         let sizes = self.names.iter().map(|name| name.chars().count());
         let (mut low, mut high) = (SHORTEST - 1, sizes.max().unwrap_or(0));
@@ -253,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn names_that_are_sought_say_each_word_once_where_there_is_little_room() {
+    fn names_that_are_sought_say_each_word_once() {
         let size = |line: &str| line.chars().count();
         let names = [
             "Number of riders at Birch Lane",
@@ -262,10 +251,11 @@ mod tests {
             "Number of riders at Maple Road",
         ];
         let all = names.join(" | ");
-        let mut sought = Sought::new(&all, size(&all));
-        assert_eq!(sought.within(200, size), all);
+        let mut sought = Sought::new(&all, size);
         let once = "Number of riders at Birch Lane | Cedar | Maple Road";
-        assert_eq!(sought.within(60, size), once);
+        assert!(sought.is(&all) && !sought.is(once));
+        assert_eq!(sought.within(200, size), once);
+        assert_eq!(sought.within(once.len(), size), once);
         // Then the longest ones end early, and with less room than that there are none.
         let cut = "Number of riders a… | Cedar | Maple Road";
         assert_eq!(sought.within(40, size), cut);
@@ -278,7 +268,7 @@ mod tests {
         };
         for n in 0..500 {
             let room = n * 37 % 130;
-            let alone = Sought::new(&all, size(&all)).within(room, size).to_owned();
+            let alone = Sought::new(&all, size).within(room, size).to_owned();
             assert!(size(&alone) <= room);
             assert_eq!(sought.within(room, counted), alone, "{room}");
         }

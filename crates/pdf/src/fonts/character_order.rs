@@ -129,25 +129,7 @@ impl Order {
             ("comicsansms", Order::GARAMOND),
             ("arialunicodems", Order::Unicode),
         ];
-        const STYLES: [&str; 9] = [
-            "ps", "mt", "regular", "bold", "italic", "book", "medium", "demi", "heavy",
-        ];
-        let name = name.rsplit('+').next()?.replace("#20", "");
-        let name: String = name
-            .chars()
-            .filter(|c| !matches!(c, ' ' | '-' | ','))
-            .collect();
-        let name = name.to_ascii_lowercase();
-        // A composite font can have the name of its encoding too (ISO 32000-1,
-        // 9.7.6.2).
-        let name = name.strip_suffix("identityh").unwrap_or(&name);
-        let mut name = name.strip_suffix("identityv").unwrap_or(name);
-        loop {
-            if let Some((_, order)) = FAMILIES.iter().find(|(family, _)| *family == name) {
-                return Some(*order);
-            }
-            name = STYLES.iter().find_map(|style| name.strip_suffix(style))?;
-        }
+        family_of(name, &FAMILIES)
     }
 
     /// The character for the number of a glyph behind a shift.
@@ -197,4 +179,27 @@ impl Order {
 pub(super) fn ascii(number: u32, shift: i32) -> Option<char> {
     let code = u32::try_from(i64::from(number) + i64::from(shift)).ok()?;
     char::from_u32(code).filter(char::is_ascii_graphic)
+}
+
+/// What is known of the family of a font, by its name without the words for a style.
+pub(super) fn family_of<T: Copy>(name: &str, families: &[(&str, T)]) -> Option<T> {
+    const STYLES: [&str; 9] = [
+        "ps", "mt", "regular", "bold", "italic", "book", "medium", "demi", "heavy",
+    ];
+    let name = name.rsplit('+').next()?.replace("#20", "");
+    let name: String = name
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | ','))
+        .collect();
+    let name = name.to_ascii_lowercase();
+    // A composite font can have the name of its encoding too (ISO 32000-1,
+    // 9.7.6.2).
+    let name = name.strip_suffix("identityh").unwrap_or(&name);
+    let mut name = name.strip_suffix("identityv").unwrap_or(name);
+    loop {
+        if let Some((_, known)) = families.iter().find(|(family, _)| *family == name) {
+            return Some(*known);
+        }
+        name = STYLES.iter().find_map(|style| name.strip_suffix(style))?;
+    }
 }
