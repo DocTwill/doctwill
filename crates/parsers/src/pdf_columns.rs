@@ -472,8 +472,8 @@ pub(super) fn grid(
 }
 
 /// How many of the rows above a table, the last ones, are its head. `limit` is the baseline of the
-/// text above them.
-pub(super) fn head(above: &[Row], body: &[Row], limit: f32, rules: &Rules) -> usize {
+/// text above them, and rows that are painted at another time than the table are `apart` from it.
+pub(super) fn head(above: &[Row], body: &[Row], limit: f32, rules: &Rules, apart: bool) -> usize {
     let Some(cols) = layout(body) else {
         return 0;
     };
@@ -494,6 +494,7 @@ pub(super) fn head(above: &[Row], body: &[Row], limit: f32, rules: &Rules) -> us
         low: body[body.len() - 1].low(),
         columns: &cols,
         rows,
+        apart,
     };
     table.takes(above.iter().rev().map(line).collect(), limit, rules)
 }
@@ -615,6 +616,18 @@ pub(super) fn first_values(fields: &[Vec<String>]) -> usize {
     let full = || fields.iter().position(|row| filled(row) == most);
     let first = fields.iter().position(|row| values(row) && !period(row));
     first.or_else(|| full().map(|row| row + 1)).unwrap_or(0)
+}
+
+/// Whether some rows begin a table with a row of values, so that nothing names its columns. A label
+/// can stand above the first values.
+pub(super) fn unnamed(rows: &[Row]) -> bool {
+    let first = rows.iter().take(3).position(|r| r.cells.len() > 1);
+    let texts = |r: &Row| r.cells.iter().map(cell_text).collect::<Vec<_>>();
+    first.is_some_and(|n| {
+        let row = texts(&rows[n]);
+        let year = |v: &String| matches!(Shown::of(v), Shown::Year | Shown::Date);
+        grow::figures(row.iter()) && !row.iter().skip(1).all(year)
+    })
 }
 
 /// The groups of a page, each header of a table together with its rows.

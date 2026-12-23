@@ -3,7 +3,10 @@
 //! The tags state the merged cells. The Markdown of the page cannot show them, so its pipe table
 //! has an empty cell for each place that a merged cell covers. Draw such a table as every other
 //! table with merged cells, with the text that the page has by then.
-use super::compose::{Body, Part};
+use super::{
+    compose::{Body, Part},
+    titled,
+};
 use doctwill_core::{Builder, Document, Format, Kind, Limits, Merge, Result, Source, scripts};
 use doctwill_pdf::{PdfDocument, structure::TableShape};
 use std::path::Path;
@@ -47,11 +50,16 @@ impl Tables {
         if self.0.is_empty() {
             return Ok(false);
         }
-        let rows = fields(text);
-        let Some((merges, header)) = self.take(&rows) else {
+        let mut rows = fields(text);
+        let Some((mut merges, header)) = self.take(&rows) else {
             return Ok(false);
         };
         let source = Source::Page { page };
+        let all = rows.len();
+        if let Some(caption) = titled::lift(&mut rows, &mut merges) {
+            out.prose(&caption, Kind::Caption, source.clone(), None)?;
+        }
+        let header = header.saturating_sub(all - rows.len());
         doctwill_renderers::headed_grid(out, &rows, merges, source, header)?;
         Ok(true)
     }

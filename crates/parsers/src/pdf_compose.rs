@@ -311,7 +311,7 @@ pub(super) fn marker(text: &str) -> bool {
             || t.len() <= 5 && t.bytes().all(|b| b"ivxIVX".contains(&b)))
 }
 
-fn ends_sentence(text: &str) -> bool {
+pub(super) fn ends_sentence(text: &str) -> bool {
     let t = text.trim_end_matches(['"', '”', '’', ')', ']', '」', '）']);
     t.ends_with(['.', '!', '?', ':', '。', '！', '？', '：', '；', ';'])
 }
@@ -1332,7 +1332,9 @@ impl Composer<'_> {
                     let head = match &rows[at..from] {
                         [] => 0,
                         above if known == above.len() => known,
-                        above => columns::head(above, &rows[from..end], limit, self.rules(axis)),
+                        above => {
+                            columns::head(above, &rows[from..end], limit, self.rules(axis), false)
+                        }
                     };
                     if from - head > at {
                         self.text(&rows[at..from - head]);
@@ -1364,7 +1366,7 @@ impl Composer<'_> {
         let most = if columns::marked(&rows[head..]) { 0 } else { 4 };
         for more in head + 1..rows.len().min(head + most) {
             let (above, body) = rows.split_at(more);
-            if columns::head(above, body, limit, self.rules(axis)) == more
+            if columns::head(above, body, limit, self.rules(axis), false) == more
                 && self.table(rows, more, axis)
             {
                 return;
