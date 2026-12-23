@@ -80,6 +80,15 @@ the 19,442 and count in the sums of the closed half.
     rules 17 to 19 added for PDF and PPTX files. Before any score, a program writes down for each format how many files have
     no reference, and why. If a format has more of them than in the results of 0.3.2, nothing is scored until the reason
     stands here. The results page gives the number of files that count.
+    *Entered on 23 December 2026, 09:10, before any score of 0.3.3.* Files without a reference, in every format as many as in
+    the results of 0.3.2: 66 of 30,000 PDF files (`pdftotext` ended with an error 59, the time limit 4, an error of the
+    program 3), 67 of 20,000 DOCX files (broken XML 35, a part missing 31, no ZIP file 1), 6 of 9,755 PPTX files (a part
+    missing 4, other errors 2), 101 of 15,000 XLSX files (the time limit 73, no sheet written by LibreOffice 16, one of
+    several sheets not written 6, a part missing 4, broken XML 2) and 285 of 7,548 XLSM files (the time limit 282, one of
+    several sheets not written 3). The kinds of rules 17 to 19 were looked for in all 29,934 PDF and 9,749 PPTX files that
+    have a reference; 14,337 and 513 of them have words of these kinds. In five PDF files Poppler's list of words with their
+    places could not be read, so their references stay as they were. The list of all 81,778 reference files, one line
+    "name hash" each, sorted, has the SHA-256 `6a2e56ecd770cb19b336c7b32a3f54864effca9c21d0d09b2d334c7bd1d43ff2`.
 15. **Merged cells.** *Written on 23 December 2026, 04:35.* Not blind, as before. By then the results of 0.3.2 were
     final, and two unreleased states of the next version had been counted by the rule of 0.3.2, as a rehearsal. The
     rehearsal showed that DocTwill's passages lose pairs in Word files, because they now write a long text once and
