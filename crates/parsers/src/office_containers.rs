@@ -51,8 +51,8 @@ pub(super) fn blank_description_attrs(node: Node<'_, '_>, edits: &mut Edits) {
     }
 }
 
-/// Which of the names that ask for a tree stand in a part, all looked for in one pass. None of them
-/// holds the sign that stands before the name of an element, so none can hide behind another one.
+/// Which of the names that ask for a tree stand in a part, all looked for in one pass if it is long. None
+/// of them holds the sign that stands before the name of an element, so none can hide behind another one.
 struct Named(u16);
 
 impl Named {
@@ -71,9 +71,17 @@ impl Named {
         "AlternateContent",
     ];
 
+    /// To make the one search takes a process longer than twelve in a part that is shorter than this.
+    const LONG: usize = 1 << 16;
+
     fn read(xml: &str) -> Self {
         static ANY: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(&Named::ALL.join("|")).expect("a list of names"));
+        if xml.len() < Self::LONG {
+            let stands = |name: &&str| memmem::find(xml.as_bytes(), name.as_bytes()).is_some();
+            let found = Self::ALL.into_iter().filter(stands).map(Self::bit);
+            return Self(found.fold(0, |all, one| all | one));
+        }
         let found = ANY.find_iter(xml).map(|name| Self::bit(name.as_str()));
         Self(found.fold(0, |all, one| all | one))
     }
@@ -1973,13 +1981,15 @@ mod tests {
     #[test]
     fn each_name_that_asks_for_a_tree_is_found_wherever_it_stands() {
         let all = Named::ALL;
-        for (name, next) in all.iter().zip(all.iter().cycle().skip(1)) {
-            let found = Named::read(&format!("<w:p><w:fld{name}/><w:{next}></w:p>"));
-            for one in all {
-                assert_eq!(found.has(one), one == *name || one == *next, "{one}");
+        for more in ["", &"words ".repeat(Named::LONG / 6)] {
+            for (name, next) in all.iter().zip(all.iter().cycle().skip(1)) {
+                let found = Named::read(&format!("<w:p><w:fld{name}/>{more}<w:{next}></w:p>"));
+                for one in all {
+                    assert_eq!(found.has(one), one == *name || one == *next, "{one}");
+                }
             }
+            let none = Named::read(&format!("<w:p><w:r><w:t>{more}</w:t></w:r></w:p>"));
+            assert!(!all.iter().any(|name| none.has(name)));
         }
-        let none = Named::read("<w:p><w:r><w:t>words</w:t></w:r></w:p>");
-        assert!(!all.iter().any(|name| none.has(name)));
     }
 }
