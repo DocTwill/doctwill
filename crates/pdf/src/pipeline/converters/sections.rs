@@ -650,7 +650,7 @@ pub(super) fn labels(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
         };
         let colon =
             label.text.trim_end().ends_with(COLONS) || plain.text.trim_start().starts_with(COLONS);
-        let last = runs().last().filter(|run| !bold(run));
+        let last = runs().next_back().filter(|run| !bold(run));
         let stop = last.is_some_and(|run| run.text.trim_end().ends_with(STOPS));
         let rest = &lines[n + 1..];
         let on = rest.first().is_some_and(|next| {
