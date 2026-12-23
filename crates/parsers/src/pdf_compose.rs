@@ -1009,6 +1009,9 @@ impl Evidence {
 
 impl Composer<'_> {
     fn text(&mut self, rows: &[Row]) {
+        if rows.is_empty() {
+            return;
+        }
         let mut lines = lines(rows);
         for line in &mut lines {
             line.look_up(self.listed);
@@ -1413,32 +1416,36 @@ impl Composer<'_> {
             return;
         }
         let mut at = 0;
+        // Where the rows begin that are text and not written yet. Those of a table that is none are one
+        // text with the rows around them.
+        let mut open = 0;
         // A title of several lines makes rows of one field, which end the rows of a table. With leaders
         // such a row is an entry by itself.
         let led = |own: &Range<usize>| rows[own.clone()].iter().any(columns::leader);
         let whole = self.fielded(rows).filter(|own| contents && !led(own));
         if let Some(end) = (whole.clone()).and_then(|own| self.contents(rows, own, axis)) {
-            (at, known) = (end, 0);
+            (at, known, open) = (end, 0, end);
         }
         while let Some((from, to)) = columns::band(&rows[at + known..]) {
             let first = at + known;
             let (from, to) = (first + from, first + to);
             if self.margin(&rows[from..to], true) {
-                self.text(&rows[at..=from]);
-                (at, known) = (from + 1, 0);
+                self.text(&rows[open..=from]);
+                (at, known, open) = (from + 1, 0, from + 1);
                 continue;
             }
             // The rows above a running footer are read again without it.
-            let band = if self.margin(&rows[from..to], false) {
+            let footer = self.margin(&rows[from..to], false);
+            let band = if footer {
                 columns::band(&rows[first..to - 1]).map(|(f, t)| (first + f, first + t))
             } else {
                 Some((from, to))
             };
             if let Some((from, end)) = band {
                 let own = Some(from..end).filter(|own| contents && whole.as_ref() != Some(own));
-                let own = own.map(|own| own.start - at..own.end - at);
-                if let Some(end) = own.and_then(|own| self.contents(&rows[at..], own, axis)) {
-                    (at, known) = (at + end, 0);
+                let own = own.map(|own| own.start - open..own.end - open);
+                if let Some(end) = own.and_then(|own| self.contents(&rows[open..], own, axis)) {
+                    (at, known, open) = (open + end, 0, open + end);
                     continue;
                 }
                 let core = grow::core(&rows[from..end]);
@@ -1457,31 +1464,35 @@ impl Composer<'_> {
                         above if known == above.len() => known,
                         above => columns::head(above, &rows[from..end], limit, self.rules(axis)),
                     };
-                    if from - head > at {
-                        self.text(&rows[at..from - head]);
+                    let place = self.parts.len();
+                    if let Some(above) = self.band(&rows[from - head..end], head, limit, axis) {
+                        let table = self.parts.split_off(place);
+                        self.text(&rows[open..from - head + above]);
+                        self.parts.extend(table);
+                        open = end;
                     }
-                    self.band(&rows[from - head..end], head, limit, axis);
                     (at, known) = (end, 0);
                 }
                 if stop < end {
                     continue;
                 }
             }
-            if at < to {
-                self.text(&rows[at..to]);
+            if footer && open < to {
+                self.text(&rows[open..to - 1]);
+                self.text(&rows[to - 1..to]);
+                open = to;
             }
             (at, known) = (to, 0);
         }
-        if at < rows.len() {
-            self.text(&rows[at..]);
-        }
+        self.text(&rows[open..]);
     }
 
-    /// Writes rows of several fields as a table or as lines of text, the first rows as the `head`
-    /// that is known. `limit` is the baseline of the text above them.
-    fn band(&mut self, rows: &[Row], head: usize, limit: f32, axis: i8) {
+    /// Writes rows of several fields as a table, the first rows as the `head` that is known, and
+    /// returns how many rows above it are text. None if they are no table. `limit` is the baseline of
+    /// the text above them.
+    fn band(&mut self, rows: &[Row], head: usize, limit: f32, axis: i8) -> Option<usize> {
         if self.table(rows, head, axis) {
-            return;
+            return Some(0);
         }
         // A row of headings has fields too, which are wider than the columns. A list has none.
         let most = if columns::marked(&rows[head..]) { 0 } else { 4 };
@@ -1490,15 +1501,10 @@ impl Composer<'_> {
             if columns::head(above, body, limit, self.rules(axis)) == more
                 && self.table(rows, more, axis)
             {
-                return;
+                return Some(0);
             }
         }
-        if head > 0 {
-            self.text(&rows[..head]);
-        }
-        if head == 0 || !self.table(&rows[head..], 0, axis) {
-            self.text(&rows[head..]);
-        }
+        (head > 0 && self.table(&rows[head..], 0, axis)).then_some(head)
     }
 }
 
@@ -3875,5 +3881,29 @@ pub(super) mod tests {
         for rise in [4., 5.7, 7.] {
             assert_eq!(read(rise), [text], "raised by {rise}");
         }
+    }
+
+    #[test]
+    fn rows_that_are_no_table_are_one_text_with_the_lines_around_them() {
+        // The blanks in two lines of the paragraph stand below each other.
+        let lines = [
+            (
+                "The boats of the harbour stay in the dock until the ice",
+                72.,
+                700.,
+            ),
+            ("on the lake", 72., 687.),
+            ("is gone and the pilots come back to it", 141., 687.),
+            ("in the first", 72., 674.),
+            ("days of a warm spring with the captains", 146., 674.),
+            (
+                "who keep a list of all boats that stay for the winter.",
+                72.,
+                661.,
+            ),
+        ];
+        let (tables, text) = bodies(&painted(&lines, 5.));
+        assert!(tables.is_empty());
+        assert_eq!(text.len(), 1);
     }
 }
