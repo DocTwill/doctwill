@@ -602,6 +602,16 @@ impl Page<'_> {
                         runs[other].escaped = true;
                         stack.remove(look);
                     }
+                    // A line to fill in is a long row. One of two needs no backslashes.
+                    (false, false) if open.length.max(close.length) > 3 => {
+                        let first = open.length <= close.length;
+                        let short = if first { other } else { i };
+                        runs[short].escaped = true;
+                        if !first {
+                            break;
+                        }
+                        stack.remove(look);
+                    }
                     (partner, false) => {
                         if !partner {
                             runs[other].escaped = true;
@@ -1380,6 +1390,10 @@ mod tests {
             ("a*b*c*d", r"a\*b\*c*d"),
             // Two readers do not agree about signs such as `°`.
             ("20*°C*", r"20\*°C\*"),
+            // Of two lines to fill in, the shorter one gets the backslashes.
+            ("Phone: (____)_________", r"Phone: (\_\_\_\_)_________"),
+            ("(____)_________ (____)", r"(\_\_\_\_)_________ (____)"),
+            ("*****Note*** and ****", r"*****Note\*\*\* and ****"),
         ] {
             assert_eq!(lines(text), markdown);
             assert_eq!(inside(text), markdown);
