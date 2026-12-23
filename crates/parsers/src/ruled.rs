@@ -1,19 +1,25 @@
 //! Recover rectangular cell spans from the actual drawn borders of PDF tables.
 //! Coordinates here are PDF points, increasing upwards.
-use super::pdf::{columns, paint};
-use doctwill_core::Merge;
+use super::pdf::{columns, heads::Rules, inner, paint};
+use super::pdf_sheet::Area;
+use doctwill_core::{Merge, Shown};
 use doctwill_pdf::{
     elements::{PathContent, PathOperation},
     geometry::{Point, Rect},
     layout::TextSpan,
     reads_from_right,
 };
-use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap};
-use std::ops::Range;
+use std::{
+    cell::{LazyCell, OnceCell},
+    collections::{BTreeMap, HashMap},
+    ops::{Deref, Range},
+};
 
 mod framed;
+mod stacked;
 pub(crate) mod subrows;
+
+use stacked::Frame;
 
 #[derive(Clone, Copy)]
 struct Edge {
@@ -149,6 +155,22 @@ fn join(mut edges: Vec<Edge>) -> Vec<Edge> {
     result
 }
 
+/// The rules with those that stand closer to each other than any text could between them as one:
+/// double rules, and the sides of two parts of a table that do not quite meet.
+fn single(edges: &[Edge]) -> Vec<Edge> {
+    let mut edges = edges.to_vec();
+    edges.sort_by(|a, b| a.axis.total_cmp(&b.axis));
+    let (mut first, mut last) = (f32::MIN, f32::MIN);
+    for e in &mut edges {
+        if e.axis - last >= 3. {
+            first = e.axis;
+        }
+        last = e.axis;
+        e.axis = first;
+    }
+    edges
+}
+
 fn axes(edges: &[Edge]) -> Vec<f32> {
     let mut a: Vec<_> = edges.iter().map(|e| e.axis).collect();
     a.sort_by(f32::total_cmp);
@@ -239,9 +261,16 @@ fn root(groups: &mut [usize], mut idx: usize) -> usize {
     idx
 }
 
-pub fn regions(paths: &[PathContent], spans: &[TextSpan], limit: usize) -> Vec<Region> {
+/// `boxes` are the lines and boxes that the page draws, `sheet` its lower and its upper edge.
+pub fn regions(
+    paths: &[PathContent],
+    spans: &[TextSpan],
+    boxes: &[Area],
+    limit: usize,
+    sheet: Range<f32>,
+) -> Vec<Region> {
     let (h, v) = segments(paths);
-    if h.len() < 2 || v.len() < 2 || h.len().saturating_mul(v.len()) > 4_000_000 {
+    if h.len() < 2 || v.is_empty() || h.len().saturating_mul(v.len()) > 4_000_000 {
         return vec![];
     }
     let mut groups: Vec<_> = (0..h.len() + v.len()).collect();
@@ -271,11 +300,13 @@ pub fn regions(paths: &[PathContent], spans: &[TextSpan], limit: usize) -> Vec<R
             .push(e);
     }
     let texts = Texts::of(spans);
+    let rules = LazyCell::new(|| Rules::of(boxes, 0));
+    let build = |frame: &Frame| build(frame, &texts, limit, (&h, &sheet), &rules);
     let mut found = Vec::new();
-    for (rules, v) in components.into_values() {
-        match build(&rules, &v, &texts, limit, &h) {
+    for frame in &stacked::frames(components.into_values(), &texts) {
+        match build(frame) {
             Some(region) => found.push(region),
-            None => found.extend(side_by_side(&rules, &v, &texts, limit, &h)),
+            None => found.extend(side_by_side(frame, &texts, limit, build)),
         }
     }
     enclosing(found, &texts)
@@ -290,7 +321,14 @@ const HEAD: usize = 2;
 /// on one frame, of which one is longer. Nothing if one of them is no more than the head of something,
 /// as the name of a month with the days of the week is, or if more than a note stands in none of
 /// them, since the rules tell too little about the whole then.
-fn side_by_side(h: &[Edge], v: &[Edge], texts: &Texts, limit: usize, page: &[Edge]) -> Vec<Region> {
+fn side_by_side(
+    frame: &Frame,
+    texts: &Texts,
+    limit: usize,
+    build: impl Fn(&Frame) -> Option<Region>,
+) -> Vec<Region> {
+    let h = &single(&frame.level)[..];
+    let v = &stacked::cut(single(&frame.upright), &frame.titles)[..];
     let (xs, mut ys) = (axes(v), axes(h));
     ys.reverse();
     let (nr, nc) = (ys.len().saturating_sub(1), xs.len().saturating_sub(1));
@@ -311,7 +349,7 @@ fn side_by_side(h: &[Edge], v: &[Edge], texts: &Texts, limit: usize, page: &[Edg
         if part.parted {
             let x = (xs[part.columns.start], xs[part.columns.end]);
             let y = (ys[part.rows.end], ys[part.rows.start]);
-            let Some(table) = build(&cut(h, y, x), &cut(v, x, y), texts, limit, page) else {
+            let Some(table) = build(&Frame::of(0, (cut(h, y, x), cut(v, x, y)))) else {
                 continue;
             };
             tables.push(table);
@@ -461,12 +499,53 @@ fn enclosing(mut regions: Vec<Region>, texts: &Texts) -> Vec<Region> {
     regions
 }
 
+/// The upper and the lower end of a grid without a rule there. All upright rules then end at the
+/// same height beyond the last level rule, and the row between them has its own text. Rules that run
+/// to the edge of the `sheet` belong to a table that goes on behind it.
+fn open_ends(h: &[Edge], v: &[Edge], texts: &Texts, sheet: &Range<f32>) -> Vec<Edge> {
+    let (xs, ys) = (axes(v), axes(h));
+    let (Some(&left), Some((&low, &top))) = (xs.first(), ys.first().zip(ys.last())) else {
+        return vec![];
+    };
+    let mut ends = vec![];
+    if xs.len() * v.len() > 4_000_000 {
+        return ends;
+    }
+    for (inner, sign) in [(top, 1.), (low, -1.)] {
+        // Distances grow outwards at both ends.
+        let reach = |x: f32| {
+            let rules = v.iter().filter(|e| (e.axis - x).abs() < 1.5);
+            let ends = rules.map(|e| if sign > 0. { e.hi } else { -e.lo });
+            ends.fold(f32::MIN, f32::max)
+        };
+        let outer = reach(left);
+        let rule = h.iter().filter(|e| (e.axis - inner).abs() < 1.5);
+        let (lo, hi) = rule.fold((f32::MAX, f32::MIN), |(lo, hi), e| {
+            (lo.min(e.lo), hi.max(e.hi))
+        });
+        let own = |p: &Point| {
+            let y = p.y * sign;
+            inner * sign < y && y < outer && lo < p.x && p.x < hi
+        };
+        let own = (texts.all().iter()).filter(|(p, s)| own(p) && !s.text.trim().is_empty());
+        let axis = outer * sign;
+        if outer > inner * sign + 6.
+            && sheet.contains(&axis)
+            && xs.iter().all(|x| (reach(*x) - outer).abs() < 1.5)
+            && own.take(2).count() == 2
+        {
+            ends.push(Edge { axis, lo, hi });
+        }
+    }
+    ends
+}
+
 // Journals leave the outer sides of a grid open. The rules at the top and at
 // the bottom then end at the same place beyond the last vertical rule, and
 // the column between them has its own text.
 fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> Vec<Edge> {
     let (xs, ys) = (axes(v), axes(h));
-    let (&[left, .., right], &[low, .., top]) = (&xs[..], &ys[..]) else {
+    let (Some((&left, &right)), &[low, .., top]) = (xs.first().zip(xs.last()), &ys[..]) else {
         return vec![];
     };
     if ys.len() * h.len() > 4_000_000 {
@@ -510,12 +589,69 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> Vec<Edge> {
     sides
 }
 
-fn build(h: &[Edge], v: &[Edge], texts: &Texts, limit: usize, page: &[Edge]) -> Option<Region> {
-    let mut v = v.to_vec();
-    v.extend(open_sides(h, &v, texts));
-    let v = &v[..];
-    let xs = axes(v);
-    let mut ys = axes(h);
+/// Closes the corner above the labels and beside the names of a table that the page leaves open
+/// because it has no text, and the one at the other end of the same rows.
+fn open_corners(
+    h: &mut Vec<Edge>,
+    v: &mut Vec<Edge>,
+    xs: &[f32],
+    ys: &[f32],
+    texts: &Texts,
+) -> bool {
+    let (nr, nc) = (ys.len() - 1, xs.len() - 1);
+    let middle = |at: &[f32], k: usize| (at[k] + at[k + 1]) / 2.;
+    let mut closed = false;
+    for left in [true, false] {
+        let edge = if left { xs[0] } else { xs[nc] };
+        let open = |r: &usize| !drawn(v, edge, middle(ys, *r));
+        let deep = (0..nr).take_while(open).count();
+        // Two tables below each other that share a rule can begin at different places.
+        if deep == 0 || deep * 2 >= nr {
+            continue;
+        }
+        let column = |k: usize| if left { k } else { nc - 1 - k };
+        let open = |k: &usize| !drawn(h, ys[0], middle(xs, column(*k)));
+        let wide = (0..nc).take_while(open).count();
+        if wide == 0 || wide == nc {
+            continue;
+        }
+        let (side, end) = (edge, xs[if left { wide } else { nc - wide }]);
+        let (lo, hi) = (side.min(end), side.max(end));
+        let inside = |p: &Point| lo < p.x && p.x < hi && ys[deep] < p.y && p.y < ys[0];
+        if (0..deep).all(|r| drawn(v, end, middle(ys, r)) && !drawn(v, side, middle(ys, r)))
+            && (0..wide).all(|k| drawn(h, ys[deep], middle(xs, column(k))))
+            && !(texts.all().iter()).any(|(p, s)| inside(p) && !s.text.trim().is_empty())
+        {
+            h.push(Edge {
+                axis: ys[0],
+                lo,
+                hi,
+            });
+            v.push(Edge {
+                axis: side,
+                lo: ys[deep],
+                hi: ys[0],
+            });
+            closed = true;
+        }
+    }
+    closed
+}
+
+fn build(
+    frame: &Frame,
+    texts: &Texts,
+    limit: usize,
+    (page, sheet): (&[Edge], &Range<f32>),
+    rules: &dyn Deref<Target = Rules>,
+) -> Option<Region> {
+    let (mut h, mut v) = (single(&frame.level), single(&frame.upright));
+    let mut assumed = axes(&v).len() == 1 || axes(&h).len() < 3;
+    h.extend(open_ends(&h, &v, texts, sheet));
+    v.extend(open_sides(&h, &v, texts));
+    let mut v = stacked::cut(v, &frame.titles);
+    let xs = axes(&v);
+    let mut ys = axes(&h);
     ys.reverse();
     if xs.len() < 3 || ys.len() < 3 {
         return None;
@@ -530,10 +666,11 @@ fn build(h: &[Edge], v: &[Edge], texts: &Texts, limit: usize, page: &[Edge]) -> 
         width: xs[nc] - xs[0],
         height: ys[0] - ys[nr],
     };
-    if squared_paper(v, &xs, texts.all(), &bbox) {
+    if squared_paper(&v, &xs, texts.all(), &bbox) {
         return None;
     }
-    let grid = Grid::of(h, v, &xs, &ys);
+    assumed |= open_corners(&mut h, &mut v, &xs, &ys, texts);
+    let grid = Grid::of(&h, &v, &xs, &ys);
     let mut anchors: Vec<Option<(usize, usize)>> = vec![None; nr * nc];
     let mut merges = vec![];
     for r in 0..nr {
@@ -584,17 +721,41 @@ fn build(h: &[Edge], v: &[Edge], texts: &Texts, limit: usize, page: &[Edge]) -> 
     }
     let mut order: Vec<usize> = fields.iter().flatten().map(|l| l.painted().0).collect();
     order.sort_unstable();
-    merges.retain(|m| {
+    let steps = LazyCell::new(|| steps(&fields));
+    let apart = |m: &Merge| {
         let at = (m.row - 1) * nc + m.column - 1;
-        m.rowspan < 2 || m.colspan > 1 || !in_turn(&fields[at], &order, &row) || {
-            for line in std::mem::take(&mut fields[at]) {
-                fields[row(line.y) * nc + m.column - 1].push(line);
-            }
-            false
+        let width = xs[m.column - 1 + m.colspan] - xs[m.column - 1];
+        let wide = m.colspan > 1;
+        m.rowspan > 1 && in_turn(&fields[at], (width, wide), &order, &row, &steps)
+    };
+    let (apart, mut merges): (Vec<Merge>, Vec<Merge>) = merges.into_iter().partition(apart);
+    for m in apart {
+        for line in std::mem::take(&mut fields[(m.row - 1) * nc + m.column - 1]) {
+            fields[row(line.y) * nc + m.column - 1].push(line);
         }
-    });
-    let beside = texts.iter().filter(|(p, _)| !bbox.contains_point(p));
+        let rows = (m.row..m.row + m.rowspan).filter(|_| m.colspan > 1);
+        merges.extend(rows.map(|row| Merge {
+            row,
+            rowspan: 1,
+            ..m
+        }));
+    }
+    let beside = (texts.all().iter()).filter(|(p, _)| !bbox.contains_point(p));
     let from_right = from_right(&fields, nc, beside.map(|(_, run)| *run));
+    let drawn = inner::Drawn::new(&fields, &xs, &ys, &merges);
+    // A table has a label in half of its rows or a name for half of its columns, even where a row of
+    // pictures stands below each row of texts. Charts and music are drawn with lines as well.
+    let [(rows, columns), all] = drawn.filled();
+    if rows * 2 < all.0 && columns * 2 < all.1 {
+        return None;
+    }
+    let crowded = drawn.crowded();
+    let painted = crowded.then(|| drawn.read(rules)).flatten();
+    // A grid that is none without the ends, sides or corners that are not drawn is only taken where its
+    // rows are known.
+    if assumed && crowded && !painted.as_ref().is_some_and(|p| p.sure) {
+        return None;
+    }
     let mut shared = vec![false; nr];
     let mut held = vec![false; nr * nc];
     let mut wide = vec![false; nr];
@@ -671,6 +832,17 @@ fn build(h: &[Edge], v: &[Edge], texts: &Texts, limit: usize, page: &[Edge]) -> 
         m.row = boundaries[start] + 1;
     }
     merges.extend(groups);
+    let filled = values.iter().filter(|r| r.iter().any(|v| !v.is_empty()));
+    let filled = filled.count();
+    if let Some(found) = painted
+        && let width = found.fields[0].len()
+        && found.rows >= filled
+        && width >= columns
+        && (found.rows > filled || width > columns)
+        && found.rows * width <= limit.min(50_000)
+    {
+        (values, merges) = (found.fields, found.merges);
+    }
     if values.iter().flatten().filter(|s| !s.is_empty()).count() < 3 {
         return None;
     }
@@ -681,7 +853,9 @@ fn build(h: &[Edge], v: &[Edge], texts: &Texts, limit: usize, page: &[Edge]) -> 
         merges,
     };
     if from_right {
-        region.turn(nc);
+        // The rows that the paint shows can have more columns than the drawn ones.
+        let columns = region.fields.first().map_or(nc, Vec::len);
+        region.turn(columns);
     }
     Some(region)
 }
@@ -753,18 +927,49 @@ fn squared_paper(v: &[Edge], xs: &[f32], texts: &[Text], bbox: &Rect) -> bool {
     crossed * 2 > words
 }
 
-// A rule can be missing between the rows of one column. The lines there are
-// then painted in turn with the other fields of their rows. `order` has the
-// places of all lines of the grid in the paint order.
-fn in_turn(lines: &[paint::Piece], order: &[usize], row: &impl Fn(f32) -> usize) -> bool {
-    let (mut pairs, mut turns) = (0, 0);
-    for w in lines.windows(2).filter(|w| row(w[0].y) != row(w[1].y)) {
+/// Where values stand below each other in one drawn cell, from the top down: they show two rows.
+fn steps(fields: &[Vec<paint::Piece>]) -> Vec<(f32, f32)> {
+    let pairs = fields.iter().flat_map(|lines| lines.windows(2));
+    let pairs = pairs.filter(|w| !subrows::level(&w[0], &w[1]) && w.iter().all(value));
+    let mut steps: Vec<(f32, f32)> = pairs.map(|w| (w[0].y, w[1].y)).collect();
+    steps.sort_by(|a, b| b.0.total_cmp(&a.0));
+    steps
+}
+
+/// Whether a line is a number, a date or a dash.
+fn value(line: &paint::Piece) -> bool {
+    Shown::of(&line.text()) != Shown::Text
+}
+
+/// Whether the rules between the rows of a drawn cell are missing. Its lines are then painted in turn
+/// with the other fields of their rows. Values are never the lines of one text, so one turn shows it.
+/// Words can be, on a page that is painted line by line. They take two turns, or one where some cell
+/// has a value beside each of two lines and the next word had room behind the first of them, and those
+/// in a `wide` cell over several columns show nothing. `order` has the places of all lines of the grid
+/// in the paint order.
+fn in_turn(
+    lines: &[paint::Piece],
+    (width, wide): (f32, bool),
+    order: &[usize],
+    row: &impl Fn(f32) -> usize,
+    steps: &impl Deref<Target = Vec<(f32, f32)>>,
+) -> bool {
+    let (mut pairs, mut turns, mut shown) = (0, 0, false);
+    for w in lines.windows(2) {
         let (from, to) = (w[0].painted().1, w[1].painted().0);
         let between = order.partition_point(|s| *s <= from) < order.partition_point(|s| *s < to);
-        pairs += 1;
-        turns += usize::from(between);
+        let apart = row(w[0].y) != row(w[1].y);
+        pairs += usize::from(apart);
+        turns += usize::from(apart && between);
+        shown = shown
+            || between && !wide && {
+                let near = |y: f32, line: &paint::Piece| (y - line.y).abs() < 0.4 * line.em;
+                let first = steps.partition_point(|s| s.0 >= w[0].y + 0.4 * w[0].em);
+                let mut below = steps[first..].iter().take_while(|s| near(s.0, &w[0]));
+                subrows::room(&w[0], &w[1], width) && below.any(|s| near(s.1, &w[1]))
+            };
     }
-    turns >= 2 && turns * 10 >= pairs * 9
+    turns > 0 && turns * 10 >= pairs * 9 && (shown || turns > 1 && !wide || lines.iter().all(value))
 }
 
 #[cfg(test)]

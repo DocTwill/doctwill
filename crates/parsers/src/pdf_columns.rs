@@ -65,12 +65,17 @@ pub(super) struct Column {
     pub x1: f32,
 }
 
+/// Whether a sign is a number in a circle, in brackets or with a point, as items have it: ①, ⑴, ⒈, ❶.
+fn circled(c: char) -> bool {
+    matches!(c, '\u{2460}'..='\u{249b}' | '\u{24ea}'..='\u{24ff}' | '\u{2776}'..='\u{2793}' | '\u{3251}'..='\u{325f}' | '\u{32b1}'..='\u{32bf}')
+}
+
 pub(super) fn enumerator(text: &str) -> bool {
     let t = text.trim_matches(|c: char| "()[].:•▪●○■◦‣–—-*".contains(c));
     // Signs without a letter or a digit name nothing, whatever a symbol font shows for them.
     let sign = |c: char| !c.is_alphanumeric();
     text.chars().count() <= 7
-        && (t.chars().all(sign)
+        && (t.chars().all(|c| sign(c) || circled(c))
             || t.bytes().all(|b| b.is_ascii_digit())
             || t.chars().count() == 1 && t.chars().all(char::is_alphabetic)
             || t.len() <= 5 && t.bytes().all(|b| b"ivxIVX".contains(&b)))
@@ -239,19 +244,115 @@ fn corridors(rows: &[Row]) -> Option<Vec<Column>> {
     columns(rows).map(|cols| joined(rows, sparse(rows, cols)))
 }
 
-/// Whether corridors part the fields of nearly all of the rows.
-pub(super) fn shared(rows: &[Row]) -> bool {
-    corridors(rows).is_some_and(|cols| fits(rows, 0, &cols))
-}
-
-/// The columns of some rows. If the corridors between them leave no place for the fields of too many
-/// rows, those of a table of values go by the place of each field in its row.
-fn layout(rows: &[Row]) -> Option<Vec<Column>> {
+/// The columns of some rows, which stand between these upright rules, if there are any. If the
+/// corridors between them leave no place for the fields of too many rows, those of a table of values
+/// go by the place of each field in its row.
+fn layout(rows: &[Row], walls: &[f32]) -> Option<Vec<Column>> {
     let cols = corridors(rows);
+    if !walls.is_empty() {
+        return cols.map(|cols| drawn(rows, walled(rows, cols, walls), walls));
+    }
     match cols.as_ref().is_some_and(|cols| fits(rows, 0, cols)) {
         true => cols,
         false => ranked(rows).or(cols),
     }
+}
+
+/// Columns that end at an upright rule. Texts on both sides of it can stand close to each other.
+fn walled(rows: &[Row], cols: Vec<Column>, walls: &[f32]) -> Vec<Column> {
+    let mut out = Vec::with_capacity(cols.len());
+    for mut c in cols {
+        let (x0, x1) = (c.x0, c.x1);
+        for wall in walls.iter().filter(|x| x0 < **x && **x < x1) {
+            let cells = rows.iter().flat_map(|r| &r.cells);
+            let cells = cells.filter(|f| f.x1 > c.x0 && f.x0 < c.x1);
+            let left = cells.clone().filter(|f| f.x1 <= *wall + 0.5);
+            let right = cells.filter(|f| f.x0 >= *wall - 0.5);
+            let end = left.map(|f| f.x1).fold(f32::MIN, f32::max);
+            let start = right.map(|f| f.x0).fold(f32::MAX, f32::min);
+            if c.x0 < end && start < c.x1 {
+                out.push(Column { x0: c.x0, x1: end });
+                c.x0 = start;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The texts that stand in one column alone: their rows, whether all of them are signs of items,
+/// and whether one is a number.
+#[derive(Default)]
+struct Own {
+    rows: Vec<usize>,
+    text: bool,
+    number: bool,
+}
+
+/// Columns with those that stand between the same two rules as one, where the page does not show
+/// two. Two columns have texts beside each other, and the right one has a name in the first row or
+/// a text in most of the others: a line that is spread over its cell has neither.
+fn drawn(rows: &[Row], cols: Vec<Column>, walls: &[f32]) -> Vec<Column> {
+    let mut texts: Vec<Own> = cols.iter().map(|_| Own::default()).collect();
+    for (n, r) in rows.iter().enumerate() {
+        for c in &r.cells {
+            let (first, last) = place(c, &cols);
+            if first == last {
+                let (own, text) = (&mut texts[first], cell_text(c));
+                if own.rows.last() != Some(&n) {
+                    own.rows.push(n);
+                }
+                own.text |= !item(&text);
+                own.number |= Shown::of(&text) == Shown::Number;
+            }
+        }
+    }
+    let wall = |c: &Column| walls.partition_point(|x| *x <= (c.x0 + c.x1) * 0.5);
+    let mut out: Vec<Column> = Vec::with_capacity(cols.len());
+    let mut from = 0;
+    for group in cols.chunk_by(|a, b| wall(a) == wall(b)) {
+        let texts = &texts[from..from + group.len()];
+        from += group.len();
+        let mut all: Vec<usize> = texts.iter().flat_map(|t| &t.rows).copied().collect();
+        all.sort_unstable();
+        all.dedup();
+        let named = |t: &Own| t.rows.first() == all.first();
+        let two = |a: &Own, b: &Own| {
+            // The signs of a list stand before its items and not in a column, unless the name
+            // stands over the items alone.
+            let list = !a.text && !b.number && (named(a) || !named(b));
+            !list
+                && a.rows.iter().any(|n| b.rows.binary_search(n).is_ok())
+                && (named(a) && named(b) || b.rows.len() * 2 >= all.len())
+        };
+        for (k, c) in group.iter().enumerate() {
+            match out.last_mut() {
+                Some(last) if k > 0 && !two(&texts[k - 1], &texts[k]) => last.x1 = c.x1,
+                _ => out.push(*c),
+            }
+        }
+    }
+    out
+}
+
+/// Whether a row is the sign of an item and its words.
+fn numbered(row: &Row) -> bool {
+    let [sign, words] = &row.cells[..] else {
+        return false;
+    };
+    item(&cell_text(sign)) && Shown::of(&cell_text(words)) == Shown::Text
+}
+
+/// Whether a text is the sign of an item of a list: a bullet, a number in a circle, or a number or a
+/// letter with a point or a bracket behind it. A colon stands between a label and its text.
+pub(super) fn item(text: &str) -> bool {
+    let bullet = !text.contains(|c: char| c.is_alphanumeric() && !circled(c));
+    text.trim() != ":" && enumerator(text) && (bullet || text.ends_with(['.', ')', ']', ':']))
+}
+
+/// Whether corridors part the fields of nearly all of the rows.
+pub(super) fn shared(rows: &[Row]) -> bool {
+    corridors(rows).is_some_and(|cols| fits(rows, 0, &cols))
 }
 
 /// The columns of a table of values by the place of each field in its row.
@@ -447,23 +548,25 @@ pub(super) enum Grid {
 }
 
 /// A table, lines, or nothing. The first rows are a `head` whose columns the others show, `text`
-/// writes a field, and `edges` are the lines around the rows.
+/// writes a field, and `edges` are the lines around the rows. The columns stand between the upright
+/// rules `walls` of a grid, if there is one.
 pub(super) fn grid(
     rows: &[Row],
     head: usize,
     edges: &Edges,
+    walls: &[f32],
     text: impl Fn(&Cell) -> String,
 ) -> Option<Grid> {
     let body = &rows[head..];
-    if listing(body) || sums(body) {
+    if listing(body) && !ruled(body, walls) || sums(body) {
         return None;
     }
-    let cols = layout(body);
+    let cols = layout(body, walls);
     // The names above the first values can each stand over a group of columns.
     let names = head + several::values(body).unwrap_or(0);
     if let Some((fields, merges)) = cols.and_then(|cols| assign(rows, names, &cols, edges, &text)) {
         // The page is still read by its rows, each of them a line of the formula.
-        if equation(body) {
+        if walls.is_empty() && equation(body) {
             return Some(Grid::Lines);
         }
         return Some(Grid::Table(Body::Table(fields, merges)));
@@ -474,7 +577,7 @@ pub(super) fn grid(
 /// How many of the rows above a table, the last ones, are its head. `limit` is the baseline of the
 /// text above them, and rows that are painted at another time than the table are `apart` from it.
 pub(super) fn head(above: &[Row], body: &[Row], limit: f32, rules: &Rules, apart: bool) -> usize {
-    let Some(cols) = layout(body) else {
+    let Some(cols) = layout(body, &[]) else {
         return 0;
     };
     let line = |r: &Row| heads::Line {
@@ -524,7 +627,7 @@ fn assign(
         return None;
     }
     let mut fields: Vec<Vec<String>> = Vec::with_capacity(rows.len());
-    let mut tall = Vec::new();
+    let (mut tall, mut drawn) = (Vec::new(), Vec::new());
     let mut texts: Vec<Vec<covers::Text>> = Vec::with_capacity(rows.len());
     let mut filled = vec![0; cols.len()];
     for (n, r) in rows.iter().enumerate() {
@@ -543,7 +646,9 @@ fn assign(
             // A value can also stand beside the last line of its own label.
             let beside = |y: f32| (y - c.top()).abs() < 0.25 * c.em();
             let mut own = r.cells.iter().filter(|o| !lower(o)).flat_map(|o| &o.lines);
-            if at == to && lower(c) && !own.any(|l| beside(l.y)) {
+            if c.rows > 1 {
+                drawn.push((n, at, c.rows));
+            } else if at == to && lower(c) && !own.any(|l| beside(l.y)) {
                 let foot = c.top() + c.low() - r.top();
                 tall.push((n, at, foot, NEAR * c.em()));
             }
@@ -576,6 +681,17 @@ fn assign(
         })
     });
     let mut merges: Vec<Merge> = merges.collect();
+    for (row, column, count) in drawn {
+        let mut below = fields.iter().skip(row + 1).take(count - 1);
+        if below.len() == count - 1 && below.all(|f| f[column].is_empty()) {
+            merges.push(Merge {
+                row: row + 1,
+                column: column + 1,
+                rowspan: count,
+                colspan: 1,
+            });
+        }
+    }
     // The places that a field from above reaches down into.
     let below = |m: &Merge| (m.row..m.row + m.rowspan - 1).zip(std::iter::repeat(m.column - 1));
     let held: HashSet<(usize, usize)> = merges.iter().flat_map(below).collect();
@@ -583,6 +699,14 @@ fn assign(
     let name = |row: usize, column: usize| fields[row][column].clone();
     let values = first_values(&fields);
     let wide = covers::across(&texts, cols, &held, &name, values, edges);
+    // A column holds a text that stands over no other one.
+    let mut own = vec![false; cols.len()];
+    let covers: HashSet<(usize, usize)> = wide.iter().map(|c| (c.row, c.text)).collect();
+    for (row, texts) in texts.iter().enumerate() {
+        for (i, t) in texts.iter().enumerate() {
+            own[t.first] |= t.first == t.last && !covers.contains(&(row, i));
+        }
+    }
     for cover in wide {
         // The text stands in the first column that it covers.
         let at = texts[cover.row][cover.text].first;
@@ -594,7 +718,44 @@ fn assign(
             colspan: cover.last - cover.first + 1,
         });
     }
-    Some((fields, merges))
+    Some(without(fields, merges, &own))
+}
+
+/// A table without the columns that are not `own` ones. Their texts go into the next column.
+fn without(
+    fields: Vec<Vec<String>>,
+    merges: Vec<Merge>,
+    own: &[bool],
+) -> (Vec<Vec<String>>, Vec<Merge>) {
+    let count = own.iter().filter(|own| **own).count();
+    if count == own.len() || count < 2 {
+        return (fields, merges);
+    }
+    let before = |k: usize| own[..k].iter().filter(|own| **own).count();
+    let mut out = Vec::with_capacity(fields.len());
+    for row in &fields {
+        let mut line = vec![String::new(); count];
+        for (k, text) in row.iter().enumerate().filter(|(_, text)| !text.is_empty()) {
+            let field = &mut line[before(k).min(count - 1)];
+            if !field.is_empty() {
+                return (fields, merges);
+            }
+            field.clone_from(text);
+        }
+        out.push(line);
+    }
+    let spans = merges.iter().map(|m| {
+        let (first, end) = (before(m.column - 1), before(m.column - 1 + m.colspan));
+        let first = first.min(count - 1);
+        Merge {
+            row: m.row,
+            column: first + 1,
+            rowspan: m.rowspan,
+            colspan: end.max(first + 1) - first,
+        }
+    });
+    let spans = spans.filter(|m| m.rowspan > 1 || m.colspan > 1).collect();
+    (out, spans)
 }
 
 /// The first row with values in most of its fields behind the first one. Without such a row, the
@@ -684,7 +845,7 @@ pub(super) fn holds(rows: &[Row]) -> bool {
 
 /// How many columns some rows have, if they are a table.
 pub(super) fn count(rows: &[Row]) -> Option<usize> {
-    match grid(rows, 0, &Edges::of(&[], 0), |_| String::new()) {
+    match grid(rows, 0, &Edges::of(&[], 0), &[], |_| String::new()) {
         Some(Grid::Table(Body::Table(fields, _))) => fields.first().map(Vec::len),
         _ => None,
     }
@@ -735,6 +896,15 @@ pub(super) fn marked(rows: &[Row]) -> bool {
 fn listing(rows: &[Row]) -> bool {
     let long = |r: &&&Row| r.cells.iter().any(|c| c.length() > 240);
     marked(rows) || pairs(rows).is_some_and(|r| r.iter().filter(long).count() * 2 >= r.len())
+}
+
+/// Whether an upright rule stands between the first two texts of most rows. Numbers and words are
+/// two columns there and no list.
+fn ruled(rows: &[Row], walls: &[f32]) -> bool {
+    let left = |x: f32| walls.partition_point(|wall| *wall < x);
+    let several: Vec<&Row> = rows.iter().filter(|r| r.cells.len() > 1).collect();
+    let own = |r: &&&Row| left(r.cells[0].x1) < left(r.cells[1].x0);
+    several.iter().filter(own).count() * 2 > several.len()
 }
 
 fn relation(c: char) -> bool {
@@ -817,6 +987,33 @@ pub(super) fn leader(r: &Row) -> bool {
     r.cells.iter().any(grow::leads) && !grow::accounts(r)
 }
 
+/// The rows from `start` to `end` without a numbered title above the table and the notes below it.
+/// Their words begin beside the columns of the table, as those of its own numbered rows do not.
+fn unnumbered(rows: &[Row], start: usize, end: usize) -> (usize, usize) {
+    let all = (start, end + 1);
+    let second = |r: &Row| r.cells.get(1).map(|c| c.x0);
+    let plain = rows[start..=end].iter().filter(|r| !numbered(r));
+    let mut columns: Vec<f32> = plain.filter_map(second).collect();
+    columns.sort_by(f32::total_cmp);
+    let own = |j: &usize| {
+        let near = 0.3 * rows[*j].em();
+        second(&rows[*j]).is_some_and(|x| {
+            let at = columns.partition_point(|c| *c < x - near);
+            !numbered(&rows[*j]) || columns.get(at).is_some_and(|c| *c < x + near)
+        })
+    };
+    let Some(first) = (start..=end).find(own) else {
+        return all;
+    };
+    let last = (first..=end).rfind(own).unwrap_or(first);
+    let less = (first, last) != (start, end) && first < last;
+    if less && !listing(&rows[start..=end]) {
+        (first, last + 1)
+    } else {
+        all
+    }
+}
+
 /// The first run of rows with several fields. A few lines in between, such
 /// as the label of a section, belong to it, but a caption begins another
 /// table.
@@ -859,7 +1056,7 @@ pub(super) fn band(rows: &[Row]) -> Option<(usize, usize)> {
             }
         }
         if count >= 2 && count * 5 >= (end + 1 - start) * 2 {
-            return Some((start, end + 1));
+            return Some(unnumbered(rows, start, end));
         }
         from = end + 1;
     }
@@ -1273,6 +1470,60 @@ mod tests {
             });
         let rows = tables.unwrap_or_default();
         rows.iter().map(|row| row.join("|")).collect()
+    }
+
+    #[test]
+    fn a_numbered_title_and_notes_are_no_rows_of_the_table_between_them() {
+        let own: [&[(&str, f32)]; 4] = [
+            &[("Shop", 72.), ("2017", 300.), ("2016", 400.)],
+            &[("Net sales (1)", 72.), ("15,191", 290.), ("13,981", 390.)],
+            &[("Cost of sales", 72.), ("12,741", 290.), ("11,654", 390.)],
+            &[("Gross profit", 72.), ("2,449", 295.), ("2,327", 395.)],
+        ];
+        let title: &[(&str, f32)] = &[("4.", 72.), ("Sales of the two parts", 100.)];
+        let words = "Includes the sales of the shops that were closed.";
+        let notes: [&[(&str, f32)]; 2] = [
+            &[("(1)", 72.), (words, 100.)],
+            &[("(2)", 72.), (words, 100.)],
+        ];
+        let rows = [
+            "Shop|2017|2016",
+            "Net sales (1)|15,191|13,981",
+            "Cost of sales|12,741|11,654",
+            "Gross profit|2,449|2,327",
+        ];
+        assert_eq!(table(&[&[title][..], &own].concat()), rows);
+        assert_eq!(table(&[&own[..], &notes].concat()), rows);
+        // The words of these stand in the second column of the table.
+        let parts: [&[(&str, f32)]; 4] = [
+            &[("(1)", 72.), ("The town and the county", 290.)],
+            &[("(2)", 72.), ("The people who live there", 290.)],
+            &[("Rest", 72.), ("All the others", 290.)],
+            &[("Whole", 72.), ("The region", 290.)],
+        ];
+        assert_eq!(table(&parts).len(), 4);
+    }
+
+    #[test]
+    fn a_column_without_a_text_of_its_own_is_none() {
+        let line = |row: [&str; 4]| row.map(String::from).to_vec();
+        let fields = vec![
+            line(["Data", "First set", "", ""]),
+            line(["", "direct", "transposed", ""]),
+            line(["2a", "2.286", "", "2.345"]),
+        ];
+        let over = |row, column, colspan| Merge {
+            row,
+            column,
+            rowspan: 1,
+            colspan,
+        };
+        let merges = vec![over(1, 2, 3), over(2, 3, 2)];
+        let (fields, merges) = without(fields, merges, &[true, true, false, true]);
+        let rows = ["Data|First set|", "|direct|transposed", "2a|2.286|2.345"];
+        assert_eq!(fields.iter().map(|r| r.join("|")).collect::<Vec<_>>(), rows);
+        let spans = merges.iter().map(|m| (m.row, m.column, m.colspan));
+        assert_eq!(spans.collect::<Vec<_>>(), [(1, 2, 2)]);
     }
 
     #[test]

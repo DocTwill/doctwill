@@ -55,13 +55,17 @@ mod gaps;
 #[path = "pdf_grow.rs"]
 mod grow;
 #[path = "pdf_heads.rs"]
-mod heads;
+pub(super) mod heads;
+#[path = "pdf_inner.rs"]
+pub(super) mod inner;
 #[path = "pdf_level.rs"]
 mod level;
 #[path = "pdf_links.rs"]
 pub(super) mod links;
 #[path = "pdf_listed.rs"]
 mod listed;
+#[path = "pdf_loose.rs"]
+mod loose;
 #[path = "pdf_merged.rs"]
 mod merged;
 pub use merged::page_table;
@@ -1155,6 +1159,35 @@ impl Finish {
         }
     }
 
+    /// Adds the grids of the page as tables that the view may show as lines.
+    fn with(mut self, regions: &[ruled::Region]) -> Self {
+        let grids = regions.iter().map(|r| compose::Part {
+            rect: r.bbox,
+            body: compose::Body::Table(r.fields.clone(), r.merges.clone()),
+        });
+        match &mut self.painted {
+            Some(compose::Better::View(_, tables)) => tables.extend(grids),
+            // A view whose accents were put back takes no table.
+            None if self.accented.is_none() => {
+                self.painted = Some(compose::Better::View(None, grids.collect()));
+            }
+            _ => (),
+        }
+        self
+    }
+
+    /// The lines of the page and the rows of its tables, for the text that it was made of.
+    fn view(&self, md: &str) -> String {
+        let (lines, tables) = match &self.painted {
+            Some(page @ compose::Better::Page(_)) => (page.lines(), &[][..]),
+            Some(compose::Better::View(led, tables)) => (led.clone(), &tables[..]),
+            None => (None, &[][..]),
+        };
+        let view = lines.or_else(|| self.text.clone());
+        let view = view.unwrap_or_else(|| md.to_owned());
+        grow::place(&view, tables).map_or(view, |(view, _)| view)
+    }
+
     /// The steps for the text that `write` has if it needs no second reading.
     fn ahead(
         pdf: &PdfDocument,
@@ -1245,7 +1278,10 @@ fn drawn(
     let sheet = Sheet::new(i + 1, size, spans, &blanks, &paths, false);
     // A number and the digit of its note or exponent share a cell.
     let runs = paint::rebase_shared(spans, || Some(chars.clone()));
-    let regions = ruled::regions(&paths, &runs, cells);
+    let media = pdf.page_media_box(i).ok().flatten();
+    let (_, low, _, top) = media.unwrap_or(PdfDocument::LETTER);
+    let edges = low + 1.5..top - 1.5;
+    let regions = ruled::regions(&paths, &runs, sheet.boxes(), cells, edges);
     let rules = regions.is_empty().then(|| {
         paths.retain(PathContent::is_table_primitive);
         paths
@@ -1607,13 +1643,13 @@ fn write<'p>(
             regions,
             text: md,
             doubt: _,
-            listed,
+            mut listed,
             mut bare,
             recovered: second,
             settled,
             plain,
             raised: runs,
-            finish,
+            mut finish,
             pictures: handles,
         } = view(i)?;
         raised.read(page, runs);
@@ -1871,6 +1907,65 @@ fn write<'p>(
                 desk.start(found, close.unwrap_or_default());
             }
             wrapped.read(page, &spans);
+            // The text around the grids, as it was painted or as the first view reads it.
+            let (mut composed, mut outer) = (None, None);
+            if !regions.is_empty() {
+                let areas: Vec<_> = regions.iter().map(|r| r.bbox).collect();
+                let ctx = compose::Context {
+                    regions: &areas,
+                    links: &notes.links(pdf, i),
+                    view: Some(&md),
+                    listed: &listed,
+                    marks: Some(&pdf.heading_marks(i)),
+                    height,
+                    blanks: blanks(sheet.as_ref()),
+                    boxes: sheet.as_ref().map_or(&[], Sheet::boxes),
+                    pages: &|| pages,
+                    contents: false,
+                };
+                let texts = around(&spans, &regions);
+                let first: Vec<String> = texts.iter().map(|t| t.1.clone()).collect();
+                let runs = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
+                composed = compose::ruled(&runs, &ctx, &first);
+                if composed.is_none() {
+                    outer = outside::read(pdf, i, &spans, &areas, &first, &desk, notes);
+                }
+                let beside = match (&composed, &outer) {
+                    (Some(parts), _) => loose::tables(parts),
+                    (None, Some((_, pieces))) => pieces.iter().map(loose::rows).sum(),
+                    (None, None) => 0,
+                };
+                let around = loose::Around::of(&regions, &texts, beside);
+                // The first view of such a page is empty. It is asked for only where it can be better.
+                let other = || View::of(pdf, i, false, cell_limit, None, false);
+                if around.loses()
+                    && let Ok(other) = other()
+                    && !other.plain
+                {
+                    let own = (&*spans, (x2 - x, height), false);
+                    let none = (None, Some(Vec::new()));
+                    let (view, secondary) = (&*other.text, &mut lock(secondary));
+                    let settled = Settled::of(pdf, i, own, view, none, cell_limit, secondary);
+                    let view = (&*settled.text, &other.listed, false);
+                    let geometry = (height, sheet.as_ref());
+                    let last = Finish::of(pdf, i, &spans, view, &settled.values, geometry, notes)
+                        .with(&regions);
+                    let view = last.view(&settled.text);
+                    if settled.regions.is_empty() && around.worse(&view, &spans) {
+                        if settled.restored {
+                            restored.push(page);
+                        }
+                        if settled.reflowed {
+                            reflowed.push(page);
+                        }
+                        bare = other.bare || settled.reflowed;
+                        listed = other.listed;
+                        regions.clear();
+                        md.clone_from(&settled.text);
+                        finish = Some((settled.text, last));
+                    }
+                }
+            }
             if regions.is_empty() {
                 let before = &out.doc.content[previous_byte..first_byte];
                 let mut tagged = false;
@@ -1977,65 +2072,45 @@ fn write<'p>(
                         &mut boxes,
                     )?;
                 }
-            } else {
-                let areas: Vec<_> = regions.iter().map(|r| r.bbox).collect();
-                let ctx = compose::Context {
-                    regions: &areas,
-                    links: &notes.links(pdf, i),
-                    view: Some(&md),
-                    listed: &listed,
-                    marks: Some(&pdf.heading_marks(i)),
-                    height,
-                    blanks: blanks(sheet.as_ref()),
-                    boxes: sheet.as_ref().map_or(&[], Sheet::boxes),
-                    pages: &|| pages,
-                    contents: false,
-                };
-                let first: Vec<String> =
-                    around(&spans, &regions).into_iter().map(|t| t.1).collect();
-                let runs = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
-                if let Some(mut parts) = compose::ruled(&runs, &ctx, &first) {
-                    fragments::join(&mut parts, &mut regions, sheet.as_ref(), cell_limit);
-                    if reflowed.last() != Some(&page) {
-                        reflowed.push(page);
-                    }
-                    painted_page(
-                        out,
-                        parts,
-                        regions,
-                        &mut tracker,
-                        (page, height),
-                        &mut desk,
-                        &mut boxes,
-                    )?;
-                } else if let Some(texts) =
-                    outside::read(pdf, i, &spans, &areas, &first, &desk, notes)
-                {
-                    converted.push(page);
-                    let merged = merged::Tables::of(pdf, i);
-                    let place = (page, height);
-                    let drawn = sheet.as_ref().map_or(&[][..], Sheet::boxes);
-                    outside_page(
-                        out,
-                        texts,
-                        (regions, merged),
-                        (&mut tracker, pages, drawn),
-                        place,
-                        &mut desk,
-                        &mut boxes,
-                    )?;
-                } else {
-                    let place = (page, height);
-                    ruled_page(
-                        out,
-                        &spans,
-                        regions,
-                        &mut tracker,
-                        place,
-                        &mut desk,
-                        &mut boxes,
-                    )?;
+            } else if let Some(mut parts) = composed {
+                fragments::join(&mut parts, &mut regions, sheet.as_ref(), cell_limit);
+                if reflowed.last() != Some(&page) {
+                    reflowed.push(page);
                 }
+                painted_page(
+                    out,
+                    parts,
+                    regions,
+                    &mut tracker,
+                    (page, height),
+                    &mut desk,
+                    &mut boxes,
+                )?;
+            } else if let Some(texts) = outer {
+                converted.push(page);
+                let merged = merged::Tables::of(pdf, i);
+                let place = (page, height);
+                let drawn = sheet.as_ref().map_or(&[][..], Sheet::boxes);
+                outside_page(
+                    out,
+                    texts,
+                    (regions, merged),
+                    (&mut tracker, pages, drawn),
+                    place,
+                    &mut desk,
+                    &mut boxes,
+                )?;
+            } else {
+                let place = (page, height);
+                ruled_page(
+                    out,
+                    &spans,
+                    regions,
+                    &mut tracker,
+                    place,
+                    &mut desk,
+                    &mut boxes,
+                )?;
             }
             if let Some(current) = &sheet {
                 words.read(current);

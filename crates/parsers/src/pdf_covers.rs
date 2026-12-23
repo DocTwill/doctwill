@@ -266,14 +266,17 @@ fn cells(rows: &[Vec<Text>], columns: &[Column], body: usize, edges: &Edges) -> 
             }
         }
     }
-    // The columns with a line before them at the height of a text, and one behind the last column.
+    // The lines before the columns at the height of a text, and the one behind the last column.
     let last = columns.len();
-    let mut at = |y: f32| -> Option<Vec<bool>> {
+    let mut at = |y: f32| -> Option<Vec<Option<f32>>> {
         looks = looks.checked_sub(walls.len() + 1)?;
-        let mut before = vec![false; last + 1];
+        let mut before = vec![None; last + 1];
         for w in walls.iter().filter(|w| w.y0 <= y && y <= w.y1) {
             let k = columns.partition_point(|c| (c.x0 + c.x1) * 0.5 < w.x0);
-            before[k] = true;
+            // The last one before the first text, and the first one behind the last.
+            if before[k].is_none() || k < last {
+                before[k] = Some(w.x0);
+            }
         }
         Some(before)
     };
@@ -297,11 +300,12 @@ fn cells(rows: &[Vec<Text>], columns: &[Column], body: usize, edges: &Edges) -> 
             if t.last >= last || walls.iter().any(|w| cut(&w)) {
                 continue;
             }
-            let first = (0..=t.first).rev().find(|k| before[*k]);
-            let end = (t.last + 1..=last).find(|k| before[*k]);
+            let first = (0..=t.first).rev().find(|k| before[*k].is_some());
+            let end = (t.last + 1..=last).find(|k| before[*k].is_some());
             here.get_or_insert_with(|| vec![false; last + 1]);
             if let Some(here) = &mut here {
-                here.iter_mut().zip(&before).for_each(|(a, b)| *a |= b);
+                let lines = here.iter_mut().zip(&before);
+                lines.for_each(|(a, b)| *a |= b.is_some());
             }
             let Some(below) = below.as_ref().filter(|_| first.is_some() || end.is_some()) else {
                 continue;
@@ -315,10 +319,16 @@ fn cells(rows: &[Vec<Text>], columns: &[Column], body: usize, edges: &Edges) -> 
             if !texts.iter().all(alone) {
                 continue;
             }
+            // In the middle of the columns or of the cell that is drawn around them.
+            let middle = || {
+                let cell = before[a].zip(before[b]).map(|(x0, x1)| (x0 + x1) * 0.5);
+                off(t, columns, (a, b - 1)) < NEAR * t.em
+                    || cell.is_some_and(|x| (t.middle() - x).abs() < NEAR * t.em)
+            };
             if b - a == 1 {
                 out[row][i] = Ruled::One;
             } else if below[a + 1..b].contains(&true)
-                || row < body && (a > 0 || b < last) && off(t, columns, (a, b - 1)) < NEAR * t.em
+                || row < body && (a > 0 || b < last) && middle()
             {
                 out[row][i] = Ruled::Range(a, b - 1);
             }
@@ -868,6 +878,7 @@ pub(super) fn across(
         if let [t] = texts[..]
             && t.first == 0
             && wide(&t, &columns, &set)
+            && drawn.cells[row][0] != Ruled::One
             && (parted || !set_out(&t, &columns))
             && !(1..width).any(|k| held(row, k))
         {

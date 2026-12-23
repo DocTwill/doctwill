@@ -1160,7 +1160,7 @@ impl Composer<'_> {
         let rows = divided.as_deref().unwrap_or(rows);
         let edges = &self.rules(axis).edges;
         // Fields are plain text, as in the tables of the first view.
-        let Some(grid) = columns::grid(rows, head, edges, paint::cell_text) else {
+        let Some(grid) = columns::grid(rows, head, edges, &[], paint::cell_text) else {
             self.evidence.listed += columns::items(rows);
             return false;
         };
