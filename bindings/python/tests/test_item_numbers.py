@@ -54,3 +54,8 @@ def test_numbers_of_an_html_list():
 def test_a_markdown_file_keeps_its_numbers():
     text = "1. one\n1. two\n1. three\n"
     assert doctwill.load_bytes("list.md", text.encode()).content == text
+
+
+def test_a_backslash_that_a_text_file_holds_stays():
+    page = doctwill.convert(named("list.txt", b"2. two\n\n5\\. no item\n"), to="html")
+    assert "5\\. no item" in page and 'value="5"' not in page

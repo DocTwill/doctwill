@@ -605,6 +605,12 @@ impl<'a> Walker<'a> {
     /// The number of an item behind which our Markdown has a backslash, `5\\. five`, because a viewer
     /// would count it otherwise. A year and a date have one too, and are no items.
     fn held_number(&self, line: &'a str) -> Option<(Option<Number<'a>>, usize)> {
+        // In every other text the backslash is one of the file.
+        let ours = matches!(
+            self.marks,
+            Marks::Markdown | Marks::Escapes | Marks::EscapedScripts
+        );
+        ours.then_some(())?;
         let count = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
         let digits = count(line);
         let rest = line[digits..].strip_prefix('\\')?;
@@ -613,7 +619,7 @@ impl<'a> Walker<'a> {
         let begins = body.trim_start_matches(|c: char| c.is_ascii_digit());
         let date = begins.len() < body.len() && begins.starts_with(['.', ')']);
         let item = (1..=3).contains(&digits) && body.len() < text.len() && !body.is_empty();
-        (item && !date && self.doc.metadata.format != Format::Md).then_some(())?;
+        (item && !date).then_some(())?;
         let number = (line[..digits].parse().ok()?, &line[..digits], &rest[..1]);
         Some((Some(number), line.len() - body.len()))
     }
