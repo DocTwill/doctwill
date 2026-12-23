@@ -575,6 +575,34 @@ fn counts_up<'a>(line: &[Cell], text: impl Fn(&Cell) -> &'a str) -> Vec<Range<us
     runs
 }
 
+/// Whether these texts count the columns of a table, three or more, as `1 | 2 | 3` and `(1) | (2) | (3)` do.
+/// The first ones can have letters, as in `A | B | 1 | 2`, and a sum can say so, as `5 = 3 + 4` does.
+fn counts_columns<'a>(texts: impl Iterator<Item = &'a str>) -> bool {
+    let (mut letters, mut last) = (0, 0);
+    for text in texts {
+        let text = text.trim_start_matches('(');
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, rest) = text.split_at(digits);
+        let rest = rest.trim_start_matches([')', '.', ' ']);
+        let counts = match number {
+            "" => {
+                let letter = text.trim_end_matches([')', '.']);
+                let first = matches!(letter, "A" | "a" | "А" | "а");
+                letters += 1;
+                last == 0 && letter.chars().count() == 1 && (first || letters > 1)
+            }
+            _ => {
+                last += 1;
+                number.parse() == Ok(last) && (rest.is_empty() || rest.starts_with(['=', '(']))
+            }
+        };
+        if !counts {
+            return false;
+        }
+    }
+    last > 1 && letters + last > 2
+}
+
 /// Whether the cells of a row that count up are values: in one of three rows below them the cells count
 /// up as well, as in a calendar, or differ from them only in their numbers, as in a timetable. Below
 /// the same label at the left the names come again, and can count on.
@@ -823,22 +851,7 @@ impl<'a> Lines<'a> {
         if self.form(head) || self.tells(head) {
             return 0..0;
         }
-        let mut top = head;
-        // Names that reach down can leave a row between that has nothing of its own.
-        let empty = |row: usize| self.own(row).is_empty() && !lines[row].is_empty();
-        // An empty row can part the groups from their names.
-        let above = |top: usize| {
-            let row = (0..top).rev().find(|&row| !empty(row))?;
-            let far = row.checked_sub(1).filter(|_| lines[row].is_empty());
-            let far = far.filter(|&far| groups_above(&self.line(far, top), &self.named(top)));
-            Some(far.unwrap_or(row))
-        };
-        while let Some(row) = above(top)
-            && head - row < DEPTH
-            && (self.groups(row, top) || self.heads(row, top) || self.numbers(row, top))
-        {
-            top = row;
-        }
+        let top = self.outer(head);
         let mut end = head + 1;
         while end - top < DEPTH {
             // A blank row can keep the last names apart.
@@ -855,6 +868,16 @@ impl<'a> Lines<'a> {
     /// with several cells.
     fn found(&self, first: usize, merges: &[Merge]) -> Range<usize> {
         let rows = self.header(first);
+        // The fields of a form can stand above a table, as `Date | 31.12.2025` does. Below the names of
+        // another table stand its rows.
+        let counted = self.counted();
+        if let Some(names) = counted.filter(|names| !rows.contains(&(names.end - 1))) {
+            let other = self.names_only(rows.clone());
+            let below = other.end..names.start;
+            if other.is_empty() || self.cut_like(other.end - 1, below) != Some(true) {
+                return names;
+            }
+        }
         if merges.is_empty() {
             return self.names_only(rows);
         }
@@ -907,7 +930,8 @@ impl<'a> Lines<'a> {
             return false;
         }
         let last = rows.end == self.cells.len() && rows.end < SAMPLE;
-        rows.clone().any(|row| self.names_columns(row, rows))
+        self.count_below(rows.end).is_some()
+            || rows.clone().any(|row| self.names_columns(row, rows))
             || !(last || rows.is_empty() || self.blends_in(rows, looks))
     }
 
@@ -1632,6 +1656,86 @@ impl<'a> Lines<'a> {
         };
         let told = line.iter().filter(tells).count();
         told > 0 && told * 2 >= line.len()
+    }
+
+    /// The first of the rows above the names that have groups of columns.
+    fn outer(&self, head: usize) -> usize {
+        let lines = &self.cells;
+        // Names that reach down can leave a row between that has nothing of its own.
+        let empty = |row: usize| self.own(row).is_empty() && !lines[row].is_empty();
+        // An empty row can part the groups from their names.
+        let above = |top: usize| {
+            let row = (0..top).rev().find(|&row| !empty(row))?;
+            let far = row.checked_sub(1).filter(|_| lines[row].is_empty());
+            let far = far.filter(|&far| groups_above(&self.line(far, top), &self.named(top)));
+            Some(far.unwrap_or(row))
+        };
+        let mut top = head;
+        while let Some(row) = above(top)
+            && head - row < DEPTH
+            && (self.groups(row, top) || self.heads(row, top) || self.numbers(row, top))
+        {
+            top = row;
+        }
+        top
+    }
+
+    /// The names right above a row that counts the columns, as in official forms. The rows below are cut
+    /// like it. Where several such tables with other names follow each other, none of them names all rows.
+    fn counted(&self) -> Option<Range<usize>> {
+        let mut counts =
+            (1..self.cells.len()).filter_map(|row| Some((row, self.count_below(row)?)));
+        let (end, names) = counts.next()?;
+        let same = |others: &[&Cell]| {
+            others.len() == names.len()
+                && (others.iter().zip(&names)).all(|(a, b)| self.text(a) == self.text(b))
+        };
+        if !counts.all(|(_, others)| same(&others)) {
+            return None;
+        }
+        let rows = self.outer(names.iter().map(|name| name.top).min()?)..end;
+        let other = self.cut_like(end, end + 1..self.cells.len()) == Some(false);
+        (rows.len() <= DEPTH && !other).then_some(rows)
+    }
+
+    /// Whether most cells of these rows are as wide as the cell above them in another row, if any of the
+    /// rows has more than one text.
+    fn cut_like(&self, above: usize, rows: Range<usize>) -> Option<bool> {
+        let (mut like, mut all) = (0, 0);
+        for own in rows.map(|row| self.own(row)).filter(|own| own.len() > 1) {
+            let wide = |cell: &&&Cell| {
+                let name = over(&self.cells[above], cell.column);
+                name.is_some_and(|name| (name.column, name.right) == (cell.column, cell.right))
+            };
+            like += own.iter().filter(wide).count();
+            all += own.len();
+        }
+        (all > 0).then_some(like * 2 >= all)
+    }
+
+    /// The names that have this row right below them, if it counts the columns: a text as wide as each
+    /// number.
+    fn count_below(&self, row: usize) -> Option<Vec<&Cell>> {
+        let line = self.cells.get(row)?;
+        let own = |cell: &Cell| cell.top == row && cell.bottom == row;
+        if !counts_columns(line.iter().map(|cell| self.text(cell))) || !line.iter().all(own) {
+            return None;
+        }
+        let above = self.cells.get(row.checked_sub(1)?)?;
+        // Beside a name that reaches down over several rows, another one can leave the last of them empty.
+        let top = above.iter().map(|cell| cell.top).min()?;
+        let name = |cell: &Cell| {
+            let mut rows = self.cells[top..row].iter().rev();
+            let name = rows.find_map(|line| over(line, cell.column))?;
+            let wide = (name.column, name.right) == (cell.column, cell.right);
+            (wide && self.text(name).contains(char::is_alphabetic)).then_some(name)
+        };
+        let names: Vec<_> = line.iter().map(name).collect::<Option<_>>()?;
+        // `yes | no | yes` is a row of answers.
+        let mut texts: Vec<_> = names.iter().map(|name| self.text(name)).collect();
+        texts.sort_unstable();
+        texts.dedup();
+        (texts.len() > 2 && texts.len() * 2 > names.len()).then_some(names)
     }
 
     /// Whether a row above the names has groups of columns, and not a title or a note.

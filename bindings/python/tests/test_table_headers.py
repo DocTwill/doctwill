@@ -628,6 +628,98 @@ def test_names_end_where_their_merged_cells_end(tmp_path, rows, names, header, m
     assert of_merged(tmp_path, rows, marked) == (names, header)
 
 
+def balance(fields, *counts):
+    """A balance sheet as offices print it: fields of the form above it, and a row that counts its columns."""
+
+    def line(code, label, *values, end):
+        return [code, (label, 5, 1), *values, (end, 3, 1)]
+
+    count = [line("", *counts[:-1], end=counts[-1])] if counts else []
+    return [
+        *fields,
+        line("", "Assets", "Line", "At the start of the year", end="At its end"),
+        *count,
+        ["", ("I. Fixed assets", 10, 1)],
+        *(line(str(n), f"Asset {n}", str(n), f"{n + 7},134", end=f"{n * 2},569") for n in range(1000, 1040, 10)),
+    ]
+
+
+BLANK = [""] * 5
+DATE = [["", "", "", "as of", "2025-12-31", "(day)", *BLANK], [*BLANK, "Form 1", "", "Code", ("1801001", 3, 1)]]
+BUDGET = [["", ("on 1 April 2026", 6, 1), "Form no.", ("2 (budget)", 3, 1)], ["", ("Office: Ferries", 10, 1)]]
+
+
+@pytest.mark.parametrize("fields", [DATE, BUDGET])
+@pytest.mark.parametrize(
+    "counts",
+    [
+        ("1", "2", "3", "4"),
+        ("1", "2", "3", "4 = 3 + 2"),
+        ("1.", "2.", "3.", "4."),
+        ("A", "B", "1", "2"),
+        ("А", "Б", "1", "2 (1+3)"),
+    ],
+)
+def test_the_names_stand_above_the_row_that_counts_the_columns(tmp_path, fields, counts):
+    names, header = of_merged(tmp_path, balance(fields, *counts))
+    assert header == [3]
+    assert names == ["", *["Assets"] * 5, "Line", "At the start of the year", *["At its end"] * 3]
+
+
+@pytest.mark.parametrize("counts", [("1", "2", "4", "5"), ("0", "1", "2", "3"), ("1.1", "1.2", "1.3", "1.4")])
+def test_other_numbers_below_a_row_of_words_count_no_columns(tmp_path, counts):
+    without = of_merged(tmp_path, balance(DATE))
+    assert of_merged(tmp_path, balance(DATE, *counts)) == without
+
+
+def test_the_names_above_the_count_can_leave_rows_empty_beside_taller_ones(tmp_path):
+    rows = [
+        [("Item", 1, 3), "Code", ("Line", 1, 3), ("Approved for the year", 1, 3), ("Paid", 2, 1)],
+        ["or", ("in the period", 2, 1)],
+        ["part", ("", 2, 1)],
+        ["1", "2", "3", "4", ("5", 2, 1)],
+        *([f"Wages {n}", f"{n}100", f"{n}0", f"{n}6,100", (f"{n}3,054", 2, 1)] for n in range(2, 8)),
+    ]
+    names, header = of_merged(tmp_path, rows)
+    assert header == [1, 2, 3]
+    assert names == ["Item", "Code / or / part", "Line", "Approved for the year", *["Paid / in the period"] * 2]
+    # A row with a gap right above the count is no part of such names.
+    log = [["a", "b", "c", "d"], ["Some", "Log", "", "bold"], ["1", "2", "3", "4"], ["fixed", "20", "30", "40"]]
+    assert of_merged(tmp_path, log)[1] == [1]
+
+
+def test_a_note_beside_many_rows_makes_no_names_of_them_above_a_count(tmp_path):
+    rows = [["Ship", "Harbour", ("Kept by the guard", 1, 10)]]
+    rows += [[f"Boat {name}", f"{name} town"] for name in (*MEMBERS, *MEMBERS)][:9]
+    rows += [["1", "2", "3"], *([f"Raft {n}", f"{n}7", f"{n}2"] for n in range(1, 5))]
+    assert len(of_merged(tmp_path, rows)[1]) < 2
+
+
+def test_a_table_keeps_its_names_above_another_one_whose_columns_are_counted(tmp_path):
+    first = [["Ship", "Crew", "Length", "Year"]]
+    first += [[f"Boat {n}", f"{n + 3}", f"{n}7.5", f"19{n}5"] for n in range(1, 9)]
+    second = [["Harbour", "Depth", "Berths", "Owner"], ["1", "2", "3", "4"], ["Hook", "11", "7", "town"]]
+    assert of_merged(tmp_path, [*first, *second]) == (first[0], [1])
+
+
+def test_a_calendar_keeps_the_days_of_the_week_above_its_first_month(tmp_path):
+    def month(name, first, last):
+        days = [""] * first + [f"{n:02}" for n in range(1, last + 1)]
+        return [[name], [*"MTWTFSS"], *(days[at : at + 7] for at in range(0, len(days), 7)), [""]]
+
+    # The first of May is a Monday, so its first week counts the columns.
+    rows = [*month("January", 6, 31), *month("May", 0, 31), *month("September", 4, 30)]
+    assert of_merged(tmp_path, rows)[1] == [2]
+
+
+def test_the_names_of_one_table_of_a_form_name_no_columns_of_the_next(tmp_path):
+    costs = balance(DATE, "1", "2", "3", "4")
+    goals = [[cell if cell != ("Assets", 5, 1) else ("Goals", 5, 1) for cell in row] for row in costs[2:]]
+    assert of_merged(tmp_path, [*costs, *goals])[1] != [3]
+    # The same names can come again on the next page.
+    assert of_merged(tmp_path, [*costs, *costs[2:]])[1] == [3]
+
+
 JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:", "Ruler, pencil"]]
 
 
