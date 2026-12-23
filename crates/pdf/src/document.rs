@@ -3748,6 +3748,28 @@ impl PdfDocument {
         tree.clone()
     }
 
+    /// Modified by DocTwill: the same tree, if its tags tell the parts of the page that holds `spans`. One tag around
+    /// all the text of a page, as some programs write it, tells neither its order nor where a paragraph ends. Such a
+    /// page is read by its layout, unless the tag makes a heading, an item or a cell of it, or the page is drawn row
+    /// by row: what stands beside each other belongs together there, and could be taken for columns.
+    pub(crate) fn struct_tree_of_page(
+        &self,
+        page_index: usize,
+        spans: &[crate::layout::TextSpan],
+    ) -> Option<Arc<crate::structure::StructTreeRoot>> {
+        let tree = self.struct_tree_trustworthy()?;
+        let content = self.structure_content(&tree).get(&(page_index as u32));
+        let mut marks = content.into_iter().flatten().filter(|c| c.mcid.is_some());
+        let alone = marks.next().filter(|_| marks.next().is_none());
+        let bare = alone.is_some_and(|only| {
+            only.heading_level.is_none()
+                && only.list_role.is_none()
+                && !only.in_table
+                && !only.preformatted
+        });
+        (!bare || crate::pipeline::reading_order::drawn_row_by_row(spans)).then_some(tree)
+    }
+
     /// The marked content of each page in the order of the structure tree.
     fn structure_content(&self, tree: &crate::structure::StructTreeRoot) -> &StructureContent {
         self.structure_content_cache
@@ -5299,7 +5321,7 @@ impl PdfDocument {
         // hello_structure.pdf predate /MarkInfo but are still tagged, §14.7.1),
         // AND /MarkInfo /Suspects is not true. Suspect documents fall through to
         // the geometric `else` arm below, the spec-correct behaviour.
-        let cached_tree = self.struct_tree_trustworthy();
+        let cached_tree = self.struct_tree_of_page(page_index, &base_spans);
 
         let tables = if options.extract_tables {
             // text_fallback=false: extract_text preserves the pre-v0.3.47 behaviour
@@ -19862,7 +19884,7 @@ impl PdfDocument {
             // honours /MarkInfo /Suspects so markdown stays consistent with
             // extract_text / to_plain_text. (The /Table-element table path in
             // extract_page_tables intentionally keeps its own gate.)
-            let cached_tree = self.struct_tree_trustworthy();
+            let cached_tree = self.struct_tree_of_page(page_index, &spans);
 
             if let Some(ref struct_tree) = cached_tree {
                 // Build per-page traversal cache once, then O(1) lookup per page

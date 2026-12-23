@@ -146,3 +146,51 @@ def test_the_sign_of_a_price_stays_in_its_tagged_row(tmp_path, sign, gap):
     for name, price in rows:
         at = text.index(name)
         assert at < text.index(sign + price) < text.index("bread and butter", at), text
+
+
+LEFT = """The bus leaves at eight in the
+morning from the square before
+the town hall. Bring your card
+and a warm coat, since the wind
+on the pier is cold in spring.
+The first stop is the old port
+with its market, where there is
+time for a cup of coffee."""
+RIGHT = """The second stop is the tower at
+the end of the pier. Those who
+climb it see the whole bay and
+the islands behind it. The last
+stop is the museum of ships at
+the river. It closes at five in
+the evening, and the bus goes
+home at a quarter past five."""
+
+
+@pytest.mark.parametrize("title", ["", "The journey to the coast"])
+def test_one_tag_around_a_page_tells_nothing_of_its_columns(tmp_path, title):
+    """Some programs put all of a page into one paragraph. Its lines were read across the columns."""
+    data = b"/P <</MCID 0>> BDC " + t(72, 60, title, 20)
+    for x, words in ((72, LEFT), (320, RIGHT)):
+        data += b"".join(t(x, 100 + 12 * i, a, 10) for i, a in enumerate(words.split("\n")))
+    text = doctwill.load(tagged_page(tmp_path / "columns.pdf", data + b"EMC", [0])).content
+    assert key(text.replace("#", "")) == key(f"{title} {LEFT} {RIGHT}")
+    assert text.startswith("# " + title if title else "The bus"), text
+
+
+def test_one_tag_around_a_page_tells_nothing_of_its_boxes(tmp_path):
+    lines = ["Donation:", "$40", "Casino", "playing", "discount:", "$25"]
+    data = b"/P <</MCID 0>> BDC "
+    for x in (60, 480):
+        data += b"".join(t(x, 200 + 20 * i, a, 12) for i, a in enumerate(lines))
+    notice = ["The charm of the famous pier and", "the shops around it are just too", "good to be missed!"]
+    data += b"".join(t(180, 200 + 14 * i, a, 11) for i, a in enumerate(notice)) + b"EMC"
+    one = doctwill.load(tagged_page(tmp_path / "one.pdf", data, [0])).content
+    none = doctwill.load(tagged_page(tmp_path / "none.pdf", data, [])).content
+    assert one == none and "Casino" in one
+
+
+def test_one_tag_around_a_page_can_name_its_heading(tmp_path):
+    data = b"/H1 <</MCID 0>> BDC " + t(72, 300, "Annual report", 10) + b"EMC"
+    path = tagged_page(tmp_path / "title.pdf", data, [0])
+    path.write_bytes(path.read_bytes().replace(b"/StructElem/S/P", b"/StructElem/S/H", 1))
+    assert doctwill.load(path).content.strip() == "# Annual report"
