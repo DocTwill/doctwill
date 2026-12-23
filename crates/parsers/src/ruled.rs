@@ -1,6 +1,7 @@
 //! Recover rectangular cell spans from the actual drawn borders of PDF tables.
 //! Coordinates here are PDF points, increasing upwards.
 use super::pdf::{columns, heads::Rules, inner, paint};
+use super::pdf_accents::Loose;
 use super::pdf_sheet::Area;
 use doctwill_core::{Merge, Shown};
 use doctwill_pdf::{
@@ -150,13 +151,15 @@ fn root(groups: &mut [usize], mut idx: usize) -> usize {
     idx
 }
 
-/// `boxes` are the lines and boxes that the page draws, `sheet` its lower and its upper edge.
+/// `boxes` are the lines and boxes that the page draws, `sheet` its lower and its upper edge. `accents`
+/// gives the accents of the page that stand beside their letters.
 pub fn regions(
     paths: &[PathContent],
     spans: &[TextSpan],
     boxes: &[Area],
     limit: usize,
     sheet: Range<f32>,
+    accents: &dyn Fn() -> Option<Loose>,
 ) -> Vec<Region> {
     let (h, v) = segments(paths);
     if h.len() < 2 || v.is_empty() || h.len().saturating_mul(v.len()) > 4_000_000 {
@@ -191,7 +194,8 @@ pub fn regions(
     // Blank runs stay: painted between two words, they part them.
     let texts: Vec<Text> = spans.iter().map(|s| (paint::centre(s), s)).collect();
     let rules = LazyCell::new(|| Rules::of(boxes, 0));
-    let build = |frame: &Frame| build(frame, &texts, limit, (&h, &sheet), &rules);
+    let accents = LazyCell::new(accents);
+    let build = |frame: &Frame| build(frame, &texts, limit, (&h, &sheet), &rules, &accents);
     let mut found = Vec::new();
     for frame in &stacked::frames(components.into_values(), &texts) {
         match build(frame) {
@@ -598,6 +602,7 @@ fn build(
     limit: usize,
     (page, sheet): (&[Edge], &Range<f32>),
     rules: &dyn Deref<Target = Rules>,
+    accents: &dyn Deref<Target = Option<Loose>>,
 ) -> Option<Region> {
     let (mut h, mut v) = (single(&frame.level), single(&frame.upright));
     let mut assumed = axes(&v).len() == 1 || axes(&h).len() < 3;
@@ -621,6 +626,11 @@ fn build(
         height: ys[0] - ys[nr],
     };
     if squared_paper(&v, &xs, texts, &bbox) {
+        return None;
+    }
+    // The first view puts the accents of a page on their letters, and a page with a grid is not read by it.
+    let accents = if assumed { &**accents } else { &None };
+    if accents.as_ref().is_some_and(|a| !a.within(&bbox)) {
         return None;
     }
     assumed |= open_corners(&mut h, &mut v, &xs, &ys, texts);
@@ -796,6 +806,9 @@ fn build(
     }
     if values.iter().flatten().filter(|s| !s.is_empty()).count() < 3 {
         return None;
+    }
+    if let Some(accents) = accents {
+        (values.iter_mut().flatten()).for_each(|field| accents.attach(field));
     }
     Some(Region {
         column_rules: xs,
