@@ -210,7 +210,8 @@ impl<R: Read> Worksheet<R> {
                                 marked |= script.is_some();
                             }
                         }
-                        name @ ("mergeCell" | "hyperlink" | "col" | "drawing")
+                        name
+                        @ ("mergeCell" | "hyperlink" | "col" | "sheetFormatPr" | "drawing")
                             if !self.in_sheet =>
                         {
                             let mut attrs = HashMap::new();
