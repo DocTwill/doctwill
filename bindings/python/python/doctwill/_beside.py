@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from ._figures import moved
 from ._index import FIGURES
 from ._native import count_tokens
 from ._units import FEW, UNIT, _announces, find
@@ -277,10 +278,15 @@ def _table(lookup, chunk, head):
     """The table of a chunk with all that the chunk shows of it, such as a caption, which has its own lines there. Several
     charts of a slide stand in one chunk: the first one ends where the next begins."""
     own, others = headless(chunk.text, head), chunk.block_ids[1:]
+    slide = chunk.sources[0].get("slide")
+    if chunk.places:
+        # A figure knows the place of each of its blocks.
+        above = len(chunk.text) - len(own)
+        places = [(a - above, b - above) for a, b in map(chunk.places.get, chunk.block_ids)]
+        return _Text(head, slide, own, chunk.block_ids, chunk.sources, places)
     places = _places(lookup, others, own)
     charts = (a for key, (a, _) in zip(others, places, strict=True) if a and lookup[key].kind in FIGURES)
     end = len(own[: min(charts, default=len(own))].rstrip("\n"))
-    slide = chunk.sources[0].get("slide")
     return _Text(head, slide, own, chunk.block_ids, chunk.sources, [(0, end), *places])
 
 
@@ -288,11 +294,15 @@ def _shared(lookup, *tables):
     """One chunk for tables that follow each other, each given as (chunk, heading line, texts above it, texts below it):
     each text stands under its own heading line."""
     first = tables[0][0]
-    texts = [
-        text for chunk, head, above, below in tables for text in (*above, _table(lookup, chunk, head), *below)
-    ]
+    texts, figures, more = [], [], {}
+    for chunk, head, above, below in tables:
+        table = _table(lookup, chunk, head)
+        texts += [*((text, None) for text in above), (table, chunk), *((text, None) for text in below)]
+        if chunk is not first:
+            more[chunk.block_ids[0]] = chunk.rows, chunk.columns
+        more.update(chunk.more or {})
     lines, places, sources, at, shown = [], {}, [], 0, (None, None, first.block_ids[0])
-    for text in texts:
+    for text, chunk in texts:
         if lines and parted(lines[-1], shown, text.first):
             lines.append("")
             at += 1
@@ -304,6 +314,8 @@ def _shared(lookup, *tables):
             if key not in places:
                 places[key] = (at + a, at + b)
                 sources.append(source)
+        if chunk is not None and chunk.figures:
+            figures += moved(chunk.figures, at - (len(chunk.text) - len(text.text)))
         lines.append(text.text)
         at += len(text.text) + 1
     return type(first)(
@@ -315,7 +327,8 @@ def _shared(lookup, *tables):
         rows=first.rows,
         columns=first.columns,
         places=places,
-        more={chunk.block_ids[0]: (chunk.rows, chunk.columns) for chunk, *_ in tables[1:]} or None,
+        more=more or None,
+        figures=figures or None,
     )
 
 

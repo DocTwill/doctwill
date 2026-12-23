@@ -254,6 +254,20 @@ def _without_cells(packet):
     return {**packet, "data": data}
 
 
+def _once(packet):
+    """The same with one citation for all texts of a picture that follow each other: they have the same place."""
+    kept, last = [], None
+    for entry in packet["evidence"]:
+        place = {k: v for k, v in entry.items() if k not in {"id", "kind", "span"}}
+        if "reading" in entry and "table_index" not in entry and place == last:
+            if "span" in entry:
+                kept[-1]["span"] = [kept[-1]["span"][0], entry["span"][1]]
+            continue
+        kept.append(dict(entry))
+        last = place
+    return {**packet, "evidence": kept}
+
+
 def _table_numbers(chunk):
     """The native tables that a passage shows, by their number."""
     return (source["table_index"] for source in chunk.sources if source.get("table_index") is not None)
@@ -265,7 +279,9 @@ def _lead(nodes, chunk):
     or its first block when it holds nothing else."""
     blocks = [nodes[key] for key in chunk.block_ids]
     if chunk.places:
-        return next(b for b in blocks if b.kind in FIGURES)
+        found = next((b for b in blocks if b.kind in FIGURES), None)
+        if found is not None:
+            return found
     return next((b for b in blocks if b.kind not in {"header", "footer"}), blocks[0])
 
 
@@ -566,6 +582,8 @@ class AgentDocument:
             # A table and the text beside it: each block says what it is and where it stands in the text.
             for key, entry in zip(chunk.block_ids, item["evidence"], strict=True):
                 entry.update(kind=self._nodes[key].kind, span=list(chunk.places[key]))
+        if chunk.figures:
+            item["figures"] = [dict(figure) for figure in chunk.figures]
         # Save counts alongside the document identity before sizing
         # the packet, never in index text, context or citations.
         hidden = self._meta.get("hidden_content")
@@ -862,6 +880,11 @@ class AgentDocument:
                 tables = [self._tables[t] for t in _table_numbers(chunk) if t < len(self._tables)]
                 titled, tall = (any(table[key] for table in tables) for key in ("titled", "tall"))
             left = _left({**item, "index_text": item["text"]} if chunk.places else item, max_size, measure)
+            if left is None and chunk.figures:
+                # A figure stays whole, also where its cells or its many citations have no room.
+                for lighter in (_without_cells, _once):
+                    if not _fits({**item, "index_text": item["text"]}, max_size, measure):
+                        item = lighter(item) or item
             if left is not None:
                 fitted = (item,)
                 if chunk.places:

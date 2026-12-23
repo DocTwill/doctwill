@@ -111,6 +111,33 @@ def figures(packet: dict):
     return found
 
 
+# The line below the title of a figure that several passages share, for its reader and for the model that gets it.
+PART = "Part {} of {} of the same picture"
+# A line in bold type and nothing else, as the reader writes the title inside a figure.
+BOLD = re.compile(r"\*\*(?:(?!\*\*)[^\n])+\*\*")
+# So many short lines between the title and the table of a figure, such as the unit of its values, name its rows too.
+_LINES = 3
+
+
+def named_by(texts, first, short):
+    """Those of the texts above a table of a figure that name it: its own title in bold type with the few short lines
+    below it, or for the first table of the figure such lines alone."""
+    at = next((n for n in reversed(range(len(texts))) if BOLD.fullmatch(texts[n])), None)
+    if at is not None and short(texts[at]):
+        below = texts[at + 1 :]
+        return texts[at:] if len(below) <= _LINES and all(map(short, below)) else [texts[at]]
+    return texts if first and at is None and len(texts) <= _LINES and all(map(short, texts)) else []
+
+
+def _undivided(packet: dict, text: str) -> str:
+    """The text without the lines that say which part of a figure it is: nobody asks for these."""
+    for figure in packet.get("figures") or ():
+        if "parts" in figure:
+            line = PART.format(figure["part"], figure["parts"])
+            text = "\n".join(own for own in text.split("\n") if own != line)
+    return text
+
+
 def tables_of(packet: dict):
     """What a packet tells about each table that it shows. The data of a record are its own fields, of any names."""
     data = packet.get("data")
@@ -164,7 +191,7 @@ def project(packet: dict, text: str) -> str:
     # Without a kind, a line of code can look exactly like a table row.
     if kind is None or kind in LITERAL:
         return typed(packet, text)
-    text = unlinked(text)
+    text = unlinked(_undivided(packet, text) if "figures" in packet else text)
     places = figures(packet)
     if places:
         # The empty lines between a table and its text have no word.
