@@ -486,7 +486,9 @@ class DocumentGraph:
 
                 def cut(table, size):
                     native = self._native is not None and tables.get(table.id)
-                    if table.kind != "table" or not (native or all(map(_ROW.match, table.text.split("\n")))):
+                    # A table in the header of a page has that for its kind.
+                    rows = table.kind == "table" or native and table.kind in {"header", "footer"}
+                    if not rows or not (native or all(map(_ROW.match, table.text.split("\n")))):
                         return None
                     return self._cut_table(table, "", lookup, size, measure, None, None, numbers)
 
