@@ -40,8 +40,9 @@ struct Cutter<'a, 'b> {
     book: &'a Book,
     sheet: &'a Sheet,
     block: &'b Block,
-    /// The rows that a name reaches down to which is merged over some rows, and its column.
-    tall: Vec<(u32, u32)>,
+    /// The rows that a name reaches down to which is merged over some rows, with its first and its last
+    /// column.
+    tall: Vec<(u32, u32, u32)>,
     parts: Vec<Part<'a>>,
 }
 
@@ -184,7 +185,7 @@ pub(super) fn parts<'a>(book: &'a Book, sheet: &'a Sheet, block: &Block) -> Vec<
         let rows = m.end.0 - m.start.0;
         (1..NAMES as u32).contains(&rows) && sheet.at(m.start.0, m.start.1).is_some_and(is_label)
     });
-    let tall = tall.flat_map(|m| (m.start.0 + 1..=m.end.0).map(|row| (row, m.start.1)));
+    let tall = tall.flat_map(|m| (m.start.0 + 1..=m.end.0).map(|row| (row, m.start.1, m.end.1)));
     let mut tall: Vec<_> = tall.collect();
     tall.sort_unstable();
     let mut cutter = Cutter {
@@ -217,10 +218,35 @@ impl<'a> Cutter<'a, '_> {
         proud(self.book, cell)
     }
 
-    /// Whether a person sees a gap between two cells of a line.
+    /// The last column that a name covers, merged or not.
+    fn last(&self, name: &Cell) -> u32 {
+        let merge = self.sheet.merge(name);
+        merge.map_or(name.column, |merge| merge.end.1)
+    }
+
+    /// The first and the last column of a name from the lines above that reaches down to this place.
+    fn above(&self, row: u32, column: u32) -> Option<(u32, u32)> {
+        let upto = (self.tall).partition_point(|&(r, left, _)| (r, left) <= (row, column));
+        let (r, left, right) = self.tall[upto.checked_sub(1)?];
+        (r == row && right >= column).then_some((left, right))
+    }
+
+    /// The last column that is named without a gap from this one on, before the next cell of its line.
+    fn onward(&self, row: u32, mut column: u32, next: u32) -> u32 {
+        while column + 1 < next
+            && let Some((_, right)) = self.above(row, column + 1)
+        {
+            column = right;
+        }
+        column
+    }
+
+    /// Whether a person sees a gap between two names of a line: a column that neither the first one covers
+    /// nor a name that reaches down from the lines above.
     fn apart(&self, left: &Cell, right: &Cell) -> bool {
-        let (left, right) = (left.column, right.column);
-        right > left + 1 && self.block.neighbours.binary_search(&(left, right)).is_err()
+        let last = self.onward(left.row, self.last(left), right.column);
+        let near = &self.block.neighbours;
+        right.column > last + 1 && near.binary_search(&(last, right.column)).is_err()
     }
 
     /// Whether numbers stand below one of these names.
@@ -302,10 +328,18 @@ impl<'a> Cutter<'a, '_> {
                 }
                 let names = &cells[from..to];
                 if names.len() > 1 && self.leads(names, &lines[i + 1..]) {
+                    let next = cells.get(to).map_or(u32::MAX, |cell| cell.column);
+                    let mut left = names[0].column;
+                    let before = from.checked_sub(1).map(|at| cells[at].column);
+                    while left > before.map_or(0, |column| column + 1)
+                        && let Some((first, _)) = self.above(line.row, left - 1)
+                    {
+                        left = first;
+                    }
                     runs.push(Run {
                         line: i,
-                        left: names[0].column,
-                        right: names[names.len() - 1].column,
+                        left,
+                        right: self.onward(line.row, self.last(&names[names.len() - 1]), next),
                         whole: names.len() == cells.len(),
                     });
                 }
@@ -404,11 +438,11 @@ impl<'a> Cutter<'a, '_> {
         let tied = |at: usize| {
             // A name beside two lines of names reaches down here, so that these go together.
             let place = (lines[at].row, left.unwrap_or(0));
-            let from = self.tall.partition_point(|&tall| tall < place);
+            let from = (self.tall).partition_point(|&(row, left, _)| (row, left) < place);
             let right = lines[at].cells.last().map_or(0, |cell| cell.column);
             let right = right.max(lines[at - 1].cells.last().map_or(0, |cell| cell.column));
             let tall = self.tall.get(from);
-            tall.is_some_and(|&(row, column)| row == place.0 && column <= right)
+            tall.is_some_and(|&(row, column, _)| row == place.0 && column <= right)
         };
         for run in &runs {
             let i = run.line;

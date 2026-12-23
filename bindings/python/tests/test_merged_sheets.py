@@ -329,6 +329,47 @@ def test_a_heading_over_most_columns_is_no_value_of_the_first_one(tmp_path):
     assert "Closed from here on" in lines
 
 
+@pytest.mark.parametrize(
+    "heads, merges, words",
+    [
+        ([["No", "Goods", None, "Unit", "Shed"]], ["B1:C1"], "BCD"),
+        ([["Goods", None, "Unit", "Shed", "Quay"]], ["A1:B1"], "ABC"),
+        ([["Yard", "Stock", None, "Note"], [None, "Shed", "Quay"]], ["A1:A2", "B1:C1", "D1:D2"], "AD"),
+        (
+            [["Yard", "Stock", None, "Buyer", None, "Paid"], [None, "Shed", "Quay"]],
+            ["A1:A2", "B1:C1", "D1:E2", "F1:F2"],
+            "ADE",
+        ),
+        (
+            [
+                ["Yard", "Stock", None, None, None, "Note"],
+                [None, "Now", None, "Then"],
+                [None, *["In", "Out"] * 2],
+            ],
+            ["A1:A3", "B1:E1", "B2:C2", "D2:E2", "F1:F3"],
+            "AF",
+        ),
+    ],
+)
+def test_a_merged_name_leaves_no_gap_before_the_next_one(tmp_path, heads, merges, words):
+    """The columns that a name covers belong to it, so that no other table begins behind them."""
+    columns = "ABCDEF"[: len(heads[0])]
+    rows = [
+        [f"{c.lower()}{n}" if c in words else 100 * k + n for k, c in enumerate(columns)] for n in range(6)
+    ]
+    path = book(tmp_path / "a.xlsx", heads + rows, merges, heads=len(heads))
+    for size in (4096, 60):
+        lines = [line for _, _, *lines in blocks(path, size) for line in lines]
+        assert lines == [" | ".join(map(str, row)) for row in rows]
+
+
+def test_a_table_begins_behind_a_column_without_a_name(tmp_path):
+    rows = [["Yard", "Tons", None, None, "Buyer", "Paid"]]
+    rows += [[f"Yard {n}", n, n + 20, None, f"Buyer {n}", n + 40] for n in range(6)]
+    ((_, names, *lines),) = blocks(book(tmp_path / "a.xlsx", rows, ["B1:C1"], heads=1))
+    assert (names, lines[0], lines[-7]) == ("Yard | Tons | Tons", "Yard 0 | 0 | 20", "Buyer | Paid")
+
+
 def test_words_below_merged_headings_are_names(tmp_path):
     rows = [
         ["Crew", None, "Days off", None, None, None],
