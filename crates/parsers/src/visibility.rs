@@ -909,13 +909,15 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 continue;
             }
             Event::Eof => break,
-            Event::PI(ref mark) if let Some(next) = crate::long_sheets::end(mark) => {
-                let end = next.parse().map_or(row, |next: u32| next.max(1) - 1);
-                // Behind the end there can be rows that belong above it, so no row is told then.
-                hidden.end = Some(if hidden.disordered { 0 } else { end });
-                continue;
-            }
             event => {
+                if let Event::PI(mark) = &event
+                    && let Some(next) = crate::long_sheets::end(mark)
+                {
+                    let end = next.parse().map_or(row, |next: u32| next.max(1) - 1);
+                    // Behind the end there can be rows that belong above it, so no row is told then.
+                    hidden.end = Some(if hidden.disordered { 0 } else { end });
+                    continue;
+                }
                 if rich.in_text {
                     rich.content(&event);
                 }
