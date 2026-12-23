@@ -96,6 +96,106 @@ def test_paragraphs_below_a_table_without_lines(tmp_path, first, step):
     assert [1] in (routes.get("reflowed_pages"), routes.get("ordered_table_pages"))
 
 
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "below a table"])
+@pytest.mark.parametrize("note", ["[31]", "[7]"])
+def test_a_raised_number_in_the_letters_of_the_text_tears_no_paragraph(tmp_path, note, below):
+    """The whole line stands lower then. The next one is closer, and the others are as far as before."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 760.0
+    canvas.setFont(FONT, SIZE)
+    for line in wrap(canvas, f"{WORDS} {note} {MORE}"):
+        words, sign, rest = line.partition(note)
+        low = 6 if sign else 0
+        x = LEFT + canvas.stringWidth(words, FONT, SIZE)
+        canvas.drawString(LEFT, y - low, words)
+        canvas.drawString(x, y, sign)
+        canvas.drawString(x + canvas.stringWidth(sign, FONT, SIZE), y - low, rest)
+        y -= 13.2
+    canvas.save()
+    text = re.sub("</?sup>", "", "\n".join(blocks(tmp_path)[below:]))
+    assert text.replace(" [", "[") == f"{WORDS}{note} {MORE}"
+
+
+def test_a_quotation_has_a_step_of_its_own(tmp_path):
+    """The lines around it stand twice as far apart, and are fewer."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    y, quoted = 760, f"{MORE} {WORDS} {MORE}"
+    texts = [(broken(WORDS, 360, SIZE), 0, 27), (broken(quoted, 280, SIZE), 36, 13.5), (broken(LAST, 360, SIZE), 0, 27)]
+    for lines, inset, step in texts:
+        for line in lines:
+            canvas.drawString(LEFT + inset, y, line)
+            y -= step
+        y -= 27 - step
+    canvas.save()
+    assert blocks(tmp_path) == [WORDS, quoted, LAST]
+
+
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "below a table"])
+@pytest.mark.parametrize("at", [1, 3])
+def test_a_line_a_little_lower_than_usual_tears_no_paragraph(tmp_path, at, below):
+    """The raised number of a note can push it down, and the next one is so much closer."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 760.0
+    canvas.setFont(FONT, 8)
+    for i, line in enumerate(broken(f"{WORDS} {MORE}", 280, 8)):
+        canvas.drawString(LEFT, y - 10 * i - (2.3 if i == at else 0), line)
+    canvas.save()
+    assert blocks(tmp_path)[below:] == [f"{WORDS} {MORE}"]
+
+
+@pytest.mark.parametrize(
+    "asked, first",
+    [
+        (["having read the letter of the council of the lower harbour, above all its second part,"], WORDS),
+        (["having read the letter of the council on the wheel,"], "The wheel was lost in the night of the flood."),
+    ],
+    ids=["full", "short"],
+)
+def test_paragraphs_of_one_line_have_no_wide_step(tmp_path, asked, first):
+    """A line that is full, or ends near two others by chance, goes on in none that begins in small
+    letters. The texts of the numbers hang behind them, in lines that stand closer."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    asked = [*asked, "notwithstanding what the brothers of the upper mill had asked it for,", "whereas:"]
+    y, room = 760, max(canvas.stringWidth(line, FONT, SIZE) for line in asked)
+    for line in asked:
+        canvas.drawString(LEFT, y, line)
+        y -= 18
+    texts = [first, MORE, LAST]
+    for i, words in enumerate(texts, 1):
+        canvas.drawString(LEFT, y, f"({i})")
+        for line in broken(words, room - 24, SIZE):
+            canvas.drawString(LEFT + 24, y, line)
+            y -= 11.5
+        y -= 6.5
+    canvas.save()
+    assert blocks(tmp_path) == [*asked, *(f"({i}) {words}" for i, words in enumerate(texts, 1))]
+
+
+def test_lines_that_get_longer_fill_no_column(tmp_path):
+    """Each of them is the widest of the lines above it."""
+    items = [
+        "All belts",
+        "The seat of the rider",
+        "Rubber parts",
+        "Both rails",
+        "The plate for the feet",
+        "Harm to the paint of any part of the mill",
+        "Harm by a wrong use or a wrong assembly of the parts of the mill",
+        "Any cost of the freight that comes with the return of a part to the shop",
+        "Any loss of a part on its way",
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    y = 760.0
+    for line in [*items, *wrap(canvas, WORDS)]:
+        canvas.drawString(LEFT, y, line)
+        y -= 13.2
+    canvas.save()
+    assert blocks(tmp_path) == [*items, WORDS]
+
+
 @pytest.mark.parametrize("above", [None, WORDS], ids=["alone", "below a text"])
 @pytest.mark.parametrize("size", [SIZE, 14])
 @pytest.mark.parametrize("sign", ["-", "\u2013", "\u00b7"])
@@ -255,6 +355,26 @@ def test_short_lines_without_a_text_around_them_stay_apart(tmp_path, step):
     assert typed(tmp_path, lines, step) == lines
 
 
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "table"])
+def test_a_note_in_small_letters_on_the_lines_of_the_text(tmp_path, below):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 760.0
+    words = (
+        "Source: archive of the town, the letters that the miller wrote to his brother in the years after the flood of "
+        "that spring, Box 12, sheets 4 to 19"
+    )
+    note = wrap(canvas, words, size=7.5)
+    assert len(note) == 2
+    for lines, size in ((wrap(canvas, WORDS), SIZE), (note, 7.5), (wrap(canvas, MORE), SIZE)):
+        canvas.setFont(FONT, size)
+        for line in lines:
+            canvas.drawString(LEFT, y, line)
+            y -= 13.2
+        y -= 13.2
+    canvas.save()
+    assert blocks(tmp_path)[-3:] == [WORDS, words, MORE]
+
+
 def test_small_letters_behind_a_line_left_half_empty(tmp_path):
     entries = [
         "barge, a flat boat without a keel that brought the corn down the river to the door of the mill",
@@ -285,6 +405,35 @@ def test_a_title_in_bold_letters_that_fills_its_line(tmp_path):
     room = edge - canvas.stringWidth(title, "Times-Bold", SIZE)
     assert 0 < room - canvas.stringWidth("The", FONT, SIZE) < SIZE
     assert typed(tmp_path, [f"*{title}", *text]) == [f"# {title}", WORDS, MORE]
+
+
+PEOPLE = (
+    "The report names Anna Miller of the lower harbour, Peter Weaver of the inn at the old bridge, "
+    "Martha Smith of the school in Church Street, John Carter of the upper mill and Ellen Fisher of "
+    "Market Lane, who kept the book of the flood for the county and sent the letters of the council "
+    "to Captain Morris and to Doctor Reed in Spring Town. They met on Mondays in the hall above the "
+    "market, and nobody was paid for it before the new bridge stood in its place."
+)
+
+
+def test_a_word_beside_one_line_makes_no_column_wider(tmp_path):
+    """Long words leave the lines of the column short."""
+    text = (
+        "Representatives of neighbouring municipalities acknowledged considerable improvements "
+        "throughout the reconstruction programme, although unexpected circumstances repeatedly "
+        "interrupted preparatory investigations. Nevertheless, experienced administrators "
+        "coordinated transportation arrangements and documentation requirements satisfactorily."
+    )
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30
+    canvas.setFont(FONT, SIZE)
+    lines = broken(text, 150, SIZE)
+    for i, line in enumerate(lines):
+        canvas.drawString(LEFT, y - 13.2 * i, line)
+        if i == 6:
+            canvas.drawString(480, y - 13.2 * i, "May")
+    canvas.save()
+    assert any(block.startswith(" ".join(lines[:6])) for block in blocks(tmp_path))
 
 
 @pytest.mark.parametrize("words", [WORDS, f"{MORE} {LAST}"])
@@ -338,6 +487,18 @@ def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
     first, *rest = blocks(path)
     assert rest[-2:] == [WORDS, MORE]
     return [first, *rest[:-2]]
+
+
+def broken(words, room=230, size=10):
+    canvas = Canvas("unused.pdf")
+    lines, line = [], ""
+    for word in words.split():
+        longer = f"{line} {word}".strip()
+        if line and canvas.stringWidth(longer, FONT, size) > room:
+            lines.append(line)
+            longer = word
+        line = longer
+    return [*lines, line]
 
 
 @pytest.mark.parametrize("kind", [(14, FONT), (11, "Times-Bold")], ids=["large", "bold"])
@@ -855,6 +1016,13 @@ def test_a_long_title_in_a_table_of_contents_stays_one(tmp_path, step):
         y -= 6
     canvas.save()
     assert blocks(tmp_path) == [brief(" ".join(lines)) for lines in entries]
+
+
+def test_the_last_line_of_an_entry_in_capitals_stays_in_it(tmp_path):
+    first, last = "HOW THE BROTHERS PAID FOR THE SHAFT AND THE WHEEL OF", entry("THE MILL", 9)
+    lines = [entry("THE FLOOD", 7), first, last, entry("THE OVEN IN THE CELLAR", 21)]
+    whole = [lines[0], f"{first} {last}", lines[-1]]
+    assert typed(tmp_path, lines) == [brief(line) for line in whole]
 
 
 def test_a_line_between_two_entries_with_numbers(tmp_path):

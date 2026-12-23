@@ -1411,6 +1411,7 @@ impl MarkdownOutputConverter {
             super::tagged::keep_line_ends(&mut sorted);
         }
         marks::lead(&mut sorted);
+        marks::follow(&mut sorted);
 
         // Body-font size for the heading-ratio reference. Span-count
         // mode bucketed to 0.5pt, with smaller-bucket tiebreak so body
@@ -2008,9 +2009,12 @@ impl MarkdownOutputConverter {
             }
 
             // Check for paragraph break or line break
+            // Modified by DocTwill: the number of a note can be raised in the letters of its text.
+            let note = places[idx].is_none() && marks::is_note(&span.span.text);
+            let most = if note { 0.65 } else { 0.5 };
             let mut same_line = prev_span
                 .map(|prev| {
-                    super::baseline_distance(&prev.span, &span.span) < span.span.font_size * 0.5
+                    super::baseline_distance(&prev.span, &span.span) < span.span.font_size * most
                 })
                 .unwrap_or(true);
 

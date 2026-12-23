@@ -6,6 +6,7 @@
 //! paragraph also where all lines are equally far apart.
 use super::contents::leaders;
 use super::is_cjk_char;
+use super::marks::is_note;
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use crate::text::ideographs;
@@ -17,6 +18,8 @@ const NEAR: usize = 12;
 const EDGE: usize = 5;
 /// The width of the shortest line that can fill a column, in sizes of its letters.
 const SHORT: f32 = 8.;
+/// The width of a long word. A line ends at most that far before the edge if the next word is too long.
+const WORD: f32 = 6.;
 /// The letters that a title can have.
 pub(super) const TITLE: usize = 200;
 /// The lines that an entry of a table of contents can have above the one with its number.
@@ -76,8 +79,10 @@ struct Line {
     first: usize,
     x0: f32,
     x1: f32,
-    /// The base line and the size of its longest run, and the letters of that.
+    /// The base line and the size of its longest run, and the letters of that. Where a number in
+    /// letters of that size is raised, the whole line stands lower: `top` is the base line of those.
     y: f32,
+    top: f32,
     em: f32,
     most: usize,
     count: usize,
@@ -326,6 +331,7 @@ impl Line {
             x0: run.x0,
             x1: run.x1,
             y: run.y,
+            top: run.y,
             em: run.em,
             most: said.count,
             count: said.count,
@@ -360,9 +366,11 @@ impl Line {
     fn holds(&self, run: &Run) -> bool {
         let (em, less) = (self.em.max(run.em), self.em.min(run.em));
         let rise = (self.y - run.y).abs();
-        // A raised or lowered sign in smaller letters stands on the line of its neighbour, and a
-        // text on that of the large letter that begins it, or of the number before it. What stands
-        // right below a title in very large letters has a line of its own.
+        // A raised or lowered sign in smaller letters stands on the line of its neighbour, and so
+        // does the number of a note in the same letters right beside it, and a text on the line of
+        // the large letter that begins it, or of the number before it. What stands right below a
+        // title in very large letters has a line of its own.
+        let note = || self.gap(run).abs() < 0.3 * em && is_note(run.text);
         let large = || match self.em > run.em {
             true => self.count,
             false => run.text.chars().count(),
@@ -370,7 +378,7 @@ impl Line {
         let level = if less < 0.3 * em && large() > 2 {
             rise <= 0.35 * less
         } else {
-            rise <= 0.35 * em || less < 0.85 * em && rise < 0.65 * em
+            rise <= 0.35 * em || rise < 0.65 * em && (less < 0.85 * em || note())
         };
         level && self.gap(run) <= 3. * em
     }
@@ -383,8 +391,17 @@ impl Line {
         } else {
             self.open = false;
         }
-        if next.count > self.most {
+        let (longer, alike) = (next.count > self.most, self.alike(run.em));
+        if alike {
+            self.top = self.top.max(run.y);
+        } else if longer {
+            self.top = run.y;
+        }
+        if longer {
             (self.em, self.y, self.most) = (run.em, run.y, next.count);
+        }
+        if self.top - self.y <= 0.35 * self.em {
+            self.top = self.y;
         }
         self.count += next.count;
         self.x0 = self.x0.min(run.x0);
@@ -438,35 +455,82 @@ impl<'a> Column<'a> {
             steps: Vec::new(),
         };
         column.steps = (0..lines.len())
-            .map(|i| (i > 0 && column.wraps(i)).then(|| lines[i - 1].y - lines[i].y))
+            .map(|i| (i > 0 && column.wraps(i)).then(|| column.step(i)))
             .collect();
+        let far: Vec<usize> = (1..lines.len()).filter(|&i| column.far(i)).collect();
+        for i in far {
+            column.steps[i] = None;
+        }
         column
     }
 
+    /// Whether a line that seems to go on stands much further below the one above it than the line above
+    /// or below does, as the texts beside the labels of a form can. Where no other line tells the usual
+    /// step, this one does not either.
+    fn far(&self, i: usize) -> bool {
+        let Some(step) = self.steps[i] else {
+            return false;
+        };
+        let beside = [i.checked_sub(1), Some(i + 1)].into_iter().flatten();
+        let beside = beside.filter(|&k| k > 0 && k < self.lines.len());
+        let mut steps = beside
+            .filter(|&k| self.lines[k - 1].alike(self.lines[k].em))
+            .map(|k| self.step(k))
+            .filter(|other| *other > 0.9 * self.lines[i].em);
+        let usual = || self.pitch(i, |l| l.alike(self.lines[i].em));
+        steps.clone().any(|other| 1.5 * other < step)
+            && !steps.any(|other| (other - step).abs() < 0.1 * step)
+            && usual().is_none_or(|usual| usual > 0.9 * step)
+    }
+
+    /// How far a line stands below the one above it.
+    fn step(&self, i: usize) -> f32 {
+        self.lines[i - 1].y - self.lines[i].top
+    }
+
+    /// Where a few lines end. A line can run on into the next column: if half of them end before it, and
+    /// none of these far from the others, as the lines of a text do, they show the edge. Where more than
+    /// one in four run on, the others are short ones.
+    fn end<'b>(&self, lines: impl Iterator<Item = &'b Line> + Clone) -> f32 {
+        let all = lines.clone().count();
+        let held = |l: &&Line| {
+            let near = (WORD * l.em).min(0.25 * (l.x1 - self.left));
+            let with = |o: &&Line| o.x1 <= l.x1 && l.x1 - o.x1 < near;
+            let beyond = lines.clone().filter(|o| o.x1 > l.x1).count();
+            lines.clone().filter(with).count() >= all.div_ceil(2).max(3) && 4 * beyond <= all
+        };
+        let ends = lines.clone().filter(held).map(|l| l.x1);
+        ends.reduce(f32::max)
+            .unwrap_or_else(|| lines.map(|l| l.x1).fold(f32::MIN, f32::max))
+    }
+
     /// The edges of the column at a line, told from the lines above and below it. A caption or a
-    /// note there can be wider than the column.
+    /// note there can be wider than the column. Where the lines of a list get longer, each one is the
+    /// widest so far: an edge is where half of them end.
     fn edges(&self, i: usize) -> (f32, f32) {
         let edge = |lines: &[Line]| lines.iter().map(|l| l.x1).fold(f32::MIN, f32::max);
+        let shown = |lines: &[Line]| {
+            let edge = edge(lines);
+            let near = lines.iter().filter(|l| edge - l.x1 < 2. * l.em);
+            lines.len() >= 3 && 2 * near.count() >= lines.len()
+        };
         let above = &self.lines[i.saturating_sub(EDGE)..i];
         let below = &self.lines[i..self.lines.len().min(i + EDGE)];
         let wide = edge(above).max(edge(below));
-        match (above.len() >= 3, below.len() >= 3) {
+        match (shown(above), shown(below)) {
             (true, false) => (edge(above), wide),
             (false, true) => (edge(below), wide),
             (true, true) => (edge(above).min(edge(below)), wide),
-            (false, false) => (wide, wide),
+            (false, false) => (self.end(above.iter().chain(below)), wide),
         }
     }
 
     /// The edge that the lines in letters of its size show. The title above a column can be wider
     /// than the column.
     fn edge(&self, i: usize) -> f32 {
-        let (a, b) = (self.lines[i - 1].em, self.lines[i].em);
+        let (a, b) = (self.lines[i.saturating_sub(1)].em, self.lines[i].em);
         let near = i.saturating_sub(EDGE)..self.lines.len().min(i + EDGE);
-        (self.lines[near].iter())
-            .filter(|l| l.alike(a) || l.alike(b))
-            .map(|l| l.x1)
-            .fold(f32::MIN, f32::max)
+        self.end((self.lines[near].iter()).filter(|l| l.alike(a) || l.alike(b)))
     }
 
     /// The space up to an edge that is left behind the line above and the first word of this one.
@@ -495,10 +559,10 @@ impl<'a> Column<'a> {
     /// Whether a line stands closer to the one above it than an entry with leaders and a number to
     /// the one before it.
     fn tight(&self, i: usize) -> bool {
-        let step = |i: usize| self.lines[i - 1].y - self.lines[i].y;
         let near = i.saturating_sub(NEAR).max(1)..self.lines.len().min(i + NEAR + 1);
-        let entries = near.filter(|&i| self.lines[i - 1].leaders.1).map(step);
-        step(i) < 0.9 * entries.fold(0., |a: f32, b| if a > 0. { a.min(b) } else { b })
+        let entries = near.filter(|&i| self.lines[i - 1].leaders.1);
+        let entries = entries.map(|i| self.step(i));
+        self.step(i) < 0.9 * entries.fold(0., |a: f32, b| if a > 0. { a.min(b) } else { b })
     }
 
     /// Whether a line is part of the same entry as the one above it: the number of its page stands at
@@ -542,21 +606,34 @@ impl<'a> Column<'a> {
             && (a.hyphen && width >= 0.5 * SHORT * a.em || full())
     }
 
-    /// The usual step around a line, of letters in its size. The lines that hang behind the signs of
-    /// the items have a step of their own.
-    fn pitch(&self, i: usize, em: f32) -> Option<f32> {
+    /// The usual step around a line, of the lines that `like` takes. The lines that hang behind the
+    /// signs of the items have a step of their own, and so can those have that begin at one place, as
+    /// the verses do that a text cites. But paragraphs of one line are no text with wide steps: the
+    /// lines of a text are full.
+    fn pitch(&self, i: usize, like: impl Fn(&Line) -> bool) -> Option<f32> {
         let hangs = |i: usize| self.lines[i].x0 - self.lines[i - 1].x0 >= self.lines[i - 1].em;
+        let line = &self.lines[i];
         let near = i.saturating_sub(NEAR).max(1)..self.lines.len().min(i + NEAR + 1);
-        let mut steps: Vec<(bool, f32)> = near
-            .filter(|&k| self.lines[k].alike(em))
-            .filter_map(|k| Some((hangs(k) == hangs(i), self.steps[k]?)))
+        let level = |k: usize| (self.lines[k].x0 - line.x0).abs() < 0.5 * line.em;
+        // For each step whether its line hangs as this one does, and whether it begins below or above it.
+        let mut steps: Vec<(bool, bool, f32)> = (near.clone())
+            .filter(|&k| like(&self.lines[k]))
+            .filter_map(|k| Some((hangs(k) == hangs(i), level(k), self.steps[k]?)))
             .collect();
         if steps.iter().any(|step| step.0) {
             steps.retain(|step| step.0);
         }
         // An item can begin in small letters as well, and stands further below.
-        steps.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
-        steps.get(steps.len() / 4).map(|step| step.1)
+        steps.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
+        let usual = |steps: &[(bool, bool, f32)]| steps.get(steps.len() / 4).map(|step| step.2);
+        let own: Vec<_> = steps.iter().copied().filter(|step| step.1).collect();
+        let lines = || near.clone().filter(|&k| level(k) && like(&self.lines[k]));
+        let filled = |k: &usize| self.room(*k, self.edge(*k)) < line.em;
+        let text = || 2 * lines().filter(filled).count() >= lines().count();
+        match (usual(&own), usual(&steps)) {
+            (Some(own), Some(step)) if own <= step || text() => Some(own),
+            (_, step) => step,
+        }
     }
 
     fn turn(&self, i: usize) -> Turn {
@@ -574,10 +651,16 @@ impl<'a> Column<'a> {
         if a.leaders.1 && (!b.small || b.leaders.1) || back || dot || ring {
             return Turn::Entry;
         }
-        let (sure, pitch) = (self.steps[i].is_some(), self.pitch(i, em));
+        let (sure, pitch) = (self.steps[i].is_some(), self.pitch(i, |l| l.alike(em)));
         // A raised number or a formula can push a line down that goes on by its words.
         let most = if sure { 1.5 } else { 1.2 };
-        if a.y - b.y > pitch.map_or(1.5 * em, |pitch| most * pitch) {
+        // Small letters below a text often stand on its lines, as the source of an article does.
+        let text = || {
+            self.pitch(i, |l| l.em > em)
+                .map_or(0., |pitch| 1.05 * pitch)
+        };
+        let step = self.step(i);
+        if step > pitch.map_or_else(|| text().max(1.5 * em), |pitch| most * pitch) {
             return Turn::Far;
         }
         if sure {
@@ -586,7 +669,7 @@ impl<'a> Column<'a> {
         // Where no line goes on they are the short ones of a list or a title, and the longest of
         // them says most about the width of the column.
         let (near, wide) = self.edges(i);
-        let apart = b.small && a.y - b.y > 1.5 * em;
+        let apart = b.small && step > 1.5 * em;
         let edge = match pitch {
             _ if apart => self.edge(i),
             Some(_) => near,

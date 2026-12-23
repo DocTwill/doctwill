@@ -245,11 +245,16 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
         let level = r.top() - r.low() < 0.4 * r.em();
         if level {
             let mut pieces: Vec<&Piece> = r.cells.iter().flat_map(|c| &c.lines).collect();
+            let mut parted = false;
             while let Some(end) = contents::beside(&pieces) {
                 let rest = pieces.split_off(end);
                 out.push(Line::new(std::mem::replace(&mut pieces, rest)));
+                parted = true;
             }
-            out.push(Line::new(pieces));
+            match parted {
+                true => out.push(Line::new(pieces)),
+                false => put(&mut out, pieces),
+            }
         } else {
             let mut cells = &r.cells[..];
             // The sign of an item or the number of a section stands beside the first line of its text.
@@ -258,12 +263,12 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
                 && (mark.y - first.y).abs() < 0.4 * r.em()
                 && (sign(r).is_some() || label(&mark.text()))
             {
-                out.push(Line::new(vec![mark, first]));
-                out.extend(next.iter().map(|l| Line::new(vec![l])));
+                put(&mut out, vec![mark, first]);
+                next.iter().for_each(|l| put(&mut out, vec![l]));
                 cells = rest;
             }
-            for c in cells {
-                out.extend(c.lines.iter().map(|l| Line::new(vec![l])));
+            for l in cells.iter().flat_map(|c| &c.lines) {
+                put(&mut out, vec![l]);
             }
         }
         if let Some(line) = out.get_mut(from)
@@ -274,6 +279,30 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
         }
     }
     out
+}
+
+/// Adds the pieces of a line. If they go on right where the line before ends, they are a part of it, as
+/// a raised number is in the letters of the text and as the words behind it are.
+fn put<'a, 'b>(out: &mut Vec<Line<'a, 'b>>, pieces: Vec<&'b Piece<'a>>) {
+    let line = Line::new(pieces);
+    let goes_on = |a: &mut Line| {
+        let em = a.em.max(line.em);
+        (a.y - line.y).abs() < 0.65 * em && (-0.3 * em..em).contains(&(line.x0 - a.x1))
+    };
+    let Some(before) = out.pop_if(goes_on) else {
+        return out.push(line);
+    };
+    // The longer part stands on the base line of both.
+    let y = if before.chars < line.chars {
+        line.y
+    } else {
+        before.y
+    };
+    let pieces = before.pieces.into_iter().chain(line.pieces).collect();
+    out.push(Line {
+        y,
+        ..Line::new(pieces)
+    });
 }
 
 /// Whether the numbers before these rows count the printed lines, as at the margin of a court paper,
