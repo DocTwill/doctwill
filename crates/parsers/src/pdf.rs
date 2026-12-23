@@ -2589,12 +2589,12 @@ fn extract_pictures(
         if !session.options.extract_images && !masked && (pic.width < 48 || pic.height < 20) {
             continue;
         }
+        if session.full() {
+            continue;
+        }
         if let Err(error) = media::check_pixels(out, pic.width, pic.height) {
-            if !session.ocr() {
-                return Err(error);
-            }
             mask_work.refused.extend(id);
-            session.skipped_image(out, &source, error);
+            media::refused(out, session, &source, error)?;
             continue;
         }
         if masked {
@@ -2774,11 +2774,11 @@ fn extract_pictures(
         if !session.options.extract_images && height < 20 {
             continue;
         }
+        if session.full() {
+            continue;
+        }
         if let Err(error) = media::check_pixels(out, first.width, height) {
-            if !session.ocr() {
-                return Err(error);
-            }
-            session.skipped_image(out, &source, error);
+            media::refused(out, session, &source, error)?;
             continue;
         }
         let mut canvas = image::RgbaImage::new(first.width, height);

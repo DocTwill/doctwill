@@ -13,7 +13,7 @@ use doctwill_core::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::{BufReader, Write},
     path::{Path, PathBuf},
@@ -755,6 +755,11 @@ pub(crate) struct Session<'a> {
     pub(crate) originals: HashMap<String, usize>,
     cache_failed: bool,
     media_full: bool,
+    /// Pictures that are not extracted because each is larger than a limit allows: how many, and where
+    /// the first of them stand.
+    too_large: BTreeMap<(&'static str, usize), (usize, Vec<String>)>,
+    /// The place of the first picture that `max_media_bytes` had no room for, and how many there are.
+    full: Option<(String, usize)>,
     /// Whether the recognizer has answered a call in this read.
     pub(crate) answered: bool,
     pub(crate) video: crate::media_files::Playback,
@@ -802,6 +807,8 @@ impl<'a> Session<'a> {
             originals: HashMap::new(),
             cache_failed: false,
             media_full: false,
+            too_large: BTreeMap::new(),
+            full: None,
             answered: false,
             video: Default::default(),
             stopped: None,
@@ -867,6 +874,24 @@ impl<'a> Session<'a> {
         });
     }
 
+    /// A picture that is larger than a limit allows, where nobody reads it. The document stands
+    /// without it.
+    pub(crate) fn too_large(&mut self, source: &Source, limit: &'static str, most: usize) {
+        self.incomplete = true;
+        let (count, places) = self.too_large.entry((limit, most)).or_default();
+        *count += 1;
+        if places.len() < PLACES {
+            places.push(source.place());
+        }
+    }
+
+    /// Whether earlier pictures have used up the room for extracted ones. The one at hand is counted,
+    /// and nobody has to decode it.
+    pub(crate) fn full(&mut self) -> bool {
+        let full = self.full.as_mut().map(|(_, count)| *count += 1);
+        full.is_some()
+    }
+
     /// With OCR, a picture that is never read by rule, such as a separate
     /// file that a drawing links to, named by its place.
     pub fn not_read(&mut self, out: &mut Builder, source: &Source, reason: impl std::fmt::Display) {
@@ -907,14 +932,16 @@ impl<'a> Session<'a> {
 
     /// Count a decoded picture against the media budget, and keep its data
     /// when the caller asked for picture data. OCR reads pictures apart.
+    /// False where the budget has no room for it.
     pub fn keep(
         &mut self,
         out: &mut Builder,
         png: &[u8],
         dims: (u32, u32),
         source: Source,
-    ) -> Result<()> {
-        if self.room(out, png.len())? && self.options.extract_images {
+    ) -> bool {
+        let room = self.room(out, png.len(), &source);
+        if room && self.options.extract_images {
             out.doc.images.push(Picture {
                 source,
                 media_type: "image/png".into(),
@@ -924,18 +951,14 @@ impl<'a> Session<'a> {
                 height: dims.1,
             });
         }
-        Ok(())
+        room
     }
     /// A kept picture at one more place, without its file.
-    pub(crate) fn keep_again(
-        &mut self,
-        out: &mut Builder,
-        first: usize,
-        source: Source,
-    ) -> Result<()> {
+    pub(crate) fn keep_again(&mut self, out: &mut Builder, first: usize, source: Source) -> bool {
         let data = out.doc.images[first].data.trim_end_matches('=');
         let size = data.len() * 3 / 4;
-        if self.room(out, size)? {
+        let room = self.room(out, size, &source);
+        if room {
             let kept = &out.doc.images[first];
             let picture = Picture {
                 source,
@@ -947,31 +970,38 @@ impl<'a> Session<'a> {
             };
             out.doc.images.push(picture);
         }
-        Ok(())
+        room
     }
-    /// Counts the bytes of one more picture. False where OCR goes on
+    /// Counts the bytes of one more picture. False where the document goes on
     /// without keeping them.
-    fn room(&mut self, out: &mut Builder, size: usize) -> Result<bool> {
+    fn room(&mut self, out: &mut Builder, size: usize, source: &Source) -> bool {
+        if self.full() {
+            return false;
+        }
+        let most = out.limits.max_media_bytes;
         let bytes = self.stats.bytes.saturating_add(size);
-        if bytes > out.limits.max_media_bytes {
+        if bytes > most {
             if self.ocr() {
                 // OCR still reads the picture; only its data is not kept.
                 if !self.media_full {
                     self.media_full = true;
                     out.warn(format!(
-                        "Picture data past max_media_bytes ({}) is not kept in images.",
-                        out.limits.max_media_bytes
+                        "Picture data past max_media_bytes ({most}) is not kept in images."
                     ));
                 }
-                return Ok(false);
+            } else if size > most {
+                self.too_large(source, "max_media_bytes", most);
+            } else {
+                self.incomplete = true;
+                self.full = Some((source.place(), 1));
             }
-            return Err(Error::Limit("max_media_bytes", out.limits.max_media_bytes));
+            return false;
         }
         if self.services.ocr.is_none() {
             self.stats.images += 1;
         }
         self.stats.bytes = bytes;
-        Ok(true)
+        true
     }
     pub(crate) fn tokens(&mut self, input: u64, output: u64) {
         self.answered = true;
@@ -1012,6 +1042,31 @@ impl<'a> Session<'a> {
                 out.warn("OCR cache write failed".into());
             }
         }
+        let pictures = |count| match count {
+            1 => "1 picture".into(),
+            _ => format!("{count} pictures"),
+        };
+        for ((limit, most), (count, places)) in &self.too_large {
+            let more = match count - places.len() {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            let reason = match *limit {
+                "max_archive_bytes" => "for which {limit} ({most}) leaves no room",
+                _ => "larger than {limit} ({most}) allows",
+            };
+            let reason = reason.replace("{limit}", limit);
+            let reason = reason.replace("{most}", &most.to_string());
+            let (pictures, places) = (pictures(*count), places.join(", "));
+            out.warn(format!("Left out {pictures}, {reason}: {places}{more}."));
+        }
+        if let Some((first, count)) = &self.full {
+            let most = out.limits.max_media_bytes;
+            out.warn(format!(
+                "Left out {} from {first} on: max_media_bytes ({most}) is reached.",
+                pictures(*count)
+            ));
+        }
         if let Some(provider) = &self.services.video {
             self.video.report(out, provider.as_ref());
         }
@@ -1023,6 +1078,9 @@ impl<'a> Session<'a> {
         }
     }
 }
+
+/// So many places does one warning name.
+const PLACES: usize = 20;
 
 /// One warning for each way pictures went unread, naming their places.
 fn unread(out: &mut Builder) {
@@ -1063,12 +1121,12 @@ fn unread(out: &mut Builder) {
         }
         let mut named = places
             .iter()
-            .take(20)
+            .take(PLACES)
             .cloned()
             .collect::<Vec<_>>()
             .join(", ");
-        if places.len() > 20 {
-            named.push_str(&format!(" and {} more", places.len() - 20));
+        if places.len() > PLACES {
+            named.push_str(&format!(" and {} more", places.len() - PLACES));
         }
         let advice = if status == LowConfidence {
             " Review the picture or choose another language or provider."
