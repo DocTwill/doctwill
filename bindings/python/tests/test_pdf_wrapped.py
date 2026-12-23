@@ -136,6 +136,37 @@ def test_the_word_in_one_piece_decides(tmp_path):
     assert "and overall it is high" in doc.content
 
 
+def test_a_hyphen_inside_a_line_stays_where_the_end_of_another_line_divides_the_word(tmp_path):
+    """The file writes "schoolwide" on one page and "school-wide" on others, once at the end of a line."""
+    pages = [
+        [
+            "The schoolwide plan names a coach for every building. A schoolwide team",
+            "meets each month. The schoolwide goals hang in the hall, and every",
+            "schoolwide rule is read aloud in the first week of the year.",
+        ],
+        [
+            "Some schools write about school-wide aims and others about their plans.",
+            "Lunch duty is a school-wide task, and trips need two adults.",
+        ],
+        [
+            "The board pays for the training of all teachers. It also pays for the school-",
+            "wide survey in May, for a school-wide feast and for the prizes.",
+        ],
+    ]
+    path = tmp_path / "both.pdf"
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792))
+    for lines in pages:
+        canvas.setFont("Times-Roman", 11)
+        for i, line in enumerate(lines):
+            canvas.drawString(72, 700 - 13 * i, line)
+        canvas.showPage()
+    canvas.save()
+    text = " ".join(doctwill.load(path).content.split())
+    assert "about school-wide aims and others" in text
+    assert "Lunch duty is a school-wide task" in text
+    assert "It also pays for the schoolwide survey in May, for a school-wide feast" in text
+
+
 def test_two_words_that_share_their_end_keep_the_first_hyphen(tmp_path):
     """The pair inside a line proves it, whatever a slip has written elsewhere."""
     doc = page(
