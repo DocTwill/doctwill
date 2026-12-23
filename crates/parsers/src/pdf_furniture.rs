@@ -1432,6 +1432,18 @@ impl Furniture {
         title.filter(|t| head(t) > head(&found)).unwrap_or(found)
     }
 
+    /// The text of graphics that are placed on the page is text of it, too.
+    pub fn beside(&mut self, drawings: &[Vec<TextSpan>]) {
+        for drawing in drawings.iter().filter(|_| !self.lines.is_empty()) {
+            let room = MAX_OWN.0.saturating_sub(self.own.len());
+            if room == 0 {
+                break;
+            }
+            let rows = rows(drawing.iter().take(MAX_ROWS)).into_iter();
+            self.own.extend(rows.take(room).map(|row| row.text));
+        }
+    }
+
     /// Read the furniture from the lines that the file marks as such, from
     /// those of the title that every page repeats, and from the other rows.
     fn read(place: &Place, tagged: &[Row], standing: &[Standing], rows: Vec<Row>) -> Self {

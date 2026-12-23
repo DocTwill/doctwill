@@ -2053,6 +2053,25 @@ def test_the_labels_of_scanned_pages_stay(tmp_path):
     assert furniture(doc) == []
 
 
+def test_the_text_of_a_placed_graphic_is_that_of_its_page(tmp_path):
+    path = tmp_path / "placed.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        page.setFont("Helvetica-Bold", 14)
+        page.drawString(72, 200, boat(n, 4))
+        page._code.append("/PlacedPDF BMC")
+        text(page, n, count=16)
+        page._code.append("EMC")
+        page.setFont("Helvetica", 9)
+        page.drawString(72, 40, str(n + 30))
+        page.drawRightString(540, 40, "Harbour Office")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Harbour Office") == 1
+    assert [p for p, _, words in furniture(doc) if str(p + 30) in words] == list(range(2, 7))
+
+
 def test_a_page_with_a_picture_alone_loses_the_head_that_the_pages_of_text_have(tmp_path):
     path = tmp_path / "plates.pdf"
     page = canvas(path)

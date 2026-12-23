@@ -1804,7 +1804,7 @@ fn write<'p>(
                     |b| matches!(b.source, Source::Page { page: before } if before + 2 >= page),
                 );
                 let close = close.last().and_then(|b| out.doc.content.get(b.start..));
-                let found = Furniture::find(
+                let mut found = Furniture::find(
                     &spans,
                     (i, shown),
                     margins.as_ref(),
@@ -1813,6 +1813,7 @@ fn write<'p>(
                     sheet.as_ref(),
                     !drawings.is_empty(),
                 );
+                found.beside(&drawings);
                 desk.start(found, close.unwrap_or_default());
             }
             wrapped.read(&spans);
