@@ -42,6 +42,15 @@ def test_a_blank_over_the_last_letter_of_another_run_parts_no_word(tmp_path):
     assert "Wir fahren heute" in read(tmp_path, second % (w(b"Wir ", 10), back - w(b"Wir ", 10)))
 
 
+def test_each_covered_blank_of_a_line_goes(tmp_path):
+    """Three runs, the first two of which end with a blank that the next one covers."""
+    runs = [b"Der Umschlag ", b"seite folgt ", b"en wir ", b"klich heute"]
+    ways = [w(run.rstrip(), 10) for run in runs]
+    text = b"".join(b"(%s) Tj %.3f 0 Td " % (run, way) for run, way in zip(runs, ways, strict=True))
+    out = read(tmp_path, b"BT /F1 10 Tf 72 700 Td %s ET" % text)
+    assert "Der Umschlagseite folgten wirklich heute" in out
+
+
 def test_a_narrow_blank_still_parts_two_words(tmp_path):
     """Justified text takes some of the blank back, and letters may be set closer than they are wide."""
     assert "one two three" in read(tmp_path, line(b"(one )150(two )140(three)"))
