@@ -58,8 +58,6 @@ pub(super) struct Square {
     shapes: u8,
     /// Whether its word stands right above or below it, in a row of such boxes.
     pub named: bool,
-    /// How much higher its line stands, if that is the only one beside it and not level with it.
-    pub lift: f32,
 }
 
 impl Square {
@@ -718,7 +716,6 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
             things: 0,
             shapes: 0,
             named: false,
-            lift: 0.0,
         };
         match same {
             // Its place stays the first one, for the others are sorted by it.
@@ -1012,9 +1009,8 @@ pub(super) fn boxes(
         let mut line = false;
         // The runs of its line before it and behind it: how near they begin and end, and what they are.
         let mut beside: [Vec<InLine>; 2] = [Vec::new(), Vec::new()];
-        // The lines right behind it, one above its middle and one below, and whether there are others on that side.
+        // The lines right behind it, one above its middle and one below.
         let mut two = [None::<f32>; 2];
-        let (mut nearest, mut others) = (None::<f32>, [false; 2]);
         for run in runs[from..].iter().take(MAX_NEAR) {
             if run.bbox.y > place.y + place.height {
                 break;
@@ -1048,23 +1044,8 @@ pub(super) fn boxes(
             let fits = (least * size..=2.0 * size).contains(&place.height);
             let after = run.bbox.x > middle_x;
             if off.abs() > 0.5 * size {
-                let mut from = run.bbox.x;
-                if gap < 0.0 {
-                    // The words of a line can be one run, with blanks where the boxes stand.
-                    let Some((rest, _)) = parts(run, &place).1 else {
-                        continue;
-                    };
-                    (gap, from) = (rest, place.right() + rest);
-                }
-                if words && off.abs() <= size && gap <= LABEL * size {
-                    let below = usize::from(off < 0.0);
-                    if fits && from > middle_x {
-                        two[below].get_or_insert(from);
-                        if off.abs() <= 0.8 * size && nearest.is_none_or(|n| off.abs() < n.abs()) {
-                            nearest = Some(off);
-                        }
-                    }
-                    others[below] = true;
+                if words && fits && after && off.abs() <= size && gap <= LABEL * size {
+                    two[usize::from(off < 0.0)].get_or_insert(run.bbox.x);
                 }
                 continue;
             }
@@ -1081,11 +1062,7 @@ pub(super) fn boxes(
             beside[usize::from(after)].push((gap, gap + way, size, kind));
         }
         let [before, behind] = beside.map(walk);
-        // It can also stand a little higher or lower than its only line.
-        let is_only = !before.1 && !behind.1 && others[0] != others[1];
-        square.lift = nearest.filter(|_| is_only).unwrap_or(0.0);
-        let alone = square.lift != 0.0;
-        let both = matches!(two, [Some(a), Some(b)] if (a - b).abs() < 0.5 * place.height) || alone;
+        let both = matches!(two, [Some(a), Some(b)] if (a - b).abs() < 0.5 * place.height);
         square.drawing |= !both && !square.named && !before.0 && !behind.0;
         // A cell for a number stands before a word now and then. Several alike are boxes.
         let label = both || square.named || behind.1 || before.1 && !square.is_wide();
