@@ -608,15 +608,19 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) ->
 /// telephone number or of a form. No sentence goes on from such a field, and into one only with a
 /// small letter: the boxes for the answer can stand behind the end of a question.
 fn fields_part(a: &Line, b: &Line) -> bool {
-    // A picture beside a sentence parts the last word of a line from the others.
-    let word = |piece: &Piece| lower(&piece.text()) && lower(b.first());
+    // A picture beside a sentence parts the last word of a line from the others, and a formula that has
+    // no letters parts the words around it: ". Furthermore, | each".
+    let goes_on = |text: &str| lower(text) || text.starts_with(['.', ',', ';', ')']);
+    let word =
+        |piece: &Piece| (goes_on(&piece.text()) || a.last().ends_with(',')) && lower(b.first());
     // One letter in a field of its own can be the sign of an item, such as the "o" of Word.
     let sign = || match &b.pieces[..] {
         [sign, text, ..] => text.x0 - sign.x1 > 0.8 * b.em && single(sign),
         _ => false,
     };
-    short(a, true).is_some_and(|field| !word(field))
-        || !lower(b.first()) && short(b, false).is_some()
+    let gutter = gutter(a, b);
+    short(a, true, gutter).is_some_and(|field| !word(field))
+        || !lower(b.first()) && short(b, false, gutter).is_some()
         || a.last().ends_with(':') && sign()
 }
 
@@ -624,16 +628,46 @@ fn single(piece: &Piece) -> bool {
     piece.text().chars().nth(1).is_none()
 }
 
+/// The width of the blanks that can part the fields of a line, in sizes of its letters.
+const WIDE: f32 = 1.3;
+
+/// Whether a sentence ends with this piece of a line.
+fn stops(piece: &Piece) -> bool {
+    let text = piece.text();
+    let end = text.trim_end_matches(['"', '”', '’', ')', ']']);
+    end.ends_with(['.', '!', '?'])
+}
+
+/// Whether two lines have a wide blank at the same place, as those of two columns have that are read
+/// across. The blanks that a typist sets behind a stop can stand there by chance.
+fn gutter(a: &Line, b: &Line) -> bool {
+    let gaps = |line: &Line| -> Vec<(f32, f32, bool)> {
+        let gaps = line.pieces.windows(2).filter_map(|w| {
+            let wide = w[1].x0 - w[0].x1 >= WIDE * line.em;
+            wide.then(|| (w[0].x1, w[1].x0, stops(w[0])))
+        });
+        gaps.collect()
+    };
+    let (a, b, em) = (gaps(a), gaps(b), a.em.min(b.em));
+    let same = |a: &(f32, f32, bool), b: &(f32, f32, bool)| {
+        a.1.min(b.1) - a.0.max(b.0) > 0.5 * em && !(a.2 && b.2)
+    };
+    a.iter().any(|a| b.iter().any(|b| same(a, b)))
+}
+
 /// The first piece of the last or the first field of a line, if that is less than half of the line.
-fn short<'a, 'b>(line: &Line<'a, 'b>, last: bool) -> Option<&'b Piece<'a>> {
-    let (from, to) = field(line, last)?;
+fn short<'a, 'b>(line: &Line<'a, 'b>, last: bool, gutter: bool) -> Option<&'b Piece<'a>> {
+    let (from, to) = field(line, last, gutter)?;
     (2. * (to.x1 - from.x0) < line.x1 - line.x0).then_some(from)
 }
 
 /// The first and the last piece of the last or the first field of a line whose blanks part it into
 /// fields. None for another line: one that is set to the width of its column has blanks of one width.
-fn field<'a, 'b>(line: &Line<'a, 'b>, last: bool) -> Option<(&'b Piece<'a>, &'b Piece<'a>)> {
-    const WIDE: f32 = 1.3;
+fn field<'a, 'b>(
+    line: &Line<'a, 'b>,
+    last: bool,
+    gutter: bool,
+) -> Option<(&'b Piece<'a>, &'b Piece<'a>)> {
     let mut pieces = &line.pieces[..];
     // The number or the sign of an item stands apart from its text.
     if let [sign, text @ ..] = pieces
@@ -647,7 +681,7 @@ fn field<'a, 'b>(line: &Line<'a, 'b>, last: bool) -> Option<(&'b Piece<'a>, &'b 
         return None;
     }
     let words = |p: &&Piece| p.text().split_whitespace().nth(1).is_some();
-    if most < 2. * least && most < 6. && !pieces.iter().any(words) || even(pieces, most * line.em) {
+    if most < 2. * least && most < 6. && !pieces.iter().any(words) || even(pieces, gutter) {
         return None;
     }
     let mut wide = gaps().enumerate().filter(|g| g.1 >= WIDE).map(|g| g.0);
@@ -658,13 +692,27 @@ fn field<'a, 'b>(line: &Line<'a, 'b>, last: bool) -> Option<(&'b Piece<'a>, &'b 
     }
 }
 
-/// Whether the blanks between all words of a line are about as wide as the widest one.
-fn even(pieces: &[&Piece], most: f32) -> bool {
-    let words = pieces.iter().map(|p| p.words()).collect::<Option<Vec<_>>>();
-    let words = words.map(|words| words.concat()).unwrap_or_default();
-    let mut gaps: Vec<f32> = words.windows(2).map(|w| w[1].x0 - w[0].x1).collect();
+/// Whether the blanks between all words of a line are about as wide as the widest one. A typist sets
+/// two between a sentence and the next one, but a `gutter` parts two columns.
+fn even(pieces: &[&Piece], gutter: bool) -> bool {
+    let mut words: Vec<Piece> = vec![];
+    for &piece in pieces {
+        match piece.words() {
+            Some(known) => words.extend(known),
+            // The blanks inside it are not known.
+            None if piece.text().split_whitespace().nth(1).is_some() => return false,
+            None => words.push(piece.clone()),
+        }
+    }
+    let blank = |a: &Piece, b: &Piece| {
+        let next = b.text().chars().find(|c| c.is_letter_or_digit());
+        let begins = next.is_some_and(|c| c.is_letter() && !c.is_lowercase());
+        let two = !gutter && begins && stops(a);
+        (b.x0 - a.x1) / if two { 2. } else { 1. }
+    };
+    let mut gaps: Vec<f32> = words.windows(2).map(|w| blank(&w[0], &w[1])).collect();
     gaps.sort_by(f32::total_cmp);
-    gaps.len() > 2 && most < 2. * gaps[gaps.len() / 2]
+    (gaps.last()).is_some_and(|most| gaps.len() > 2 && *most < 2. * gaps[gaps.len() / 2])
 }
 
 /// Whether line `b` holds the rest of a word that a hyphen cuts at the end of line `a`. No line ends
@@ -3194,7 +3242,75 @@ pub(super) mod tests {
     use paint::tests::run;
 
     #[test]
+    fn the_blanks_of_a_typist_are_wide_but_no_columns() {
+        let parted = |above: &[(f32, &str)], below: &[(f32, &str)]| {
+            let spans = |words: &[(f32, &str)], y: f32| -> Vec<TextSpan> {
+                let words = words.iter().enumerate();
+                words
+                    .map(|(i, (x, text))| run(text, *x, y, 5., i))
+                    .collect()
+            };
+            let (above, below) = (spans(above, 712.), spans(below, 700.));
+            let (above, below) = (
+                paint::pieces(&above).unwrap(),
+                paint::pieces(&below).unwrap(),
+            );
+            fields_part(
+                &Line::new(above.iter().collect()),
+                &Line::new(below.iter().collect()),
+            )
+        };
+        // Each blank between two words is 0.75 of the size of the letters, and twice that behind a stop.
+        let above = [
+            (50., "The"),
+            (72.5, "ice"),
+            (95., "broke."),
+            (140., "The"),
+            (162.5, "miller"),
+        ];
+        let below = [
+            (50., "went"),
+            (77.5, "down"),
+            (105., "to"),
+            (122.5, "the"),
+            (145., "gate"),
+        ];
+        assert!(!parted(&above, &below));
+        // Two blanks behind a stop can stand one below the other by chance, also before a number.
+        let stops = [
+            (50., "They"),
+            (77.5, "ran"),
+            (100., "home."),
+            (140., "13"),
+            (157.5, "men"),
+        ];
+        assert!(!parted(&above, &stops));
+        // Two columns read across have their blank at one place in both lines.
+        let columns = [
+            (50., "in"),
+            (67.5, "the"),
+            (90., "night"),
+            (140., "of"),
+            (157.5, "the"),
+        ];
+        assert!(parted(&above, &columns));
+    }
+
+    #[test]
     fn a_band_takes_the_order_of_the_first_view() {
+        // The blanks between the cells of a row are of one width. Those inside a cell are not known.
+        let row = [
+            (50., "Laser"),
+            (90., "2nd week"),
+            (145., "2.8 to 3.1"),
+            (210., "3.5 to 4.2"),
+        ];
+        let next = [
+            (90., "6th week"),
+            (145., "2.4 to 2.9"),
+            (210., "2.7 to 3.0"),
+        ];
+        assert!(parted(&row, &next));
         let read = |spans: &[TextSpan], first: &[&str]| {
             let first: Vec<String> = first.iter().map(|r| r.to_string()).collect();
             // Each piece in a row of its own in the reading.

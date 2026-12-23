@@ -1655,6 +1655,31 @@ def test_an_entry_whose_number_stands_apart(tmp_path):
     assert blocks(tmp_path) == [brief(f"{i} {text}") for i, text in enumerate(entries, 1)]
 
 
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "below a table"])
+@pytest.mark.parametrize("font", ["Courier", FONT])
+def test_a_typist_sets_two_blanks_behind_a_sentence(tmp_path, font, below):
+    """A line can end soon behind such a blank, with the first words of the next sentence."""
+    lines = [
+        "The ice broke at the upper mill in the night. The miller",
+        "went down to the gate with a lamp and found it open. No",
+        "one had closed it since the flood of the last spring. He",
+        "called his neighbours and asked them for all their ropes",
+        "and hooks, which they had kept dry in the old barn. Then",
+        "they pulled the largest piece out of the wheel by hand.",
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 740) - 30 if below else 740
+    canvas.setFont(font, 10)
+    for line in lines:
+        x = LEFT
+        for word in line.split():
+            canvas.drawString(x, y, word)
+            x += canvas.stringWidth(word) + (15 if word.endswith(".") else 7.5)
+        y -= 13
+    canvas.save()
+    assert blocks(tmp_path)[-1] == brief(" ".join(lines))
+
+
 @pytest.mark.parametrize("line", ["26 April 2021", "3760 Mill Street, Suite 100", "$750.00"])
 def test_a_title_takes_no_line_with_a_number_below_it(tmp_path, line):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
