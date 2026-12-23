@@ -853,3 +853,36 @@ def test_the_words_behind_a_raised_ending_stay_in_their_line(tmp_path):
     painted.append(line(63, top - 11, " "))
     text = doctwill.load(tagged(tmp_path / "clauses.pdf", painted)).content
     assert key(text) == key(" ".join(expected)), text
+
+
+CHOSEN = [
+    ("Dataset", "CIFAR-10", "CIFAR-100"),
+    ("ensemble size", "4"),
+    ("base learning rate", "0.1"),
+    ("prior mean", "1.0"),
+    ("batch size", "64"),
+    ("number of cores", "8"),
+    ("train epochs", "250"),
+    ("Method", "Normal", "Cauchy"),
+    ("alpha initializer", "trainable normal", "trainable cauchy"),
+    ("alpha regularizer", "normal divergence", "cauchy divergence"),
+    ("gamma initializer", "trainable normal", "trainable cauchy"),
+    ("gamma regularizer", "normal divergence", "cauchy divergence"),
+    ("prior deviation", "0.1", "0.01"),
+    ("dropout rate", "0.001", "0.002"),
+    ("random sign", "0.5", "1.0"),
+]
+
+
+def test_a_table_with_amounts_in_its_last_rows_only_stays_whole(tmp_path):
+    # Those rows with the one above them look like a table of their own.
+    ops = [t(72, 60, "The values that were chosen for each of the two data sets are given here.")]
+    for i, (label, *values) in enumerate(CHOSEN):
+        ops.append(t(72, 90 + 11 * i, label))
+        for middle, words in zip([325] if len(values) == 1 else [250, 400], values, strict=True):
+            ops.append(t(middle - width(words) / 2, 90 + 11 * i, words))
+    text = doctwill.load(page(tmp_path / "values.pdf", b"".join(ops))).content
+    head, line, *rows = [row for row in text.splitlines() if row.startswith("|")]
+    assert set(line) == set("| -")
+    cells = [re.findall(r"[^|]*[^| ][^|]*", row) for row in [head, *rows]]
+    assert [tuple(cell.strip() for cell in row) for row in cells] == CHOSEN

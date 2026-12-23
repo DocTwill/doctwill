@@ -81,7 +81,25 @@ impl Row {
     }
 }
 
-fn detect(rows: &[Row], start: usize, limit: usize) -> Option<(usize, Region)> {
+/// Whether the third of these rows is no header but a row of a longer table, whose amounts begin in its middle:
+/// the two rows above it have their fields at the same places. A row of words below amounts is a header.
+fn inside(rows: &[Row], anchor: &Row) -> bool {
+    let like = |row: &Row| {
+        row.cells.len() == anchor.cells.len()
+            && (row.cells.iter().zip(&anchor.cells)).all(|(a, b)| a.aligned(b, anchor.em * 1.5))
+    };
+    let words = |cell: &Cell| cell.text.chars().any(char::is_alphabetic);
+    rows[..2].iter().all(like)
+        && rows.windows(2).all(|pair| pair[0].near(&pair[1]))
+        && !(rows[1].detail() && rows[2].cells.iter().all(words))
+}
+
+fn detect(
+    rows: &[Row],
+    start: usize,
+    limit: usize,
+    by_rows: &dyn Fn() -> bool,
+) -> Option<(usize, Region)> {
     let anchor = &rows[start];
     let header = &rows[start - 1];
     if !anchor.detail() || !header.near(anchor) || header.detail() {
@@ -119,6 +137,10 @@ fn detect(rows: &[Row], start: usize, limit: usize) -> Option<(usize, Region)> {
         end += 1;
     }
     if end - start < 3 || (end - start + 2) * n > limit {
+        return None;
+    }
+    // The page has a reading with the whole table.
+    if skip == 0 && start >= 3 && inside(&rows[start - 3..start], anchor) && by_rows() {
         return None;
     }
     // Reject adjacent misaligned detail rows rather than silently making
@@ -204,7 +226,7 @@ fn detect(rows: &[Row], start: usize, limit: usize) -> Option<(usize, Region)> {
     ))
 }
 
-fn regions(items: &[&TextSpan], md: &str, limit: usize) -> Vec<Region> {
+fn regions(items: &[&TextSpan], md: &str, limit: usize, by_rows: &dyn Fn() -> bool) -> Vec<Region> {
     if !(12..=5000).contains(&items.len())
         || md.contains("](")
         || md.contains("<table")
@@ -224,7 +246,7 @@ fn regions(items: &[&TextSpan], md: &str, limit: usize) -> Vec<Region> {
     let mut result = Vec::new();
     let mut i = 1;
     while i < rows.len() {
-        if let Some((end, region)) = detect(&rows, i, limit) {
+        if let Some((end, region)) = detect(&rows, i, limit, by_rows) {
             result.push(region);
             i = end + 1;
         } else {
@@ -237,8 +259,16 @@ fn regions(items: &[&TextSpan], md: &str, limit: usize) -> Vec<Region> {
 // An incomplete rectangle often outlines just the middle of a table.
 // Extend a lattice only when its columns and its rows form a contiguous
 // submatrix of the larger grid. Never replace a declared spanning cell.
-pub fn supplement(regions_out: &mut Vec<Region>, items: &[&TextSpan], md: &str, limit: usize) {
-    for larger in regions(items, md, limit) {
+///
+/// `by_rows`: whether there is a reading of the page by the rows of its tables.
+pub fn supplement(
+    regions_out: &mut Vec<Region>,
+    items: &[&TextSpan],
+    md: &str,
+    limit: usize,
+    by_rows: &dyn Fn() -> bool,
+) {
+    for larger in regions(items, md, limit, by_rows) {
         // If the original representation already kept each ordinary
         // data row intact, keep its prose, headings and reading order.
         if regions_out.is_empty()
@@ -289,5 +319,70 @@ pub fn supplement(regions_out: &mut Vec<Region>, items: &[&TextSpan], md: &str, 
             regions_out.retain(|r| !overlaps(r));
             regions_out.push(larger);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many rows the tables of amounts have, if the page has a reading by its rows or none.
+    fn found(rows: &[[&str; 3]], by_rows: bool) -> Vec<usize> {
+        let mut spans = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            for (text, x) in row.iter().zip([72., 250., 400.]) {
+                spans.push(TextSpan {
+                    text: text.to_string(),
+                    bbox: Rect::new(x, 700. - 12. * i as f32, 5. * text.len() as f32, 10.),
+                    font_size: 10.,
+                    ..Default::default()
+                });
+            }
+        }
+        let items: Vec<_> = spans.iter().collect();
+        let tables = regions(&items, "", 1000, &|| by_rows);
+        tables.iter().map(|table| table.fields.len()).collect()
+    }
+
+    const AMOUNTS: [[&str; 3]; 3] = [
+        ["prior deviation", "0.1", "0.01"],
+        ["dropout rate", "0.001", "0.002"],
+        ["random sign", "0.5", "1.0"],
+    ];
+
+    #[test]
+    fn a_row_in_the_middle_of_a_table_is_no_header() {
+        let words = [
+            ["alpha initializer", "trainable normal", "trainable cauchy"],
+            [
+                "alpha regularizer",
+                "normal divergence",
+                "cauchy divergence",
+            ],
+            ["gamma initializer", "trainable normal", "trainable cauchy"],
+        ];
+        let long = [&words[..], &AMOUNTS].concat();
+        assert!(found(&long, true).is_empty());
+        // A part of the table is better than none of it.
+        assert_eq!(found(&long, false), [4]);
+        // One row above can be the first line of a header.
+        assert_eq!(found(&long[1..], true), [4]);
+    }
+
+    #[test]
+    fn a_row_of_words_below_amounts_is_a_header() {
+        let ages = [
+            ["Female", "5", "5%"],
+            ["All", "105", "100%"],
+            ["Age", "Number", "Percent"],
+            ["14 to 25 years", "25", "25%"],
+            ["26 to 37 years", "36", "35%"],
+            ["38 years and more", "41", "40%"],
+        ];
+        assert_eq!(found(&ages, true), [4]);
+        // A row without some of its amounts is none.
+        let mut sums = ages;
+        sums[2] = ["Between the parts", "-", "12"];
+        assert!(found(&sums, true).is_empty());
     }
 }
