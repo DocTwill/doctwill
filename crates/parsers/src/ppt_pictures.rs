@@ -696,15 +696,16 @@ pub(crate) fn fill(body: &[u8]) -> Option<(usize, bool)> {
 /// whether it is filled counts as such, unless it is `held` by a place of the master.
 pub(crate) fn covers(body: &[u8], held: bool) -> bool {
     let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
-    let (mut filled, mut opaque) = (!held, true);
+    let (mut filled, mut opaque, mut picture) = (!held, true, false);
     for (property, complex, value) in properties(tables) {
         match property {
+            PIB if !complex => picture |= value != 0,
             FILL_OPACITY if !complex => opaque = value >= OPAQUE,
             FILL_FLAGS if !complex && value & USES_FILLED != 0 => filled = value & FILLED != 0,
             _ => {}
         }
     }
-    filled && opaque || pib(body).is_some()
+    filled && opaque || picture
 }
 
 /// Whether a slide is hidden, as its `SlideShowSlideInfoAtom` says ([MS-PPT] 2.13.24).

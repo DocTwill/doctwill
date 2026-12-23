@@ -152,7 +152,10 @@ impl Globals {
                 EOF => break,
                 0x0022 => globals.date1904 = word(data, 0) == Some(1),
                 // FONT
-                0x0031 => globals.fonts.add(data),
+                0x0031 => {
+                    let name = globals.brief(data.get(14..));
+                    globals.fonts.add(data, name.as_deref());
+                }
                 // The name of who wrote it. xlwt, which calculates nothing, leaves out its length.
                 0x005c => {
                     let count = word(data, 0).map_or(0, usize::from);

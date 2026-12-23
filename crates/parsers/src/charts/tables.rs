@@ -345,8 +345,10 @@ pub(super) struct Chart {
     details: String,
     sources: String,
     tables: Vec<Table>,
-    /// Paragraphs of text boxes drawn on the chart.
+    /// Its trend lines, and paragraphs of text boxes drawn on the chart.
     pub notes: Vec<String>,
+    /// How many trend lines show their equation, or how well they fit, and the file does not hold it.
+    pub fitted: usize,
     /// Warnings about parts that were too large to read.
     pub skipped: Vec<String>,
     /// Names and ranges for the metadata, given out once for each chart part.
@@ -419,6 +421,24 @@ impl Chart {
         if plan.omitted_series > 0 {
             details.push(format!("Series left out: {}.", plan.omitted_series));
         }
+        let mut notes = Vec::new();
+        for s in &plan.series {
+            let lines = s.trends.iter().map(|line| {
+                let name = Some(&line.name).filter(|name| **name != s.name);
+                let parts = name.into_iter().chain([&line.kind, &line.label]);
+                let parts = parts.map(String::as_str).filter(|part| !part.is_empty());
+                parts.collect::<Vec<_>>().join(", ")
+            });
+            let lines: Vec<_> = lines.collect();
+            let what = match lines.len() {
+                0 => continue,
+                1 => "Trend line",
+                _ => "Trend lines",
+            };
+            notes.push(format!("{what} of {}: {}", s.name, lines.join("; ")));
+        }
+        let fitted = plan.series.iter().flat_map(|s| &s.trends);
+        let fitted = fitted.filter(|line| line.fitted).count();
         let series = plan.series.iter().map(|s| {
             let [categories, values, sizes] = ranges(s);
             json!({"name": scripts::plain(&s.name), "categories": categories, "values": values, "sizes": sizes,
@@ -434,7 +454,8 @@ impl Chart {
             kinds: plan.kinds.join(", "),
             title: plan.title,
             tables,
-            notes: Vec::new(),
+            notes,
+            fitted,
             skipped: Vec::new(),
         }
     }

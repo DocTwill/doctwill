@@ -117,6 +117,44 @@ def test_workbook_charts_leave_out_points_of_hidden_rows_and_columns():
     assert [len(c["series"]) for c in doc.metadata["charts"]] == [1, 2]
 
 
+def test_a_chart_tells_its_trend_lines_below_the_table():
+    """With the name that somebody gave to one, its kind, and the text beside it if the file holds one."""
+    xlsxwriter = pytest.importorskip("xlsxwriter")
+    lines = [
+        {"type": "linear", "display_equation": True},
+        {"type": "moving_average", "period": 2, "name": "Two months"},
+        {"type": "polynomial", "order": 3},
+        {"type": "log", "name": "secret line"},
+    ]
+    f = io.BytesIO()
+    with xlsxwriter.Workbook(f) as wb:
+        data = wb.add_worksheet("Data")
+        data.write_row(0, 0, ["Month", "Bolts", "Nuts", "Screws", "Tacks"])
+        for row in range(1, 4):
+            data.write_row(row, 0, [f"M{row}", row, 5 - row, row * row, 7])
+        data.set_column("E:E", None, None, {"hidden": True})
+        chart = wb.add_chart({"type": "line"})
+        for column, line in zip("BCDE", lines, strict=True):
+            values = {"categories": "=Data!$A$2:$A$4", "values": f"=Data!${column}$2:${column}$4"}
+            chart.add_series({"name": f"=Data!${column}$1", **values, "trendline": line})
+        chart.set_x_axis({"name": "m", "name_font": {"name": "Symbol"}})
+        data.insert_chart("G2", chart)
+    told = "| M3 | 3 | 2 | 9 |\n\nTrend line of Bolts: linear{}\n\n"
+    told += "Trend line of Nuts: Two months, moving average of 2 points\n\n"
+    told += "Trend line of Screws: polynomial of order 3"
+    plain = doctwill.load_bytes("data.xlsx", f.getvalue()).content
+    assert plain.endswith(told.format("")) and "secret" not in plain and "| μ | Bolts | Nuts |" in plain
+    # Somebody typed a text in the place of the equation.
+    part = "xl/charts/chart1.xml"
+    xml = zipfile.ZipFile(f).read(part).decode()
+    typed = '<a:p><a:r><a:t>y = 2x</a:t></a:r><a:r><a:rPr baseline="30000"/><a:t>2</a:t></a:r></a:p>'
+    label = f'<c:trendlineLbl><c:tx><c:rich><a:bodyPr xmlns:a="{MAIN}"/>{typed}</c:rich></c:tx>'
+    assert xml.count("<c:trendlineLbl>") == 1
+    package = changed(f.getvalue(), part, xml.replace("<c:trendlineLbl>", label))
+    content = doctwill.load_bytes("data.xlsx", package).content
+    assert content.endswith(told.format(", y = 2x<sup>2</sup>")), content
+
+
 def embedded_rows_hidden(package, rows, *, plot_hidden=False, padding=0):
     """Hide rows of the workbooks embedded in a package, and let its charts draw hidden cells.
     `padding` spaces go into each sheet of those workbooks."""

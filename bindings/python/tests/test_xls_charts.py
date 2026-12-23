@@ -13,6 +13,7 @@ import struct
 import doctwill
 import pytest
 from test_old_workbooks import BOF, DAY, STOCK, book, cell, drawn, placed, places, rows, series, stands, text
+from test_raised_text import FONTS
 from test_xls_shapes import box
 
 RULE = "| --- | --- | --- |"
@@ -23,14 +24,45 @@ def lying(sheet, top, bottom, column):
     return b"\x3b" + struct.pack("<5H", sheet, top, bottom, column, column)
 
 
-def prices(sheet=0, last=2, **options):
-    """A chart of the prices and counts of the stock."""
+def prices(sheet=0, last=2, trends=(), **options):
+    """A chart of the prices and counts of the stock, and the lines through its points."""
     names = (2, lying(sheet, 1, last, 0))
     lines = [
         series(name, (1, lying(sheet, 1, last, c)), names, order=c - 1, number=c - 1, count=last)
         for c, name in enumerate(STOCK[0][1:], 1)
     ]
-    return drawn(*lines, **options)
+    return drawn(*lines, *trends, **options)
+
+
+def trend(parent, kind, order=1, *, name=None, shows=(0, 0)):
+    """A line through the points of a series, which is counted from one. In the file it is a series of its own.
+    `shows` says whether its equation stands beside it, and how well it fits."""
+    return [
+        (0x1003, struct.pack("<6H", 3, 1, 0, 0, 1, 0)),
+        (0x1033, b""),
+        (0x1051, struct.pack("<BBHHH", 0, 1, 0, 0, 0)),
+        *([(0x100D, b"\0\0" + text(name, "<B"))] if name else []),
+        (0x104A, struct.pack("<H", parent)),
+        (0x104B, struct.pack("<BBd2B2d", kind, order, 0, *shows, 0, 0)),
+        (0x1034, b""),
+    ]
+
+
+def words(about, said, number=0, *, flags=0, font=None, runs=()):
+    """A text of a chart: its title (1), that of an axis (2, 3) or what stands beside a series (4), which is counted
+    from zero. 0x10 among the flags says that Excel writes it itself."""
+    looks = [(0x1026, struct.pack("<H", font))] if font is not None else []
+    if runs:
+        own = b"".join(struct.pack("<HH", *run) for run in runs)
+        looks.append((0x1050, struct.pack("<H", len(runs)) + own))
+    return [
+        (0x1025, bytes(24) + struct.pack("<H", flags) + bytes(6)),
+        (0x1033, b""),
+        *looks,
+        (0x100D, b"\0\0" + text(said, "<B")),
+        (0x1027, struct.pack("<3H", about, number, 0xFFFF)),
+        (0x1034, b""),
+    ]
 
 
 def kept(kind, *columns):
@@ -290,6 +322,59 @@ def test_a_sheet_that_is_a_chart(tmp_path):
         and "Bolts sell best" in passage["text"]
         and "| Nut | 0.5 | 30 |" in passage["text"]
     )
+
+
+def test_a_chart_tells_its_trend_lines_below_the_table(tmp_path):
+    """With the name that somebody gave to one, its kind, and the text beside it. The file does not hold an equation
+    that Excel writes itself."""
+    lines = [
+        trend(1, 0, shows=(1, 1)),
+        trend(2, 4, 2, name="Two months"),
+        trend(2, 0, 3, shows=(1, 0)),
+        trend(1, 2, name="Price"),
+    ]
+    beside = [
+        *words(4, "y = 2x + 1\nR2 = 0.97", 2, runs=[(12, 5), (13, 0)]),
+        *words(4, "not shown", 3),
+        *words(4, "y = 9x", 4, flags=0x10),
+    ]
+    sheet = ("Lager", 0, [*rows(STOCK), *placed(prices(trends=lines, kept=beside))])
+    data = book(sheet, more=FONTS, tail=places(0))
+    told = (
+        "| Nut | 0.5 | 30 |\n\n"
+        "Trend lines of Price: linear, y = 2x + 1 R<sup>2</sup> = 0.97; logarithmic\n\n"
+        "Trend lines of Count: Two months, moving average of 2 points; polynomial of order 3"
+    )
+    doc = doctwill.load_bytes("lager.xls", data)
+    assert doc.content.endswith(told), doc.content
+    assert [line["name"] for line in doc.metadata["charts"][0]["series"]] == ["Price", "Count"]
+    (passage,) = [chunk for chunk in ingest(tmp_path, data).chunks if chunk["kind"] == "chart"]
+    assert passage["text"].endswith(told.replace("\n\n", "\n"))
+
+
+def test_a_trend_line_does_not_show_without_its_series(tmp_path):
+    lines = [trend(2, 0, name="secret line", shows=(1, 1)), trend(9, 0, name="secret too")]
+    chart = prices(trends=lines, kept=words(4, "y = 777123x", 2))
+    sheet = [hidden_column(2), *rows([["Part", "Price", "x"], *STOCK[1:]]), *placed(chart)]
+    said = told(tmp_path, book(("Lager", 0, sheet), tail=places(0)))
+    assert "| Nut | 0.5 |" in said and "Trend" not in said and "secret" not in said and "777123" not in said
+
+
+def test_the_texts_of_a_chart_show_the_signs_of_their_fonts():
+    """Letters in the font Symbol are Greek letters and signs."""
+    fonts = [
+        (0x0031, struct.pack("<5H4x", 200, 0, 0x7FFF, 400, look) + text(name, "<B"))
+        for look, name in ((0, "Arial"), (0, "Symbol"), (2, "Arial"))
+    ]
+    titles = [
+        *words(1, "Loss by DI (Amps)", runs=[(0, 0), (8, 1), (9, 0)]),
+        *words(2, "\xf2B3dl (T/m)", runs=[(0, 1), (1, 0), (2, 2), (3, 0)]),
+        *words(3, "m", font=1),
+    ]
+    data = book(("Lager", 0, [*rows(STOCK), *placed(prices(kept=titles))]), more=fonts, tail=places(0))
+    drawing = doctwill.load_bytes("lager.xls", data).content.split("## ")[1]
+    assert drawing.startswith("Column chart: Loss by ΔI (Amps)\n\n")
+    assert "Value axis: ∫B<sub>3</sub>dl (T/m)." in drawing and "| μ | Price | Count |" in drawing
 
 
 def test_charts_of_a_sheet_come_from_the_top_to_the_bottom():

@@ -17,6 +17,7 @@ pub(crate) use sheets::{Old, Sheets, old};
 use crate::{
     display::{self, Style, decoded},
     sheet_media::links,
+    symbol_fonts::{self, Font},
     visibility::flagged,
 };
 use calamine::DataRef;
@@ -27,6 +28,7 @@ use doctwill_core::{
 use ooxml_numfmt::{DateSystem, FormatOptions};
 use roxmltree::Node;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{Read, Seek},
 };
@@ -118,6 +120,43 @@ struct Series<'a> {
     shown: Cells,
     /// The sources of the labels, values and sizes as the file writes them.
     ranges: [&'a str; 3],
+    trends: Vec<Trend>,
+}
+
+/// A line that the program draws through the points of a series.
+struct Trend {
+    /// Its name, if somebody gave it one.
+    name: String,
+    kind: String,
+    /// What stands beside it, if the file holds that.
+    label: String,
+    /// The program writes the equation there, or how well it fits.
+    fitted: bool,
+}
+
+impl Trend {
+    fn new(line: Node<'_, '_>) -> Self {
+        let own = child(line, "name").and_then(|name| name.text());
+        let count = |name| setting(line, name).and_then(|n| n.parse::<u8>().ok());
+        let kind = match setting(line, "trendlineType") {
+            Some("exp") => "exponential".into(),
+            Some("log") => "logarithmic".into(),
+            Some("power") => "power".into(),
+            Some("poly") => format!("polynomial of order {}", count("order").unwrap_or(2)),
+            Some("movingAvg") => {
+                format!("moving average of {} points", count("period").unwrap_or(2))
+            }
+            _ => "linear".into(),
+        };
+        let told = flag(line, "dispEq") || flag(line, "dispRSqr");
+        let label = words(child(line, "trendlineLbl").filter(|_| told));
+        Self {
+            name: own.map(one_line).unwrap_or_default(),
+            kind,
+            fitted: told && label.is_empty(),
+            label,
+        }
+    }
 }
 
 impl Series<'_> {
@@ -140,6 +179,8 @@ struct Plan<'a> {
     axes: Vec<String>,
     series: Vec<Series<'a>>,
     omitted_series: usize,
+    /// How many trend lines the series have. One counts as a series.
+    trends: usize,
 }
 
 impl Plan<'_> {
@@ -219,13 +260,15 @@ fn list<'a>(owner: Option<Node<'a, '_>>) -> Result<List<'a>> {
     })
 }
 
-/// Typed text, with paragraphs and line breaks as spaces, and with [marks](scripts) around what
-/// stands higher or lower than the rest. Office writes a placeholder such as `[VALUE]` for a field,
-/// which `resolve` may replace. Nothing is added once the text is longer than `room`.
+/// Typed text, with paragraphs and line breaks as spaces, with the signs of symbol fonts, and with
+/// [marks](scripts) around what stands higher or lower than the rest. Office writes a placeholder such
+/// as `[VALUE]` for a field, which `resolve` may replace. Nothing is added once the text is longer than
+/// `room`.
 fn typed<'s>(rich: Node<'_, '_>, room: usize, resolve: impl Fn(&str) -> Option<&'s str>) -> String {
     let mut text = String::new();
-    // The run of the last look, if that raises or lowers it. A look stands before the texts of
-    // its run, which can be too many for each of them to search the run.
+    // The run of the last look, whether that raises or lowers it, and the symbol fonts that it
+    // names for letters and for signs. A look stands before the texts of its run, which can be too
+    // many for each of them to search the run.
     let mut last = None;
     for node in rich.descendants() {
         if text.len() > room {
@@ -233,16 +276,25 @@ fn typed<'s>(rich: Node<'_, '_>, room: usize, resolve: impl Fn(&str) -> Option<&
         }
         match node.tag_name().name() {
             "p" | "br" => text.push(' '),
-            "rPr" => last = node.parent().zip(raised(node)),
+            "rPr" => {
+                let font = |name| Font::named(child(node, name)?.attribute("typeface")?);
+                let fonts = [font("latin"), font("sym")];
+                last = node.parent().map(|run| (run, raised(node), fonts));
+            }
             "t" => {
                 let run = node.parent();
                 let field = run.filter(|p| p.tag_name().name() == "fld");
                 let value = field.and_then(|f| resolve(f.attribute("type")?));
                 let words = value.or(node.text()).unwrap_or("");
-                let script = last.filter(|(of, _)| run == Some(*of));
+                let look = last.filter(|(of, ..)| run == Some(*of));
+                let (_, script, fonts) = look.unwrap_or((node, None, [None; 2]));
+                let words = match fonts {
+                    [None, None] => Cow::Borrowed(words),
+                    [letters, signs] => symbol_fonts::drawn(words, letters, signs).into(),
+                };
                 match script.filter(|_| !words.trim().is_empty()) {
-                    Some((_, script)) => text.push_str(&script.mark(words)),
-                    None => text.push_str(words),
+                    Some(script) => text.push_str(&script.mark(&words)),
+                    None => text.push_str(&words),
                 }
             }
             _ => (),
@@ -669,6 +721,7 @@ fn classic<'a>(
                 stored: [stored, behind],
                 shown: Cells::new(),
                 ranges: [labels.range, values.range, sizes.range],
+                trends: Vec::new(),
             };
             item.shown = printed(
                 series,
@@ -704,6 +757,11 @@ fn classic<'a>(
                 if item.values.is_empty() && (valued || names.all(Cells::is_empty)) {
                     continue;
                 }
+            }
+            if !item.values.is_empty() {
+                let lines = children(series, "trendline").take(MAX_SERIES - plan.trends);
+                item.trends = lines.map(Trend::new).collect();
+                plan.trends += item.trends.len();
             }
             plan.series.push(item);
         }
@@ -762,7 +820,7 @@ fn load<R: Read + Seek>(
     let mut chart = read(&part_text(zip, part)?, dates, sheets)?;
     // Text boxes that cannot be read leave the chart as it is.
     match notes(zip, part) {
-        Ok(notes) => chart.notes = notes,
+        Ok(notes) => chart.notes.extend(notes),
         Err(error @ Error::Limit(..)) => {
             chart
                 .skipped

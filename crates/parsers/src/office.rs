@@ -1008,6 +1008,13 @@ fn read(
                 _ => None,
             };
             if let Some(chart) = name.and_then(|name| session.charts.named(name)) {
+                if let Element::Image(Image {
+                    data: Some(data), ..
+                }) = &item
+                {
+                    let read = || crate::media::fits(out, data);
+                    session.charts.fit(chart, data, read);
+                }
                 let write = |out: &mut _| session.charts.emit(chart, out, &source, None);
                 match &mut lost {
                     Some((_, count, _)) => *count += 1,

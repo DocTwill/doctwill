@@ -54,6 +54,8 @@ const EMPTY: &str = "<chartSpace/>";
 pub(crate) struct StandIns {
     mark: String,
     charts: Vec<Chart>,
+    /// What each picture says about the trend lines of a chart, by its digest.
+    fits: HashMap<String, Vec<String>>,
 }
 
 /// A run, or a fallback that repeats the choice before it for older readers.
@@ -318,7 +320,7 @@ impl StandIns {
         if !chart.tells() {
             return None;
         }
-        chart.notes = notes;
+        chart.notes.extend(notes);
         chart.blocks_told = true;
         if self.charts.is_empty() {
             self.mark = format!("{}:", doctwill_core::sha256(part.as_bytes()));
@@ -334,6 +336,18 @@ impl StandIns {
             .parse()
             .ok()
             .filter(|&number| number < self.charts.len())
+    }
+
+    /// Adds what the picture of a chart says about its trend lines, where the file has no text for it.
+    pub fn fit(&mut self, chart: usize, picture: &[u8], read: impl FnOnce() -> Vec<String>) {
+        let chart = &mut self.charts[chart];
+        let lines = std::mem::take(&mut chart.fitted);
+        if lines > 0 {
+            // Many charts can have one picture.
+            let said = self.fits.entry(doctwill_core::sha256(picture));
+            let said = said.or_insert_with(read);
+            chart.notes.extend(said.iter().take(2 * lines).cloned());
+        }
     }
 
     /// Take the marks out of rendered text. Returns the charts they stand for.

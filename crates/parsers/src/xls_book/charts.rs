@@ -159,6 +159,19 @@ struct Series {
     order: u16,
     /// It is a trend line or belongs to error bars.
     extra: bool,
+    /// The number of the series that it is about, counted from one
+    parent: u16,
+    trend: Option<Trend>,
+}
+
+/// A line that the program draws through the points of a series.
+#[derive(Clone, Copy)]
+struct Trend {
+    kind: u8,
+    /// The order of a polynomial, or how many points a moving average takes
+    order: u8,
+    /// Whether its equation shows, and how well it fits.
+    shows: [bool; 2],
 }
 
 /// What stands at one point of a series, or at all of them.
@@ -202,6 +215,8 @@ pub(super) struct Chart {
     axes: Vec<Axis>,
     groups: Vec<Group>,
     series: Vec<Series>,
+    /// The numbers of the trend lines, each behind that of the series it is about.
+    trends: Vec<(usize, usize)>,
     labels: Vec<Label>,
     /// Texts that somebody put on it.
     pub notes: Vec<String>,
@@ -212,7 +227,8 @@ pub(super) struct Chart {
 struct Text {
     flags: u16,
     value: bool,
-    /// The fonts of its letters
+    /// The font of its letters, and those of some
+    font: Option<u16>,
     runs: Vec<Run>,
     string: Option<String>,
     format: Option<u16>,
@@ -282,6 +298,12 @@ impl Chart {
                 0x1050 if owner == Some(TEXT) => {
                     if let Some(text) = texts.last_mut() {
                         text.runs = runs(data);
+                    }
+                }
+                // FONTX
+                0x1026 if owner == Some(TEXT) => {
+                    if let Some(text) = texts.last_mut() {
+                        text.font = word(data, 0);
                     }
                 }
                 // BRAI
@@ -364,6 +386,20 @@ impl Chart {
                 0x104a => {
                     if let Some(series) = chart.series.last_mut() {
                         series.extra = true;
+                        series.parent = flags(0);
+                    }
+                }
+                // SERAUXTREND
+                0x104b => {
+                    if let (Some(series), Some(data)) =
+                        (chart.series.last_mut(), data.first_chunk::<12>())
+                    {
+                        series.extra = true;
+                        series.trend = Some(Trend {
+                            kind: data[0],
+                            order: data[1],
+                            shows: [data[10] != 0, data[11] != 0],
+                        });
                     }
                 }
                 AXIS_PARENT => parent = flags(0) & 1,
@@ -464,6 +500,12 @@ impl Chart {
         chart.labels.reverse();
         chart.labels.sort_by_key(place);
         chart.labels.dedup_by_key(|label| place(label));
+        let lines = chart.series.iter().enumerate();
+        let lines = lines.filter(|(_, series)| series.extra && series.trend.is_some());
+        let lines =
+            lines.filter_map(|(own, line)| Some((usize::from(line.parent).checked_sub(1)?, own)));
+        chart.trends = lines.collect();
+        chart.trends.sort_unstable();
         chart
     }
 
@@ -477,7 +519,7 @@ impl Chart {
     fn text(&mut self, text: Text, parent: u16, fonts: &Fonts) {
         let deleted = text.flags & 0x40 != 0;
         let string = text.string.filter(|string| !string.trim().is_empty());
-        let string = string.map(|string| fonts.marked(&string, &text.runs).unwrap_or(string));
+        let string = string.map(|string| fonts.drawn(string, text.font, &text.runs));
         match text.link {
             Some([1, ..]) => (self.title, self.untitled) = (string.filter(|_| !deleted), deleted),
             Some([kind @ (2 | 3 | 7), ..]) if !deleted => {
@@ -712,6 +754,7 @@ impl Chart {
             let [name, values, categories, sizes] = &series.sources;
             name.name(parts, room);
             self.labels(parts, globals, group, index, room);
+            self.trends(parts, index);
             let (across, up) = if xy { ("xVal", "yVal") } else { ("cat", "val") };
             for (tag, source) in [(across, categories), (up, values), ("bubbleSize", sizes)] {
                 source.list(parts, globals, tag, room)?;
@@ -729,6 +772,48 @@ impl Chart {
         }
         parts.write(format_args!("</c:{kind}>"));
         Ok(())
+    }
+
+    /// The lines through the points of a series, each with its name and what stands beside it.
+    fn trends(&self, parts: &mut Parts, series: usize) {
+        let first = self.trends.partition_point(|&(parent, _)| parent < series);
+        let own = self.trends[first..]
+            .iter()
+            .take_while(|&&(parent, _)| parent == series);
+        for &(_, number) in own {
+            let line = &self.series[number];
+            let Some(Trend { kind, order, shows }) = line.trend else {
+                continue;
+            };
+            let kind = match kind {
+                0 if order < 2 => "linear",
+                0 => "poly",
+                1 => "exp",
+                2 => "log",
+                3 => "power",
+                4 => "movingAvg",
+                _ => continue,
+            };
+            parts.raw(b"<c:trendline>");
+            if let Some(name) = &line.sources[0].text {
+                parts.raw(b"<c:name>");
+                parts.value(name);
+                parts.raw(b"</c:name>");
+            }
+            let [equation, fit] = shows.map(u8::from);
+            parts.write(format_args!(
+                "<c:trendlineType val=\"{kind}\"/><c:order val=\"{order}\"/><c:period val=\"{order}\"/>\
+                 <c:dispRSqr val=\"{fit}\"/><c:dispEq val=\"{equation}\"/>"
+            ));
+            let label = self.labels.partition_point(|label| label.series <= number);
+            let label = self.labels[..label].last();
+            let label = label
+                .filter(|label| label.series == number && label.point.is_none() && !label.deleted);
+            if let Some(text) = label.and_then(|label| label.text.as_ref()) {
+                words(parts, "trendlineLbl", text);
+            }
+            parts.raw(b"</c:trendline>");
+        }
     }
 
     /// What is printed at the points of a series.
