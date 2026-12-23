@@ -543,9 +543,12 @@ impl<'a> Cutter<'a, '_> {
     /// reaches across, no label at the left names some rows at the right, and these have labels of
     /// their own.
     fn seam(&self, lines: &[Line<'a>], top: usize, runs: &[Run]) -> Option<(u32, u32)> {
-        let mut filled = std::collections::BTreeSet::new();
-        for line in lines {
-            filled.extend(line.cells.iter().map(|cell| cell.column));
+        // The filled columns, each with its first line and the number of its cells.
+        let mut filled = std::collections::BTreeMap::new();
+        for (at, line) in lines.iter().enumerate() {
+            for cell in line.cells {
+                filled.entry(cell.column).or_insert((at, 0)).1 += 1;
+            }
         }
         let (first, last) = (lines.first()?.row, lines.last()?.row);
         let runs: Vec<_> = runs.iter().filter(|run| run.line >= top).collect();
@@ -555,16 +558,43 @@ impl<'a> Cutter<'a, '_> {
                 let after = filled.range(run.right + 1..).next();
                 let before = filled.range(..run.left).next_back();
                 [
-                    after.map(|&right| (run.right, right)),
-                    before.map(|&left| (left, run.left)),
+                    after.map(|(&right, _)| (run.right, right)),
+                    before.map(|(&left, _)| (left, run.left)),
                 ]
             })
             .flatten()
             .collect();
         seams.sort_unstable();
         seams.dedup();
+        let mut starts: Vec<_> = runs.iter().map(|run| run.left).collect();
+        starts.sort_unstable();
+        // Right behind the last of three names or more, without a gap and with nothing above them, stand
+        // notes to the rows: in one column, in several in which the line of the names goes on, or in one
+        // beside most of the rows with hardly a cell behind it.
+        let notes = |left: u32, right: u32| {
+            let mut last = left;
+            let behind = filled.range(right..).take_while(|&(&column, _)| {
+                let on = !self.apart(last, column) && starts.binary_search(&column).is_err();
+                last = column;
+                on
+            });
+            let behind: Vec<_> = behind.collect();
+            let all: usize = behind.iter().map(|(_, column)| column.1).sum();
+            let one = behind.first().map_or(0, |(_, column)| column.1);
+            let goes_on = |run: &Run| {
+                let line = run.line - top;
+                let rows = lines.len() - line - 1;
+                let alone = all == one || 4 * (all - one) <= one && 2 * one >= rows;
+                let named = |column| cell_at(&lines[line], column).is_some_and(is_label);
+                let mut columns = behind.iter();
+                columns.all(|&(&column, &(first, _))| first >= line && (alone || named(column)))
+            };
+            let ends = |run: &&&Run| run.right == left && run.right > run.left + 1;
+            !behind.is_empty() && runs.iter().filter(ends).any(|run| goes_on(run))
+        };
         seams.into_iter().find(|&(left, right)| {
-            let crossed = runs.iter().any(|r| r.left <= left && r.right >= right)
+            let crossed = notes(left, right)
+                || runs.iter().any(|r| r.left <= left && r.right >= right)
                 || self.block.merges.iter().any(|m| {
                     m.start.1 <= left
                         && m.start.0 <= last
