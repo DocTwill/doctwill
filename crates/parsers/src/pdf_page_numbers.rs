@@ -75,7 +75,7 @@ fn behind<'a>(text: &'a str, words: &[&str]) -> Option<&'a str> {
             let next = rest.next();
             next.is_some_and(|d| d == c || d.to_lowercase().eq([c]))
         };
-        word.chars().all(same).then(|| rest.as_str())
+        word.chars().all(same).then_some(rest.as_str())
     })
 }
 
