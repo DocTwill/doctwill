@@ -19,12 +19,33 @@ type Found = Peekable<IntoIter<(usize, looks::Found)>>;
 /// How the headings look that a style names. The tree of a document leaves that out.
 #[derive(Default)]
 pub(super) struct Styled {
-    /// The size of text without a style.
+    /// The size of text without a style, as the tree gives it.
     plain: u32,
     /// The look of each level. Of several styles for one, that of most paragraphs.
-    levels: HashMap<u8, Run>,
+    levels: HashMap<u8, Own>,
     /// The look of a level that is missing here is not known.
     partial: bool,
+    old: Old,
+}
+
+/// What the styles of an old file say. Its tree says how letters look by themselves, and gives no size
+/// where that is all.
+#[derive(Default)]
+pub(super) struct Old {
+    /// The size of text without a style
+    pub usual: u32,
+    /// The look of each level of headings
+    pub levels: HashMap<u8, Own>,
+    /// The other styles that are in use, by their names
+    pub others: HashMap<String, Own, RandomState>,
+}
+
+/// How a style lets its paragraphs look.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Own {
+    pub letters: Run,
+    /// The tree of an old file does not say this. That of a new one does.
+    pub centred: bool,
 }
 
 impl Styled {
@@ -52,7 +73,7 @@ impl Styled {
         let look = |style: Option<&str>| {
             let look = sheet.effective_run_properties(style, None);
             let line = |line| !matches!(line, None | Some(UnderlineType::None));
-            Run {
+            let letters = Run {
                 bold: look.bold == Some(true),
                 italic: look.italic == Some(true),
                 underlined: line(look.underline),
@@ -62,31 +83,51 @@ impl Styled {
                     .and_then(|color| color.resolve_opt(doc.theme.as_ref()))
                     .map(|color| color.0),
                 ..Run::default()
+            };
+            Own {
+                letters,
+                centred: false,
             }
         };
         let levels = most.into_iter();
         Self {
-            plain: look(None).size,
+            plain: look(None).letters.size,
             levels: levels
                 .map(|(level, (_, style))| (level, look(Some(style))))
                 .collect(),
-            partial: false,
+            ..Self::default()
         }
     }
 
-    /// The looks of an old file, whose runs state no size if it is that of the usual text.
-    pub(super) fn old(levels: HashMap<u8, Run>) -> Self {
+    /// The looks of an old file, if its styles could be read.
+    pub(super) fn old(old: Option<Old>) -> Self {
+        let partial = old.is_none();
+        let mut old = old.unwrap_or_default();
         Self {
             plain: 0,
-            levels,
-            partial: true,
+            levels: take(&mut old.levels),
+            partial,
+            old,
         }
     }
 
-    /// The look of a part of a heading, with what the part says itself.
-    fn run(&self, level: u8, own: Run) -> Run {
-        let Some(style) = self.levels.get(&level) else {
-            return own;
+    /// Whether a paragraph stands in the middle, with what it says itself.
+    fn centred(style: Option<&Own>, own: Option<&ParagraphAlignment>) -> bool {
+        match own {
+            Some(own) => *own == ParagraphAlignment::Center,
+            None => style.is_some_and(|style| style.centred),
+        }
+    }
+
+    /// The look of a part of a paragraph, with what the part says itself.
+    fn run(&self, style: Option<&Own>, own: Run) -> Run {
+        let Some(Own { letters: style, .. }) = style else {
+            let size = if own.size == 0 {
+                self.old.usual
+            } else {
+                own.size
+            };
+            return Run { size, ..own };
         };
         Run {
             bold: own.bold || style.bold,
@@ -219,14 +260,16 @@ impl<'a> Reader<'a> {
                     line.kind = Kind::Heading(1);
                     line.title = true;
                 }
-                line.centred = p.alignment == Some(ParagraphAlignment::Center);
                 line.other = entry || is("caption") || is("table of figures");
-                fill(&mut line, &p.content, |run| run);
+                let style = styled.old.others.get(style);
+                line.centred = Styled::centred(style, p.alignment.as_ref());
+                fill(&mut line, &p.content, |run| styled.run(style, run));
             }
             Element::Heading(h) => {
-                line.centred = h.alignment == Some(ParagraphAlignment::Center);
-                line.unsure = styled.partial && !styled.levels.contains_key(&h.level);
-                fill(&mut line, &h.content, |run| styled.run(h.level, run));
+                let style = styled.levels.get(&h.level);
+                line.unsure = styled.partial && style.is_none();
+                line.centred = Styled::centred(style, h.alignment.as_ref());
+                fill(&mut line, &h.content, |run| styled.run(style, run));
             }
             _ => {}
         }

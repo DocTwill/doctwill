@@ -752,7 +752,7 @@ fn read(
     let mut ir = outline.unwrap_or_else(|| document.tree());
     let styled = match (document.one().as_docx(), &mut labels) {
         (Some(doc), _) => unstyled::Styled::of(doc, &ir.sections),
-        (_, Some(labels)) => unstyled::Styled::old(labels.heads()),
+        (_, Some(labels)) => unstyled::Styled::old(labels.styles()),
         _ => unstyled::Styled::default(),
     };
     if let Some(doc) = document.one().as_docx() {
