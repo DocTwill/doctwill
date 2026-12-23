@@ -16,8 +16,8 @@ use doctwill_pdf::{
     pipeline::{
         HeadingMarks,
         converters::{
-            Items, Look, Run, Turn, adorned, depth, ends_clause, heads_nothing, list_sign,
-            may_mark, no_title, numbered_title, speaks, tick_box, turns, unmarked,
+            Items, Look, Run, Text, Turn, adorned, depth, ends_clause, heads_nothing, list_sign,
+            may_mark, no_title, numbered_title, speaks, tick_box, unmarked,
         },
     },
 };
@@ -925,7 +925,8 @@ impl Composer<'_> {
         for line in &mut lines {
             line.look_up(self.listed);
         }
-        let turns = turns(lines.iter().map(Line::runs));
+        let text = Text::of(lines.iter().map(Line::runs));
+        let turns = text.turns();
         let mut drops: Vec<f32> = lines
             .windows(2)
             .filter(|w| (w[0].em - w[1].em).abs() < 0.1 * w[0].em)

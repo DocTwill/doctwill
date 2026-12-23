@@ -30,6 +30,8 @@ const HANG: f32 = 6.;
 const INDENT: f32 = 3.;
 /// The letters that a label before an item can have.
 const LABEL: usize = 8;
+/// The lines that go on in other letters where these say nothing about the end of a title.
+const JUMPS: usize = 3;
 /// The middle dots of Japanese and Korean. Inside a name none of them may stand at the beginning of
 /// a line, so there it is the sign of an item.
 pub(super) const DOTS: [char; 3] = ['・', '･', 'ㆍ'];
@@ -437,6 +439,12 @@ impl Line {
     fn alike(&self, em: f32) -> bool {
         (self.em - em).abs() < 0.08 * em
     }
+
+    /// Whether the letters stay the same up to the next line: they have one size, and a line with
+    /// bold letters alone neither ends nor begins between the two.
+    fn same(&self, b: &Line) -> bool {
+        self.alike(b.em) && (self.bold.1 == b.bold.1 || self.tail == b.bold.0)
+    }
 }
 
 /// The lines of one column, from the top.
@@ -594,7 +602,13 @@ impl<'a> Column<'a> {
     fn wraps(&self, i: usize) -> bool {
         let (a, b) = (&self.lines[i - 1], &self.lines[i]);
         let width = a.x1 - a.x0;
-        let full = || width >= SHORT * a.em && self.room(i, self.edge(i)) < a.em;
+        // A title is as wide as itself. That it fills its line is seen by another one.
+        let shown = || {
+            let near = i.saturating_sub(EDGE)..self.lines.len().min(i + EDGE);
+            let other = |l: &Line| !std::ptr::eq(l, a) && l.x1 > a.x1 - a.em;
+            !a.bold.1 || b.bold.0 || self.lines[near].iter().any(other)
+        };
+        let full = || width >= SHORT * a.em && self.room(i, self.edge(i)) < a.em && shown();
         let on = b.small
             || a.cjk.1 && b.cjk.0 && self.stops(i)
             || a.bare.1 && b.bare.0 && self.filled(i) && (!a.rtl || self.stops(i));
@@ -790,33 +804,70 @@ pub(super) fn places(
         apart = false;
         lines.push(Line::of(i, &run));
     }
-    columns(lines, parted, &mut places);
+    mirror(&mut lines);
+    columns(&lines, parted, &mut places);
     places
 }
 
-/// What the lines of a text say about each of them, for a view that forms its lines itself. A line
-/// is given by its runs, and has at least one.
-pub fn turns<'a, L: IntoIterator<Item = Run<'a>>>(lines: impl Iterator<Item = L>) -> Vec<Turn> {
-    let mut count = 0;
-    let lines = lines.enumerate().filter_map(|(i, runs)| {
-        count = i + 1;
-        let mut runs = runs.into_iter();
-        let mut line = Line::of(i, &runs.next()?);
-        runs.for_each(|run| line.add(&run));
-        Some(line)
-    });
-    let lines = lines.collect();
-    let mut places = vec![None; count];
-    columns(lines, Vec::new(), &mut places);
-    let turn = |place: Option<Place>| place.map_or(Turn::Open, |place| place.turn);
-    places.into_iter().map(turn).collect()
+/// The lines of a text, for a view that forms its lines itself.
+#[derive(Debug)]
+pub struct Text {
+    lines: Vec<Line>,
+    /// With the lines that have no run.
+    count: usize,
 }
 
-/// Parts the lines where a column ends, or where something else stands before the lines in `parted`.
-fn columns(mut lines: Vec<Line>, parted: Vec<usize>, places: &mut [Option<Place>]) {
+impl Text {
+    /// A line is given by its runs.
+    pub fn of<'a, L: IntoIterator<Item = Run<'a>>>(lines: impl Iterator<Item = L>) -> Self {
+        let mut count = 0;
+        let lines = lines.enumerate().filter_map(|(i, runs)| {
+            count = i + 1;
+            let mut runs = runs.into_iter();
+            let mut line = Line::of(i, &runs.next()?);
+            runs.for_each(|run| line.add(&run));
+            Some(line)
+        });
+        let mut lines: Vec<_> = lines.collect();
+        mirror(&mut lines);
+        Self { lines, count }
+    }
+
+    /// What the lines say about each of them. A title in other letters can fill its line, and then
+    /// nothing but its letters shows that the text begins below it.
+    pub fn turns(&self) -> Vec<Turn> {
+        let mut places = vec![None; self.count];
+        columns(&self.lines, Vec::new(), &mut places);
+        let turn = |place: Option<Place>| place.map_or(Turn::Open, |place| place.turn);
+        let mut turns: Vec<Turn> = places.into_iter().map(turn).collect();
+        // On a scan the letters change within a sentence too, and say nothing.
+        let on = |pair: &&[Line]| matches!(turns[pair[1].first], Turn::On | Turn::Sure);
+        let pairs = || self.lines.windows(2).filter(on);
+        let inside = || pairs().filter(|pair| pair[1].small || pair[1].bare.0);
+        let jumps = inside().filter(|pair| !pair[0].same(&pair[1])).count();
+        if jumps >= JUMPS && 4 * jumps >= inside().count() {
+            return turns;
+        }
+        let ends = |pair: &&[Line]| !pair[1].small && !pair[0].same(&pair[1]);
+        let ends: Vec<usize> = pairs().filter(ends).map(|pair| pair[1].first).collect();
+        for i in ends {
+            if turns[i] == Turn::On {
+                turns[i] = Turn::Edge;
+            }
+        }
+        turns
+    }
+}
+
+/// Mirrors the places of the lines that are read from the right.
+fn mirror(lines: &mut [Line]) {
     for line in lines.iter_mut().filter(|line| line.rtl) {
         (line.x0, line.x1) = (-line.x1, -line.x0);
     }
+}
+
+/// Parts the lines where a column ends, or where something else stands before the lines in `parted`.
+fn columns(lines: &[Line], parted: Vec<usize>, places: &mut [Option<Place>]) {
     let mut parted = parted.into_iter().peekable();
     let mut from = 0;
     for to in 1..=lines.len() {

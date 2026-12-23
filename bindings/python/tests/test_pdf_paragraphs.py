@@ -375,6 +375,17 @@ def test_a_note_in_small_letters_on_the_lines_of_the_text(tmp_path, below):
     assert blocks(tmp_path)[-3:] == [WORDS, words, MORE]
 
 
+def test_a_title_as_wide_as_itself_fills_no_line(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30
+    for font, line in (("Times-Bold", "THE BOATS OF THE HARBOUR"), (FONT, "by the keeper of the light")):
+        canvas.setFont(font, SIZE)
+        canvas.drawString(LEFT, y, line)
+        y -= 13.2
+    canvas.save()
+    assert blocks(tmp_path)[-2:] == ["# THE BOATS OF THE HARBOUR", "by the keeper of the light"]
+
+
 def test_small_letters_behind_a_line_left_half_empty(tmp_path):
     entries = [
         "barge, a flat boat without a keel that brought the corn down the river to the door of the mill",
@@ -407,6 +418,25 @@ def test_a_title_in_bold_letters_that_fills_its_line(tmp_path):
     assert typed(tmp_path, [f"*{title}", *text]) == [f"# {title}", WORDS, MORE]
 
 
+@pytest.mark.parametrize(
+    "kind, below",
+    [(("Times-Bold", SIZE), True), ((FONT, 14), True), ((FONT, 14), False)],
+    ids=["bold below a table", "large below a table", "large"],
+)
+def test_only_its_letters_show_where_a_full_title_ends(tmp_path, kind, below):
+    title = "How the council of the lower harbour paid for the boats that nobody needed"
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 760.0
+    canvas.setFont(*kind)
+    canvas.drawString(LEFT, y, title)
+    canvas.setFont(FONT, SIZE)
+    for i, line in enumerate(broken(WORDS, canvas.stringWidth(title, *kind), SIZE)):
+        canvas.drawString(LEFT, y - 15 - 13.2 * i, line)
+    canvas.save()
+    head, text = blocks(tmp_path)[-2:]
+    assert (head.lstrip("# "), text) == (title, WORDS)
+
+
 PEOPLE = (
     "The report names Anna Miller of the lower harbour, Peter Weaver of the inn at the old bridge, "
     "Martha Smith of the school in Church Street, John Carter of the upper mill and Ellen Fisher of "
@@ -434,6 +464,43 @@ def test_a_word_beside_one_line_makes_no_column_wider(tmp_path):
             canvas.drawString(480, y - 13.2 * i, "May")
     canvas.save()
     assert any(block.startswith(" ".join(lines[:6])) for block in blocks(tmp_path))
+
+
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "table"])
+def test_the_letters_of_a_scan_change_within_a_sentence(tmp_path, below):
+    """The program that reads the picture measures the size of each line, and draws it as wide as it is
+    on the paper."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 760.0
+    lines = broken(PEOPLE, 228, SIZE)
+    assert sum(line[0].isupper() for line in lines[1:]) == 4
+    for i, line in enumerate(lines):
+        size = SIZE * (1, 0.88, 1, 1, 0.88, 1, 1, 0.88, 1, 1)[i]
+        text = canvas.beginText(LEFT, y - 15 * i)
+        text.setFont(FONT, size)
+        text.setHorizScale(100 * SIZE / size)
+        text.textOut(line)
+        canvas.drawText(text)
+    canvas.save()
+    assert blocks(tmp_path)[-1] == PEOPLE
+
+
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "table"])
+def test_bold_words_over_several_lines_stay_in_their_paragraph(tmp_path, below):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 760.0
+    count = 0
+    for i, line in enumerate(broken(MORE, 180, SIZE)):
+        x = LEFT
+        for word in line.split():
+            font = "Times-Bold" if 5 <= count < 25 else FONT
+            canvas.setFont(font, SIZE)
+            canvas.drawString(x, y - 13.2 * i, word)
+            x += canvas.stringWidth(f"{word} ", font, SIZE)
+            count += 1
+    canvas.save()
+    text = blocks(tmp_path)[-1]
+    assert text.replace("**", "") == MORE and text.count("**") == 2
 
 
 @pytest.mark.parametrize("words", [WORDS, f"{MORE} {LAST}"])
