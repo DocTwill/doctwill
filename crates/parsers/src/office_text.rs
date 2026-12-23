@@ -444,9 +444,6 @@ pub(super) fn is_comment(note: &Note) -> bool {
         .is_some_and(|label| label == "Comment" || label.starts_with("Comment ("))
 }
 
-/// Paragraphs of a longer row in the style of a title are text in large type, such as a form.
-const TITLES: usize = 4;
-
 /// Make headings of the paragraphs in the style that Word keeps for the title of a document. The
 /// style states no outline level, as a table of contents leaves the title out, so the shared
 /// reader gives plain text. Word stores its name in English, whatever the language of the user.
@@ -471,7 +468,7 @@ pub(super) fn entitle(elements: &mut [Element]) {
             _ => {}
         }
         let titles = std::mem::take(&mut row);
-        if titles.len() > TITLES {
+        if titles.len() > crate::looks::TITLES {
             continue;
         }
         for title in titles {

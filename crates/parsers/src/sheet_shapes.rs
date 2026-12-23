@@ -143,14 +143,17 @@ fn paragraphs(body: Node<'_, '_>) -> Vec<String> {
     let paragraphs = body.children().filter(|n| n.tag_name().name() == "p");
     let text = |node| {
         let mut text = String::new();
+        // The run of the last look, if that raises or lowers it. A look stands before the texts of
+        // its run, which can be too many for each of them to search the run.
+        let mut last = None;
         for part in Once::below(node) {
             match part.tag_name().name() {
+                "rPr" => last = part.parent().zip(crate::charts::raised(part)),
                 "t" => {
                     let words = part.children().filter(|n| n.is_text());
                     let words: String = words.filter_map(|n| n.text()).collect();
-                    let look = part.parent().and_then(|run| child(run, "rPr"));
-                    match look.and_then(crate::charts::raised) {
-                        Some(script) => text.push_str(&script.mark(&words)),
+                    match last.filter(|(of, _)| part.parent() == Some(*of)) {
+                        Some((_, script)) => text.push_str(&script.mark(&words)),
                         None => text.push_str(&words),
                     }
                 }

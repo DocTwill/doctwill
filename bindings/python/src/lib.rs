@@ -227,6 +227,8 @@ struct TableLayout<'a> {
     merges: bool,
     /// Whether a cell is as wide as the table: a title.
     titled: bool,
+    /// Whether a cell reaches down over several rows.
+    tall: bool,
     range: Option<&'a str>,
     parent_cell: Option<&'a doctwill::ParentCell>,
     header_rows: &'a [usize],
@@ -448,6 +450,7 @@ impl PyDocument {
                 merges: !table.merges.is_empty(),
                 titled: table.columns > 1
                     && (table.merges.iter()).any(|merge| merge.colspan >= table.columns),
+                tall: table.merges.iter().any(|merge| merge.rowspan > 1),
                 range: table.range.as_deref(),
                 parent_cell: table.parent_cell.as_ref(),
                 header_rows: &table.header_rows,
