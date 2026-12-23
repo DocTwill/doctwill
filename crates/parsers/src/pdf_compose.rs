@@ -3126,10 +3126,13 @@ pub(super) fn recover(
                 own * 10 >= fields * 9
                     || own * 2 >= fields && nameless(&parts) + 3 <= nameless(plain)
             };
-            // Where the page was no better without it, the paragraphs of the view stay whole.
+            // Where the page was no better without it, the paragraphs of the view stay whole and in order.
+            let kept =
+                |view: &str| !disturbs(view, &parts) && alone(&parts) <= alone_shown(view) + 3;
             let sound = match &plain {
                 Some(Better::Page(plain)) => wins(plain),
-                _ => !tears_text(view, &parts) && alone(&parts) <= alone_shown(view) + 3,
+                Some(Better::View(Some(view), _)) => kept(view),
+                _ => kept(view),
             };
             if sound {
                 return Some(Better::Page(parts));
@@ -3317,8 +3320,9 @@ fn fields_of(parts: &[Part]) -> usize {
     tables.flatten().map(|row| letters(row)).sum()
 }
 
-/// Whether a reading tears paragraphs of a view: some letters that go on in it stand nowhere so.
-fn tears_text(view: &str, parts: &[Part]) -> bool {
+/// Whether a reading tears paragraphs of a view, so that some letters that go on in it stand nowhere so, or
+/// gives them in another order.
+fn disturbs(view: &str, parts: &[Part]) -> bool {
     const RUN: usize = 24;
     const LONG: usize = 80;
     let letters = |text: &str| {
@@ -3327,16 +3331,26 @@ fn tears_text(view: &str, parts: &[Part]) -> bool {
         letters.flat_map(char::to_lowercase).collect::<Vec<char>>()
     };
     let shown = letters(&text_of(parts));
-    let runs: HashSet<&[char]> = shown.windows(RUN).collect();
-    let torn = view.lines().filter(|line| {
-        let digits = line.chars().filter(char::is_ascii_digit).count();
+    // Where each run of letters stands, if it stands there once.
+    let mut places: HashMap<&[char], Option<usize>> = HashMap::new();
+    for (at, run) in shown.windows(RUN).enumerate() {
+        let place = places.entry(run).or_insert(Some(at));
+        place.take_if(|first| *first != at);
+    }
+    let mut last = 0;
+    view.lines().any(|line| {
         let text = letters(line);
-        !line.starts_with(['|', '<'])
-            && text.len() >= LONG
-            && digits * 10 <= text.len()
-            && text.windows(RUN).any(|run| !runs.contains(run))
-    });
-    torn.count() > 0
+        if line.starts_with(['|', '<']) || text.len() < LONG {
+            return false;
+        }
+        let place = places.get(&text[..RUN]).copied().flatten();
+        let back = place.is_some_and(|place| place < last);
+        last = place.unwrap_or(last);
+        // A line of figures can have become rows.
+        let digits = line.chars().filter(char::is_ascii_digit).count();
+        let torn = || text.windows(RUN).any(|run| !places.contains_key(run));
+        back || digits * 10 <= text.len() && torn()
+    })
 }
 
 /// How many lines and rows of a reading have figures without any word.
@@ -3801,6 +3815,33 @@ pub(super) mod tests {
     use crate::pdf_sheet::Area;
     use doctwill_pdf::layout::{FontWeight, TextChar};
     use paint::tests::run;
+
+    #[test]
+    fn a_reading_disturbs_a_view_if_it_tears_its_paragraphs_or_changes_their_order() {
+        let first = "The harbour of the northern town was built in the years after the great flood, and \
+            its walls have been repaired twice since then.";
+        let second = "Grain, timber and salt were the goods of the first ships, in 1804, 1805, 1806, 1807, \
+            1808, 1809, 1810, 1811, 1812, 1813, 1814, 1815, 1816 and 1817, as the books that the office of the harbour has kept since then tell.";
+        let third = "Nobody knows today who drew the plan of the oldest pier, for the papers of the council \
+            were lost in a fire.";
+        let part = |text: &str| Part {
+            rect: Rect::new(0., 0., 1., 1.),
+            body: Body::Text(text.into()),
+        };
+        let view = [first, second, third].join("\n\n");
+        let read = |texts: &[&str]| -> Vec<Part> { texts.iter().map(|text| part(text)).collect() };
+        assert!(!disturbs(&view, &read(&[first, "A plan", second, third])));
+        assert!(disturbs(&view, &read(&[second, first, third])));
+        assert!(disturbs(&view, &read(&[first, third, second])));
+        let (one, two) = first.split_at(first.find("great").unwrap());
+        assert!(disturbs(&view, &read(&[one, "A plan", two, second, third])));
+        // A line of figures can have become rows.
+        let (one, two) = second.split_at(second.find("1810").unwrap());
+        assert!(!disturbs(
+            &view,
+            &read(&[first, one, "7 ships", two, third])
+        ));
+    }
 
     #[test]
     fn the_blanks_of_a_typist_are_wide_but_no_columns() {
