@@ -504,7 +504,7 @@ fn beside(
         same.then_some((column, value, own[column][usize::from(value)]))
     };
     let (left, right) = (side(0..at)?, side(at..texts.len())?);
-    let known = left.2.min(right.2) >= 1 + usize::from(short) && left.2 + right.2 >= KNOWN;
+    let known = left.2.min(right.2) > usize::from(short) && left.2 + right.2 >= KNOWN;
     (known && left.0 < right.0 && left.1 != right.1)
         .then(|| vec![(left.0, 0..at), (right.0, at..texts.len())])
 }
