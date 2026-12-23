@@ -96,7 +96,7 @@ class DocumentGraph:
     warnings: list[str] = field(default_factory=list)
     version: int = 1
     # No fields: the native document, which cuts its own tables, and the ID of each of its blocks here. For PDF and
-    # Word also the block of each ID; there each title above the rows of a table has a line of its own.
+    # Word also the block of each ID.
     _native = None
     _ids = None
     _numbers = None
@@ -267,10 +267,11 @@ class DocumentGraph:
         cut = {k for k in self._lines if k in captions and self._table(lookup[k])}
         under = {k: lookup[self._lines[k]] for k in cut if not _kinds or "table" in _kinds}
         attached.update(b.id for b in under.values())
-        if pack_neighbors:
-            titles = self._titles(captions, attached)
+        numbers = {}
+        if pack_neighbors and (titles := self._titles(captions, attached)):
             captions.update(titles)
             attached.update(b.id for b in titles.values())
+            numbers = {key: n for n, key in (self._ids or {}).items()}
         from .structure import inherited_names, naming_tables
 
         cuts = self._native is not None and self._numbers is not None
@@ -459,12 +460,9 @@ class DocumentGraph:
                 heading = paths[b.parent] = path_of(b.parent)
             if self._table(b) and (b.kind == "table" or b.id in captions):
                 title = [t for t in (captions.get(b.id), under.get(b.id)) if t]
-                parts = self._cut_table(b, heading, lookup, max_size, measure, title, naming.get(b.id))
+                named = naming.get(b.id)
+                parts = self._cut_table(b, heading, lookup, max_size, measure, title, named, numbers)
                 shown = parts[0].block_ids[1:] if parts else []
-                if heading.split("\n", 1)[0] in self._headings:
-                    # A caption can stand behind the heading, on its line.
-                    first = (part.text.split("\n", 1)[0] for part in parts)
-                    self._headings.update(line for line in first if line.startswith("#"))
                 while chunks and chunks[-1].block_ids == shown:
                     chunks.pop()
                 parts[:0] = [
@@ -669,16 +667,16 @@ class DocumentGraph:
         """Whether a table that the native document cuts has no text in any cell. It then has no passage either."""
         return self._table(block) is not None and _BLANK.fullmatch(block.text) is not None
 
-    def _cut_table(self, b, lead, lookup, max_size, measure, title=(), names=None):
+    def _cut_table(self, b, lead, lookup, max_size, measure, title=(), names=None, numbers=()):
         """Whole rows below the title, the column names and the labels that they need. The first chunk also
         cites what it shows from above the table, such as a caption or a title in a table of its own. `title`
         holds the blocks of the caption, and `names` is the ID of the part that names the columns of a later part."""
         count = None if getattr(measure, "_byte_bound", False) else measure
-        native, index, ids, beside = self._native, b.source.get("table_index"), self._ids, {}
+        native, index, ids = self._native, b.source.get("table_index"), self._ids
+        numbers = self._numbers or numbers
+        beside = {"lines": True, "caption": [numbers[t.id] for t in title if t.id in numbers] or None}
         if self._numbers is not None:
-            names = names and self._table(lookup[names])["headers"]
-            blocks = [self._numbers[t.id] for t in title]
-            beside = {"lines": True, "caption": blocks or None, "names": names}
+            beside["names"] = names and self._table(lookup[names])["headers"]
         if index is None:
             from ._native import _page_table
 

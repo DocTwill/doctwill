@@ -230,6 +230,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
             return [(primary, 0, len(text), ids, "")]
     # Each Markdown table of the passage, by its rule line, and the table that each of its rows belongs to.
     table_of, headers = _tables(lettering, lines, borders)
+    # They have no text, whether the row above them names columns or not.
+    rules = set(headers)
     if _unnamed(packet):
         # Markdown puts a row above every rule line. Here it is one like all others, and names nothing.
         rows = (top <= i < below and text.startswith("|", *line) for i, line in enumerate(lines))
@@ -249,8 +251,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         table_of[first : last + 1] = [-1] * (last + 1 - first)
         columns[-1] = _shorter(names, size // 2, tokens)
         written[-1] = names
-    titled = getattr(packet, "_titled", False)
-    groups, held = _groups(text, lines, table_of, written, titled, size // _SHARE, tokens)
+    titled, tall = (getattr(packet, name, False) for name in ("_titled", "_tall"))
+    groups, held, ends = _groups(text, lines, table_of, written, titled, tall, size // _SHARE, tokens)
     # Procedure and source blocks start with a header and trigger preamble. Repeat that preamble on
     # later search units so every split stretch keeps the macro name, what starts it, and any active
     # enclosing condition or loop header.
@@ -272,14 +274,15 @@ def units(packet, primary=None, size=UNIT, measure=None):
         labels = (i for i in range(len(lines) - 1) if placed[i + 1] and not placed[i])
         proc_openers = {*proc_openers, *wide_titles, *labels}
         groups = {i: names for i, names in groups.items() if top <= i < below}
-    # A line without a cited block of its own is context: a heading line, or the header of a table. Where the places of
-    # the blocks are not known, as in a passage that begins inside a paragraph, the signs of a heading tell it.
+    # A line without a cited block of its own is context: a heading line, or the header of a table. One that takes half a
+    # unit is text, such as a paragraph that the file holds in its heading. Where the places of the blocks are not
+    # known, as in a passage that begins inside a paragraph, the signs of a heading tell it.
     headings = () if spans else marked
     context = [
         a < b
         and (
             (i == 0 and headed(packet, text[:b]))
-            or bool(spans and owner[i] is None)
+            or bool(spans and owner[i] is None and 2 * tokens(text[a:b]) < size)
             or text[a:b] in headings
             or (rule is not None and top <= i <= rule)
             or i in marks
@@ -396,8 +399,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
     def flush(part=None):
         nonlocal current, used
         # A stretch without text, such as the empty line after a passage's last line break, is no unit. Nor is the rule
-        # below names that end the unit before it.
-        bare = all(s[5] in headers for s in current)
+        # below a row that ends the unit before it.
+        bare = all(s[5] in rules for s in current)
         if not bare and text[current[0][0] : current[-1][1]].strip():
             a, b = current[0][0], current[-1][1]
             owners = dict.fromkeys(s[3] for s in current if s[3])
@@ -486,8 +489,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
 
     def filled(i, a, b):
         """The end of the piece of line i, from `a` on, that fills the current unit: whole sentences, or whole cells of a
-        row. A piece of a sentence or cell fills it only where the unit has too few words of its own; otherwise the
-        end is `a`."""
+        row. A piece of a sentence or cell fills it only where the unit has too few words of its own and is not half
+        full of titles; otherwise the end is `a`."""
         left = room - used - 1
         if left < 8:
             return a
@@ -498,7 +501,16 @@ def units(packet, primary=None, size=UNIT, measure=None):
         if cut == b:
             return b
         own = sum(seg[2] + 1 for seg in current if not seg[4] and seg[5] not in titles)
-        return sentence_end(text, a, cut) or (a if own >= FEW else cut)
+        return sentence_end(text, a, cut) or (a if own >= FEW or 2 * used >= size else cut)
+
+    def fits_whole(i):
+        """Whether the rows that go on with line i fit in a unit together with it, but not in the current one."""
+        need = 0
+        for k in range(i, ends[i]):
+            need += tokens(text[slice(*lines[k])]) + 1
+            if need > room:
+                return False
+        return used + need > room
 
     def showing():
         """The slide of the current unit's last block that has one."""
@@ -517,6 +529,9 @@ def units(packet, primary=None, size=UNIT, measure=None):
             # slide has its own title: a heading above an earlier slide is not repeated above it.
             above = ""
             carry_heading(slide)
+        if current and i in ends and 2 * used >= size and fits_whole(i):
+            # A question and its answers start a unit, rather than being cut.
+            carry_heading()
         stood[i] = above
         if (
             current
@@ -540,8 +555,13 @@ def units(packet, primary=None, size=UNIT, measure=None):
             # Titles alone can fill a unit too.
             if 2 * used >= size or used + n + 1 > room:
                 flush()
-        elif current and (n > room or apart) and is_row(i) and all(s[5] in headers for s in current):
-            # The rule below names that are longer than a unit has no text.
+        elif (
+            current
+            and (n > room or apart or not headers)
+            and is_row(i)
+            and all(s[5] in rules for s in current)
+        ):
+            # The rule below a row that is longer than a unit has no text.
             current, used = [], 0
         elif current and apart:
             flush()
@@ -566,10 +586,17 @@ def units(packet, primary=None, size=UNIT, measure=None):
                 continue
             a, n = cut, tokens(text[cut:b])
         elif current and used + n + 1 > room:
-            # A heading at the end goes with the text that follows it.
+            # A heading at the end goes with the text that follows it, with as much of it as there is room for.
             carry_heading()
             if current and used + n + 1 > room:
+                cut = a if context[i] or i in titles or is_row(i) else filled(i, a, b)
+                if cut > a:
+                    current.append([a, cut, tokens(text[a:cut]), owner[i], False, i])
                 flush()
+                if cut >= b:
+                    continue
+                if cut > a:
+                    a, n = cut, tokens(text[cut:b])
         if not current:
             begin(i)
         if not current and (n > room or a > lines[i][0] or apart) and is_row(i):
@@ -755,7 +782,7 @@ def _shorter(header, room, measure):
     """A row of column names in at most `room` tokens, shortened where it takes more. Empty without room for all."""
     if measure(header) <= room:
         return header
-    names = _shorter_names(_between(header, _cells(header)), max(0, room))
+    names = _shorter_names(_row_cells(header), max(0, room))
     return f"| {' | '.join(names)} |" if names else ""
 
 
@@ -783,25 +810,30 @@ def _tables(text, lines, borders=()):
     return table_of, headers
 
 
-def _groups(text, lines, table_of, names, titled, room, tokens):
+def _groups(text, lines, table_of, names, titled, tall, room, tokens):
     """For the rows of the Markdown tables of a passage, the rows that name their group, as a passage repeats them
-    where it goes on with a table: the titles above them, the label that stands alone in its row, and the label of
-    the rows above that a row with an empty first cell goes on with. Also gives the lines of the titles. A table
-    without `names` of its columns has titles only.
+    where it goes on with a table: the titles above them, the label that stands alone in its row, and what a row with
+    an empty first cell goes on with: the label of the last row that has one, or all of that row where this one has a
+    value below none of its cells, as an answer below its question. A table without `names` of its columns has no
+    labels that stand alone. In a `tall` table, whose cells can reach down over several rows, a sign stands for the text
+    above it, and a row that has some goes on with all of these. Also gives the lines that stay with the next one, which
+    are the titles and the rows that others go on with, and for each of those rows the line behind the last one that does.
 
     A title is as wide as its table, which is `titled` then: nothing follows it, neither the empty cell behind a label
     nor the sign of the columns that a merged one covers. Titles that follow each other are the levels of one, unless
-    they are so many that they make a list. The nearest ones that fit in `room` count."""
-    found, held = {}, set()
+    they are so many that they make a list. The nearest ones that fit in `room` count, and a row that takes more is
+    told by its label."""
+    found, held, ends = {}, set(), {}
     known = {table for table, line in names.items() if len(line.replace("|", " ").split()) > 1}
     blank = "  |" if titled else ""
     table = None
     for i, (a, b) in enumerate(lines):
-        named = table_of[i] in known
-        if not named and not (titled and table_of[i] is not None):
+        if table_of[i] is None or _ruled(text[a:b]):
             continue
+        named = table_of[i] in known
         if table_of[i] != table:
-            table, titles, run, group, label, above = table_of[i], [], 0, "", None, ""
+            table, titles, run, group, opening, above = table_of[i], [], 0, "", None, None
+            tops = []
         # Rows that begin with an empty cell go on with the label above them.
         alone = "" if not titled and text.startswith("\n|  |", b) else _alone(text, a, b)
         if alone and titled and not _several(text, a, b):
@@ -812,33 +844,81 @@ def _groups(text, lines, table_of, names, titled, room, tokens):
             titles = [*titles, alone]
             while len(titles) > 1 and sum(tokens(line) + 1 for line in titles) > room:
                 titles = titles[1:]
-            run, group, label, above = run + 1, "", None, ""
+            run, group, opening, above = run + 1, "", None, None
             held.add(i)
             continue
-        run, last = 0, ""
+        run, whole, last = 0, "", ""
         if not named:
             alone = ""
-        elif alone:
-            group, label, above = "", None, ""
-        elif text.startswith(_OPEN, a, b):
-            covered = text.startswith(_OPEN[1], a, b)
-            if label is not None:
-                above = _label(text, *lines[label])
-                if covered and not above.endswith("… |"):
-                    # The sign stands below a long text. Below a short one it is the text of the file.
-                    above = "" if above else _start(text, *lines[label])
-                label, above = None, above and above + blank
-            # A row of amounts without a label is a sum, and not one that belongs to the last label.
-            if above and (covered or _LETTER.search(text, a, b)):
-                last = above
-        else:
-            label = i
+        covered = opening is not None and not alone and text.startswith(_OPEN[1], a, b)
+        start = _label(text, *lines[opening]) if covered else ""
+        if covered and not start:
+            start = _start(text, *lines[opening])
+        elif not tall and not start.endswith("… |"):
+            # Below a short text the sign is the text of the file.
+            start = ""
+        if alone:
+            group, opening, above = "", None, None
+        elif not start and not text.startswith(_OPEN[0], a, b):
+            opening, above = i, None
+        # A row of amounts without a label is a sum, and not one that belongs to the last label.
+        elif opening is not None and (start or _LETTER.search(text, a, b)):
+            if above is None:
+                cells = _row_cells(text[slice(*lines[opening])])
+                own = _begun(cells)
+                # With nothing but a label it says no more than that.
+                whole = _once(cells, own) if own - {0} else ""
+                label = start or _label(text, *lines[opening])
+                above = own, whole if tokens(whole) <= room else "", label and label + blank
+                held.add(opening)
+            ends[opening] = i + 1
+            own, whole, last = above
+            cells = _row_cells(text[a:b]) if whole else ()
+            if any(cells[k] != "↑" and k not in own for k in _begun(cells)):
+                last = whole
+        if tall:
+            tops, labels = _below(_row_cells(text[a:b]), tops)
+            while len(labels) > 1 and tokens(_row(labels)) > room:
+                labels = labels[: max((k for k, label in enumerate(labels[:-1]) if label), default=0) + 1]
+            # The first label alone has the form that it has above rows that leave it out.
+            if len(labels) > 1 and not (last and last == whole):
+                last = _row(labels)
         if over := [line for line in (*titles, group, last) if line]:
             found[i] = "\n".join(over)
         if alone:
             # One sign says that it is merged over several columns.
             group = alone + (" ← |" if text.endswith("| ← |", a, b) else blank)
-    return found, held
+    return found, held, ends
+
+
+def _below(cells, tops):
+    """The texts that stand in a table row or above its signs, given those of the row before, and the ones above the signs,
+    each in its place."""
+    texts = [tops[k] if cell == "↑" and k < len(tops) else cell for k, cell in enumerate(cells)]
+    texts = ["" if cell in ("←", "↑") else cell for cell in texts]
+    labels = [texts[k] if cell == "↑" else "" for k, cell in enumerate(cells)]
+    labels = [label if len(label) <= _LABEL else _brief(label[: _LABEL - 2]) for label in labels]
+    while labels and not labels[-1]:
+        labels.pop()
+    return texts, labels
+
+
+def _begun(cells):
+    """The columns in which the cells of a table row begin. A text over several columns stands in each of them, or a
+    sign does."""
+    return {
+        k
+        for k, cell in enumerate(cells)
+        if cell and not (k and (cell.startswith("←") or cell == cells[k - 1] and _LETTER.search(cell)))
+    }
+
+
+def _once(cells, begun):
+    """A table row with each of its cells once, and with signs where they reach further: one is enough behind the last
+    one."""
+    end = max(begun) + 1
+    end += end < len(cells) and bool(cells[end])
+    return _row(cells[k] if k in begun else cells[k] and "←" for k in range(end))
 
 
 # A cell of a merged table that the name of its column stands in front of.
@@ -906,9 +986,12 @@ def _label(text, a, b):
 
 def _start(text, a, b):
     """The start of the first cell of a table row, which is too long to be repeated, as a row of its own."""
-    cell = text[a + 1 : min(b, a + _LABEL)].strip()
-    # No tag and no escape is cut in two.
-    return f"| {_CUT.sub('', cell.rpartition(' ')[0] or cell)}… |"
+    return f"| {_brief(text[a + 1 : min(b, a + _LABEL)].strip())} |"
+
+
+def _brief(cell):
+    """The start of a cell, which is too long to be repeated. No tag and no escape is cut in two."""
+    return f"{_CUT.sub('', cell.rpartition(' ')[0] or cell)}…"
 
 
 def _row(cells):
@@ -931,6 +1014,11 @@ def _cells(line):
         if line.startswith("|") and line.rstrip().endswith("|")
         else []
     )
+
+
+def _row_cells(line):
+    """The texts of the cells of a Markdown table row."""
+    return _between(line, _cells(line))
 
 
 def _several(text, a, b):
@@ -1001,7 +1089,7 @@ def _pieces(text, a, b, budget, measure):
         at += len(part)
 
 
-def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
+def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=False):
     """The stretch that an excerpt gives for the unit [start, end) of `text`, and the names to put above it.
 
     A passage that fits in an excerpt is given whole. In a longer one, whole lines around the unit join it, one below
@@ -1009,8 +1097,9 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
     of the room that the unit and its names leave; then a piece of the next line below fills what is left, cut at a
     sentence end, else between words. A title joins only with text below it. Rows above join only from the unit's own
     table, whose column names the names repeat: a row is never given without them, and a table above is not entered
-    from below. A line of the names that the lines above the unit show already is not repeated. Returns
-    (start, end, names)."""
+    from below. In a `tall` table, whose cells can reach down over several rows, a row above does not join where its
+    signs stand for other labels. A line of the names that the lines above the unit show already is not repeated.
+    Returns (start, end, names)."""
     if start == 0 and end == len(text):
         return start, end, names
     if len(text) <= _WIDEST * size and measure(text) <= size:
@@ -1028,9 +1117,22 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
     # The unit starts on a row of a table, not on its column names: the rows above it, up to its rule line, are
     # rows of the same table.
     in_rows = first.startswith("|") and not _ruled(first) and not _ruled(after)
-    # The last of the names can be the title or label of the rows. The row that has it is the first one to join, so
-    # that no row of another group stands below it. For the same reason a title keeps the rows above it out.
-    group = [line for line in names.split("\n") if line.startswith("|")][1:]
+    # The last of the names can be the title or label of the rows, or the row that they go on with. The row that has it
+    # is the first one to join, so that no row of another group stands below it. For the same reason a title keeps the
+    # rows above it out. The other names are those of the columns, if the table has some.
+    # A sign says there that a cell is merged, where the row itself can have the text again.
+    group = [line.partition("| ← |")[0] for line in names.split("\n") if line.startswith("|")]
+    if len(group) != 1 or not _unruled(text, group[0], start):
+        group = group[1:]
+
+    def signed(at):
+        """The columns in which the row there has nothing but the sign of a cell from above."""
+        return {k for k, cell in enumerate(_row_cells(text[at : _line_end(text, at)])) if cell == "↑"}
+
+    # Of the columns of the first row those whose signs stand for the labels among the names.
+    signs = signed(text.rfind("\n", 0, start) + 1) if tall and in_rows and group else set()
+    if signs:
+        signs &= {k for k, label in enumerate(_row_cells(group[-1])) if label}
     if in_rows and _alone(first, 0, len(first)):
         in_rows = False
 
@@ -1059,6 +1161,9 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
         if line.startswith("|") and (not in_rows or _ruled(line)):
             return None
         if group and text.startswith(group[-1], top):
+            return None
+        # The last one to join is the row that has the text of such a label, and one with a sign for another label none.
+        if tall and in_rows and not signs | signed(a) <= signed(top):
             return None
         # Rows without a label go on with one further up.
         if in_rows and line.startswith(_OPEN) and not text.startswith(_OPEN, top):
@@ -1115,6 +1220,8 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
     shown = {line.strip() for line in text[top:start].split("\n")}
     kept = [part for part in names.split("\n") if part.strip() not in shown] if names else []
     if group and text.startswith(group[-1], top) and top < start:
+        kept = [part for part in kept if part.partition("| ← |")[0] != group[-1]]
+    elif signs and top < start and not signs & signed(top):
         kept = [part for part in kept if part != group[-1]]
     return top, bottom, "\n".join(kept)
 
@@ -1135,6 +1242,13 @@ def _line_end(text, at):
 
 def _ruled(line):
     return "|" in line and "-" in line and not line.strip(" |:-")
+
+
+def _unruled(text, line, end):
+    """Whether the last row before `end` that starts with this line has no rule below it, so that it names no columns."""
+    at = text.rfind("\n" + line, 0, end) + 1
+    below = _line_end(text, at) + 1
+    return text.startswith(line, at) and not _ruled(text[below : _line_end(text, below)])
 
 
 def _compose(packet, stretch, lead, columns, inside, bound):
