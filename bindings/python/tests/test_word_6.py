@@ -64,10 +64,17 @@ def indexes(ends, records, step, page):
     return pages, listed + struct.pack(f"<{len(pages)}H", *range(page, page + len(pages)))
 
 
-def word_6(paragraphs, styles=(), magic=WINDOWS, wide=False, notes=0, pieces=None, groups=()):
+def coded(text, codec):
+    """The text as the East Asian versions keep it: the code of each letter in two bytes, the lower one first."""
+    return b"".join(bytes(letter.encode(codec)[::-1]).ljust(2, b"\0") for letter in text)
+
+
+def word_6(
+    paragraphs, styles=(), magic=WINDOWS, wide=False, notes=0, pieces=None, groups=(), codec=None, fonts=()
+):
     """`paragraphs` holds the style number and the runs, (text, properties), of each paragraph, and some of its own
     properties. The last `notes` of them are footnotes. `pieces` cuts the text for a fast save: how many characters,
-    and their property word."""
+    and their property word. `codec` is the page of a file of East Asia, and `fonts` the character set of each font."""
     runs, numbers, width = [], [], 2 if wide else 1
     ends, marks = [START], [START]
     for number, parts, *own in paragraphs:
@@ -84,7 +91,7 @@ def word_6(paragraphs, styles=(), magic=WINDOWS, wide=False, notes=0, pieces=Non
         for (_, parts, *_), end in zip(paragraphs, ending, strict=True)
     ]
     text, late = "".join(texts), sum(map(len, texts[len(texts) - notes :]))
-    body = text.encode("utf-16-le" if wide else "cp1252")
+    body = coded(text, codec) if codec else text.encode("utf-16-le" if wide else "cp1252")
     body += bytes(-len(body) % 512)
     page = (START + len(body)) // 512
     signs, named = indexes(ends, runs, 1, page)
@@ -97,6 +104,7 @@ def word_6(paragraphs, styles=(), magic=WINDOWS, wide=False, notes=0, pieces=Non
     struct.pack_into("<II", head, 0x34, len(text) - late, late)
     sheet = struct.pack("<HHH", 4, len(styles), 8)
     sheet += b"".join(struct.pack("<H", len(entry)) + entry for entry in styles)
+    listed_fonts = b"".join(struct.pack("<BBHB", 9, 0, 400, set_) + b"Font\0" for set_ in fonts)
     clx = b"".join(b"\1" + struct.pack("<H", len(group)) + group for group in groups)
     cuts = [0]
     for size, _ in pieces or ():
@@ -110,6 +118,7 @@ def word_6(paragraphs, styles=(), magic=WINDOWS, wide=False, notes=0, pieces=Non
         (0x60, sheet),
         (0xB8, named),
         (0xC0, listed),
+        (0xD0, struct.pack("<H", len(listed_fonts) + 2) + listed_fonts),
         (0x160, clx if pieces else b""),
     ]:
         struct.pack_into("<II", head, at, 512 * page + len(more), len(record))
@@ -162,6 +171,65 @@ def checked(path, seen):
 
 
 KINDS = [(WINDOWS, False), (MACINTOSH, False), (MACINTOSH, True)]
+EASTERN = [
+    (0xA697, "cp932", (), "管理職のお知らせ", "ﾎﾞﾙﾄは小屋にあります"),
+    (0xA698, "cp949", (), "새 문서를 만들려면", "볼트는 창고에 있습니다"),
+    (0xA699, "cp950", (), "建立新文件", "在 [檔案] 功能表上"),
+    # The fonts tell the page where the first number of the file does not.
+    (WINDOWS, "gbk", (0, 2, 134), "螺丝在仓库里", "第二章 价格"),
+]
+
+
+@pytest.mark.parametrize(("magic", "codec", "fonts", "title", "words"), EASTERN)
+@pytest.mark.parametrize("fast", [False, True])
+def test_the_letters_of_east_asian_word_95(tmp_path, magic, codec, fonts, title, words, fast):
+    styles = [style("Normal", built_in=0), style("heading 1", BOLD, built_in=1)]
+    lines = [
+        (1, [(title, b"")]),
+        (0, [("SEEN 12 ", b""), (words, BOLD), ("LEAK " + words, HIDDEN)]),
+        (0, [("Note: " + title, b"")]),
+    ]
+    size = sum(len(text) for _, runs in lines for text, _ in runs) + len(lines)
+    pieces = [(7, 0), (size - 7, 0)] if fast else None
+    path = tmp_path / "east.doc"
+    path.write_bytes(
+        word_6(lines, styles, magic, wide=True, notes=1, pieces=pieces, codec=codec, fonts=fonts)
+    )
+    doc = checked(path, [title, "SEEN 12", words])
+    assert doc.content.startswith(f"# {title}\n\nSEEN 12 {words}\n\nNote: {title}")
+    assert not [warning for warning in doc.warnings if "East Asian" in warning]
+    assert doc.metadata["hidden_content"]
+
+
+def test_a_damaged_header_of_east_asian_word_95_stays_as_it_is(tmp_path):
+    path = tmp_path / "east.doc"
+    data = word_6([(0, [("建立 7 " * 40, b"")])], magic=0xA699, wide=True, codec="cp950")
+    at = data.index(struct.pack("<HH", 0xA699, 0x65))
+    path.write_bytes(data)
+    assert "建立 7" in doctwill.load(path).content
+    # The text begins at the header, and it is longer than the file.
+    for place, value in [(0x18, 0), (0x18, 8), (0x34, 1 << 20)]:
+        broken = bytearray(data)
+        struct.pack_into("<I", broken, at + place, value)
+        path.write_bytes(broken)
+        assert "建立 7" in doctwill.load(path).content or place == 0x18
+
+
+def test_letters_of_east_asian_word_95_that_are_not_known(tmp_path):
+    path = tmp_path / "east.doc"
+    data = word_6([(0, [("建立 7", b"")])], magic=0xA699, wide=True, codec="cp950")
+    code = coded("建", "cp950")
+    path.write_bytes(data.replace(code, b"\xff\xff"))
+    doc = doctwill.load(path)
+    assert doc.content == "\ufffd立 7"
+    assert any("not known in its code page" in warning for warning in doc.warnings)
+    # Nothing in this file says which page it has.
+    path.write_bytes(word_6([(0, [("建立 7", b"")])], wide=True, codec="cp950", fonts=(0,)))
+    doc = doctwill.load(path)
+    assert "7" in doc.content
+    assert any("They can be wrong" in warning for warning in doc.warnings)
+    path.write_bytes(word_6([(0, [("Bolt 7", b"")])], wide=True, codec="cp950", fonts=(0,)))
+    assert not doctwill.load(path).warnings
 
 
 @pytest.mark.parametrize(("magic", "wide"), KINDS)
@@ -202,11 +270,11 @@ def test_the_page_numbers_in_a_table_of_contents_of_word_6(tmp_path, magic, wide
     ]
     lines = ["SEEN one\t7", "SEEN two\t8", "Press SEEN three now", "Pay SEEN four tax"]
     if wide:
-        # The first byte of `č` is that of the end of a paragraph.
-        paragraphs.append((0, [("Go \x13 GOTOBUTTON a tečka\x15 now", b"")]))
-        lines.append("Go tečka now")
+        # The first byte of `不` in Unicode is that of the end of a paragraph.
+        paragraphs.append((0, [("Go \x13 GOTOBUTTON a 不要\x15 now", b"")]))
+        lines.append("Go 不要 now")
     path = tmp_path / "old.doc"
-    path.write_bytes(word_6(paragraphs, magic=magic, wide=wide))
+    path.write_bytes(word_6(paragraphs, magic=magic, wide=wide, codec="cp950" if wide else None))
     assert checked(path, []).content.split("\n\n")[1:] == lines
     path = tmp_path / "older.doc"
     path.write_bytes(word_2([("Before\rSEEN one\t" + button + "7\x15\x15\r", b"\0")]))

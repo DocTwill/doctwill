@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 
 from ._convert import DEFAULT_SIZE
-from ._index import passage, projections, shared, unlinked, unsigned
+from ._index import figures, passage, projections, unlinked, unsigned
 from ._native import _table_values, _typed_scripts
 from ._units import NAMES, UNIT, counter, units
 from .structure import rule_names
@@ -80,11 +80,12 @@ def _small(packets):
     found, beside = [], []
     for packet in packets:
         if packet.get("kind") == "table" and len(packet["text"]) <= _SHORT and packet._units is None:
-            place = shared(packet)
-            if place is None:
+            places = figures(packet)
+            if not places:
                 found.append(packet)
-            elif not packet._lettering:
-                beside.append((packet, place))
+            elif len(places) == 1 and not packet._lettering:
+                # No table that shares its passage with others has the index text of another one (`_beside`).
+                beside.append((packet, places[0]))
     for packet in found:
         # Only a complete table with a single source can give every row that same citation.
         ids = [e["id"] for e in packet["evidence"]]

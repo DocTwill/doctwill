@@ -25,8 +25,8 @@ pub use doctwill_parsers::route::{archive, describe, guess_encoding, label, rout
 #[doc(hidden)]
 pub use doctwill_parsers::route::{input as route_input, is_workbook};
 pub use doctwill_parsers::{
-    Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff, workbooks,
-    xls_book,
+    Answer, ModelRows, PictureRequest, Recognizer, Records, Route, Rows, Services, Tesseract, biff,
+    workbooks, xls_book,
 };
 #[doc(hidden)]
 pub use doctwill_parsers::{Digest, beside, names_contents, page_table, picture_titles};
@@ -188,6 +188,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Document> {
     Loader::default().load(path)
 }
 pub use doctwill_parsers::lettering;
+pub use doctwill_parsers::sheet_names;
 pub use doctwill_parsers::typed;
 pub use doctwill_parsers::unread_pictures;
 pub use doctwill_parsers::unseen;

@@ -27,15 +27,20 @@ from functools import reduce
 
 from ._index import (
     _ADDRESS,
+    BOLD,
     CODED,
     LITERAL,
+    PART,
+    figures,
     headed,
     heading_text,
+    named_by,
     passage,
     project,
     projections,
     shared,
     table,
+    tables_of,
     typed,
     typed_to_fit,
     unlinked,
@@ -185,8 +190,14 @@ def units(packet, primary=None, size=UNIT, measure=None):
         for e in evidence
         if "span" in e and e.get("slide") is not None
     }
-    # A passage that shows the text beside its table: the search finds each of them for itself.
-    spot = shared(packet)
+    # A passage that shows the text beside its table: the search finds each of them for itself. Several small tables are
+    # found together.
+    spot, spots = shared(packet), figures(packet)
+    # What was read in one picture is one thing, with its table and all other words.
+    drawn = [figure["span"] for figure in packet.get("figures") or ()]
+    if spot is not None and drawn:
+        around = [(a, b) for a, b in drawn if a <= spot[0] and spot[1] <= b]
+        spot = list(around[0]) if around else spot
     long = packet.get("kind") == "procedure" and len(text.encode()) > MACRO
     marked = getattr(packet, "_headings", ())
     plain = unsigned(text, marked)
@@ -198,7 +209,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
         for t in ((primary, plain) if packet.get("kind") != "procedure" and primary != plain else (primary,))
     )
     fits = fits and len(set(slide.values())) < 2
-    if fits and spot is None:
+    if fits and (spot is None or len(spots) > 1):
         return [(primary, 0, len(text), ids, "")]
     # Long lines are cut where their tokens end (`token_ends`); each piece is counted once, while it is cut.
     tokens = measure or counter(marked)
@@ -259,14 +270,21 @@ def units(packet, primary=None, size=UNIT, measure=None):
             below = len(lines)
         if fits and not top and below == len(lines):
             return [(primary, 0, len(text), ids, "")]
+    # The first line of each figure, and its title with the lines that say what its values are. A unit that begins within
+    # the figure has them above it.
+    pictures = _pictures(packet, text, lines, size, tokens) if drawn else {}
     # Each Markdown table of the passage, by its rule line, and the table that each of its rows belongs to.
     table_of, headers = _tables(lettering, lines, borders)
     # They have no text, whether the row above them names columns or not.
     rules = set(headers)
-    if _unnamed(packet):
-        # Markdown puts a row above every rule line. Here it is one like all others, and names nothing.
-        rows = (top <= i < below and text.startswith("|", *line) for i, line in enumerate(lines))
-        table_of, headers = [0 if row else None for row in rows], {}
+    # Markdown puts a row above every rule line. In a table without names it is one like all others, and names nothing.
+    for start, end in _unnamed(packet, spots):
+        if len(spots) < 2:
+            start, end = lines[top][0], lines[below - 1][1]
+        inside = [i for i, (a, b) in enumerate(lines) if start <= a and b <= end]
+        for i in inside:
+            table_of[i] = inside[0] if text.startswith("|", *lines[i]) else None
+            headers.pop(i, None)
     # The column names of a table repeat on every unit of its rows, in at most half of it.
     columns = {r: _shorter(header, size // 2, tokens) for r, header in headers.items()}
     # An excerpt gives them as the passage writes them, also where a drawing is searched in lower case.
@@ -275,7 +293,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
     marks = {i for r in headers for i in (r - 1, r)}
     # A table near the start: the lines above it name it too. The table of a worksheet can have many of them, since its
     # titles stand above each other.
-    rule = next((r for r in headers if r >= top), None)
+    rule = next((r for r in headers if r >= top), None) if not pictures else None
     if rule is not None and rule >= top + 6:
         rows = any(text.startswith("|", a) for a, _ in lines[top : rule - 1])
         sheet = packet.get("kind") == "table" and any(e.get("type") == "sheet" for e in evidence)
@@ -326,6 +344,13 @@ def units(packet, primary=None, size=UNIT, measure=None):
         )
         for i, (a, b) in enumerate(lines)
     ]
+    # The titles of a figure, and within it, with the lines that name rows: they go with the lines below them, and the
+    # title of the figure stands above them.
+    entitled = {i for picture in pictures.values() for i in picture.names}
+    for i in entitled:
+        context[i] = True
+    for start, picture in pictures.items():
+        ends[start] = picture.end
     title = (packet.get("document") or {}).get("title") or ""
     named = tokens(title) + 1 if title else 0
 
@@ -512,7 +537,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
             heading = proc_scopes[i]
         else:
             # The names of columns are no heading.
-            own = context[i] and i not in marks and not (i == top and owner[i])
+            own = context[i] and i not in marks and not (i == top and owner[i]) and i not in entitled
             higher = above and stood.get(i, above)
             heading = "" if own or tokens(higher) > size // 4 else higher
         room = size - named - (tokens(heading) + 1 if heading else 0)
@@ -556,8 +581,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
         """The slide of the current unit's last block that has one."""
         return next((slide[s[3]] for s in reversed(current) if s[3] in slide), None)
 
+    # The figure of the line, and the heading above it, which is that of the text below it again.
+    picture, outside = None, ""
     for i, (a, b) in enumerate(lines):
-        if a == b and owner[i] is None and (slide or spot is not None):
+        if a == b and owner[i] is None and (slide or spot is not None or pictures):
             # The empty line between two slides, or between a table and its text, is part of neither.
             continue
         n = tokens(text[a:b])
@@ -567,6 +594,13 @@ def units(packet, primary=None, size=UNIT, measure=None):
             if not (listed and i == top and all(s[4] or s[5] in titles for s in current)):
                 flush()
             above = "" if other else over
+        if picture and i >= picture.end:
+            # A unit that begins within a figure ends with it.
+            if current and current[0][5] > picture.first:
+                flush()
+            above, picture = outside if i != below or not over else above, None
+        if i in pictures:
+            picture, outside = pictures[i], above
         if current and owner[i] in slide and showing() not in (None, slide[owner[i]]):
             # A new slide starts a new unit; a heading line at the end goes with the slide below it. A
             # slide has its own title: a heading above an earlier slide is not repeated above it.
@@ -581,8 +615,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         ):
             # A heading above a list goes with it, and its last few lines with the text below them.
             carry_heading()
-        if current and i in ends and 2 * used >= size and fits_whole(i):
-            # A question and its answers start a unit, rather than being cut.
+        if current and i in ends and (2 * used >= size or i in pictures) and fits_whole(i):
+            # A question and its answers start a unit, rather than being cut, and so does a figure.
             carry_heading()
         stood[i] = above
         if (
@@ -661,6 +695,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
             used += n + 1
         if i in proc_headers:
             above = proc_headers[i]
+        elif picture:
+            above = picture.over(i, outside, size // 4, tokens)
         elif context[i] and i not in marks:
             # The lines between the start of a table and its names, such as its heading, its caption and its titles,
             # stand above its rows together. The nearest ones count most.
@@ -675,6 +711,65 @@ def units(packet, primary=None, size=UNIT, measure=None):
         # A unit that keeps its layout marks is still searched by `m2` and `10^3`, not by their tags or characters.
         result = [(_typed(index, size), *rest) for index, *rest in result]
     return result
+
+
+class _Picture:
+    """The lines of a figure in a passage: the one below its last, those that name what stands below them, and for each
+    line what a unit that begins below it has to repeat."""
+
+    __slots__ = ("above", "end", "first", "names")
+
+    def __init__(self, first, end):
+        self.first, self.end, self.names, self.above = first, end, {first}, []
+
+    def over(self, i, heading, most, tokens):
+        """What stands above a unit that begins below line i: the titles, and the heading of the section where at most
+        `most` tokens hold all."""
+        names = self.above[i - self.first]
+        whole = f"{heading}\n{names}" if heading and names else heading or names
+        return whole if tokens(whole) <= most else names
+
+
+def _pictures(packet, text, lines, size, tokens):
+    """The figures of a passage by their first line."""
+    found = {}
+    for figure in packet["figures"]:
+        start, end = figure["span"]
+        first = bisect_left(lines, (start,))
+        last = next((i for i in range(first, len(lines)) if lines[i][0] >= end), len(lines))
+        name = figure.get("title") or ""
+        title = next((i for i in range(first, last) if name and name in text[slice(*lines[i])]), first)
+        shown = text[slice(*lines[title])] if name else ""
+        if tokens(shown) > size // 8:
+            _, stop = next(_pieces(name, 0, len(name), size // 8 - 1, tokens))
+            shown = f"{name[:stop].rstrip()}…"
+        part = PART.format(figure.get("part"), figure.get("parts"))
+        picture = found[first] = _Picture(first, last)
+        # The texts since the title or the last row, by their lines, and what names the rows below them.
+        since, led, tables, row = {}, [], 0, False
+        for i in range(first, last):
+            line = text[slice(*lines[i])]
+            if line.startswith("|"):
+                if not row:
+                    tables += 1
+                    led = named_by(list(since.values()), tables == 1, lambda line: tokens(line) < FEW)
+                    # They stand right above the rows, or a title alone further up.
+                    near = [*since][len(since) - len(led) :]
+                    near = (
+                        near if [since[k] for k in near] == led else [k for k in since if since[k] == led[0]]
+                    )
+                    picture.names.update(near)
+                row = True
+            elif line and line != part:
+                if row:
+                    since, led, row = {}, [], False
+                if i > title:
+                    since[i] = line
+                    # A title within the figure stands above the text below it, too.
+                    led = [line] if BOLD.fullmatch(line) and tokens(line) < FEW else led
+            picture.above.append("\n".join(filter(None, [shown, *led])))
+        picture.names.add(title)
+    return found
 
 
 def _typed(index, size):
@@ -851,10 +946,15 @@ def _shorter(header, room, measure):
     return f"| {' | '.join(names)} |" if names else ""
 
 
-def _unnamed(packet):
-    """Whether no row names the columns of the table of a passage, nor another table that it goes on with."""
-    data = packet.get("data")
-    return isinstance(data, dict) and data.get("header_rows") == [] and "header_table" not in data
+def _unnamed(packet, spots):
+    """The places of the tables of a passage whose columns no row names, nor another table that they go on with. `spots`
+    are the places of all."""
+    places = spots or [[0, len(packet["text"])]]
+    return [
+        place
+        for place, table in zip(places, tables_of(packet), strict=False)
+        if table.get("header_rows") == [] and "header_table" not in table
+    ]
 
 
 def _tables(text, lines, borders=()):
