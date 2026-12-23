@@ -33,6 +33,8 @@ type Tables = (usize, Vec<Option<Result<Plan>>>);
 /// Pictures written into a page as `data:` addresses: their Base64 data,
 /// and the number of pictures it shows from other addresses.
 type Written = Arc<Mutex<Pictures>>;
+/// What a page writes at the place of each of its pictures.
+type Said = Arc<Mutex<Vec<String>>>;
 
 #[derive(Default)]
 struct Pictures {
@@ -298,8 +300,9 @@ struct Kit {
     converter: HtmlToMarkdown,
     limits: Limits,
     tables: Arc<Mutex<Tables>>,
-    /// The pictures shown in the page being converted.
+    /// The pictures shown in the page being converted, and what stands for each of them.
     pictures: Arc<AtomicUsize>,
+    said: Said,
     /// With OCR, the pictures written into the page.
     written: Option<Written>,
 }
@@ -308,12 +311,14 @@ impl Kit {
     fn build(limits: Limits, written: Option<Written>) -> Self {
         let tables = Arc::new(Mutex::new((0, Vec::new())));
         let pictures = Arc::new(AtomicUsize::new(0));
-        let converter = converter(limits, &tables, &pictures, &written, &[], &[]);
+        let said = Said::default();
+        let converter = converter(limits, &tables, (&pictures, &said), &written, &[], &[]);
         Self {
             converter,
             limits,
             tables,
             pictures,
+            said,
             written,
         }
     }
@@ -350,6 +355,7 @@ impl Kit {
             .replace('\n', " ");
         self.lock()?.0 = *left;
         self.pictures.store(0, Ordering::Relaxed);
+        self.said()?.clear();
         let skipping;
         let converter = if unseen.tags.is_empty() && lifted.tags.is_empty() {
             &self.converter
@@ -357,7 +363,7 @@ impl Kit {
             skipping = converter(
                 self.limits,
                 &self.tables,
-                &self.pictures,
+                (&self.pictures, &self.said),
                 &self.written,
                 &lifted.tags,
                 &unseen.tags,
@@ -386,6 +392,7 @@ impl Kit {
             text,
             tables,
             pictures: self.pictures.load(Ordering::Relaxed),
+            said: std::mem::take(&mut *self.said()?),
             written: pictures.images,
             linked: pictures.linked,
             unseen: std::mem::take(&mut unseen.counts),
@@ -397,6 +404,11 @@ impl Kit {
         self.tables
             .lock()
             .map_err(|_| invalid("invalid table collector"))
+    }
+
+    fn said(&self) -> Result<std::sync::MutexGuard<'_, Vec<String>>> {
+        let said = self.said.lock();
+        said.map_err(|_| invalid("invalid picture collector"))
     }
 }
 
@@ -481,13 +493,14 @@ fn stated(head: &htmd::node::Node) -> Vec<(&'static str, String)> {
 fn converter(
     limits: Limits,
     tables: &Arc<Mutex<Tables>>,
-    pictures: &Arc<AtomicUsize>,
+    (pictures, said): (&Arc<AtomicUsize>, &Said),
     written: &Option<Written>,
     lifted: &[&'static str],
     skipped: &[String],
 ) -> HtmlToMarkdown {
     let store = tables.clone();
     let shown = pictures.clone();
+    let said = said.clone();
     let found = written.clone();
     let in_table = written.clone();
     let mut builder = elements::register(HtmlToMarkdown::builder())
@@ -498,6 +511,13 @@ fn converter(
                 Some(found) => slot(found, handlers, el),
                 None => elements::image(handlers, el),
             };
+            // With OCR a slot stands at the place of a picture, and no words.
+            let slots = |found: &Written| found.lock().is_ok_and(|found| found.signs.is_none());
+            if !found.as_ref().is_some_and(slots)
+                && let (Some(picture), Ok(mut said)) = (&picture, said.lock())
+            {
+                said.push(picture.content.trim().to_owned());
+            }
             if picture.is_some() {
                 shown.fetch_add(1, Ordering::Relaxed);
             }
@@ -624,6 +644,8 @@ pub(super) struct Page {
     text: String,
     tables: Vec<Option<Result<Plan>>>,
     pictures: usize,
+    /// Without OCR, what the page writes at the place of each picture.
+    said: Vec<String>,
     /// With OCR, the pictures written into the page, by slot, and the
     /// number of pictures it shows from other addresses.
     written: Vec<InlineImage>,
@@ -640,6 +662,8 @@ pub(crate) enum Shows {
     Words,
     /// Pictures without words, and nothing else.
     Pictures,
+    /// Pictures, and nothing but what somebody wrote about them, which shows on no page.
+    Described,
     Nothing,
 }
 
@@ -662,6 +686,11 @@ impl Page {
         }
         rest.push_str(text);
         match (crate::without_text::silent(&rest), self.pictures > 0) {
+            (false, true)
+                if crate::without_text::described(std::iter::once(&*self.text), &self.said) =>
+            {
+                Shows::Described
+            }
             (false, _) => Shows::Words,
             (true, true) => Shows::Pictures,
             (true, false) => Shows::Nothing,
@@ -1424,6 +1453,7 @@ pub(crate) fn html_reading(
             return Ok(shows);
         }
     }
+    let ocr = session.as_ref().is_some_and(|session| session.ocr());
     match session {
         Some(session) if signs.is_some() => {
             let written = std::mem::take(&mut page.written);
@@ -1434,6 +1464,9 @@ pub(crate) fn html_reading(
     }
     if let Some(links) = links {
         links.finish(out);
+    }
+    if shows == Shows::Described && !mail && !ocr {
+        crate::without_text::pictures(out, "the document");
     }
     Ok(shows)
 }

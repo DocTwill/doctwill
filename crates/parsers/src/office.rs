@@ -1205,11 +1205,14 @@ fn picture(
     }
     let shown = writer.markdown(&mut item);
     let shown = trim(&shown);
+    let before = out.doc.blocks.len();
+    let mut signs = 0;
     if linked && !shown.is_empty() {
         // The address of a picture that lies elsewhere is a sign of its own.
         out.prose(shown, Kind::Text, source.clone(), None)?;
     } else if !words.is_empty() {
         out.picture(&words, shown, source.clone())?;
+        signs = out.doc.blocks.len() - before;
     }
     let start = out.doc.blocks.len();
     if let Some(data) = drawing {
@@ -1219,7 +1222,7 @@ fn picture(
     if bare {
         out.picture("", "", source)?;
     }
-    Ok(usize::from(bare))
+    Ok(signs + usize::from(bare))
 }
 
 fn render(

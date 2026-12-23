@@ -264,7 +264,7 @@ impl Reader<'_, '_> {
             let start = self.out.doc.blocks.len();
             match html_reading(self.out, self.session.as_deref_mut(), raw)? {
                 html::Shows::Words => self.words = true,
-                html::Shows::Pictures => self.pictures = true,
+                html::Shows::Pictures | html::Shows::Described => self.pictures = true,
                 html::Shows::Nothing => {}
             }
             // An HTML heading inside an attachment belongs under its file
