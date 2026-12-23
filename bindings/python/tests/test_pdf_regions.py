@@ -49,6 +49,39 @@ def test_wrapped_columns_and_a_grid_have_one_order(tmp_path, offset):
         assert [c["text"] for c in actual["cells"]] == [v for row in CATCH for v in row]
 
 
+WEST_2 = [
+    "Un vieux gardien compte les nids chaque",
+    "semaine et note ses chiffres au crayon.",
+    "Son carnet montre que trois couples ont",
+    "choisi la petite île derrière le môle.",
+]
+EAST_2 = [
+    "La criée ouvre dès que le premier bateau",
+    "accoste, même quand il pleut très fort.",
+    "Les acheteurs discutent du prix des bars",
+    "puis chargent leurs camions sans tarder.",
+]
+
+
+@pytest.mark.parametrize("line", range(7))
+def test_a_word_painted_apart_leaves_the_columns_above_a_grid(tmp_path, line):
+    """Its sentence is torn. The page was then read across both columns, each run a paragraph."""
+    west, east = WEST + WEST_2, EAST + EAST_2
+    first, word, *rest = west[line].split()
+    # A line over both columns stands as close above the left one as the lines of a paragraph do.
+    tops = [100 + 13 * i + 12 * (i // 4) for i in range(8)]
+    wide = "Notes prises entre mai et la fin du mois de septembre par six observateurs, qui se relaient chaque matin sur la jetée"
+    content = t(44, 87, wide)
+    content += b"".join(t(44, top, first if i == line else west[i]) for i, top in enumerate(tops))
+    content += t(150, tops[line], " ".join(rest))
+    content += b"".join(t(315, top, text) for top, text in zip(tops, east, strict=True))
+    content += grid(44, 260, [210, 136, 136], CATCH, 18) + t(90, tops[line], word, font=b"F2")
+    doc = doctwill.load(page(tmp_path / f"apart-{line}.pdf", content))
+    for i in range(0, 8, 4):
+        assert key(" ".join(east[i : i + 4])) in key(doc.content), doc.content
+    assert fields(doc.content) == CATCH
+
+
 def test_aligned_sentences_with_repeated_words_stay_in_rows(tmp_path):
     pairs = [
         ["Les oies quittent la plage au petit matin.", "Une barque traverse le port en silence."],

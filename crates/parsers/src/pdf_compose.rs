@@ -1832,8 +1832,9 @@ pub(super) fn recover(
 /// A reading of a page with ruled tables, checked against the first view of
 /// the text around them: the blocks that break a printed line are read line
 /// by line, and if a line stays broken there is no reading. The page is then
-/// read from the top, which runs columns of text into each other. So the
-/// first reading stays if it breaks no more lines than stand in such columns.
+/// read from the top, which runs columns of text into each other and leaves
+/// every run a paragraph of its own. So the first reading stays if it breaks
+/// no more lines than stand in such columns, or fewer than it joins runs.
 pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Option<Vec<Part>> {
     let first: Vec<String> = first.iter().map(|r| displayed(r)).collect();
     let (parts, evidence) = read(spans, ctx)?;
@@ -1844,8 +1845,10 @@ pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Opti
     let whole = compose(spans, ctx, &regions(&kept.breaks, &first)).filter(|(parts, evidence)| {
         !crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(parts)).broken()
     });
-    let columns = kept.lost + kept.merged <= evidence.beside;
-    whole.map(|(parts, _)| parts).or(columns.then_some(parts))
+    let torn = kept.lost + kept.merged;
+    let joined = (first.len() + ctx.regions.len()).saturating_sub(parts.len());
+    let better = torn <= evidence.beside || torn < joined;
+    whole.map(|(parts, _)| parts).or(better.then_some(parts))
 }
 
 /// Whether a reading of a page keeps each place of its printed lines that a
