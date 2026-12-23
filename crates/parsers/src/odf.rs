@@ -323,6 +323,8 @@ struct Style<'a> {
     bold: Option<bool>,
     script: Option<Option<Script>>,
     secret: Option<bool>,
+    left: Option<bool>,
+    right: Option<bool>,
     size: Option<f32>,
     cropped: Option<bool>,
     data: Option<&'a str>,
@@ -341,6 +343,8 @@ pub(super) struct Styles<'a> {
     scripts: HashMap<&'a str, Option<Script>>,
     /// Cell styles that show nothing at all on a protected sheet.
     secret: HashSet<&'a str>,
+    /// Whether the cells of a style have a line at the left and at the right, if one of them is there.
+    sides: HashMap<&'a str, (bool, bool)>,
     /// The heights of rows and the widths of columns below `bands::LINE`, in points.
     sizes: HashMap<(&'a str, &'a str), f32>,
     /// The data styles, and those of the cell styles.
@@ -734,6 +738,8 @@ impl<'a> Styles<'a> {
                     bold: None,
                     script: None,
                     secret: None,
+                    left: None,
+                    right: None,
                     size: None,
                     cropped: None,
                     data: attr(style, "data-style-name"),
@@ -760,6 +766,12 @@ impl<'a> Styles<'a> {
                         "table-cell-properties" => {
                             own.secret = attr(set, "cell-protect")
                                 .map(|v| v.split(' ').any(|v| v == "hidden-and-protected"));
+                            // Such as `0.06pt solid #000000`, or `none`
+                            let line = |side| {
+                                let line = attr(set, side).or_else(|| attr(set, "border"));
+                                line.map(|line| !line.split(' ').any(|word| word == "none"))
+                            };
+                            (own.left, own.right) = (line("border-left"), line("border-right"));
                             None
                         }
                         "text-properties" => {
@@ -802,7 +814,7 @@ impl<'a> Styles<'a> {
             let (mut hidden, mut bold, mut next) = (None, None, Some(name));
             let mut script = None;
             let (mut secret, mut cropped, mut data, mut list) = (None, None, None, None);
-            let mut size = None;
+            let (mut size, mut left, mut right) = (None, None, None);
             // A chain of parents can be a circle in a damaged file.
             for _ in 0..32 {
                 let Some(style) = next.and_then(|name| all.get(&(family, name))) else {
@@ -813,6 +825,8 @@ impl<'a> Styles<'a> {
                 script = script.or(style.script);
                 secret = secret.or(style.secret);
                 size = size.or(style.size);
+                left = left.or(style.left);
+                right = right.or(style.right);
                 cropped = cropped.or(style.cropped);
                 data = data.or(style.data);
                 list = list.or(style.list);
@@ -823,6 +837,10 @@ impl<'a> Styles<'a> {
                     .secret
                     .extend(secret.filter(|&secret| secret).map(|_| name));
                 styles.data.extend(data.map(|data| (name, data)));
+                let sides = (left == Some(true), right == Some(true));
+                if sides != (false, false) {
+                    styles.sides.insert(name, sides);
+                }
             }
             if matches!(family, "graphic" | "presentation") {
                 if cropped == Some(true) {
@@ -960,6 +978,11 @@ impl<'a> Styles<'a> {
         }
         cell.take_if(|sign| matches!(*sign, "transparent" | "#ffffff"));
         Some(Look::new(signs))
+    }
+
+    /// Whether the cells of a style have a line at the left and at the right.
+    pub fn sides(&self, name: &str) -> (bool, bool) {
+        self.sides.get(name).copied().unwrap_or_default()
     }
 
     pub fn is_bold(&self, family: &str, name: &str) -> bool {
