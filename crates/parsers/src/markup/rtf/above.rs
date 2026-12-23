@@ -46,22 +46,31 @@ pub(super) fn join(
     let mut heads = heads.into_iter().peekable();
     let mut joined = Vec::with_capacity(body.len());
     for (at, mut block) in body.into_iter().enumerate() {
+        let mut above = Vec::new();
         while let Some(head) = heads.next_if(|head| head.below <= at) {
-            let Some((names, lines)) = margins[head.blocks].split_last_mut() else {
-                continue;
+            above.extend((head.below == at).then_some(head.blocks));
+        }
+        // A file can have any number of headers above one table: that one is read once.
+        if let Block::Table(values) = &mut block
+            && !above.is_empty()
+            && values.headers == 0
+            && !values.is_named()
+        {
+            let first = texts(values.rows.first());
+            let fits = |head: &Range<usize>| {
+                matches!(&margins[head.clone()], [.., Some(Block::Table(names))]
+                    if values.has_columns_of(names) && names.names_columns(&first))
             };
-            let fits = matches!((&block, &*names), (Block::Table(values), Some(Block::Table(names)))
-                if head.below == at && values.is_named_by(names));
-            if !fits {
-                continue;
-            }
-            let lines = lines.iter_mut().filter_map(Option::take);
-            joined.extend(lines.filter(|line| is_new(line, seen)));
-            let names = names.take().inspect(|names| {
-                is_new(names, seen);
-            });
-            if let (Block::Table(values), Some(Block::Table(names))) = (&mut block, names) {
-                values.put_below(names);
+            let named = above.into_iter().find(fits);
+            if let Some((names, lines)) = named.and_then(|head| margins[head].split_last_mut()) {
+                let lines = lines.iter_mut().filter_map(Option::take);
+                joined.extend(lines.filter(|line| is_new(line, seen)));
+                let names = names.take().inspect(|names| {
+                    is_new(names, seen);
+                });
+                if let Some(Block::Table(names)) = names {
+                    values.put_below(names);
+                }
             }
         }
         joined.push(block);
@@ -69,29 +78,30 @@ pub(super) fn join(
     joined
 }
 
+/// The cells of a row, each with its column.
+fn texts(row: Option<&Vec<(usize, String)>>) -> Vec<(usize, String)> {
+    let cells = row.into_iter().flatten();
+    cells.map(|(column, text)| (*column, same(text))).collect()
+}
+
 impl Plan {
-    /// Whether another table ends its columns where this one does, and only the other one names them.
-    fn is_named_by(&self, names: &Self) -> bool {
+    /// Whether another table ends its columns where this one does.
+    fn has_columns_of(&self, names: &Self) -> bool {
         let whole = |plan: &Self| plan.columns >= COLUMNS && plan.ends.len() == plan.columns;
-        if !whole(self) || !whole(names) || self.columns != names.columns {
+        if self.columns != names.columns || !whole(self) || !whole(names) {
             return false;
         }
         let last = self.columns - 1;
         // Programs give the two tables widths that differ by a few percent.
         let scale = self.ends[last] / names.ends[last];
         let mut ends = self.ends.iter().zip(&names.ends);
-        let fits = (0.9..1.1).contains(&scale)
-            && ends.all(|(end, name)| (end - name * scale).abs() <= NEAR);
-        let row = |row: Option<&Vec<(usize, String)>>| -> Vec<_> {
-            let cells = row.into_iter().flatten();
-            cells.map(|(column, text)| (*column, same(text))).collect()
-        };
-        let above = row(names.rows.iter().rfind(|row| !row.is_empty()));
-        fits && names.nested.is_empty()
-            && above.len() * 2 >= names.columns
-            && above != row(self.rows.first())
-            && self.headers == 0
-            && !self.is_named()
+        (0.9..1.1).contains(&scale) && ends.all(|(end, name)| (end - name * scale).abs() <= NEAR)
+    }
+
+    /// Whether its last row can name columns whose first row of values is `values`.
+    fn names_columns(&self, values: &[(usize, String)]) -> bool {
+        let names = texts(self.rows.iter().rfind(|row| !row.is_empty()));
+        self.nested.is_empty() && names.len() * 2 >= self.columns && names != values
     }
 
     /// Puts the rows with the names of its columns above its own.
