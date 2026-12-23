@@ -36,7 +36,8 @@ A part that the text can do without costs only what it held, with a warning that
 | Text, records, markup and mail | TXT, MD, CSV, TSV, JSON, JSONL, HTML, XML, EML |
 | Power BI | PBIX, PBIT, PBIP with its report and model folders, PBIR, BIM, TMDL ([guide](powerbi.md)) |
 | CAD drawings | DXF (text or binary), DWG |
-| Image files | PNG, JPEG, BMP, WebP, TIFF, GIF, HEIC, AVIF, DIB, ICO, PNM, TGA, PCX, PSD, PICT, JPEG 2000, JPEG XL, JPEG XR |
+| Image files | PNG, JPEG, BMP, WebP, TIFF, GIF, HEIC, AVIF, DIB, ICO, CUR, PNM, PFM, TGA, PCX, DCX, PSD, PSB, PICT, JPEG 2000, JPEG XL, JPEG XR, JPEG-LS, QOI |
+| Images of cameras, scanners, games and older systems | HDR, EXR, DPX, Cineon, FITS, DICOM, DDS, JBIG2, CALS, SGI, Sun raster, XBM, XPM, XWD, WBMP, IFF, GEM, PIX, PGX, PC Paint, Photo CD, MNG, JNG ([what is read](ocr.md#image-formats)) |
 | Images with limited support | EPS (embedded preview), EMF, WMF, static SVG and the compressed forms EMZ, WMZ and SVGZ |
 
 Templates, add-ins and flat XML files count as the documents that they hold:
