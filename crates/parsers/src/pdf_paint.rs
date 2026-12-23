@@ -114,26 +114,26 @@ fn ink(c: char) -> bool {
 // another column. The character before a merged run can be as wide as the gap:
 // it counts as a common letter then, or as the square of a Chinese character.
 fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
-    let seen: Vec<bool> = span.text.chars().map(ink).collect();
-    let n = seen.len();
+    let n = span.char_x_offsets.len();
     if n == 0
         || span.rotation_degrees != 0.
-        || span.char_x_offsets.len() != n
         || span.char_widths.len() != n
+        || span.text.chars().count() != n
     {
         return None;
     }
     let em = size(span);
-    let mut out: Vec<(f32, f32)> = span
-        .char_x_offsets
-        .iter()
-        .zip(&span.char_widths)
-        .zip(span.text.chars())
-        .map(|((x, w), c)| {
-            let glyph = if cjk(c) { em } else { 0.6 * em };
-            (*x, x + if *w > 1.3 * em { glyph } else { *w })
-        })
-        .collect();
+    let mut seen = Vec::with_capacity(n);
+    let mut out: Vec<(f32, f32)> = Vec::with_capacity(n);
+    for ((x, w), c) in (span.char_x_offsets.iter().zip(&span.char_widths)).zip(span.text.chars()) {
+        let width = match *w > 1.3 * em {
+            true if cjk(c) => em,
+            true => 0.6 * em,
+            false => *w,
+        };
+        seen.push(ink(c));
+        out.push((*x, x + width));
+    }
     // The first word starts with the box, and no word ends behind it. The box
     // can be too wide, unless the next run starts exactly where it ends. Its
     // first letter with a width starts the word: a soft hyphen in front of it
