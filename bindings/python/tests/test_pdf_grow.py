@@ -443,3 +443,43 @@ def test_names_in_large_letters_are_the_head_of_the_table_below(tmp_path):
             page.drawString(x, 700 - 24 * i, field)
     page.save()
     assert [tuple(row) for row in rows(doctwill.load(path).content)] == [names, *funds]
+
+
+def framed(page, top, caption, table):
+    """A table within lines whose first row holds the caption."""
+    xs, step = [72, 200, 320, 440], 18
+    page.setLineWidth(0.5)
+    page.setFont("Helvetica", 9)
+    for i in range(len(table) + 2):
+        page.line(xs[0], top - step * i, xs[-1], top - step * i)
+    for i, x in enumerate(xs):
+        page.line(x, top if i in (0, len(xs) - 1) else top - step, x, top - step * (len(table) + 1))
+    page.drawString(xs[0] + 4, top - 13, caption)
+    for i, row in enumerate(table, 1):
+        for x, value in zip(xs, row):
+            page.drawString(x + 4, top - step * i - 13, value)
+
+
+def test_a_caption_within_the_lines_of_a_table_stands_above_it(tmp_path):
+    path = tmp_path / "captions.pdf"
+    page = canvas(path)
+    goods = [["Harbour", "Goods", "Owner"], ["Aldby", "Wood", "Town"], ["Barrow", "Iron", "Crown"]]
+    ships = [["Harbour", "Ships", "Crew"], ["Aldby", "Three", "Sixty"], ["Barrow", "Four", "Ninety"]]
+    framed(page, 720, "Table 1: goods of the harbours", goods)
+    framed(page, 600, "Table 2: ships of the harbours", ships)
+    page.save()
+    text = doctwill.load(path).content
+    parts = [part for part in text.split("\n\n") if part.strip()]
+    assert parts[0::2] == ["Table 1: goods of the harbours", "Table 2: ships of the harbours"]
+    assert [rows(part) for part in parts[1::2]] == [goods, ships]
+    # Each passage shows its own caption, not that of the table below.
+    (document,) = doctwill.ingest(path)
+    texts = [chunk["text"] for chunk in document.chunks]
+    for caption, field, other in (("Table 1", "Wood", "Table 2"), ("Table 2", "Sixty", "Table 1")):
+        found = [t for t in texts if field in t]
+        assert found
+        for t in found:
+            lines_of = t.splitlines()
+            at = next(i for i, line in enumerate(lines_of) if field in line)
+            above = [line for line in lines_of[:at] if line.startswith("Table ")]
+            assert above[-1].startswith(caption), (caption, other, t)

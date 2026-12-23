@@ -3,9 +3,12 @@
 //! Many tables print their title, and often the unit of the values, right above the names of the
 //! columns, and the page then reads them as rows with a single field. Markdown has one header row,
 //! which every passage of the table repeats: it had the title, and nothing named the columns. The
-//! title is the caption of the table, and the table begins with the names.
+//! title is the caption of the table, and the table begins with the names. So it is with a caption
+//! that has a number, "Table 3", which a journal prints within the lines of its tables.
+use crate::pdf_caption::table_label;
+use doctwill_core::Merge;
 
-/// The most rows and characters of a title.
+/// The most rows and characters of a title without a number.
 const ROWS: usize = 4;
 const LENGTH: usize = 240;
 
@@ -13,22 +16,102 @@ const LENGTH: usize = 240;
 pub(super) fn split(table: &str) -> Option<(String, String)> {
     let lines: Vec<&str> = table.lines().collect();
     let (&[first, rule], rest) = lines.split_first_chunk()?;
-    if rest.len() < 3 || rule.contains(|c| !matches!(c, '|' | '-' | ':' | ' ')) {
+    if rule.contains(|c| !matches!(c, '|' | '-' | ':' | ' ')) {
         return None;
     }
-    let first = super::merged::cells(first);
-    if !title(&first) {
+    let rows = std::iter::once(&first).chain(rest);
+    let rows: Vec<Vec<String>> = rows.map(|line| super::merged::cells(line)).collect();
+    let count = match captioned(&rows) {
+        0 => leading(&rows)?,
+        count => count,
+    };
+    let title = words(&rows[..count]);
+    let mut table = vec![rest[count - 1], rule];
+    table.extend(&rest[count..]);
+    Some((title, table.join("\n")))
+}
+
+/// Takes the numbered caption out of the first rows of a table with merged cells.
+pub(super) fn lift(rows: &mut Vec<Vec<String>>, merges: &mut Vec<Merge>) -> Option<String> {
+    let count = captioned(rows);
+    // The last row that a merged cell reaches.
+    let foot = |m: &Merge| m.row + m.rowspan - 1;
+    if count == 0 || merges.iter().any(|m| m.row <= count && foot(m) > count) {
         return None;
     }
-    let rows: Vec<Vec<String>> = (rest.iter())
-        .map(|line| super::merged::cells(line))
-        .collect();
-    let more = rows.iter().take_while(|row| title(row)).count();
-    let (names, body) = rows[more..].split_first()?;
+    merges.retain(|m| m.row > count);
+    merges.iter_mut().for_each(|m| m.row -= count);
+    Some(words(&rows.drain(..count).collect::<Vec<_>>()))
+}
+
+fn words(rows: &[Vec<String>]) -> String {
+    let fields = rows.iter().flat_map(|row| filled(row));
+    fields.map(|(_, text)| text).collect::<Vec<_>>().join(" ")
+}
+
+/// The fields of a row that hold a text, each with its column.
+fn filled(row: &[String]) -> Vec<(usize, &str)> {
+    let fields = row.iter().map(|field| field.trim()).enumerate();
+    fields.filter(|(_, text)| !text.is_empty()).collect()
+}
+
+/// How many of the first rows are a caption with a number: "Table 3" with its title behind it, in
+/// the next field or in the next row, and the lines that go on with the title in small letters. A
+/// list of tables has a number in other rows too.
+fn captioned(rows: &[Vec<String>]) -> usize {
+    let Some(top) = rows.first().map(|row| filled(row)) else {
+        return 0;
+    };
+    let Some((at, end)) = (top.first()).and_then(|&(at, text)| Some((at, table_label(text)?)))
+    else {
+        return 0;
+    };
+    let named = |text: &str| table_label(text).is_some();
+    let mut bare = !top[0].1[end..].contains(char::is_alphanumeric);
+    let mut last = match top[..] {
+        [label] => label,
+        [_, title] if bare && !named(title.1) => {
+            bare = false;
+            title
+        }
+        _ => return 0,
+    };
+    let mut count = 1;
+    while let Some(&[line]) = rows.get(count).map(|row| filled(row)).as_deref() {
+        let small = || {
+            let first = line.1.chars().find(|c| c.is_alphanumeric());
+            first.is_some_and(char::is_lowercase) && !last.1.ends_with(['.', '!', '?'])
+        };
+        let below = line.0 == at || line.0 == last.0;
+        if !(bare && line.0 <= at || !bare && below && small()) {
+            break;
+        }
+        (bare, last) = (false, line);
+        count += 1;
+    }
+    let rest: Vec<_> = rows[count..].iter().map(|row| filled(row)).collect();
+    let listed = |row: &Vec<(usize, &str)>| row.first().is_some_and(|field| named(field.1));
+    let table = rest.len() > 1 && rest.iter().any(|row| row.len() > 1);
+    if table && !rest.iter().any(listed) {
+        count
+    } else {
+        0
+    }
+}
+
+/// How many of the first rows are a title without a number. The names of the columns follow, and
+/// below them the values.
+fn leading(rows: &[Vec<String>]) -> Option<usize> {
+    let count = rows.iter().take_while(|row| title(row)).count();
+    let (names, body) = rows[count..].split_first()?;
     let own = || names.iter().filter(|cell| !cell.is_empty());
     // A scan can misread the year of a column.
     let named = own().filter(|cell| !value(cell) || year(cell)).count();
-    if more >= ROWS || body.len() < 2 || own().count() < 2 || named * 4 < own().count() * 3 {
+    if !(1..=ROWS).contains(&count)
+        || body.len() < 2
+        || own().count() < 2
+        || named * 4 < own().count() * 3
+    {
         return None;
     }
     // Names in bold above rows that are not, or names above numbers.
@@ -42,15 +125,8 @@ pub(super) fn split(table: &str) -> Option<(String, String)> {
     if !apart && (numbers == 0 || numbers * 5 < below(1).count() * 3) {
         return None;
     }
-    let words: Vec<&str> = (first.iter().chain(rows[..more].iter().flatten()))
-        .filter(|cell| !cell.is_empty())
-        .map(String::as_str)
-        .collect();
-    let title = words.join(" ");
-    let mut table = vec![rest[more], rule];
-    table.extend(&rest[more + 1..]);
-    (title.chars().count() <= LENGTH && title.contains(char::is_alphabetic))
-        .then(|| (title, table.join("\n")))
+    let title = words(&rows[..count]);
+    (title.chars().count() <= LENGTH && title.contains(char::is_alphabetic)).then_some(count)
 }
 
 /// Whether a row holds a line of the title: one text that starts in the left half, as the name of
@@ -94,7 +170,8 @@ fn year(cell: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::split;
+    use super::{lift, split};
+    use doctwill_core::Merge;
 
     const BODY: [&str; 2] = ["| Bonds | 14 | 17.5 |", "| Loans | .. | 1,210 |"];
 
@@ -137,6 +214,60 @@ mod tests {
         let body = ["| Aldby | Ann | north |", "| Barrow | Ben | south |"];
         assert!(split(&table(&[title, "| **Town** | **Name** | **Part** |"], body)).is_some());
         assert!(split(&table(&[title, "| Town | Name | Part |"], body)).is_none());
+    }
+
+    #[test]
+    fn a_caption_with_a_number_leaves_the_table() {
+        let names = "| Harbour | Ships | Goods |";
+        let rows = ["| Wood | oak | elm |", "| Iron | red | grey |"];
+        let split = |head: &[&str]| split(&table(head, rows));
+        let of = |head: &[&str]| split(&[head, &[names]].concat()).map(|(title, _)| title);
+        assert_eq!(of(&["| Table 3. Goods |  |  |"]).unwrap(), "Table 3. Goods");
+        // The title stands in the next field or row, and goes on in small letters.
+        let cut = [
+            "| Table 3 | Goods of the |  |",
+            "|  | northern harbours |  |",
+        ];
+        assert_eq!(of(&cut).unwrap(), "Table 3 Goods of the northern harbours");
+        let below = [
+            "| TABLE II |  |  |",
+            "| Goods of the |  |  |",
+            "| north |  |  |",
+        ];
+        assert_eq!(of(&below).unwrap(), "TABLE II Goods of the north");
+        // The names of columns, a label of the rows below and a list of tables stay.
+        assert!(of(&["| Table 3 | Ships | Goods |"]).is_none());
+        let label = ["| Table 3. Goods |  |  |", "| North |  |  |"];
+        assert_eq!(of(&label).unwrap(), "Table 3. Goods");
+        assert!(of(&["| Table 1. Goods |  |  |", "| Table 2. Ships | 4 | |"]).is_none());
+        assert!(split(&["| Tables of the north |  |  |", names]).is_none());
+    }
+
+    #[test]
+    fn a_merged_caption_leaves_the_table() {
+        let cells = |row: [&str; 3]| row.map(str::to_owned).to_vec();
+        let merge = |row, column, rowspan, colspan| Merge {
+            row,
+            column,
+            rowspan,
+            colspan,
+        };
+        let rows = [
+            cells(["Table 1: goods", "", ""]),
+            cells(["Harbour", "Ships", ""]),
+            cells(["", "in", "out"]),
+            cells(["Aldby", "4", "5"]),
+        ];
+        let below = [merge(2, 1, 2, 1), merge(2, 2, 1, 2)];
+        let (mut left, mut merges) = (rows.to_vec(), [&[merge(1, 1, 1, 3)], &below[..]].concat());
+        assert_eq!(lift(&mut left, &mut merges).unwrap(), "Table 1: goods");
+        assert_eq!(left, rows[1..]);
+        let places: Vec<_> = merges.iter().map(|m| (m.row, m.column)).collect();
+        assert_eq!(places, [(1, 1), (1, 2)]);
+        // A cell that reaches into the rows below is no title.
+        let (mut left, mut merges) = (rows.to_vec(), vec![merge(1, 1, 3, 1)]);
+        assert!(lift(&mut left, &mut merges).is_none());
+        assert_eq!((left.len(), merges.len()), (4, 1));
     }
 
     #[test]

@@ -1145,6 +1145,10 @@ def _pages(graph, path, ocr, native=None):
             if kind == "caption" and last.kind in {"image", "table", "image_description"}:
                 graph.link(last.id, "caption", block)
             elif last.kind == "caption" and kind in {"table", "image", "image_description"}:
+                # A title that stood in this table is not that of the table above it.
+                own = graph.relations and box and box == last.source.get("bbox_pt")
+                if own and [graph.relations[-1][k] for k in ("type", "target")] == ["caption", last.id]:
+                    graph.relations.pop()
                 graph.link(block, "caption", last.id)
         last = graph.blocks[-1]
     if pdf:
