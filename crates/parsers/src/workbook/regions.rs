@@ -3,7 +3,8 @@
 //! `bands` cuts a sheet at blank rows and columns. A form or a dashboard needs more: tables stand
 //! beside each other in rows that are never blank together, and a header in the middle starts a new
 //! table. A cut needs evidence in the cells: a line of names in a look of its own above numbers, or
-//! words that `bands` takes for the names of another table. A plain table has none and stays whole.
+//! words that `bands` takes for the names of another table. A plain table has none and stays whole. Of
+//! lists and pivot tables the file itself says where they begin and end.
 use super::{
     layout::{Line, NAMES, TITLE_ROWS, amounts, are_values, cell_at, is_label},
     model::{Area, Block, Book, Cell, Kind, Sheet},
@@ -11,9 +12,12 @@ use super::{
 use crate::bands::{self, Value};
 use calamine::Dimensions;
 use doctwill_renderers::{Head, groups_above, heads_above, numbers_above};
+use std::{collections::BTreeSet, ops::Range};
 
 /// Lines below a name that show what its column holds.
 const BELOW: usize = 6;
+/// Rows of a list that show whether its first column tells them apart.
+const BODY: usize = 64;
 /// Cuts inside cuts. More of them would be noise.
 const DEPTH: usize = 8;
 const TITLES: usize = 3;
@@ -236,9 +240,116 @@ fn unlabelled(book: &Book, sheet: &Sheet, block: &Block, left: (u32, u32), next:
     named * 3 >= seen * 2
 }
 
-/// The parts of a block from left to right and from top to bottom.
-pub(super) fn parts<'a>(book: &'a Book, sheet: &'a Sheet, block: &Block) -> Vec<Part<'a>> {
-    let mut groups: Vec<(u32, u32, std::ops::Range<usize>)> = Vec::new();
+/// Whether the second one of two lists goes on with the rows of the first one: it has the same rows,
+/// nothing in its first column tells them apart, and no name begins the first one again.
+fn goes_on(sheet: &Sheet, lines: &[Line<'_>], before: &Dimensions, list: &Dimensions) -> bool {
+    let from = lines.partition_point(|line| line.row < list.start.0);
+    let to = lines.partition_point(|line| line.row <= list.end.0);
+    let Some((names, body)) = lines[from..to].split_first() else {
+        return false;
+    };
+    let name = |list: &Dimensions| cell_at(names, list.start.1).map(|cell| sheet.plain(cell));
+    let (own, all) = labels(&body[..body.len().min(BODY)], list.start.1, BODY);
+    (before.start.0, before.end.0) == (list.start.0, list.end.0)
+        && own * 4 <= all
+        && (name(list).is_none() || name(list) != name(before))
+}
+
+/// The columns in which lists and pivot tables begin that stand beside another one, and the lines of
+/// these lists with those above and below them up to an empty row. What stands right before one of the
+/// lists goes with it, up to a gap. `lists` are in the order of their first columns.
+fn beside(
+    sheet: &Sheet,
+    lists: &[Dimensions],
+    lines: &[Line<'_>],
+    (left, right): (u32, u32),
+) -> (Vec<u32>, Range<usize>) {
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+        return (Vec::new(), 0..0);
+    };
+    let here = lists.iter().filter(|list| {
+        let ((top, from), (bottom, to)) = (list.start, list.end);
+        top <= last.row && bottom >= first.row && from <= right && to >= left
+    });
+    let here: Vec<_> = here.collect();
+    let mut cuts: Vec<(u32, u32)> = Vec::new();
+    let (mut end, mut top, mut bottom) = (0, u32::MAX, 0);
+    for (at, list) in here.iter().enumerate() {
+        let near = |other: &&&Dimensions| {
+            other.start.0 <= list.end.0 && other.end.0 >= list.start.0 && other.end.1 < list.start.1
+        };
+        let before = here[..at]
+            .iter()
+            .filter(near)
+            .max_by_key(|other| other.end.1);
+        if end < list.start.1
+            && let Some(before) = before
+            && !goes_on(sheet, lines, before, list)
+        {
+            cuts.push((end, list.start.1));
+            top = top.min(before.start.0).min(list.start.0);
+            bottom = bottom.max(before.end.0).max(list.end.0);
+        }
+        end = end.max(list.end.1);
+    }
+    if cuts.is_empty() {
+        return (Vec::new(), 0..0);
+    }
+    let mut from = lines.partition_point(|line| line.row < top);
+    let mut to = lines.partition_point(|line| line.row <= bottom);
+    // Rows that are empty all over the block have no place in it.
+    let near = |at: usize| (lines.get(at)).is_some_and(|line| line.row == lines[at - 1].row + 1);
+    while from > 0 && near(from) {
+        from -= 1;
+    }
+    while to > 0 && near(to) {
+        to += 1;
+    }
+    let filled: BTreeSet<_> = (lines[from..to].iter())
+        .flat_map(|line| line.cells)
+        .map(|cell| cell.column)
+        .collect();
+    let gap = |&(end, start): &(u32, u32)| {
+        let before = (end + 1..start).rev();
+        before
+            .take_while(|column| filled.contains(column))
+            .last()
+            .filter(|&column| column > end + 1)
+    };
+    let cuts = cuts.iter().map(|cut| gap(cut).unwrap_or(cut.1));
+    (cuts.collect(), from..to)
+}
+
+/// These lines, cut where the columns begin.
+fn split<'a>(lines: &[Line<'a>], cuts: &[u32]) -> Vec<Vec<Line<'a>>> {
+    let mut pieces = vec![Vec::new(); cuts.len() + 1];
+    for line in lines {
+        let mut cells = line.cells;
+        while let Some(first) = cells.first() {
+            let piece = cuts.partition_point(|&cut| cut <= first.column);
+            let end = cuts.get(piece).map_or(cells.len(), |&cut| {
+                cells.partition_point(|cell| cell.column < cut)
+            });
+            let (own, rest) = cells.split_at(end);
+            pieces[piece].push(Line {
+                cells: own,
+                ..*line
+            });
+            cells = rest;
+        }
+    }
+    pieces
+}
+
+/// The parts of a block from left to right and from top to bottom. `lists` are the areas that the file
+/// calls a table.
+pub(super) fn parts<'a>(
+    book: &'a Book,
+    sheet: &'a Sheet,
+    lists: &[Dimensions],
+    block: &Block,
+) -> Vec<Part<'a>> {
+    let mut groups: Vec<(u32, u32, Range<usize>)> = Vec::new();
     for area in &block.areas {
         let (Some(&left), Some(&right)) = (area.columns.first(), area.columns.last()) else {
             continue;
@@ -272,10 +383,37 @@ pub(super) fn parts<'a>(book: &'a Book, sheet: &'a Sheet, block: &Block) -> Vec<
         lines
     };
     // `bands` has read the rows as a whole. Beside another table, each one needs a look of its own.
-    let beside = groups.len() > 1;
+    let several = groups.len() > 1;
     for (left, right, rows) in groups {
         let lines = read(sheet, &block.rows[rows], left, right);
-        if beside {
+        let (cuts, rows) = beside(sheet, lists, &lines, (left, right));
+        if !cuts.is_empty() {
+            // Lines above them that are merged over a cut are titles of all.
+            let title = |line: &&Line<'_>| match line.cells {
+                [cell] => cuts
+                    .iter()
+                    .any(|&cut| cell.column < cut && cutter.last(cell) >= cut),
+                _ => false,
+            };
+            let top = lines.iter().take_while(title).count();
+            let titles: Vec<_> = lines[..top].iter().flat_map(|line| line.cells).collect();
+            // Lines apart from the lists stay whole if a cut would part a value from its label.
+            let torn = |lines: &[Line<'_>]| {
+                let mut pairs = lines.iter().flat_map(|line| line.cells.windows(2));
+                pairs.any(|pair| {
+                    let next = pair[1].column;
+                    pair[0].column + 1 == next && cuts.binary_search(&next).is_ok()
+                })
+            };
+            let (from, to) = (rows.start.max(top), rows.end.max(top));
+            let from = if torn(&lines[top..from]) { from } else { top };
+            let to = if torn(&lines[to..]) { to } else { lines.len() };
+            cutter.stacked(lines[top..from].to_vec(), titles.clone(), 0);
+            for piece in split(&lines[from..to], &cuts) {
+                cutter.stacked(piece, titles.clone(), 0);
+            }
+            cutter.stacked(lines[to..].to_vec(), Vec::new(), 0);
+        } else if several {
             cutter.stacked(lines, Vec::new(), 0);
         } else {
             cutter.cut(lines, Vec::new(), 0);

@@ -44,6 +44,8 @@ const LONG: usize = 80;
 pub(crate) struct Marks {
     /// The range of an Excel table or a filter whose first row is its header.
     pub tables: Vec<Dimensions>,
+    /// The ranges of Excel tables and pivot tables, in the order of their first columns.
+    pub lists: Vec<Dimensions>,
     /// The first and last row that repeat on every printed page.
     pub printed: Option<(u32, u32)>,
     pub frozen: u32,
@@ -321,7 +323,7 @@ pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec
         while waiting.first().is_some_and(|t| top - last(t) > TITLE_GAP) {
             found.push(waiting.remove(0));
         }
-        let parts = parts(book, sheet, block);
+        let parts = parts(book, sheet, &marks.lists, block);
         let alone = parts.len() == 1;
         let mut tables = Vec::new();
         let read = parts
