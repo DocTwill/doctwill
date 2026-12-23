@@ -216,15 +216,16 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         }
         return _unique([key for key in evidence if key in near or key in sources] + sources)
 
-    def add(kind: LayerKind, text, sources, span=None, given=None):
+    def add(kind: LayerKind, text, sources, span=None, given=None, names=""):
         key = " ".join(text.split())
-        # A unit is dropped only for the text of the content layer or of another unit: a search may embed
-        # the units alone, and they must cover the passage even where the scope layer repeats one of them,
-        # as the column names of a table do.
-        before = seen.get(key, set())
-        if not key or (before & {"content", "detail"} if kind == "detail" else before):
+        # A unit is dropped only for the content layer, or for another unit that gives the same words too: a search
+        # may embed the units alone, and they must cover the passage even where the scope layer repeats one of them,
+        # as the column names of a table do. The search text of two sums can leave out all that tells them apart.
+        before = seen.setdefault(key, set())
+        same = tuple(f"{names}\n{packet['text'][slice(*span)]}".split()) if kind == "detail" else ()
+        if not key or (before & {"content", same} if kind == "detail" else before):
             return
-        seen.setdefault(key, set()).add(kind)
+        before |= {kind, same}
         counts[kind] = counts.get(kind, 0) + 1
         layer = {"id": f"{kind}.{counts[kind]}", "kind": kind, "text": text, "source_ids": sources}
         if span is not None:
@@ -277,8 +278,8 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         add("scope", named, _unique(parents + evidence) if anchor else parents or evidence)
     # Keep the original passage intact. The units of a long passage are finer search keys, each for the
     # stretch of the passage that it covers, while the caller still returns the same parent packet.
-    for (text, start, end, cited, _), given in pieces:
-        add("detail", text, cited, [start, end], given)
+    for (text, start, end, cited, names), given in pieces:
+        add("detail", text, cited, [start, end], given, names)
     # Each relation is explicitly grounded in this already-filtered packet.
     # Do not infer targets from prose or reread an entire related sheet.
     line = ""
