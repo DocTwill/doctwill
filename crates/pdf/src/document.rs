@@ -19037,11 +19037,13 @@ impl PdfDocument {
         // every real rule. The two paths agreed on nothing before this: the
         // same page yields a table through this filter and none through
         // `extract_tables`.
-        let table_paths = rules.unwrap_or_else(|| {
+        let mut table_paths = rules.unwrap_or_else(|| {
             let mut paths = self.extract_paths(page_index).unwrap_or_default();
             paths.retain(|p| p.is_table_primitive());
             paths
         });
+        // Modified by DocTwill: the frame of a box to tick is no line of a table.
+        crate::extractors::forms::drop_frames(&mut table_paths, spans);
 
         // A page with thousands of line/rect paths is a drawing or chart, not a
         // ruled table; skip the O(E²) collinear-join + intersection sweep. Real

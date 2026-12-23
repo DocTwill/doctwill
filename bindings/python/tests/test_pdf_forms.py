@@ -836,6 +836,40 @@ def test_lines_from_right_to_left_stay_as_they_are(tmp_path, before, below):
     assert found.count("☐") == (2 if below else 0) and ("☐ Yes ☐ No" in found) == bool(below)
 
 
+@pytest.mark.parametrize("marked", [False, True], ids=["no mark", "one mark for the page"])
+def test_a_box_in_a_ruled_table_is_no_cell_of_its_own(tmp_path, marked):
+    """The frame of a box crosses like the lines of a cell, and the boxes came twice. A program can put one
+    mark around all that a page shows. Every word was taken for a part of the table then, and those that
+    stand in no cell came behind it in one piece."""
+    text = [
+        (72, 740, 16, "Grants of the year"),
+        (72, 700, 10, "This sentence stands above the table and tells what the table is about."),
+        (72, 560, 10, "This one stands below it and names the office that counted the money."),
+        (72, 520, 10, "The last one of the page is a paragraph of its own and ends the report."),
+    ]
+    edges = (72, 232, 272, 316, 380, 420, 540)
+    names = ("Name of the firm", "Grant", "Fees", "Support", "Other", "Remarks")
+    draw = "".join(word(x, y, line, size) for x, y, size, line in text)
+    for k, (left, right) in enumerate(zip(edges, edges[1:])):
+        draw += f"{left} 638 {right - left} 37 re S\n" + word(left + 5, 655, names[k], 9)
+        # The outer fields have a frame of their own inside their cells.
+        frame = (left + 1.4, 621.4, right - left - 3, 15) if k in (0, 5) else (left, 620, right - left, 18)
+        draw += "{} {} {} {} re S\n".format(*frame)
+    draw += word(77, 626, "Imagen", 9) + word(425, 626, "since the spring", 9)
+    draw += "".join(square(x, 624) for x in (247, 289, 343, 395)) + CROSS.format(x=291, y=626, r=297, t=632)
+    more = {
+        1: "<</Type/Catalog/Pages 2 0 R/MarkInfo<</Marked true>>/StructTreeRoot 50 0 R>>",
+        4: stream(f"/P<</MCID 0>>BDC\n{draw}EMC".encode()),
+        50: "<</Type/StructTreeRoot/K 51 0 R>>",
+        51: "<</S/Document/P 50 0 R/K[52 0 R]>>",
+        52: "<</S/P/P 51 0 R/Pg 100 0 R/K 0>>",
+    }
+    more = more if marked else {4: stream(draw.encode())}
+    found = lines(form(tmp_path / "mark.pdf", [], [], more=more))
+    assert "| Imagen | ☐ | ☒ | ☐ | ☐ | since the spring |" in found
+    assert [line.lstrip("# ") for line in found if line[0] != "|"] == [line for *_, line in text]
+
+
 def test_an_item_behind_a_title_is_no_title(tmp_path):
     """Tags call the whole line of a form a title, and a blank is painted between its two halves."""
     text = [f"Line {n} of the letter tells everyone how to come to the town and back." for n in range(4)]

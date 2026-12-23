@@ -25,6 +25,7 @@ mod paint;
 mod printed;
 mod stacked;
 
+pub(crate) use grid::drop_frames;
 pub(crate) use paint::Space;
 
 type Dict = HashMap<String, Object>;
