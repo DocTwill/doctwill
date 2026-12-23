@@ -177,7 +177,10 @@ def test_slanted_words_behind_bold_ones_are_not_bold(tmp_path):
 def test_a_star_within_a_word_or_a_number_stays_in_its_title(tmp_path, size):
     titles = ["Splitter in a mini box (45*10)", "For all Kandidat*innen", "A box of 45*10 in one of 60*20"]
     parts = [part for words in titles for part in ([(words, size)], TEXT)]
-    assert headings(page_of(tmp_path / "stars.pdf", parts)) == titles
+    found = headings(page_of(tmp_path / "stars.pdf", parts))
+    assert [title.replace("\\*", "*") for title in found] == titles
+    # Without a backslash the two stars of the last one would be the marks of italic type.
+    assert found[2] == "A box of 45\\*10 in one of 60\\*20"
 
 
 def test_a_value_behind_its_label_is_no_heading(tmp_path):

@@ -943,9 +943,12 @@ impl Reader<'_> {
         let mut end = length;
         let mut number = None;
         if digits > 0 {
-            end += minus + digits;
-            let text = std::str::from_utf8(&rest[length..end]).map_err(invalid)?;
-            number = text.parse::<i64>().ok();
+            let first = length + minus;
+            end = first + digits;
+            // Ten digits fit.
+            let value = |sum: i64, c: &u8| 10 * sum + i64::from(c - b'0');
+            let value = rest[first..end].iter().fold(0, value);
+            number = Some(if minus > 0 { -value } else { value });
         }
         if rest.get(end) == Some(&b' ') {
             end += 1;

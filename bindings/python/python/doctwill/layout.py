@@ -1156,9 +1156,9 @@ def _pages(graph, path, ocr, native=None):
         if box and kind != "image":
             near.append(box)
         if pdf and last and last.source.get("page") == item["page"]:
-            if kind == "caption" and last.kind in {"image", "table", "image_description"}:
+            if kind == "caption" and last.kind in {"table", "image_description"}:
                 graph.link(last.id, "caption", block)
-            elif last.kind == "caption" and kind in {"table", "image", "image_description"}:
+            elif last.kind == "caption" and kind in {"table", "image_description"}:
                 # A title that stood in this table is not that of the table above it.
                 own = graph.relations and box and box == last.source.get("bbox_pt")
                 if own and [graph.relations[-1][k] for k in ("type", "target")] == ["caption", last.id]:
@@ -1168,6 +1168,10 @@ def _pages(graph, path, ocr, native=None):
     if pdf:
         from ._pdf_tables import captions, connect
 
+        # The pictures come behind the text of their page, so what stands beside them there says nothing.
+        for picture, title in native._picture_titles():
+            if picture in ids and title in ids:
+                graph.link(ids[picture], "caption", ids[title])
         captions(graph)
         connect(
             graph,

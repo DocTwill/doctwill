@@ -567,26 +567,41 @@ fn page_text(
     paragraphs(out, &mut positions, md, tables, place, desk, boxes)
 }
 
-/// The paragraphs of a page. A heading ends with its line: the text right below it is another one.
-fn split(md: &str) -> Vec<&str> {
-    let titled = |text: &str| {
-        let title = text.trim_start_matches('#');
-        title.len() < text.len() && title.starts_with(' ')
-    };
-    let mut out = Vec::new();
-    for paragraph in md.split("\n\n") {
-        let mut paragraph = paragraph.trim();
-        while titled(paragraph)
-            && let Some((title, rest)) = paragraph.split_once('\n')
-        {
-            out.push(title.trim_end());
-            paragraph = rest.trim_start();
-        }
-        if !paragraph.is_empty() {
-            out.push(paragraph);
-        }
+/// How many `#` stand before the words of a heading.
+fn depth(paragraph: &str) -> Option<usize> {
+    let title = paragraph.trim_start_matches('#');
+    let depth = paragraph.len() - title.len();
+    ((1..=6).contains(&depth) && title.starts_with(' ')).then_some(depth)
+}
+
+/// The paragraphs of a page. A heading ends with its line, also where no empty line follows it. The
+/// entries of a table of contents stay together.
+fn parted(md: &str) -> impl Iterator<Item = &str> {
+    use doctwill_pdf::pipeline::converters::led;
+    md.split("\n\n").flat_map(|paragraph| {
+        let mut rest = paragraph.trim();
+        std::iter::from_fn(move || {
+            let line = rest.split('\n').next().filter(|line| !line.is_empty())?;
+            let ends = line.len() < rest.len() && depth(line).is_some_and(|n| !led(&line[n..]));
+            let (first, after) = rest.split_at(if ends { line.len() } else { rest.len() });
+            rest = after.trim_start();
+            Some(first.trim_end())
+        })
+    })
+}
+
+/// Rows that a page showed without a rule, with one below the first. They are no table for a reader of
+/// Markdown without it.
+fn with_rule(rows: &str) -> Option<String> {
+    let (first, rest) = rows.split_once('\n')?;
+    if rest.lines().next().is_some_and(merged::rule) {
+        return None;
     }
-    out
+    let fields = merged::fields(rows);
+    let columns = fields.iter().map(Vec::len).max()?;
+    let missing = columns - fields.first()?.len();
+    let (missing, rule) = (" |".repeat(missing), "---|".repeat(columns));
+    Some(format!("{first}{missing}\n|{rule}\n{rest}"))
 }
 
 /// Write some paragraphs of a page.
@@ -599,7 +614,7 @@ fn paragraphs(
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
 ) -> Result<()> {
-    for paragraph in split(md) {
+    for paragraph in parted(md) {
         let mut location = positions.locate(paragraph, |key| desk.says(key));
         let mut whole = positions.extent();
         // Correct a match against the small copy before filtering text.
@@ -633,14 +648,12 @@ fn paragraphs(
             }
         };
         let title = paragraph.trim_start_matches('#');
-        let depth = paragraph.len() - title.len();
-        let signed = (1..=6).contains(&depth) && title.starts_with(' ');
         // An entry of a table of contents is no heading, whatever its type or its tag says.
         let led = || doctwill_pdf::pipeline::converters::led(title);
-        let (paragraph, level) = match signed {
-            true if led() => (title.trim(), None),
-            true => (paragraph, Some(depth as u8)),
-            false => (paragraph, None),
+        let (paragraph, level) = match depth(paragraph) {
+            Some(_) if led() => (title.trim(), None),
+            Some(depth) => (paragraph, Some(depth as u8)),
+            None => (paragraph, None),
         };
         if let Some(rect) = location
             && paragraph.chars().count() < 140
@@ -681,6 +694,8 @@ fn paragraphs(
                 out.block(title, Kind::Caption, Source::Page { page }, None)?;
             }
             let text = titled.as_ref().map_or(paragraph, |(_, table)| table);
+            let ruled = (kind == Kind::Table).then(|| with_rule(text)).flatten();
+            let text = ruled.as_deref().unwrap_or(text);
             match kind {
                 Kind::Text => written(out, text, page)?,
                 _ => out.block(text, kind, Source::Page { page }, level)?,
@@ -1646,6 +1661,7 @@ fn write<'p>(
     let mut words = super::pdf_divided::Divided::default();
     let mut wrapped = super::pdf_wrapped::Wrapped::default();
     let mut raised = super::pdf_raised::Raised::default();
+    let mut signs = super::pdf_marks::Signs::default();
     let mut titles = super::pdf_titles::Titles::default();
     let mut recovered = Vec::new();
     let mut restored = Vec::new();
@@ -1675,6 +1691,7 @@ fn write<'p>(
             let _ = view(i);
             session.incomplete = true;
             if let Some(text) = bounded.1.get(&i) {
+                signs.read(page, std::iter::once(text.as_str()));
                 if session.options.location_markers {
                     out.mark("page", page);
                 }
@@ -1724,6 +1741,12 @@ fn write<'p>(
             pictures: handles,
         } = view(i)?;
         raised.read(page, runs);
+        let turned = sides.get(&i).into_iter().flatten();
+        let turned = turned.map(|side| side.text.as_str());
+        let slanting = slanted.iter().map(|(_, line)| line.as_str());
+        let drawn = spans.iter().chain(drawings.iter().flatten());
+        let runs = drawn.map(|span| span.text.as_str());
+        signs.read(page, runs.chain(slanting).chain(turned));
         super::visibility::left_out(out, "text", pdf.hidden_fields(i));
         let omitted = super::pdf_budget::OMITTED;
         if pdf.left_out_forms(i) && !bounded.3.contains(&(i, omitted)) {
@@ -2414,36 +2437,8 @@ fn write<'p>(
     if raised.mark(&mut out.doc, out.limits.max_output_bytes) {
         values::settle(&mut out.doc);
     }
-    plain_bars(&mut out.doc, &converted);
+    signs.finish(&mut out.doc, &converted, out.limits.max_output_bytes);
     Ok(())
-}
-
-// The converter puts a backslash before a bar that begins a line, so that
-// no reader takes the line for a row of a table, and before a number sign, so
-// that none takes it for a title. `pages` are those it wrote.
-fn plain_bars(doc: &mut doctwill_core::Document, pages: &[usize]) {
-    for (i, block) in doc.blocks.iter().enumerate() {
-        let Source::Page { page } = block.source else {
-            continue;
-        };
-        let Some(text) = doc.content.get(block.start..block.end) else {
-            continue;
-        };
-        let bar = |line: &str| {
-            let line = line.trim_start();
-            line.starts_with("\\|") || line.starts_with("\\#")
-        };
-        if block.kind != Kind::Text || !text.lines().any(bar) || pages.binary_search(&page).is_err()
-        {
-            continue;
-        }
-        let lines = text.split('\n').map(|line| match bar(line) {
-            true => line.replacen('\\', "", 1),
-            false => line.to_owned(),
-        });
-        let text = lines.collect::<Vec<_>>().join("\n");
-        doc.unescaped.insert(i, text);
-    }
 }
 
 // A scanner can store one illustration as abutting image XObjects. Test
@@ -2930,6 +2925,47 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
 mod tests {
     use super::super::pdf_update::sample::pages;
     use super::*;
+
+    #[test]
+    fn a_heading_ends_with_its_line() {
+        for (md, paragraphs) in [
+            (
+                "# A title\nWords below.\nMore.",
+                &["# A title", "Words below.\nMore."][..],
+            ),
+            (
+                "# A title\n## Another\n\n# Third",
+                &["# A title", "## Another", "# Third"],
+            ),
+            ("Words.\n# 5 is a number", &["Words.\n# 5 is a number"]),
+            (
+                "# 1 Harbour ...... 5\n2 Ferry ...... 9",
+                &["# 1 Harbour ...... 5\n2 Ferry ...... 9"],
+            ),
+            ("\n\n - one\n- two \n\n", &["- one\n- two"]),
+            ("", &[]),
+        ] {
+            assert_eq!(parted(md).collect::<Vec<_>>(), paragraphs);
+        }
+    }
+
+    #[test]
+    fn rows_have_a_rule_below_the_first() {
+        for (rows, table) in [
+            (
+                "| a | b |\n| 1 |\n| 2 | 3 |",
+                Some("| a | b |\n|---|---|\n| 1 |\n| 2 | 3 |"),
+            ),
+            (
+                "| a |\n| 1 | x\\|y | 2 |",
+                Some("| a | | |\n|---|---|---|\n| 1 | x\\|y | 2 |"),
+            ),
+            ("| a | b |\n|---|---|\n| 1 | 2 |", None),
+            ("| a | b |", None),
+        ] {
+            assert_eq!(with_rule(rows).as_deref(), table);
+        }
+    }
 
     #[test]
     fn a_plain_text_has_the_key_that_it_has_beside_other_letters() {

@@ -405,7 +405,7 @@ fn xml_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
     });
     for entry in entries {
         w.raw("<item");
-        if let Some(number) = entry.number {
+        if let Some((number, ..)) = entry.number {
             w.number("number", number);
         }
         w.raw(">");
@@ -472,6 +472,13 @@ fn xml_cell(w: &mut Writer, cell: &Cell<'_>) {
     w.raw("</cell>");
 }
 
+/// The title of a link or a picture, which a page shows under the mouse.
+fn titled(w: &mut Writer, title: &str) {
+    if !title.is_empty() {
+        w.attribute("title", title);
+    }
+}
+
 fn xml_spans(w: &mut Writer, spans: &[Span<'_>]) {
     for span in spans {
         match span {
@@ -486,21 +493,28 @@ fn xml_spans(w: &mut Writer, spans: &[Span<'_>]) {
                 xml_spans(w, inner);
                 w.raw("</em>");
             }
+            Span::Struck(inner) => {
+                w.raw("<del>");
+                xml_spans(w, inner);
+                w.raw("</del>");
+            }
             Span::Code(t) => {
                 w.raw("<code>");
                 w.text(t);
                 w.raw("</code>");
             }
-            Span::Link { href, text } => {
+            Span::Link { href, title, text } => {
                 w.raw("<link");
                 w.attribute("href", href);
+                titled(w, title);
                 w.raw(">");
                 xml_spans(w, text);
                 w.raw("</link>");
             }
-            Span::Image { alt, src } => {
+            Span::Image { alt, src, title } => {
                 w.raw("<figure");
                 w.attribute("src", src);
+                titled(w, title);
                 w.raw(">");
                 w.text(alt);
                 w.raw("</figure>");
@@ -683,7 +697,7 @@ fn html_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
     w.raw(">\n");
     for entry in entries {
         w.raw("<li");
-        if let (true, Some(number)) = (ordered, entry.number) {
+        if let Some((number, ..)) = entry.number {
             w.number("value", number);
         }
         w.raw(">");
@@ -732,21 +746,29 @@ fn html_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 html_spans(w, inner, cell);
                 w.raw("</em>");
             }
+            Span::Struck(inner) => {
+                w.raw("<del>");
+                html_spans(w, inner, cell);
+                w.raw("</del>");
+            }
             Span::Code(t) => {
                 w.raw("<code>");
                 w.text(t);
                 w.raw("</code>");
             }
-            Span::Link { href, text } if safe(href) => {
+            Span::Link { href, title, text } if safe(href) => {
                 w.raw("<a");
                 w.attribute("href", href.trim());
+                titled(w, title);
                 w.raw(" rel=\"noopener noreferrer nofollow\">");
                 html_spans(w, text, cell);
                 w.raw("</a>");
             }
             Span::Link { text, .. } => html_spans(w, text, cell),
-            Span::Image { alt, .. } => {
-                w.raw("<span class=\"image\">");
+            Span::Image { alt, title, .. } => {
+                w.raw("<span class=\"image\"");
+                titled(w, title);
+                w.raw(">");
                 w.text(alt);
                 w.raw("</span>");
             }
@@ -780,17 +802,24 @@ fn text_item(w: &mut Writer, item: &Item<'_>, depth: usize) {
             w.raw(plain(spans).trim_end());
             w.raw("\n\n");
         }
-        Item::List { ordered, entries } => {
+        Item::List { entries, .. } => {
             for entry in entries {
-                w.raw(&"  ".repeat(depth));
-                match (ordered, entry.number) {
-                    (true, Some(n)) => w.raw(&format!("{n}. ")),
-                    _ => w.raw("- "),
+                if !w.buf.ends_with(' ') {
+                    w.raw(&"  ".repeat(depth));
                 }
+                let (digits, sign) = entry
+                    .number
+                    .map_or(("-", ""), |(_, digits, sign)| (digits, sign));
+                w.raw(digits);
+                w.raw(sign);
+                w.raw(" ");
                 let body = plain(&entry.spans);
                 let indent = format!("\n{}", "  ".repeat(depth + 1));
                 w.raw(&body.trim_end().replace('\n', &indent));
-                w.raw("\n");
+                // The list that an item begins with stands on its line: `- - one`.
+                if !body.trim_end().is_empty() || entry.lists.is_empty() {
+                    w.raw("\n");
+                }
                 for list in &entry.lists {
                     text_item(w, list, depth + 1);
                     // A nested list ends with a blank line of its own.

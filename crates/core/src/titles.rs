@@ -495,6 +495,11 @@ fn sentence(rest: &str, words: &str) -> bool {
     particle || past || ends && (small || blank && begins.is_some_and(plain))
 }
 
+/// What the first words of a title or a sentence number, and what stands behind the number.
+pub fn numbered(text: &str) -> Option<(Named, &str)> {
+    label(text.trim_start_matches(['*', '_', ' ']))
+}
+
 /// What the first words number, and what stands behind the number.
 fn label(text: &str) -> Option<(Named, &str)> {
     // "1. Taulukko", "2 pav."

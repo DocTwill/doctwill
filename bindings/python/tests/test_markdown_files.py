@@ -180,3 +180,17 @@ def test_the_title_of_a_file_stands_on_its_passages(tmp_path):
     (item,) = doctwill.ingest([path], chunk_size=512)
     units = [text for text, _ in item.records()]
     assert len(units) > 1 and all("Pump manual" in text for text in units)
+
+
+def test_a_row_can_begin_with_a_sign_of_another_block(tmp_path):
+    path = tmp_path / "notes.md"
+    rows = ["`a | b` | code", "~5 | about", "#5 | number", "``x`` | code"]
+    ends = ["# Title | x", "> quote | x", "``` a | x", "~~~ a | x"]
+    for end in ends:
+        text = "\n".join(["Sign | Sense", "--- | ---", *rows, end])
+        doc = load(text)
+        (table,) = doc.tables
+        assert table["rows"] == 5 and [b["kind"] for b in doc.blocks].count("table_row") == 4
+    path.write_text(text, encoding="utf-8")
+    page = doctwill.convert(path, to="html")
+    assert all(f"<td>{cell}</td>" in page for cell in ("~5", "about", "#5", "number", "<code>x</code>"))

@@ -2594,10 +2594,9 @@ impl MarkdownOutputConverter {
             let linkified = match span.link_uri.as_deref() {
                 Some(uri) if super::is_safe_link_uri(uri) => {
                     let words = text.trim();
-                    // Modified by DocTwill: an open bracket without its partner
-                    // ends the link for a reader of Markdown (CommonMark 6.3).
-                    let uri = uri.replace(' ', "%20").replace('(', "%28");
-                    let link = format!("[{}]({})", words, uri.replace(')', "%29"));
+                    // Modified by DocTwill: a bracket or a blank of the address
+                    // would end the link for a reader of Markdown (CommonMark 6.3).
+                    let link = format!("[{words}]({})", doctwill_core::marks::address(uri));
                     // Modified by DocTwill: the spaces at the ends of the run stay
                     // outside the link, where they part its words from the words
                     // beside it ("visit [cancer.org.au](...)", not "visitcancer").
@@ -2764,6 +2763,10 @@ impl MarkdownOutputConverter {
                 );
             }
 
+            // Modified by DocTwill: a star of the page stays in a heading, whose marks fall away.
+            if current_heading_level.is_some() && linkified.contains('*') {
+                linkified = linkified.replace('*', super::STAR_SENTINEL);
+            }
             current_line.push_str(&linkified);
 
             prev_span = Some(span);
@@ -2822,6 +2825,8 @@ impl MarkdownOutputConverter {
                     crate::document::PdfDocument::push_span_text(&mut processed, &orphan.span);
                     result.push_str(&processed);
                 }
+                // Modified by DocTwill: a table or the last line of the page follows.
+                result.push_str("\n\n");
             }
         }
 
@@ -4362,6 +4367,88 @@ impl OutputConverter for MarkdownOutputConverter {
     fn mime_type(&self) -> &'static str {
         "text/markdown"
     }
+}
+
+#[test]
+fn a_blank_between_the_marks_of_a_cell_is_not_lost() {
+    use crate::structure::table_extractor::{TableCell, TableRow};
+    let mut x = 50.0;
+    let mut span = |text: &str, weight, is_italic| {
+        let width = 5.0 * text.chars().count() as f32;
+        x += width;
+        crate::layout::TextSpan {
+            text: text.to_owned(),
+            bbox: crate::geometry::Rect::new(x - width, 600.0, width, 10.0),
+            font_size: 10.0,
+            font_weight: weight,
+            is_italic,
+            ..Default::default()
+        }
+    };
+    use crate::layout::FontWeight::{Bold, Normal};
+    let mut cell = TableCell::new("Title of the paper in full".to_owned(), false);
+    cell.spans = vec![
+        span("Title", Bold, true),
+        span(" ", Bold, false),
+        span("of the paper ", Bold, true),
+        span("in", Normal, true),
+        span(" full", Bold, false),
+    ];
+    let mut table = Table::new();
+    for (words, header) in [("Text", true), ("", false)] {
+        let mut row = TableRow::new(header);
+        row.add_cell(match header {
+            true => TableCell::new(words.to_owned(), true),
+            false => cell.clone(),
+        });
+        table.add_row(row);
+    }
+    let text = MarkdownOutputConverter::new()
+        .render_table_markdown(&table, &TextPipelineConfig::default());
+    assert!(
+        text.ends_with("| ***Title of the paper*** *in* **full** |\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn words_that_a_table_left_out_are_a_paragraph_of_their_own() {
+    use crate::structure::table_extractor::{TableCell, TableRow};
+    let table = |y: f32, words: [&str; 2]| {
+        let mut table = Table::new();
+        for (n, words) in words.into_iter().enumerate() {
+            let mut row = TableRow::new(n == 0);
+            row.add_cell(TableCell::new(words.to_owned(), n == 0));
+            row.add_cell(TableCell::new("7".to_owned(), n == 0));
+            table.add_row(row);
+        }
+        table.bbox = Some(crate::geometry::Rect::new(50.0, y, 200.0, 60.0));
+        table
+    };
+    let span = |text: &str, x: f32, y: f32, order: usize| {
+        let span = crate::layout::TextSpan {
+            text: text.to_owned(),
+            bbox: crate::geometry::Rect::new(x, y, 40.0, 10.0),
+            font_size: 10.0,
+            ..Default::default()
+        };
+        OrderedTextSpan::new(span, order)
+    };
+    let spans = [
+        span("Pumps", 60.0, 640.0, 0),
+        span("Aside", 160.0, 620.0, 1),
+        span("The end.", 60.0, 100.0, 2),
+    ];
+    // Nothing of the second one is among the spans.
+    let tables = [
+        table(600.0, ["Pumps", "Seals"]),
+        table(400.0, ["Hoses", "Belts"]),
+    ];
+    let text = MarkdownOutputConverter::new()
+        .convert_with_tables(&spans, &tables, &TextPipelineConfig::default())
+        .unwrap();
+    assert!(text.contains("\n\nAside\n\n"), "{text}");
+    assert!(text.contains("\n\n| Hoses |"), "{text}");
 }
 
 #[test]

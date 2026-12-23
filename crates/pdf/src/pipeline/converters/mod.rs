@@ -418,7 +418,9 @@ pub(crate) fn leads_a_note(prev: &TextSpan, current: &TextSpan) -> bool {
 /// another language is untouched: its words match no entry in the list, and
 /// scripts without case report `is_lowercase() == false`.
 pub(crate) fn reads_as_a_sentence_fragment(text: &str) -> bool {
-    let trimmed = text.trim();
+    // Modified by DocTwill: a star at the end is the sign of a note.
+    let trimmed = text.trim_end_matches(|c: char| c == '*' || c.is_whitespace());
+    let trimmed = trimmed.trim();
 
     // Opens lowercase, closes on a full stop. Modified by DocTwill: the star of a note can stand
     // behind it.
@@ -940,9 +942,10 @@ impl Inks {
 /// which shows nothing, so a file that has it in its text loses no word here.
 pub(crate) const ASIDE_SENTINEL: char = '\u{1}';
 
-/// Modified by DocTwill: stands for a star that is raised at its word while the
-/// text of a page is put together. A heading loses its emphasis, but not the
-/// mark of its note. No text has this character: it is none of Unicode.
+/// Modified by DocTwill: stands for a star of the page that is raised at its word
+/// or in a heading while the text of a page is put together. A heading loses its
+/// emphasis, but not the mark of its note. No text has this character: it is none
+/// of Unicode.
 pub(crate) const STAR_SENTINEL: &str = "\u{fdd6}";
 
 /// Modified by DocTwill: a text with another sign for each single star between two letters or digits,
