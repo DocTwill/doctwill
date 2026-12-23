@@ -131,10 +131,11 @@ def test_a_row_painted_in_two_passes_is_one_row(tmp_path, first, angle):
     assert tables(doctwill.load(path).content) == [rows]
 
 
-def in_runs(path, count, years, *, size, step, missing, titles=(), below=""):
+def in_runs(path, count, years, *, size, step, missing, titles=(), below="", more=None):
     """A statement that paints neighbouring values of most rows in one run, with wide blanks between them.
     Every seventh value can be missing, and one line is a title over the rows below it. The lines of `titles`
-    stand above it, and `below` stands below them, but is painted after the first one."""
+    stand above it, and `below` stands below them, but is painted after the first one. `more` gets the page
+    and the baseline of each row, to paint something else on it."""
     page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
     page.setFont("Helvetica-Bold", 20)
     for i, title in enumerate(titles, 1):
@@ -173,6 +174,8 @@ def in_runs(path, count, years, *, size, step, missing, titles=(), below=""):
             gap = pitch - width - page.stringWidth(" ", "Helvetica", size)
             page.drawString(left + pitch * (at - 1), y, " ".join(row[at:end]), wordSpace=gap)
             at = end
+    if more:
+        more(page, [710 - step * i for i in range(len(rows))])
     page.save()
     return rows
 
@@ -693,3 +696,173 @@ def test_two_titles_beside_each_other_leave_the_rows_whole(tmp_path, sizes):
     words = " ".join(text.replace("|", " ").split())
     for label, lines in sheet:
         assert f"{label} {lines[0].replace('|', ' ')}".strip() in words
+
+
+def test_the_rows_of_a_page_with_links_keep_their_values(tmp_path):
+    """The names of the towns, a paragraph and a typed address are links; the rows are read as on any other page."""
+    path = tmp_path / "links.pdf"
+    note = ["The towns send their figures to the office", "once in every year, before the first of May."]
+
+    def more(page, feet):
+        for i, y in enumerate(feet):
+            if i not in (0, 8):
+                page.linkURL(f"https://example.org/town/{i}", (40, y - 1, 84, y + 5), relative=0, thickness=0)
+        page.setFont("Helvetica", 9)
+        y = feet[-1] - 40
+        for line in note:
+            page.drawString(40, y, line)
+            page.linkURL("https://example.org/office", (40, y - 2, 230, y + 8), relative=0, thickness=0)
+            y -= 11
+        page.drawString(
+            40, y - 20, "Write to clerk@harbour.example or see www.harbour.example/figures for more."
+        )
+
+    rows = in_runs(path, 14, YEARS[:7], size=6, step=9, missing=True, more=more)
+    doc = doctwill.load(path)
+    assert doc.metadata["ordered_table_pages"] == [1]
+    plain = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", doc.content)
+    assert tables(plain) == [rows]
+    links = {}
+    for words, address in re.findall(r"\[([^\]]*)\]\(([^)]*)\)", doc.content):
+        links.setdefault(address, []).append(words)
+    towns = {f"https://example.org/town/{i}": row[0] for i, row in enumerate(rows) if i not in (0, 8)}
+    assert {address for address in links if "/town/" in address} == towns.keys()
+    assert all(name.startswith(" ".join(links[address])) for address, name in towns.items())
+    assert " ".join(links["https://example.org/office"]) == " ".join(note)
+    assert links["mailto:clerk@harbour.example"] == ["clerk@harbour.example"]
+    assert "for more." in plain
+
+
+def test_a_column_painted_after_the_others_goes_into_the_rows(tmp_path):
+    """The name of the goods stands in the middle of each row and is painted at the end of the page."""
+    path = tmp_path / "goods.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 9)
+    rows, step = [], 24
+    for i in range(12):
+        rows.append([f"A80{191 + 7 * i:05}", "FLEXIDUCT ALLIANCE", f"{i + 1} 1/4 in", f"{100 + 5 * i} m"])
+        for x, value in zip([60, 400, 500], [rows[i][0], *rows[i][2:]], strict=True):
+            page.drawString(x, 700 - step * i, value)
+    page.drawString(60, 380, "The tubes are used on farms and in factories.")
+    for i, row in enumerate(rows):
+        page.drawString(180, 700 - step * i, row[1])
+    page.save()
+    text = doctwill.load(path).content
+    assert tables(text) == [rows]
+    assert "The tubes are used on farms and in factories." in text
+
+
+@pytest.mark.parametrize("slope", [0.003, 0.006, 0.009])
+def test_the_rows_of_a_slanted_scan_stay_whole(tmp_path, slope):
+    """The end of a long row stands more than a third of its type below its begin."""
+    path = tmp_path / "slanted.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 8)
+    rows = [["Branch", "City", "Warehouse", "Runs", "Share", "Price"]]
+    for i in range(14):
+        rows.append(
+            [
+                f"Zone {i}",
+                f"Port lane {i + 1}",
+                f"W3-{i:02}",
+                f"{1200 + 3 * i}",
+                f"{10 + i}.25%",
+                f"$19.{20 + i}",
+            ]
+        )
+    for i, row in enumerate(rows):
+        for x, value in zip([42, 122, 265, 361, 444, 535], row, strict=True):
+            page.drawString(x, 700 - 15 * i - slope * (x - 42), value)
+    page.save()
+    assert tables(doctwill.load(path).content) == [rows]
+
+
+def test_a_value_painted_long_after_its_label_stands_behind_it(tmp_path):
+    """The labels of a report are painted in one pass and the values in another one."""
+    labels = {
+        "Report no.:": "AR-20-CA-711",
+        "Batch no.:": "EUDK-20027711",
+        "Customer:": "CA0004597",
+        "Date:": "27.08.2020",
+    }
+
+    def more(page, feet):
+        for font, x, texts in [("Helvetica-Bold", 40, labels), ("Helvetica", 110, labels.values())]:
+            page.setFont(font, 9)
+            for i, text in enumerate(texts):
+                page.drawString(x, feet[-1] - 40 - 13 * i, text)
+        page.drawString(40, feet[-1] - 110, "The samples were taken at the quay.")
+
+    path = tmp_path / "report.pdf"
+    rows = in_runs(path, 14, YEARS[:7], size=6, step=9, missing=True, more=more)
+    doc = doctwill.load(path)
+    assert doc.metadata["ordered_table_pages"] == [1]
+    assert tables(doc.content)[0] == rows
+    words = " ".join(word for word in doc.content.replace("*", "").split() if word not in ("|", "---"))
+    assert " ".join(f"{label} {value}" for label, value in labels.items()) in words, doc.content
+
+
+def test_short_lines_below_a_table_stay_lines(tmp_path):
+    """Each line of a verse is a paragraph of its own and no half of a cell with two lines."""
+    path = tmp_path / "verse.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 8)
+    rows = [[f"Crate {i:02}", f"Store {i + 5}", str(32000 + i), f"Dock {i + 1}"] for i in range(9)]
+    for i, row in enumerate(rows):
+        for x, value in zip([40, 205, 320, 427], row, strict=True):
+            page.drawString(x, 698 - 38 * i, value)
+            if x in (40, 320):
+                page.drawString(x, 688 - 38 * i, "Check clearance" if x == 40 else "($2.15)")
+    verse = [
+        "For every day that comes,",
+        "For all the friends I have,",
+        "For words that I may say",
+        "On good days.",
+    ]
+    for i, line in enumerate(verse):
+        page.drawString(40, 290 - 11 * i, line)
+    page.save()
+    doc = doctwill.load(path)
+    whole = [[f"{row[0]} Check clearance", row[1], f"{row[2]} ($2.15)", row[3]] for row in rows]
+    assert tables(doc.content) == [whole]
+    assert [line for line in doc.content.splitlines() if line in verse] == verse
+
+
+@pytest.mark.parametrize("step", [10, 14, 20])
+def test_labels_painted_after_all_values_stand_in_their_rows(tmp_path, step):
+    """The labels are painted in a pass of their own, and some rows lack a value. The text at the right of
+    the table is none of its labels."""
+    path = tmp_path / "statement.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 8)
+    names = [
+        "Income from ships",
+        "Income from land",
+        "Wages",
+        "Repairs",
+        "Fuel and oil",
+        "Other costs",
+        "Taxes",
+        "Profit",
+    ]
+    rows = [
+        [name, str(1 + i) if i % 3 != 1 else "", f"{17 + i},{310 + 7 * i}", f"{21 + i},{118 + 9 * i}"]
+        for i, name in enumerate(names)
+    ]
+    for i, row in enumerate(rows):
+        for x, value in zip([200, 260, 330], row[1:], strict=True):
+            page.drawString(x, 700 - step * i, value)
+    for i, name in enumerate(names):
+        page.drawString(40, 700 - step * i, name)
+    text = [
+        "The ships of the company",
+        "were at sea for the whole",
+        "year but for a few weeks",
+        "in the spring.",
+    ]
+    for i, line in enumerate(text):
+        page.drawString(440, 697 - 11 * i, line)
+    page.save()
+    content = doctwill.load(path).content
+    assert tables(content) == [rows]
+    assert " ".join(text) in " ".join(content.split())

@@ -96,9 +96,79 @@ def test_stressed_words_are_no_headings(tmp_path):
     assert headings(page_of(tmp_path / "stressed.pdf", parts)) == []
 
 
+def numbered(path, parts):
+    """A page of parts: a number in the weight of the text with a title in bold type, or "table", or "text"."""
+    page = canvas(path)
+    y = 760
+    for part in ["text", *parts, "text"]:
+        if part == "table":
+            for row in (("Boat", "Harbour", "Crew"), ("Anna", "Kiel", "12"), ("Berta", "Bremen", "7")):
+                for x, words in zip((72, 220, 368), row, strict=True):
+                    page.rect(x, y - 6, 148, 18)
+                    page.drawString(x + 4, y, words)
+                y -= 18
+            y -= 30
+        elif part == "text":
+            for i, line in enumerate(BODY):
+                page.drawString(72, y - 14 * i, line)
+            y -= 14 * len(BODY) + 14
+        else:
+            number, words = part
+            page.drawString(72, y, number)
+            # A number has a wider space behind it than a word.
+            end = 72 + page.stringWidth(number, "Helvetica", 11) + (8 if number[:1].isdigit() else 3)
+            page.setFont("Helvetica-Bold", 11)
+            page.drawString(end, y, words)
+            page.setFont("Helvetica", 11)
+            y -= 18
+    page.save()
+    return path
+
+
+def test_the_number_of_a_title_can_have_the_weight_of_the_text(tmp_path):
+    """Behind the number of a section bold words are a title above a table as well."""
+    boats, north, people = "Boats of the town", "Harbours of the north", "Study population"
+    parts = [("2.1", boats), "table", ("Chapter 3.", north), "table", ("4.", people), "text"]
+    path = numbered(tmp_path / "light.pdf", parts)
+    assert headings(path) == [f"2.1 {boats}", f"Chapter 3. {north}", f"4. {people}"]
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        # A list of contents.
+        [("2.1", "Boats of the town"), ("2.2", "Harbours of the north"), ("2.3", "Crew"), "table"],
+        # An item with its label.
+        [("2.", "Name of the boat:"), "text"],
+        # The number of a page, or of a line.
+        [("14", "Boats of the town"), "text"],
+        # The words go on in the next line.
+        [("2.1", "Letters to the office of the"), ("", "Harbour"), "table"],
+        [("2.1", "Letters to the office"), ("", "And its Harbour"), "table"],
+    ],
+)
+def test_bold_words_behind_a_light_number_are_not_always_a_title(tmp_path, parts):
+    assert headings(numbered(tmp_path / "light.pdf", parts)) == []
+
+
 def test_a_star_of_the_page_is_not_lost(tmp_path):
     path = page_of(tmp_path / "star.pdf", [[("Weight * price of the boats", True)], TEXT])
     assert "Weight * price of the boats" in doctwill.load(path).content
+
+
+def test_slanted_words_behind_bold_ones_are_not_bold(tmp_path):
+    path = tmp_path / "slanted.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica-BoldOblique", 11)
+    page.drawString(72, 740, "Lead office")
+    end = 72 + page.stringWidth("Lead office", "Helvetica-BoldOblique", 11)
+    page.setFont("Helvetica-Oblique", 11)
+    page.drawString(end, 740, ": Harbour of the north")
+    page.setFont("Helvetica", 11)
+    for i, line in enumerate(BODY):
+        page.drawString(72, 712 - 14 * i, line)
+    page.save()
+    assert headings(path) == []
 
 
 @pytest.mark.parametrize("size", [11, 16])

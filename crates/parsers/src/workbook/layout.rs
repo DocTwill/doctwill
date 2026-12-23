@@ -14,7 +14,7 @@ use super::{
 use crate::folders;
 use calamine::Dimensions;
 use doctwill_core::{Merge, Shown, scripts};
-use doctwill_renderers::Header;
+use doctwill_renderers::{Beside, Header, names_beside};
 use std::{borrow::Cow, ops::Range};
 
 /// Rows to look at when the first ones and the typical ones are compared.
@@ -125,6 +125,17 @@ impl<'a> Table<'a> {
 
     pub fn position(&self, column: u32) -> usize {
         self.columns.partition_point(|&c| c < column)
+    }
+
+    /// The columns, by place, that a merged area covers.
+    pub fn places(&self, merge: &Dimensions) -> Range<usize> {
+        self.position(merge.start.1)..self.position(merge.end.1 + 1)
+    }
+
+    /// Whether a column has a name, and another one than the column before it.
+    pub fn is_apart(&self, i: usize) -> bool {
+        let name = &self.names[i];
+        !name.is_empty() && (i == 0 || *name != self.names[i - 1])
     }
 
     /// The name of a column in at most so many bytes. A longer one has no end, or no middle where
@@ -560,8 +571,9 @@ impl<'a> Reader<'a, '_> {
         below
     }
 
-    /// Where the lines of names end if the label of a group of rows begins in one of them: a cell at
-    /// the left that is merged down past the names, while most cells beside it are not. That line is
+    /// Where the lines of names end if a cell at the left is merged down past them. Beside a name over
+    /// several columns that is divided they go down as far as it does, or to the data beside it. Beside
+    /// other cells, most of which are not merged down, it is the label of a group of rows. That line is
     /// the first one of the group, unless its other cells are names by their look or stand above
     /// numbers.
     fn above_labels(&self, table: &Table<'_>, first: usize, end: usize) -> usize {
@@ -569,23 +581,67 @@ impl<'a> Reader<'a, '_> {
         if end == first || end >= lines.len() {
             return end;
         }
-        let bottom = |cell: &Cell| {
-            let place = (cell.row, cell.column);
-            let merge = table.merges.binary_search_by_key(&place, |m| m.start);
-            merge.map_or(cell.row, |at| table.merges[at].end.0)
+        let merge = |row: u32, column: u32| {
+            let at = table
+                .merges
+                .binary_search_by_key(&(row, column), |m| m.start);
+            at.ok().map(|at| &table.merges[at])
         };
+        let bottom = |cell: &Cell| merge(cell.row, cell.column).map_or(cell.row, |m| m.end.0);
         let label = |line: &Line<'_>, past: u32| {
             let key = &line.cells[0];
             key.column == left && bottom(key) >= past
         };
         let past = lines[end].row;
+        let across = |row: u32, column: u32| {
+            let right = merge(row, column).map(|m| m.end.1);
+            right.filter(|&right| right > column)
+        };
+        // A text over the columns in which the next label has one, too, is no name: each is a question
+        // above its answers.
+        let question = |at: usize, cell: &Cell| {
+            let next = bottom(&lines[at].cells[0]) + 1;
+            let tall = merge(next, left).filter(|m| m.end.0 > next);
+            let other = tall.and_then(|_| across(next, cell.column));
+            other.is_some() && other == across(cell.row, cell.column)
+        };
+        // Whether the next line divides a name over several columns.
+        let divided = |at: usize, line: usize| {
+            let below = lines[line + 1].cells;
+            lines[line].cells.iter().any(|cell| {
+                across(cell.row, cell.column).is_some_and(|right| {
+                    let inside = below.partition_point(|c| c.column <= right)
+                        - below.partition_point(|c| c.column < cell.column);
+                    let name = bottom(cell) == cell.row && is_label(cell);
+                    inside > 1 && name && !question(at, cell)
+                })
+            })
+        };
+        for at in (first..end).filter(|&at| label(&lines[at], past)) {
+            let last = bottom(&lines[at].cells[0]);
+            let to = lines.partition_point(|line| line.row <= last);
+            let few = last - lines[at].row < NAMES as u32 && to < lines.len();
+            if few && (at..to - 1).any(|line| divided(at, line)) {
+                let text = |cell: &Cell| Beside {
+                    column: cell.column as usize,
+                    spans: across(cell.row, cell.column).is_some(),
+                    kind: match cell.kind {
+                        Kind::Number if !is_year(cell) => Shown::Number,
+                        _ => Shown::of(self.sheet.plain(cell)),
+                    },
+                };
+                let texts = |line: &Line<'_>| line.cells.iter().map(text).collect();
+                let texts: Vec<Vec<_>> = lines[at..to].iter().map(texts).collect();
+                return end.max(at + names_beside(&texts));
+            }
+        }
         let opens = |at: usize| {
             let rest = &lines[at].cells[1..];
             let deep = rest.iter().filter(|cell| bottom(cell) >= past).count();
             label(&lines[at], past)
                 && !rest.is_empty()
                 && 2 * deep <= rest.len()
-                && !self.names_beside(table, at, rest)
+                && !self.names_columns_beside(table, at, rest, |cell| question(at, cell))
         };
         // At the top the label is the one of all rows, or that of another group follows.
         let whole = || {
@@ -602,8 +658,14 @@ impl<'a> Reader<'a, '_> {
 
     /// Whether these cells of a line name the columns below although a label of rows stands beside
     /// them: one is a text above numbers, or they are short, all look unlike the cells below them, and
-    /// no column is without one.
-    fn names_beside(&self, table: &Table<'_>, at: usize, cells: &[Cell]) -> bool {
+    /// no column is without one. A question is no name.
+    fn names_columns_beside(
+        &self,
+        table: &Table<'_>,
+        at: usize,
+        cells: &[Cell],
+        question: impl Fn(&Cell) -> bool,
+    ) -> bool {
         let below = || table.lines[at + 1..].iter().take(SAMPLE);
         let counts = |cell: &Cell| {
             let cells = below().filter_map(|line| cell_at(line, cell.column));
@@ -617,12 +679,12 @@ impl<'a> Reader<'a, '_> {
         };
         let over_numbers = |cell: &Cell| {
             let (numbers, _, all) = counts(cell);
-            cell.kind == Kind::Text && 2 * numbers > all
+            cell.kind == Kind::Text && 2 * numbers > all && !question(cell)
         };
         let marked = |cell: &Cell| {
             let (_, same, all) = counts(cell);
             let short = self.sheet.plain(cell).chars().nth(SHORT).is_none();
-            short && self.stands_out(cell) && (all == 0 || 2 * same < all)
+            short && self.stands_out(cell) && (all == 0 || 2 * same < all) && !question(cell)
         };
         let named = |cell: &Cell| {
             cell.column == table.columns[0] || covered(table, at, at + 1, cell.column).is_some()
@@ -658,7 +720,7 @@ impl<'a> Reader<'a, '_> {
             })
         });
         let merges: Vec<_> = merges.collect();
-        let (_, rows) = header.read(&merges, 0);
+        let (_, rows) = header.read(&merges, 0, None);
         let names = first + rows.first()? - 1..first + rows.last()?;
         let mut own = table.lines[names.clone()].iter();
         if names.end == table.lines.len() || own.any(|line| self.answers(line)) {

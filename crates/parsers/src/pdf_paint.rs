@@ -10,13 +10,16 @@ use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
     geometry::{Point, Rect},
     layout::{TextChar, TextSpan, had_room, line_runs_on, numbered, runs_on},
-    pipeline::converters::Run,
+    pipeline::converters::{Run, list_sign},
 };
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     rc::Rc,
 };
+
+#[path = "pdf_beside.rs"]
+mod beside;
 
 /// Visible glyphs on one baseline, in a frame where the text runs upright.
 #[derive(Clone)]
@@ -249,7 +252,20 @@ fn bits<'a>(span: &'a TextSpan, next: Option<&TextSpan>, out: &mut Vec<Bit<'a>>)
     let (lead, trail) = (width(&text[..first]), width(&text[last..]));
     let scale = if lead + trail > room * 0.8 { 0. } else { 1. };
     let at = text[..first].chars().count();
-    push(first, last, at, x + lead * scale, x + room - trail * scale);
+    let (start, mut end) = (x + lead * scale, x + room - trail * scale);
+    // The blank behind a sign can be as wide as any sign of its font, and reach over the words.
+    let mut ink = text[first..last].chars();
+    if last < text.len()
+        && ink.next().is_some_and(list_sign)
+        && ink.next().is_none()
+        && let Some((x, below, turned)) = next.map(frame)
+        && turned == axis
+        && (below - y).abs() < 0.2 * em
+        && x > start
+    {
+        end = end.min(x);
+    }
+    push(first, last, at, start, end);
 }
 
 // Moves of the pen on one line that are narrower than most of a common blank.
@@ -860,9 +876,11 @@ pub(crate) fn pieces_over<'a>(spans: &'a [TextSpan], blanks: &[Blank]) -> Option
             return None;
         }
     }
-    let mut pieces = join(nest(painted(&items)));
+    let pieces = join(nest(painted(&items)));
+    let lines = beside::Lines::of(&pieces);
+    let mut pieces = lines.part(pieces);
     fill(&mut pieces, blanks);
-    let mut pieces = mend(pieces);
+    let mut pieces = mend(pieces, &lines);
     signs_first(&mut pieces);
     Some(pieces)
 }
@@ -935,7 +953,7 @@ fn fill(pieces: &mut [Piece], blanks: &[Blank]) {
 // short piece goes into the place that a piece of its line leaves for it;
 // pieces that touch end to end become one. The piece goes where the paint
 // order puts the first of them.
-fn mend(pieces: Vec<Piece>) -> Vec<Piece> {
+fn mend<'a>(pieces: Vec<Piece<'a>>, lines: &beside::Lines) -> Vec<Piece<'a>> {
     let mut rising: Vec<usize> = (0..pieces.len()).filter(|&i| pieces[i].axis == 0).collect();
     rising.sort_by(|&a, &b| pieces[a].y.total_cmp(&pieces[b].y));
     // The pieces whose baselines a raised mark of the line of `p` can reach.
@@ -968,8 +986,8 @@ fn mend(pieces: Vec<Piece>) -> Vec<Piece> {
     }
     // Then pieces that continue one another.
     let goes_on = |a: &Piece, b: &Piece| {
-        (End::of(a).next(&b.bits[0]).is_some() && b.x0 > a.x0 && b.x1 > a.x1)
-            .then(|| (b.x0 - a.x1) / a.em.max(b.em))
+        let next = End::of(a).next(&b.bits[0]).is_some() && b.x0 > a.x0 && b.x1 > a.x1;
+        (next && !lines.apart(a, b)).then(|| (b.x0 - a.x1) / a.em.max(b.em))
     };
     let (mut left, mut right) = (vec![None; pieces.len()], vec![None; pieces.len()]);
     for (i, p) in pieces.iter().enumerate() {
@@ -1021,7 +1039,8 @@ fn mend(pieces: Vec<Piece>) -> Vec<Piece> {
         for j in line(p) {
             let q = &pieces[j];
             let free = head[j] == j && j != h && left[j].is_none() && into[j].is_none();
-            if free && end.next(&q.bits[0]).is_some() && q.x0 > end.x0 && q.x1 > p.x1 {
+            let next = free && end.next(&q.bits[0]).is_some() && q.x0 > end.x0 && q.x1 > p.x1;
+            if next && !lines.apart(&pieces[h], q) {
                 let g = (q.x0 - p.x1) / end.em.max(q.em);
                 if after.is_none_or(|(_, best)| g < best) {
                     after = Some((j, g));
@@ -1632,6 +1651,22 @@ impl Joints {
     /// How many of these places the other reading separates, and how many
     /// exist. A line break separates the fields of a row, but not a sentence.
     pub fn broken(&mut self, text: &str, rows: bool) -> (usize, usize) {
+        let found = self.found(text, rows);
+        let lost = found
+            .values()
+            .map(|(want, have)| want.saturating_sub(*have));
+        (lost.sum(), self.windows.len())
+    }
+
+    /// How many of the places of sentences the other reading does not have at all. Those near the end of a
+    /// line can have the same letters around them, and it has these letters once.
+    pub fn absent(&mut self, text: &str) -> usize {
+        let found = self.found(text, false);
+        found.values().filter(|(_, have)| *have == 0).count()
+    }
+
+    /// How often the letters around each place stand on the page, and in the other reading.
+    fn found(&mut self, text: &str, rows: bool) -> HashMap<&[char], (usize, usize)> {
         self.close();
         let page: Vec<char> = text
             .chars()
@@ -1659,9 +1694,7 @@ impl Joints {
                 *have += 1;
             }
         }
-        let lost = left.values().map(|(want, have)| want.saturating_sub(*have));
-        let lost = lost.sum();
-        (lost, self.windows.len())
+        left
     }
 }
 
@@ -1707,6 +1740,22 @@ pub(crate) mod tests {
             out.push_str(b.text);
         }
         out
+    }
+
+    /// The last values of a row are short, so that the letters around their places are the same.
+    #[test]
+    fn places_near_the_end_of_a_line_are_not_torn() {
+        let spans: Vec<_> = (["Group", "54", "57", "60", "66"].iter().enumerate())
+            .map(|(i, text)| run(text, 50. + 60. * i as f32, 700., 5., i))
+            .collect();
+        let mut joints = Joints::default();
+        for (i, p) in pieces(&spans).unwrap().iter().enumerate() {
+            joints.piece(p, i > 0);
+        }
+        let whole = "| Group | 54 | 57 | 60 | | 66 |";
+        assert_eq!(joints.broken(whole, false), (1, 4));
+        assert_eq!(joints.absent(whole), 0);
+        assert_eq!(joints.absent("| Group | 54 |\nTown | 57 | 60 | 66 |"), 3);
     }
 
     /// The places that another reading separates, counted one after the other.
@@ -2110,6 +2159,20 @@ pub(crate) mod tests {
         assert_eq!(count(&[blank(68., 75.), blank(75., 82.)]), 1);
         // Near miss: glyphs far behind the first word leave the gap open.
         assert_eq!(count(&[blank(75., 82.)]), 2);
+    }
+
+    #[test]
+    fn a_sign_with_a_wide_blank_stays_on_the_line_of_its_words() {
+        // The blank is as wide as a sign of its font, and the words begin over it.
+        let read = |sign: &str| {
+            let mut sign = run(sign, 50., 0., 9., 0);
+            (sign.char_x_offsets, sign.char_widths) = (Vec::new(), Vec::new());
+            let spans = [sign, run("Return the unit", 59., 0., 5., 1)];
+            pieces(&spans).unwrap().len()
+        };
+        assert_eq!(read("• "), 1);
+        // Near miss: an amount and its blank are painted over other words.
+        assert_eq!(read("9,668,758 "), 2);
     }
 
     #[test]

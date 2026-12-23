@@ -4,6 +4,7 @@
 //! often ends a sentence. Neither is so for the number of a section, so a heading is judged by the
 //! words behind its number.
 use super::contents::leaders;
+use super::tagged::in_one_item;
 use super::{baseline_distance, lists};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
@@ -538,8 +539,10 @@ pub(super) fn own_lines(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
         // The lines from `first` to `at` are in one type.
         let title = &lines[first..at];
         // The words below the first ones of an item are in the item.
-        let mark = &spans[title[0].from].span.text;
-        let item = super::is_bullet_span(mark) || super::starts_with_bullet(mark);
+        let start = title[0].from;
+        let mark = &spans[start].span.text;
+        let tagged = || start > 0 && in_one_item(spans[start - 1], spans[start]);
+        let item = super::is_bullet_span(mark) || super::starts_with_bullet(mark) || tagged();
         if !title[0].bold || title.len() > TITLE_LINES || item || !title.iter().any(words) {
             continue;
         }

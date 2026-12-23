@@ -430,8 +430,9 @@ impl Links {
         let rows = [row(0)?, row(2 * step - 2)?];
         let columns = [column(0)?, column(step - 1)?].map(|&column| u16::from(column));
         let sheet = usize::try_from(first).ok().filter(|_| first == last)?;
-        let area = [rows[0], rows[1], columns[0], columns[1]];
-        super::proper(area).then_some((sheet, area))
+        // Damaged ones may name the last cell first.
+        let [[top, bottom], [left, right]] = [rows, columns].map(|[a, b]| [a.min(b), a.max(b)]);
+        Some((sheet, [top, bottom, left, right]))
     }
 
     /// A name of this workbook. One that belongs to a sheet stands behind that sheet on all others.

@@ -1,6 +1,7 @@
 //! Tables of RTF, where a row only names the right edge of each cell.
 use super::super::Plan;
 use doctwill_core::{Error, Limits, Merge, Result};
+use doctwill_renderers::{Header, Look};
 use std::{collections::HashMap, rc::Rc};
 
 /// Edges this close, in twentieths of a point, belong to one column.
@@ -14,6 +15,8 @@ pub(super) struct Edge {
     /// The cell continues the one before it, or the one above.
     pub(super) left: bool,
     pub(super) above: bool,
+    /// The colour behind it, by its number in the file, and how dark a grey or a pattern is.
+    pub(super) fill: [i32; 2],
 }
 
 /// The settings of a row: the edges of its cells, and whether it repeats as
@@ -28,6 +31,9 @@ pub(super) struct Shape {
 pub(super) struct Cell {
     pub(super) text: String,
     pub(super) nested: Vec<Plan>,
+    /// How its first text looks: bold, slanted, in the middle, at the right. And what is behind them,
+    /// as an edge says it.
+    pub(super) look: Option<([bool; 4], [i32; 2])>,
 }
 
 impl Cell {
@@ -53,10 +59,15 @@ struct Ended {
 /// The cells of a row. One that continues the cell before it only moves the edge of that cell.
 fn ended((cells, shape): (Vec<Cell>, Rc<Shape>)) -> Vec<Ended> {
     let mut row: Vec<Ended> = Vec::with_capacity(cells.len());
-    for (i, cell) in cells.into_iter().enumerate() {
+    for (i, mut cell) in cells.into_iter().enumerate() {
         let edge = shape.edges.get(i).copied();
         let right = edge.map(|edge| edge.right);
-        let Edge { left, above, .. } = edge.unwrap_or_default();
+        let Edge {
+            left, above, fill, ..
+        } = edge.unwrap_or_default();
+        if let Some(look) = &mut cell.look {
+            look.1 = fill;
+        }
         match row.last_mut() {
             Some(before) if left && cell.blank() => before.right = right,
             _ => row.push(Ended { right, above, cell }),
@@ -73,6 +84,11 @@ struct Above {
 }
 
 impl Table {
+    /// Whether it still has to know how the first text of the cell looks.
+    pub(super) fn asks(&self) -> bool {
+        self.rows.len() < Header::LOOKS && self.cell.look.is_none()
+    }
+
     pub(super) fn end_cell(&mut self) {
         self.row.push(std::mem::take(&mut self.cell));
     }
@@ -170,6 +186,7 @@ impl Table {
                     plan.nested.push((r + 1, start + 1, nested));
                 }
                 if !cell.text.is_empty() {
+                    plan.more.push(cell.look.map(Look::new));
                     values.push((start, cell.text));
                 }
             }
@@ -188,7 +205,12 @@ mod tests {
         Rc::new(Shape {
             edges: edges
                 .iter()
-                .map(|&(right, left, above)| Edge { right, left, above })
+                .map(|&(right, left, above)| Edge {
+                    right,
+                    left,
+                    above,
+                    ..Edge::default()
+                })
                 .collect(),
             header: false,
         })

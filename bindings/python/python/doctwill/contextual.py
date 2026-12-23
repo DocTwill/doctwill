@@ -7,10 +7,13 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from itertools import chain, islice
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from doctwill.layout import Block, DocumentGraph, LayoutChunk, _split
-from doctwill.workbook import WorkbookLimits, read_workbook
-from doctwill.workbook.package import cell_position, range_position
+
+if TYPE_CHECKING:
+    # The reader of workbooks takes long to load, and the rows of other documents come here too.
+    from doctwill.workbook import WorkbookLimits
 
 
 def _label(text):
@@ -28,6 +31,8 @@ def _columns(sheet, table, hidden, hidden_cols, closed=frozenset()):
     rows = iter(table.iter_rows())
     if len(table.header_rows) != 1 or not sheet.merges or hidden_cols or table.row_count < 2:
         return cols, rows, table.header_rows
+    from doctwill.workbook.package import range_position
+
     top = table.header_rows[0]
     spans = []
     for ref in sheet.merges:
@@ -75,6 +80,8 @@ def _columns(sheet, table, hidden, hidden_cols, closed=frozenset()):
 
 def _tables(sheet, digest, unseen=frozenset()):
     """The typed tables of a sheet. `unseen` are cells that show nothing of what they hold."""
+    from doctwill.workbook.package import cell_position
+
     hidden, hidden_cols = set(sheet.hidden_rows), set(sheet.hidden_columns)
     closed = {position[0] for ref in unseen if (position := cell_position(ref))}
 
@@ -275,6 +282,7 @@ def iter_spreadsheet_chunks(
         raise ValueError("max_size must be positive")
     path = Path(path)
     from doctwill.layout import _digest
+    from doctwill.workbook import read_workbook
 
     digest = _digest(path)
     index = 0
@@ -623,6 +631,38 @@ def split_table_text(
             yield prefix + "\n".join(pieces)
 
     lines = text.splitlines(keepends=True)
+
+    def table_at(i):
+        """The names of the pipe table that begins in line `i`, and the line behind its rows. None if none does."""
+
+        def ruled(i):
+            rule = cells(lines[i]) if i < len(lines) else []
+            return rule and all(re.fullmatch(r":?-{3,}:?", c) for c in rule)
+
+        names = cells(lines[i])
+        if not names or not ruled(i + 1) or len(cells(lines[i + 1])) != len(names):
+            return None
+        end = i + 2
+        while end < len(lines) and len(cells(lines[end])) == len(names) and not ruled(end + 1):
+            end += 1
+        return names, end
+
+    def titled(i, names, end):
+        """The lines above the names of a worksheet's table come as a small table right above it. What each part of that
+        table says of them, its first line, its names and the line behind it. None if this is no such table, or if
+        they take much of a part."""
+        if (len(names) > 1 and end > i + 2) or end + 1 >= len(lines) or lines[end].strip():
+            return None
+        below = table_at(end + 1)
+        if not below or len(below[0]) < 2 or below[1] == end + 3:
+            return None
+        titles = "".join(lines[i:end]).strip() + "\n"
+        said = f"{sheet}\n{titles}" if sheet else titles
+        first = "".join(lines[end + 1 : end + 4])
+        if measure(titles) > max_size // 4 or measure(f"{said}\n{first}") > max_size:
+            return None
+        return said, end + 1, *below
+
     result = []
     i = start = 0
     sheet = ""
@@ -656,33 +696,27 @@ def split_table_text(
                     result.extend(packed(chunks, sheet, max_size, measure))
                     start = i = end + 1
                     continue
-        cols = cells(line)
-        rule = cells(lines[i + 1])
-        if not cols or len(cols) != len(rule) or not all(re.fullmatch(r":?-{3,}:?", c) for c in rule):
+        found = table_at(i)
+        if not found:
             i += 1
             continue
-        j = i + 2
-        while j < len(lines) and len(cells(lines[j])) == len(cols):
-            if (
-                j + 1 < len(lines)
-                and cells(lines[j + 1])
-                and all(re.fullmatch(r":?-{3,}:?", c) for c in cells(lines[j + 1]))
-            ):
-                break
-            j += 1
+        cols, j = found
+        top, name = i, sheet
+        if above := titled(i, cols, j):
+            name, i, cols, j = above
         if j == i + 2:
             i += 1
             continue
-        preceding = "".join(lines[start:i])
+        preceding = "".join(lines[start:top])
         if preceding.strip():
             result.extend(split_text(preceding))
-        header = line + "\n" + lines[i + 1].strip()
+        header = lines[i].strip() + "\n" + lines[i + 1].strip()
         # A single oversized column label must not force every other
         # table in the document through a prose-only fallback.
         try:
-            parts = list(table_parts(sheet, header, [s.strip() for s in lines[i + 2 : j]], cols))
+            parts = list(table_parts(name, header, [s.strip() for s in lines[i + 2 : j]], cols))
         except ValueError:
-            parts = split_text("".join(lines[i:j]))
+            parts = split_text("".join(lines[top:j]))
             if any(measure(part) > max_size for part in parts):
                 raise
         result.extend(parts)
@@ -743,6 +777,7 @@ def iter_native_sections(document, *, presentation: bool = False):
 def _physical_tables(sheet, digest, unseen=frozenset()):
     """Index the sparse rows of a form without assuming any header, table, or data types."""
     from ._columns import get_column_letter
+    from .workbook.package import range_position
 
     if sheet._physical is None or sheet.state != "visible":
         return
