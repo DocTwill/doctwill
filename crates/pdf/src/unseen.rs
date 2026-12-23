@@ -41,7 +41,8 @@ use memchr::memmem;
 use notes::{drawings, Note};
 use scan::{all_numbers, before_string, name, numbers, one, pieces, Piece, Scan};
 use shape::{
-    bands, cells, corners, count_cells, on, outline, straight, Area, Clip, Grid, Point, Shape,
+    bands, cells, corners, count_cells, on, outline, straight, Area, Begun, Clip, Grid, Point,
+    Shape,
 };
 use smallvec::SmallVec;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -2545,6 +2546,7 @@ impl<'d> Walk<'d> {
         }
         self.join_windows();
         let (mut letters, mut places) = (Vec::<Letter>::new(), Grid::default());
+        let mut begun = Begun::default();
         // The runs that a clip cuts, and their letters.
         let mut texts = Vec::new();
         for (index, run) in self.runs.iter().enumerate() {
@@ -2585,15 +2587,27 @@ impl<'d> Walk<'d> {
                 };
                 let [x, y] = spots[4];
                 let around = [[x - reach, y - reach], [x + reach, y + reach]];
-                let known = cells(self.page, Area::around(around))
-                    .flat_map(|(cell, _)| places.at(cell))
-                    .take_while(|_| self.may(1))
-                    .find(|known| repeats(&letters[*known]));
+                let around = || cells(self.page, Area::around(around)).map(|(cell, _)| cell);
+                let repeats = |known: &usize| repeats(&letters[*known]);
+                let known = match begun.near(new.ends[0], reach) {
+                    Some(near) => near
+                        .into_iter()
+                        .filter(|(cell, _)| around().any(|around| around == *cell))
+                        .map(|(_, letter)| letter.0)
+                        .take_while(|_| self.may(1))
+                        .find(repeats),
+                    None => around()
+                        .flat_map(|cell| places.at(cell))
+                        .take_while(|_| self.may(1))
+                        .find(repeats),
+                };
                 let letter = known.unwrap_or(letters.len());
                 if known.is_none() {
+                    for (cell, _) in cells(self.page, Area::around([spots[4]])) {
+                        begun.add(new.ends[0], cell, letter);
+                        places.add(cell, letter);
+                    }
                     letters.push(new);
-                    let place = Area::around([spots[4]]);
-                    cells(self.page, place).for_each(|(cell, _)| places.add(cell, letter));
                 }
                 letters[letter].copies.push((texts.len(), text.len()));
                 letters[letter].cut |= cut[text.len()];
