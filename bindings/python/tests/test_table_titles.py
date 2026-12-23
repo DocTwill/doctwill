@@ -269,7 +269,9 @@ def test_a_title_can_have_a_second_line(tmp_path, write):
 
 
 @pytest.mark.parametrize("write", [docx, doc, odt, rtf, web, mail, md])
-@pytest.mark.parametrize("lines", [["Boats in the north"], ["and their nets", "in thousands"], ["a", "b", "c"]])
+@pytest.mark.parametrize(
+    "lines", [["Boats in the north"], ["and their nets", "in thousands"], ["a", "b", "c"]]
+)
 def test_a_few_lines_can_stand_between_a_title_and_its_table(tmp_path, write, lines):
     # A table without a title of its own does not take that of the next one.
     parts = [NORTH, *lines, ALBA, SOUTH, *lines, BREST, WEST, *lines, CORFU]

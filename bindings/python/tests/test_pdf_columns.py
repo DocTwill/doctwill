@@ -298,7 +298,8 @@ def test_a_law_in_two_languages_is_read_one_after_the_other(tmp_path, gap, turns
             columns[c] += part
         at += max(lines)
         top += 11 * max(lines) + gap
-    parts = [part for pair in zip(*painted, strict=True) for part in pair] if turns else sum(painted, [])
+    groups = zip(*painted, strict=True) if turns else painted
+    parts = [part for group in groups for part in group]
     text = doctwill.load(page(tmp_path / "a.pdf", b"".join(parts))).content
     assert order(*columns) in key(text), text
 

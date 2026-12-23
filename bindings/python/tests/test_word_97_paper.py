@@ -111,7 +111,9 @@ def test_white_letters_that_show_or_may_show_are_read(look):
     ],
 )
 def test_the_colour_and_the_fill_can_come_from_a_style(styles, mark, look, leaks):
-    file = word_97({BODY: [("WORDS\r", look), ("SEEN\r", letters(*BLACK))]}, styles=styles, marks=[mark, (0, b"")])
+    file = word_97(
+        {BODY: [("WORDS\r", look), ("SEEN\r", letters(*BLACK))]}, styles=styles, marks=[mark, (0, b"")]
+    )
     assert read(file) == (("SEEN", 1) if leaks else ("WORDS SEEN", 0))
 
 
