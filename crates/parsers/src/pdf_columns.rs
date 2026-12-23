@@ -11,7 +11,7 @@ use super::paint::{Bit, Cell, Group, Joint, Piece, Row, cell_text};
 use super::{ranks, several};
 use doctwill_core::{Merge, Shown, is_currency};
 use doctwill_pdf::layout::TextSpan;
-use doctwill_pdf::pipeline::converters::{clause, counts_on};
+use doctwill_pdf::pipeline::converters::{ARTICLE, clause, counts_on, law};
 use std::{collections::HashSet, ops::Range, sync::LazyLock};
 
 // How far the last row may stand from the place where a field which covers
@@ -1207,12 +1207,14 @@ fn pairs<'a, 'b>(rows: &'b [Row<'a>]) -> Option<Vec<&'b Row<'a>>> {
     (two * 10 >= multi.len() * 8).then_some(multi)
 }
 
-/// Whether rows are items with a sign or a number before each. A year with an amount is none. The clauses of
-/// a contract are items as well, if `counts` says so.
+/// Whether rows are items with a sign or a number before each. A year with an amount is none. The articles
+/// of a law are items as well, and so are the clauses of a contract, if `counts` says so.
 pub(super) fn marked(rows: &[Row], counts: bool) -> bool {
     let text = |r: &Row, k: usize| cell_text(&r.cells[k]);
     let year = |r: &Row| Shown::of(&text(r, 0)) == Shown::Year && amount(&text(r, 1));
-    let item = |r: &&&Row| enumerator(&text(r, 0)) && !year(r);
+    let article = |r: &Row| law(&text(r, 0)).is_some_and(|part| part.0 == ARTICLE);
+    let part = |r: &Row| article(r) && !amount(&text(r, 1));
+    let item = |r: &&&Row| enumerator(&text(r, 0)) && !year(r) || part(r);
     // The clauses of a contract say something: at least half of them are sentences. Numbers and names alone
     // are contents or a list of papers, and a row with more fields is one of a table.
     let clauses = |rows: &[&Row]| {

@@ -331,7 +331,7 @@ impl Session<'_> {
 
     /// What the caller has read in the picture with this digest.
     pub(crate) fn given_text(&self, sha: &str) -> Option<Answer> {
-        let readings = self.services.readings.as_ref()?;
+        let readings = self.services.readings.as_ref().filter(|_| !self.plain)?;
         readings.get(&crate::handed::named_by(sha)).cloned()
     }
 

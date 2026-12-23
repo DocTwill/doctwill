@@ -86,6 +86,7 @@ pub(super) fn again(
         fresh.book = Some(crate::workbook::Book::new(out.limits.max_output_bytes));
     }
     fresh.settled = true;
+    fresh.plain = session.plain;
     if !settled {
         fresh.incomplete = true;
         fresh.recovered = Some(copy.clone());

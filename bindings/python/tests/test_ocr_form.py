@@ -86,6 +86,11 @@ def test_a_doubt_of_the_model_is_in_the_reading_and_in_a_warning():
     assert doc["readings"][0]["unsure"] == doubts[:1]
     assert doc["warnings"] == ['OCR is not sure of 1 word: element 2 ("1504", perhaps "1564").']
     assert len(chat.asked) == 1 and "incomplete" not in doc["metadata"]
+    # Another reading that has a gap itself is no word to offer.
+    doubts = [{"read": "Haingen", "instead": "[?]ingen", "why": ""}, {"read": "23", "instead": "", "why": ""}]
+    doc, _ = read("a.odt", one_picture(), form("Haingen 1504 Mai 23", unsure=doubts))
+    assert doc["readings"][0]["unsure"] == doubts
+    assert doc["warnings"] == ['OCR is not sure of 2 words: element 2 ("Haingen"; "23").']
 
 
 def test_only_an_answer_that_is_not_clear_is_asked_for_twice_in_another_size():

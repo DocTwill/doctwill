@@ -2,7 +2,7 @@
 //!
 //! The clean-up of a page trims the blanks at the start of each paragraph. Until it is done, a
 //! code point that no text has stands for each blank before an item.
-use super::{baseline_distance, paragraphs::DOTS};
+use super::{baseline_distance, paragraphs::DOTS, sections};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use std::{borrow::Cow, collections::HashSet};
@@ -245,11 +245,24 @@ pub(super) fn bold(spans: &[&OrderedTextSpan], at: usize) -> bool {
         .all(|s| s.font_weight.is_bold() || s.text.trim().is_empty())
 }
 
+/// No label has more runs.
+const RUNS: usize = 40;
+
+/// Whether the bold letters that a line begins with are the number of an article of a law.
+pub(super) fn bold_article(spans: &[&OrderedTextSpan], at: usize) -> bool {
+    let line = &spans[at].span;
+    let em = line.font_size.max(1.);
+    let label: String = (spans[at..].iter().take(RUNS).map(|s| &s.span))
+        .take_while(|s| baseline_distance(s, line) < 0.5 * em)
+        .take_while(|s| s.font_weight.is_bold() || s.text.trim().is_empty())
+        .map(|s| s.text.as_str())
+        .collect();
+    sections::law(&label).is_some_and(|part| part.0 == sections::ARTICLE)
+}
+
 /// The first words in light letters behind the bold ones that a line begins with, both of one size:
 /// "**Article 5** The port is open."
 pub(super) fn beside_bold<'a>(spans: &[&'a OrderedTextSpan], at: usize) -> Option<&'a TextSpan> {
-    /// No label has more runs.
-    const RUNS: usize = 40;
     let line = &spans[at].span;
     let em = line.font_size.max(1.);
     if !line.font_weight.is_bold() {

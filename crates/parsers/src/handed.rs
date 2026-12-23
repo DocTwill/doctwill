@@ -39,6 +39,8 @@ pub(crate) struct Handed {
     pub(crate) words: Option<String>,
     /// Whether the picture in hand has left its sign.
     pub(crate) signed: bool,
+    /// Whether the caller has given a text for it, which stands for the words that a drawing tells itself.
+    pub(crate) told: bool,
     /// Pictures whose text the caller gives, while the reader has not come to the place for such texts.
     pub(crate) later: Option<Vec<(Given, Source)>>,
     /// How many pictures nobody gets, as with OCR, and the first of their places, each with the reason.
@@ -190,6 +192,7 @@ impl Session<'_> {
         };
         let look = (picture.width, picture.height, digest.clone());
         self.supplied(out, &answer, look, &place)?;
+        self.handed.told = true;
         Ok(())
     }
 

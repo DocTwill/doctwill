@@ -483,8 +483,10 @@ pub(super) struct Styles<'a> {
     default_cropped: bool,
     /// With OCR, pictures in a paragraph stand apart from it, to be read.
     pub pictures: bool,
-    /// The caller gets the pictures, and nobody reads them.
+    /// The caller gets the pictures, or gives texts for them, and nobody reads them.
     pub hands: bool,
+    /// The text has a sign for each picture that the caller gets.
+    pub named: bool,
     /// Without OCR, embedded EMF/WMF metafiles can carry vector text of their own.
     pub metafiles: bool,
     /// Rendered text of embedded MathML formula subdocuments (`Object N/content.xml`).
@@ -1225,6 +1227,51 @@ impl<'a> Styles<'a> {
         Some(pattern.value)
     }
 
+    /// The words of a link with its address. Programs cut a link in pieces, also in the middle of a word.
+    /// This stands apart from `inline`, which calls itself for each element inside of another one and
+    /// has to take little room on the stack.
+    fn link(
+        &self,
+        child: Element<'a>,
+        line: &mut Line,
+        aside: &mut Vec<Element<'a>>,
+        depth: usize,
+    ) -> Result<()> {
+        let leads = |node: Element<'a>| {
+            let link = node.is_element() && tag(node) == "a" && of_text(node);
+            let href = attr(node, "href").filter(|_| link && !self.gone(node));
+            href.and_then(link_target)
+        };
+        let Some(target) = attr(child, "href").and_then(link_target) else {
+            return self.inline(child, line, aside, depth + 1, false);
+        };
+        let same = |node: &Element<'a>| leads(*node).as_ref() == Some(&target);
+        if child.prev_sibling().is_some_and(|last| same(&last)) {
+            return Ok(());
+        }
+        let mut inner = Line {
+            open: line.open,
+            concealing: line.concealing,
+            marks: Some(String::new()),
+            script: line.script,
+            face: line.face,
+            ..Line::default()
+        };
+        let pieces = std::iter::successors(Some(child), |node| node.next_sibling());
+        for piece in pieces.take_while(same) {
+            self.inline(piece, &mut inner, aside, depth + 1, false)?;
+        }
+        // The marks of its text stand inside the link.
+        inner.turn(None);
+        line.turn(None);
+        line.hidden |= inner.hidden;
+        line.concealing = inner.concealing;
+        line.open = inner.open;
+        push_link(&mut line.text, &inner.text, &target);
+        line.text.push_str(&inner.marks.unwrap_or_default());
+        Ok(())
+    }
+
     fn inline(
         &self,
         node: Element<'a>,
@@ -1309,42 +1356,7 @@ impl<'a> Styles<'a> {
                     self.inline(child, line, aside, depth + 1, false)?;
                     line.push(')', 1);
                 }
-                "a" if links && of_text(child) => {
-                    // Programs cut a link in pieces, also in the middle of a word.
-                    let leads = |node: Element<'a>| {
-                        let link = node.is_element() && tag(node) == "a" && of_text(node);
-                        let href = attr(node, "href").filter(|_| link && !self.gone(node));
-                        href.and_then(link_target)
-                    };
-                    if let Some(target) = attr(child, "href").and_then(link_target) {
-                        let same = |node: &Element<'a>| leads(*node).as_ref() == Some(&target);
-                        if child.prev_sibling().is_some_and(|last| same(&last)) {
-                            continue;
-                        }
-                        let mut inner = Line {
-                            open: line.open,
-                            concealing: line.concealing,
-                            marks: Some(String::new()),
-                            script: line.script,
-                            face: line.face,
-                            ..Line::default()
-                        };
-                        let pieces = std::iter::successors(Some(child), |node| node.next_sibling());
-                        for piece in pieces.take_while(same) {
-                            self.inline(piece, &mut inner, aside, depth + 1, false)?;
-                        }
-                        // The marks of its text stand inside the link.
-                        inner.turn(None);
-                        line.turn(None);
-                        line.hidden |= inner.hidden;
-                        line.concealing = inner.concealing;
-                        line.open = inner.open;
-                        push_link(&mut line.text, &inner.text, &target);
-                        line.text.push_str(&inner.marks.unwrap_or_default());
-                    } else {
-                        self.inline(child, line, aside, depth + 1, false)?;
-                    }
-                }
+                "a" if links && of_text(child) => self.link(child, line, aside, depth)?,
                 // The label of a numbered heading
                 "number" => {
                     self.inline(child, line, aside, depth + 1, false)?;
@@ -1835,6 +1847,8 @@ pub(super) fn parse(
     );
     styles.pictures = pictures.as_ref().is_some_and(|p| p.session.ocr());
     styles.hands = !styles.pictures && pictures.as_ref().is_some_and(|p| p.session.hands());
+    styles.named =
+        styles.hands && (pictures.as_ref()).is_some_and(|p| p.session.options.extract_images);
     styles.metafiles = want_metafiles;
     styles.formulas = (!formulas.is_empty()).then_some(formulas);
     if shared_tree.is_none() {
@@ -1975,6 +1989,7 @@ pub(super) fn parse(
                 let mut s = Styles::new(shared.root_element(), None);
                 s.pictures = reader.styles.pictures;
                 s.hands = reader.styles.hands;
+                s.named = reader.styles.named;
                 s.metafiles = reader.styles.metafiles;
                 s.formulas = reader.styles.formulas;
                 s

@@ -163,7 +163,9 @@ pub(super) fn filled<'a>(groups: Vec<Group<'a>>, heights: &[f32]) -> Vec<Group<'
     for block in &blocks {
         let within = |y: f32| heights.partition_point(|height| *height < y);
         // The next block can begin beside a field of the last row that has several lines. That is no gap.
-        let others = (within(block.top) - within(block.foot)).saturating_sub(block.over);
+        // Type with a size below zero reaches down from its line, and the foot of a block can stand above its top.
+        let others = within(block.top).saturating_sub(within(block.foot));
+        let others = others.saturating_sub(block.over);
         let from = blocks.partition_point(|other| other.low <= block.foot);
         let to = blocks.partition_point(|other| other.low < block.top);
         // Lines were found above the rows of this table that are its head.
@@ -474,7 +476,9 @@ fn misplaced(units: &[Unit], held: &[Vec<bool>]) -> Vec<usize> {
 
 /// The blocks as they were painted, but these ones each at its place: behind the last one that they have to follow and
 /// before the first one below them, as a title that was painted last, or behind all if they stand below all running text.
-fn placed(units: &[Unit], held: &[Vec<bool>], moved: &[usize]) -> Vec<usize> {
+/// `None` if running text above one of them comes behind a block below it: the columns of two articles were painted by
+/// turns then, and the headline of the lower one stands across them.
+fn placed(units: &[Unit], held: &[Vec<bool>], moved: &[usize]) -> Option<Vec<usize>> {
     let mut order: Vec<usize> = (0..units.len()).filter(|n| !moved.contains(n)).collect();
     let text = order.iter().map(|&n| &units[n]).filter(|u| u.prose());
     let text: Vec<&Unit> = text.collect();
@@ -486,6 +490,13 @@ fn placed(units: &[Unit], held: &[Vec<bool>], moved: &[usize]) -> Vec<usize> {
         let last = last.map(|last| last + 1);
         let at = match (last, next) {
             _ if text.iter().all(|u| above(u, this)) => order.len(),
+            (_, Some(next))
+                if order[next..]
+                    .iter()
+                    .any(|&n| held[m][n] && units[n].prose()) =>
+            {
+                return None;
+            }
             (Some(last), Some(next)) if last < next => {
                 let below = |n: &usize| above(this, &units[*n]);
                 let between = order[last..next].iter().position(below);
@@ -495,7 +506,7 @@ fn placed(units: &[Unit], held: &[Vec<bool>], moved: &[usize]) -> Vec<usize> {
         };
         order.insert(at, m);
     }
-    order
+    Some(order)
 }
 
 /// The blocks in the order of painting, if that is one to read.
@@ -530,7 +541,9 @@ fn as_painted(units: &[Unit]) -> Option<Vec<usize>> {
             let held = held(units);
             let moved = misplaced(units, &held);
             let lines: usize = moved.iter().map(|&n| units[n].count()).sum();
-            return (5 * lines <= all).then(|| placed(units, &held, &moved));
+            return (5 * lines <= all)
+                .then(|| placed(units, &held, &moved))
+                .flatten();
         }
     }
     // A table that is read line by line has many blocks of its own.
@@ -644,7 +657,24 @@ pub(super) fn order(units: &[Unit]) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::paint::{pieces, tests::run};
     use super::*;
+
+    /// Type with a size below zero reaches down from its line, so the foot of such a block stands above its top.
+    #[test]
+    fn type_with_a_size_below_zero_holds_no_other_block() {
+        let spans = [
+            run("Harbour", 50., 700., 5., 0),
+            run("Ferry", 50., 697., 5., 1),
+        ];
+        let mut pieces = pieces(&spans).unwrap();
+        pieces[0].em = -10.;
+        let groups = pieces.into_iter().map(|piece| {
+            let cells = vec![Cell::of(vec![piece])];
+            Group::of(0, vec![Row { cells }])
+        });
+        assert_eq!(filled(groups.collect(), &[697., 700.]).len(), 2);
+    }
 
     // A ruled table counts as a block of unlimited height without any prose.
     #[test]
@@ -728,6 +758,29 @@ mod tests {
             unit(50., 720., 732., 1),
         ];
         assert_eq!(order(&notes), [4, 1, 2, 3, 0]);
+    }
+
+    /// The headline of the lower one of two articles is painted last. If the running text above it comes behind the text
+    /// below it, the two were painted by turns, and it has no place. A label or a title there says nothing.
+    #[test]
+    fn a_headline_between_articles_that_are_painted_by_turns_has_no_place() {
+        let unit = |x: f32, width: f32, low: f32, top: f32, lines| Unit {
+            rect: Rect::new(x, low, width, top - low),
+            lines,
+            chars: 40 * lines,
+            item: false,
+            table: false,
+        };
+        let find = |above: usize| {
+            let units = [
+                unit(14., 130., 50., 345., 26),
+                unit(159., 130., 510., 763., above),
+                unit(14., 205., 360., 390., 2),
+            ];
+            placed(&units, &held(&units), &[2])
+        };
+        assert_eq!(find(20), None);
+        assert_eq!(find(1), Some(vec![2, 0, 1]));
     }
 
     /// The products of a catalogue are painted one by one, each with its text before its title or its price above it.

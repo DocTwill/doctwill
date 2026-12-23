@@ -900,6 +900,8 @@ pub(crate) struct Session<'a> {
     pub(crate) dark: bool,
     /// The pictures that the caller gets, until all of the text is written.
     pub(crate) handed: crate::handed::Handed,
+    /// The file has none of the pictures whose texts the caller gives, so nobody looks for them.
+    pub(crate) plain: bool,
     /// Repairs of a package are behind this pass. It reads what there is.
     pub settled: bool,
 }
@@ -938,6 +940,7 @@ impl<'a> Session<'a> {
             drawn_hidden: Default::default(),
             dark: false,
             handed: Default::default(),
+            plain: false,
             settled: false,
         }
     }
@@ -945,7 +948,16 @@ impl<'a> Session<'a> {
         self.services.ocr.is_some()
     }
     pub fn media(&self) -> bool {
-        self.ocr() || self.options.extract_images || self.services.readings.is_some()
+        self.ocr() || self.options.extract_images || self.told()
+    }
+    /// Whether the caller gives texts for pictures.
+    fn told(&self) -> bool {
+        self.services.readings.is_some() && !self.plain
+    }
+    /// Whether the pictures are looked at only for the texts that the caller gives. What is wrong with
+    /// them, and how many there are, is nothing that the caller has asked for.
+    pub(crate) fn only_told(&self) -> bool {
+        self.told() && !self.ocr() && !self.options.extract_images
     }
     /// A picture that could not be decoded. With OCR it is a failed reading
     /// at its place, which the report names, up to `max_entries` readings;
@@ -958,6 +970,9 @@ impl<'a> Session<'a> {
         source: &Source,
         reason: impl std::fmt::Display,
     ) {
+        if self.only_told() {
+            return;
+        }
         self.incomplete = true;
         let Some(provider) = &self.services.ocr else {
             out.warn(format!("Embedded image skipped: {reason}"));
@@ -993,6 +1008,9 @@ impl<'a> Session<'a> {
     /// A picture that is larger than a limit allows, where nobody reads it. The document stands
     /// without it.
     pub(crate) fn too_large(&mut self, source: &Source, limit: &'static str, most: usize) {
+        if self.only_told() {
+            return;
+        }
         self.incomplete = true;
         let (count, places) = self.too_large.entry((limit, most)).or_default();
         *count += 1;
@@ -1012,7 +1030,7 @@ impl<'a> Session<'a> {
     /// file that a drawing links to, named by its place.
     pub fn not_read(&mut self, out: &mut Builder, source: &Source, reason: impl std::fmt::Display) {
         let Some(provider) = &self.services.ocr else {
-            if self.hands() {
+            if self.hands() && self.options.extract_images {
                 self.handed.left.0 += 1;
                 if self.handed.left.1.len() < PLACES {
                     let place = format!("{} ({reason})", source.place());
@@ -1057,8 +1075,7 @@ impl<'a> Session<'a> {
     /// Whether the caller gets the pictures, or has read some of them. The pass that only gathers what OCR
     /// is asked for gives none.
     pub(crate) fn hands(&self) -> bool {
-        let wanted = self.options.extract_images || self.services.readings.is_some();
-        wanted && self.gathered.is_none()
+        (self.options.extract_images || self.told()) && self.gathered.is_none()
     }
 
     /// Whether small pictures are asked for too.
@@ -1068,7 +1085,7 @@ impl<'a> Session<'a> {
 
     /// Counts a picture that nobody reads or asks for.
     pub(crate) fn count(&mut self) {
-        if self.services.ocr.is_none() {
+        if self.services.ocr.is_none() && !self.only_told() {
             self.stats.images += 1;
         }
     }
@@ -1207,10 +1224,9 @@ fn unsure(out: &mut Builder) {
             count += doubts.len();
             let mut words: Vec<String> = (doubts.iter().take(WORDS))
                 .map(|d| {
-                    match (
-                        d.read.is_empty(),
-                        d.instead.is_empty() || d.instead == doubts::GAP,
-                    ) {
+                    // Half a word that nobody can read helps nobody.
+                    let lost = d.instead.is_empty() || d.instead.contains(doubts::GAP);
+                    match (d.read.is_empty(), lost) {
                         (true, _) => format!("perhaps also \"{}\"", d.instead),
                         (_, true) => format!("\"{}\"", d.read),
                         _ => format!("\"{}\", perhaps \"{}\"", d.read, d.instead),

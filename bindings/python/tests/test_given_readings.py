@@ -137,6 +137,42 @@ def test_other_pictures_stay_as_they_are():
     assert doctwill.load_bytes("a.docx", data, readings={ids[1] + ".png": "Read"}).content == doc.content
 
 
+def test_an_object_in_a_deck_keeps_its_one_sign():
+    from test_hidden_pictures import shown
+    from test_ppt_charts import Thing, deck, stands
+
+    slides = [("Sales", False, [stands(1, picture=1)])]
+    data = deck(Thing("Word.Document.8", b""), slides=slides, pictures=[shown(1)])
+    plain = doctwill.load_bytes("deck.ppt", data)
+    assert plain.content.count("<!-- picture") == 1 and "Embedded" in plain.content
+    for readings in ({}, {"img-000000000000": "Nothing"}):
+        assert doctwill.load_bytes("deck.ppt", data, readings=readings).to_dict() == plain.to_dict()
+    # Who gets the picture has the name of the object in its sign.
+    doc = doctwill.load_bytes("deck.ppt", data, extract_images=True)
+    (image,) = doc.images
+    assert doc.content.count("Embedded") == 1 and f"({image['id']}.png)" in doc.content
+
+
+def test_a_text_stands_for_the_words_that_a_drawing_tells_itself():
+    from test_metafile_text import emf, font, run
+    from test_metafile_text import word as drawings
+
+    data = drawings(("emf", emf(font(1, 40), run(10, 80, "OWN WORDS", 20))))
+    plain = doctwill.load_bytes("a.docx", data)
+    (image,) = doctwill.load_bytes("a.docx", data, extract_images=True).images
+    assert plain.content.count("OWN WORDS") == 1 and "skip" not in image
+    doc = doctwill.load_bytes("a.docx", data, readings={image["id"]: "Read by hand"})
+    assert "Read by hand" in doc.content and "OWN WORDS" not in doc.content
+
+
+@pytest.mark.parametrize("name", FILES)
+def test_a_text_for_another_picture_changes_nothing(name):
+    data = FILES[name]()
+    plain = doctwill.load_bytes(name, data, include_table_cells=True).to_dict()
+    for readings in ({}, {"img-000000000000": "Nothing"}):
+        assert doctwill.load_bytes(name, data, include_table_cells=True, readings=readings).to_dict() == plain
+
+
 def test_a_recognizer_is_not_asked_for_what_is_read():
     data = docx([scan("A"), scan("B")])
     ids = [image["id"] for image in doctwill.load_bytes("a.docx", data, extract_images=True).images]

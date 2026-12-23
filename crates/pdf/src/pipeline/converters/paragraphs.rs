@@ -169,6 +169,8 @@ struct Line {
     small_clause: Option<bool>,
     /// Whether it has nothing but a number and the signs around it.
     only: bool,
+    /// Its first letters, if they can be the number of a part of a law: "第三条 ".
+    law: String,
     /// Whether that number has a stop, as the one of a day has, and a word behind it.
     day: bool,
     /// Whether it begins as only the middle of a sentence does, and whether it ends so.
@@ -435,6 +437,9 @@ fn lone(text: &str) -> Option<u32> {
     digits.then(|| text.parse().ok())?
 }
 
+/// The letters of the longest number of a part of a law, with what stands right behind it.
+const LAW: usize = 16;
+
 /// Whether the first letter of a text is a small one, if it has a letter.
 fn small_letter(text: &str) -> Option<bool> {
     text.chars()
@@ -568,6 +573,10 @@ impl Line {
             small_clause: small_letter(&text[head.len()..]),
             only: (text.trim_matches(|c: char| !c.is_alphanumeric()).bytes())
                 .all(|c| c.is_ascii_digit()),
+            law: match text.trim_start().starts_with(['第', '제']) {
+                true => text.chars().take(LAW).collect(),
+                false => String::new(),
+            },
             day: day(text),
             inner: (within(text), unfinished(text, false)),
             small_words: small_words(text),
@@ -629,6 +638,13 @@ impl Line {
             self.top = self.y;
         }
         self.small_clause = self.small_clause.or_else(|| small_letter(run.text));
+        if !self.law.is_empty() && self.law.len() < 3 * LAW {
+            // The number can be bold, and the text behind it light.
+            if gap > 0.4 * em || self.tail && !run.bold {
+                self.law.push(' ');
+            }
+            self.law.extend(run.text.chars().take(LAW));
+        }
         let (rows, before) = rows(run.text);
         self.sign |= before.is_some_and(|letters| self.count + letters <= SIGN);
         self.count += next.count;
@@ -904,6 +920,26 @@ impl<'a> Column<'a> {
             && steps.any(|step| step != Some(1))
     }
 
+    /// Whether a line begins the next part of a law. A sentence can name one at the beginning of a
+    /// line as well. The line above is full then and goes on, and no part before counts one less.
+    fn next_law(&self, i: usize) -> bool {
+        let (above, line) = (&self.lines[i - 1], &self.lines[i]);
+        let part = |line: &Line| sections::law(&line.law);
+        let Some((unit, number)) = part(line) else {
+            return false;
+        };
+        let counts = || {
+            let before = self.lines[i.saturating_sub(REACH)..i].iter().rev();
+            let last = before.filter_map(part).find(|last| last.0 == unit);
+            last.is_some_and(|last| last.1.checked_add(1) == Some(number))
+        };
+        above.ended
+            || line.bold.0 && !above.tail
+            || part(above).is_some()
+            || self.room(i, self.edges(i).0) > above.em
+            || counts()
+    }
+
     /// Whether the number of a line counts nothing: no other number stands at its place in the lines
     /// around it, and the next one below is not one more.
     fn alone(&self, i: usize) -> bool {
@@ -1038,6 +1074,9 @@ impl<'a> Column<'a> {
     fn turn(&self, i: usize) -> Turn {
         let (a, b) = (&self.lines[i - 1], &self.lines[i]);
         let em = a.em.max(b.em);
+        if self.next_law(i) {
+            return Turn::Next;
+        }
         if self.entry(i, false) {
             return Turn::On;
         }

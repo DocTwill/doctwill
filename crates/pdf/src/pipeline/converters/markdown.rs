@@ -467,8 +467,9 @@ fn merge_consecutive_same_level_headings(s: &str) -> String {
                 break;
             }
             let next_text = next_trim[next_level + 1..].trim().to_string();
-            // Modified by DocTwill: a numbered title begins a section of its own.
-            if sections::depth(&next_text).is_some() {
+            // Modified by DocTwill: a numbered title begins a section of its own, and so does the
+            // chapter of a law: "第一章 总则" has no more words than a line of a slide.
+            if sections::depth(&next_text).is_some() || sections::law(&next_text).is_some() {
                 break;
             }
             // Hard guard: refuse to even ATTEMPT merge if any single
@@ -1283,9 +1284,13 @@ impl MarkdownOutputConverter {
             None => (span, Cow::Borrowed(span.text.as_str())),
         };
         if let Some(level) = self.heading_level_ratio(run, &line, body) {
-            // Bold words before others in the letters of the text are a label.
-            let beside = lists::beside_bold(spans, at);
-            if beside.is_some_and(|words| own(&words.text, words)) && labelled(at) {
+            // Bold words before others in the letters of the text are a label if that text runs on, and so
+            // is the number of an article: the first page of a law can have most of its letters in small
+            // print.
+            let label = |words: &TextSpan| {
+                own(&words.text, words) && labelled(at) || lists::bold_article(spans, at)
+            };
+            if lists::beside_bold(spans, at).is_some_and(label) {
                 return None;
             }
             if by_outline(run, body) && in_row(at) {
