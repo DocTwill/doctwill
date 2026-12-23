@@ -184,7 +184,9 @@ def units(packet, primary=None, size=UNIT, measure=None):
         len(t.encode()) <= size or count_tokens(t) <= size
         for t in ((primary, plain) if packet.get("kind") != "procedure" and primary != plain else (primary,))
     )
-    fits = fits and len(set(slide.values())) < 2
+    # A list of the contents and the text beside it are found apart too.
+    lists = packet.get("contents") or ()
+    fits = fits and len(set(slide.values())) < 2 and lists in ((), [[0, len(text)]])
     if fits and spot is None:
         return [(primary, 0, len(text), ids, "")]
     # Long lines are cut where their tokens end (`token_ends`); each piece is counted once, while it is cut.
@@ -211,6 +213,12 @@ def units(packet, primary=None, size=UNIT, measure=None):
         while k < len(lines) and lines[k][1] <= b:
             owner[k] = key
             k += 1
+    # The lines of such a list.
+    ends_of = [b for _, b in lists]
+    listed = [
+        (at := bisect_left(ends_of, b)) < len(lists) and lists[at][0] <= a
+        for a, b in (lines if lists else ())
+    ]
     # The first line of the table, or the heading line right above it, and the first line below the table. That heading
     # names the text below the table too.
     top, below, over = 0, len(lines), ""
@@ -538,13 +546,18 @@ def units(packet, primary=None, size=UNIT, measure=None):
         n = tokens(text[a:b])
         if i and i in (top, below):
             other = owner[i] in slide and showing() not in (None, slide[owner[i]])
-            flush()
+            # Between a list and a table, headings alone are no unit.
+            if not (listed and i == top and all(s[4] or s[5] in titles for s in current)):
+                flush()
             above = "" if other else over
         if current and owner[i] in slide and showing() not in (None, slide[owner[i]]):
             # A new slide starts a new unit; a heading line at the end goes with the slide below it. A
             # slide has its own title: a heading above an earlier slide is not repeated above it.
             above = ""
             carry_heading(slide)
+        if current and listed and a < b and listed[i] != listed[current[-1][5]]:
+            # A heading above a list goes with it.
+            carry_heading()
         if current and i in ends and 2 * used >= size and fits_whole(i):
             # A question and its answers start a unit, rather than being cut.
             carry_heading()

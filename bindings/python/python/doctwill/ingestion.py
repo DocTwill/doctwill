@@ -14,6 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from ._contents import listed, stretches
 from ._convert import Source, _least, _limits, _parsed, _workers
 from ._index import passage
 from ._native import (
@@ -240,8 +241,9 @@ def _packets(doc, graph, size, kinds=None, meta=None):
     ]
     # Each cited block gets its place in the passage, so that a unit can cite exactly its own blocks.
     texts = {source._ids[b.id]: b.line if "level" in b.attributes else b.text for b in graph.blocks if b.text}
+    contents = {source._ids[key] for key in listed(graph.blocks)}
     for packet in packets:
-        _finish(packet, name, texts, cost, size, budget)
+        _finish(packet, name, texts, cost, size, budget, contents)
         # Index the table heading once. The citation and the packet shown
         # to readers still identify the table on every continuation.
         if powerbi and packet.get("kind") == "table" and packet.get("evidence"):
@@ -258,24 +260,31 @@ def _packet_budget(size):
     return min(sys.maxsize, max(4096, size * 8))
 
 
-def _finish(packet, name, texts, measure, size, budget):
-    """Add the title and the places of the cited blocks. Where the packet would exceed its budget, give up
-    what is worth least first: the places, then the title in the index text, then the title itself."""
+def _finish(packet, name, texts, measure, size, budget, contents=()):
+    """Add the title, the places of the cited blocks and those of `contents`. Where the packet would exceed its
+    budget, give up what is worth least first: the places, then the title in the index text, then the title itself."""
     before = packet.get("index_text")
     placed = place(packet, texts)
+    lists = stretches(packet, contents, texts) if contents else []
+    if lists:
+        packet["contents"] = lists
     index = lead(packet, name, measure, size) if name else None
     if name:
         packet["document"]["title"] = name
     if index:
         packet["index_text"] = index
     left, packet._left = packet._left, None
-    if not (placed or name) or (left is not None and _roomy(packet, left, name, index)):
+    if not (placed or name or lists) or (left is not None and _roomy(packet, left, name, index)):
         return
     if _fits(packet, budget, measure):
         return
     if placed:
         for entry in packet["evidence"]:
             entry.pop("span", None)
+        if _fits(packet, budget, measure):
+            return
+    if lists:
+        del packet["contents"]
         if _fits(packet, budget, measure):
             return
     if index:
@@ -292,8 +301,10 @@ def _finish(packet, name, texts, measure, size, budget):
 def _roomy(packet, left, name, index):
     """Whether what a packet gets at the end certainly fits into what it left of its budget: the title, the index text
     that shows it, and the places."""
-    # `,"span":[12345,12345]`
-    left -= (12 + 2 * len(str(len(packet["text"])))) * len(packet["evidence"])
+    # `,"span":[12345,12345]`, and `,"contents":[[12345,12345]]`
+    left -= (12 + 2 * len(str(len(packet["text"])))) * (
+        len(packet["evidence"]) + len(packet.get("contents", ())) + 1
+    )
     return left > 0 and _json_left({"title": name, "index_text": index or ""}, left) is not None
 
 

@@ -1234,6 +1234,12 @@ fn _typed_title<'py>(
     )
 }
 
+/// Whether a line names contents, such as `Table of contents`, `Inhalt`, `目次` or `List of figures`.
+#[pyfunction]
+fn _names_contents(line: &str) -> bool {
+    doctwill::names_contents(line)
+}
+
 /// Use the Office reader's alternative text rule on worksheet drawings.
 #[pyfunction]
 fn written_description(text: &str) -> bool {
@@ -1387,6 +1393,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_plain_marks, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_scripts, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_title, m)?)?;
+    m.add_function(wrap_pyfunction!(_names_contents, m)?)?;
     m.add_function(wrap_pyfunction!(written_description, m)?)?;
     m.add_function(wrap_pyfunction!(index_text, m)?)?;
     m.add_function(wrap_pyfunction!(index_rows, m)?)?;

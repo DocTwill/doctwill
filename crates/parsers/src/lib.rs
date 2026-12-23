@@ -44,7 +44,7 @@ pub use markup::workbooks;
 pub use media_files::client as video_client;
 pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 #[doc(hidden)]
-pub use pdf::page_table;
+pub use pdf::{names_contents, page_table};
 pub use picture_signs::unread as unread_pictures;
 pub use picture_titles::picture_titles;
 pub use services::{Beside, Scope};
