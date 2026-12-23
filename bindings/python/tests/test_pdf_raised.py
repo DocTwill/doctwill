@@ -17,6 +17,11 @@ from test_pdf_scripts import DESCRIPTOR, FONT, stream, w, write
 BODY = 12
 
 
+def paint(run, colour):
+    """A run in a colour, and the text after it black."""
+    return b"%s\n%s\n0 g" % (colour, run)
+
+
 def runs(x, y, *parts, size=BODY):
     """One line from left to right. A part is a text, or (text, size, rise), or
     (text, size, rise, gap) with an empty space before it."""
@@ -146,6 +151,49 @@ def test_a_rise_that_the_file_sets_is_marked_at_any_size(tmp_path):
             b"/F1 12 Tf 0 Ts ( cells were seen) Tj ET" % size,
         )
         assert "about 10<sup>3</sup> cells" in text, text
+
+
+@pytest.mark.parametrize(
+    ("line", "wanted"),
+    [
+        # The blank behind the word, as wide as justified lines have them, lies under the index.
+        (
+            [body(b"diluted \\(OD  "), down(b"600", gap=-w(b"  ", BODY)), body(b" = 0.01\\) with cells")],
+            "diluted (OD<sub>600</sub> = 0.01) with cells",
+        ),
+        # The index has a little less than half the size of its word.
+        (
+            [body(b"the BOD"), down(b"5", 5.9), body(b", the COD and the pH")],
+            "the BOD<sub>5</sub>, the COD and the pH",
+        ),
+    ],
+)
+def test_an_index_stands_at_its_word_and_not_behind_the_line(tmp_path, line, wanted):
+    assert read(tmp_path, runs(60, 700, *line)) == wanted
+
+
+def test_an_index_in_another_black_stands_at_its_letter(tmp_path):
+    # Many files set their text in two blacks, 0 and #231F20.
+    black = b"0.137 0.122 0.125 rg"
+    index = 60 + w(b"with H", BODY)
+    line = [
+        runs(60, 700, body(b"with H")),
+        paint(runs(index, 700, down(b"2", 5.8)), black),
+        runs(index + w(b"2", 5.8), 700, body(b"O at last")),
+    ]
+    assert read(tmp_path, *line) == "with H<sub>2</sub>O at last"
+
+
+def test_a_word_beside_a_large_letter_stays_a_word(tmp_path):
+    # Two lines of a heading in smaller capitals begin beside its first letter.
+    lines = [
+        runs(60, 600, (b"M", 72, 0), (b"ISCELLANEOUS", 50, 11), (b"S", 72, 0)),
+        runs(60 + w(b"M", 72), 600, (b"NOTICES/HEARINGS", 36, -30)),
+        runs(60, 540, body(b"Notice of abandoned property, received by the State Comptroller")),
+    ]
+    text = read(tmp_path, *lines)
+    assert "NOTICES/HEARINGS" in text and "ISCELLANEOUS" in text, text
+    assert "<su" not in text, text
 
 
 def test_an_index_and_the_exponent_behind_it_are_two_runs(tmp_path):

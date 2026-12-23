@@ -6228,11 +6228,14 @@ impl<'doc> TextExtractor<'doc> {
                 span.bbox.y += up.get(*line).copied().unwrap_or(0.0);
             }
         }
+        if let Some(rc) = raised.get().filter(|_| !base_of.is_empty()) {
+            rc.follow(&snapshot, &mut base_of);
+        }
+        if let Some(told) = &mut self.raised {
+            told.complete(&mut base_of, n);
+        }
         if base_of.is_empty() {
             return Vec::new();
-        }
-        if let Some(rc) = raised.get() {
-            rc.follow(&snapshot, &mut base_of);
         }
         scripts::set(&mut self.spans, &base_of)
     }
