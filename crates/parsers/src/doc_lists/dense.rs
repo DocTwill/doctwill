@@ -87,7 +87,11 @@ impl Pages {
     }
 
     pub fn apply(self, bytes: &mut Vec<u8>) -> std::io::Result<()> {
+        let size = bytes.len();
         let mut file = cfb::CompoundFile::open(Cursor::new(bytes))?;
+        if !crate::ppt_outline::grows(&file, size) {
+            return Err(std::io::Error::other("inconsistent size of short streams"));
+        }
         let mut table = file.open_stream(self.table)?;
         if table.len() != self.length as u64 {
             return Err(std::io::Error::other("inconsistent Word table length"));
