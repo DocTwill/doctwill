@@ -359,6 +359,12 @@ pub const BAND_RUNS: usize = 5_000;
 /// of a form has several lines.
 const BAND_DEPTH: f32 = 0.2;
 
+/// Modified by DocTwill: the least depth of the upper band in points, as on a
+/// sheet of A4 laid across, and the most in parts of the height. Letters do
+/// not shrink with the sheet: a title of three lines reaches far down a page
+/// of the size of a hand.
+const BAND_POINTS: (f32, f32) = (120.0, 0.6);
+
 /// One registered running-header/footer signature: the earliest page it was
 /// observed on (kept intact — often a cover-page title echoed by later
 /// pages), and every `(page, bbox)` it was recorded at. The latter backs
@@ -851,6 +857,8 @@ pub struct PdfDocument {
     table_shapes: Mutex<HashMap<usize, Vec<crate::structure::TableShape>>>,
     /// Modified by DocTwill: the pages whose last Markdown follows the order of the tags.
     tag_ordered: Mutex<HashSet<usize>>,
+    /// Modified by DocTwill: how the last regions of pages were divided for their reading order.
+    pub(crate) divided: Arc<crate::pipeline::reading_order::Divided>,
     /// Modified by DocTwill: the pages that are known to have no form field.
     pub(crate) without_fields: Mutex<HashSet<usize>>,
     /// Modified by DocTwill: how many filled fields a viewer hides, by page.
@@ -1648,6 +1656,7 @@ impl PdfDocument {
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
             tag_ordered: Mutex::default(),
+            divided: Arc::default(),
             without_fields: Mutex::default(),
             hidden_fields: Mutex::default(),
             hidden_notes: Mutex::default(),
@@ -10011,13 +10020,23 @@ impl PdfDocument {
             }
             let b = s.span.bbox;
             let (sx0, sy0, sx1, sy1) = (b.x, b.y, b.x + b.width, b.y + b.height);
+            // Modified by DocTwill: an area is drawn a little higher than its
+            // line and reaches into the next one. The middle of a line lies in
+            // the area of its link, or the middle of a flat area in the line.
+            let level = s.span.rotation_degrees.abs() < 1.0 && s.span.wmode == 0;
+            let within = |low: f32, high: f32, y: f32| low <= y && y <= high;
+            let own = |r: &[f32; 4]| {
+                !level
+                    || within(r[1], r[3], (sy0 + sy1) * 0.5)
+                    || within(sy0, sy1, (r[1] + r[3]) * 0.5)
+            };
             // Collect all link rects overlapping this span, with vertical overlap
             // and total overlap area.
             let mut overlapping: Vec<([f32; 4], f32, f32, &std::sync::Arc<str>)> = Vec::new();
             for (r, uri) in &links {
                 let wide = sx1.min(r[2]) - sx0.max(r[0]);
                 let high = sy1.min(r[3]) - sy0.max(r[1]);
-                if wide > 0.0 && high > 0.0 {
+                if wide > 0.0 && high > 0.0 && own(r) {
                     overlapping.push((*r, high, wide * high, uri));
                 }
             }
@@ -10119,6 +10138,16 @@ impl PdfDocument {
                         Vec::new();
                     for &(bi, ci, wx0, wx1, has_alnum) in &words {
                         let owner = word_owner(wx0, wx1);
+                        // Modified by DocTwill: the sign that ends the clause
+                        // behind a link, or the bracket that opens before it,
+                        // is none of its words if it stands beside the area.
+                        let of_text = !has_alnum
+                            && owner.is_none()
+                            && match runs.last() {
+                                Some(prev) => prev.2.is_some() && ".,;:!?)]".contains(chars[ci].1),
+                                None => "([".contains(chars[ci].1),
+                            };
+                        let has_alnum = has_alnum || of_text;
                         if let Some(prev) = runs.last_mut() {
                             if !has_alnum {
                                 continue;
@@ -10179,6 +10208,14 @@ impl PdfDocument {
                         out.push(s);
                         continue;
                     }
+                } else {
+                    // Modified by DocTwill: an area that begins over the blank
+                    // behind a word is the link of what follows. That of a word
+                    // lies over one of its letters at least.
+                    let letters = chars.iter().zip(&edges);
+                    let letters = letters.filter(|((_, c), _)| !c.is_whitespace());
+                    let middles: Vec<f32> = letters.map(|(_, (a, b))| (a + b) * 0.5).collect();
+                    overlapping.retain(|(r, ..)| middles.iter().any(|&x| within(r[0], r[2], x)));
                 }
             }
 
@@ -11427,7 +11464,8 @@ impl PdfDocument {
             // Two operands must not silently become a single number. In
             // a run of signs, leave the original spacing alone.
             if span.text.chars().any(char::is_alphanumeric) {
-                span.text = span.text.trim_matches('\u{fffd}').replace('\u{fffd}', " ");
+                trim_unmapped(span);
+                span.text = span.text.replace('\u{fffd}', " ");
             } else {
                 span.text.retain(|c| c != '\u{fffd}');
             }
@@ -15729,7 +15767,9 @@ impl PdfDocument {
                 Ok((_, y, w, h)) if h > 0.0 => (y, w, h),
                 _ => continue,
             };
-            let deep = BAND_DEPTH * (page_height - page_bottom).max(0.0);
+            let tall = (page_height - page_bottom).max(0.0);
+            let deep = BAND_DEPTH * tall;
+            let head = deep.max(BAND_POINTS.0.min(BAND_POINTS.1 * tall));
             // The header pass uses raw runs, before postprocess_spans.
             let body = &spans[..body_len(spans)];
             let vertical = Self::page_is_vertical(body);
@@ -15773,7 +15813,7 @@ impl PdfDocument {
                 );
                 let b = &s.bbox;
                 let finite = [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite());
-                let margin = b.y - page_bottom < deep || page_height - b.y - b.height < deep;
+                let margin = b.y - page_bottom < deep || page_height - b.y - b.height < head;
                 if (margin || said)
                     && !vertical
                     && s.rotation_degrees == 0.0
@@ -19515,6 +19555,7 @@ impl PdfDocument {
         // Step 6: Build reading order context (pass mcid_order if available)
         let mut context = ReadingOrderContext::new()
             .with_page(page_index as u32)
+            .with_divided(&self.divided)
             .with_preserve_input_order(prose_reordered || sidebar_reordered);
         if let Some(order) = mcid_order {
             context = context
@@ -20452,6 +20493,31 @@ mod own_subtype_tests {
             Some("Form")
         );
     }
+}
+
+/// Take the glyphs without a letter off both ends of a run, and their room as well: the word
+/// beside them does not touch the letters of this run.
+///
+/// Modified by DocTwill: this function is new.
+fn trim_unmapped(span: &mut crate::layout::TextSpan) {
+    let missing = |c: &char| *c == '\u{fffd}';
+    let count = span.text.chars().count();
+    let front = span.text.chars().take_while(missing).count();
+    let back = span.text.chars().rev().take_while(missing).count();
+    span.text = span.text.trim_matches('\u{fffd}').to_owned();
+    let level = span.rotation_degrees == 0. && span.wmode == 0 && !span.mirrored;
+    let backwards = |c| crate::text::rtl_detector::is_rtl_text(c as u32);
+    if !level || span.char_widths.len() != count || span.text.contains(backwards) {
+        return;
+    }
+    let behind: f32 = span.char_widths.drain(count - back..).sum();
+    let before: f32 = span.char_widths.drain(..front).sum();
+    if span.char_x_offsets.len() == count {
+        span.char_x_offsets.truncate(count - back);
+        span.char_x_offsets.drain(..front);
+    }
+    span.bbox.x += before;
+    span.bbox.width -= before + behind;
 }
 
 /// Extract the /Root reference from a trailer dictionary.

@@ -17,7 +17,7 @@ pub(crate) mod encoding;
 #[path = "office_fields.rs"]
 mod fields;
 #[path = "office_frames.rs"]
-mod frames;
+pub(crate) mod frames;
 #[path = "office_heads.rs"]
 mod heads;
 #[path = "office_held.rs"]
@@ -25,7 +25,7 @@ pub(crate) mod held;
 #[path = "office_joined.rs"]
 pub(crate) mod joined;
 #[path = "office_letters.rs"]
-mod letters;
+pub(crate) mod letters;
 #[path = "office_links.rs"]
 mod links;
 #[path = "office_main.rs"]
@@ -652,6 +652,18 @@ fn read(
         streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
             .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
     }
+    if let Some(deck) = &streams
+        && let Some((copy, texts)) = crate::ppt_runs::lighter(bytes, &deck.main)?
+    {
+        *bytes = copy.into();
+        let texts = match texts {
+            1 => "1 text".into(),
+            _ => format!("{texts} texts"),
+        };
+        out.warn(format!(
+            "Links and raised letters in {texts} were not read: the letters there change too often."
+        ));
+    }
     let (mut whole, mut guesses, mut runs) = (None, None, Vec::new());
     if matches!(kind, Office::Docx | Office::Pptx) && !session.media() {
         let length = package.more.len();
@@ -733,7 +745,8 @@ fn read(
         None => Vec::new(),
     };
     if let Some(streams) = streams {
-        pages = crate::ppt_tables::apply(&streams, document.one().as_ppt(), &mut ir, &mut spoken);
+        let deck = document.one().as_ppt();
+        pages = crate::ppt_tables::apply(out, &streams, deck, &mut ir, &mut spoken);
         // The cells of tables are told by their text, so its signs are drawn after them.
         for section in &mut ir.sections {
             crate::symbol_fonts::draw(&mut section.elements);
@@ -1392,6 +1405,12 @@ fn render_table(
             values.resize_with(end, String::new);
         }
         grid.push(values);
+    }
+    // On a slide a table without a word is a drawing or an empty form.
+    let more = !(nested.is_empty() && charts.is_empty() && alt_chunks.is_empty());
+    let says = more || grid.iter().flatten().any(|cell| !cell.is_empty());
+    if !says && matches!(source, Source::Slide { .. }) {
+        return Ok(());
     }
     let table_index = out.doc.tables.len();
     let mut looks = |row: usize| std::mem::take(&mut looks[row]);

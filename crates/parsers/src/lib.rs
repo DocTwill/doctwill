@@ -13,6 +13,7 @@ mod edges;
 #[cfg(test)]
 mod effort;
 mod folders;
+mod frames;
 mod legacy_cad;
 mod long_sheets;
 mod odf;
@@ -103,10 +104,12 @@ pub use powerbi::{
     ArchiveProjects, ModelRows, is_model_dir, project_input, referenced_sibling, standalone_model,
 };
 mod ppt95;
+mod ppt_feet;
 mod ppt_hidden;
 mod ppt_lists;
 mod ppt_outline;
 mod ppt_pictures;
+mod ppt_runs;
 mod ppt_scene;
 mod ppt_tables;
 mod printed;
@@ -121,6 +124,7 @@ mod sheet_shapes;
 mod slide_feet;
 mod slide_order;
 mod slide_titles;
+mod small_lists;
 mod spreadsheet;
 mod spreadsheet_links;
 mod symbol_fonts;

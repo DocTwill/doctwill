@@ -4,7 +4,8 @@
 //! result does not tell how many threads there were.
 use crate::pdf_ahead::Helpers;
 use std::{
-    collections::{BTreeMap, HashMap},
+    cell::Cell,
+    collections::{BTreeMap, HashMap, VecDeque},
     hash::Hash,
     mem::replace,
     panic::resume_unwind,
@@ -131,7 +132,7 @@ struct State<P> {
     closed: bool,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -272,6 +273,144 @@ pub(crate) fn flow<P: Send, R>(
     })
 }
 
+/// Something to do with what a thread has for itself.
+type Job<'c, S> = Box<dyn FnOnce(&mut S) + Send + 'c>;
+
+struct Jobs<'c, S> {
+    /// Those that nobody has begun, and whether that is all for good.
+    waiting: Mutex<(VecDeque<Job<'c, S>>, bool)>,
+    given: Condvar,
+    done: Condvar,
+}
+
+/// The caller and the threads that help it, each with a state of its own.
+pub(crate) struct Crew<'r, 'c, S> {
+    jobs: &'r Jobs<'c, S>,
+    /// Asks for one more thread, or does nothing where nobody can help.
+    hire: Option<&'r dyn Fn()>,
+}
+
+/// What comes of a job.
+pub(crate) struct Ticket<T>(Arc<Mutex<Option<thread::Result<T>>>>);
+
+impl<'c, S> Crew<'_, 'c, S> {
+    /// Whether others can help the caller at all.
+    pub fn helps(&self) -> bool {
+        self.hire.is_some()
+    }
+
+    /// Leaves something to whoever is free first. Jobs are begun in the order in which they come.
+    pub fn give<T: Send + 'c>(&self, job: impl FnOnce(&mut S) -> T + Send + 'c) -> Ticket<T> {
+        let ticket = Arc::new(Mutex::new(None));
+        let place = ticket.clone();
+        let job = move |own: &mut S| {
+            let value = doctwill_core::quietly(|| job(own));
+            *lock(&place) = Some(value);
+        };
+        lock(&self.jobs.waiting).0.push_back(Box::new(job));
+        self.jobs.given.notify_one();
+        if let Some(hire) = self.hire {
+            hire();
+        }
+        Ticket(ticket)
+    }
+
+    /// What came of a job, also of one that failed: its panic goes on here. The caller does what
+    /// nobody has begun, whatever it is, before it waits for the others.
+    pub fn take<T>(&self, own: &mut S, ticket: Ticket<T>) -> T {
+        let mut waiting = lock(&self.jobs.waiting);
+        let value = loop {
+            if let Some(value) = lock(&ticket.0).take() {
+                break value;
+            }
+            waiting = if let Some(job) = waiting.0.pop_front() {
+                drop(waiting);
+                job(own);
+                lock(&self.jobs.waiting)
+            } else {
+                let waiting = self.jobs.done.wait(waiting);
+                waiting.unwrap_or_else(PoisonError::into_inner)
+            };
+        };
+        drop(waiting);
+        value.unwrap_or_else(|panic| resume_unwind(panic))
+    }
+}
+
+/// Sends the helpers home, also if the caller fails.
+struct Over<'a, 'c, S>(&'a Jobs<'c, S>);
+
+impl<S> Drop for Over<'_, '_, S> {
+    fn drop(&mut self) {
+        lock(&self.0.waiting).1 = true;
+        self.0.given.notify_all();
+    }
+}
+
+/// Calls `run` with a crew of up to `wanted` threads beside the caller. They come when there is
+/// something to do and stay to the end, each with a `state` that it makes for itself. Without a way
+/// to make one the caller is alone.
+pub(crate) fn crew<'c, S, R>(
+    wanted: usize,
+    state: Option<impl Fn() -> S + Sync>,
+    run: impl FnOnce(&Crew<'_, 'c, S>) -> R,
+) -> R {
+    let jobs = Jobs {
+        waiting: Mutex::default(),
+        given: Condvar::new(),
+        done: Condvar::new(),
+    };
+    let help = || {
+        // Without a state the others do its part.
+        let own = state.as_ref().map(doctwill_core::quietly);
+        let Some(Ok(mut own)) = own else {
+            return;
+        };
+        let mut waiting = lock(&jobs.waiting);
+        while !waiting.1 {
+            waiting = if let Some(job) = waiting.0.pop_front() {
+                drop(waiting);
+                job(&mut own);
+                let waiting = lock(&jobs.waiting);
+                jobs.done.notify_all();
+                waiting
+            } else {
+                let waiting = jobs.given.wait(waiting);
+                waiting.unwrap_or_else(PoisonError::into_inner)
+            };
+        }
+    };
+    thread::scope(|scope| {
+        let _over = Over(&jobs);
+        let helpers = Cell::new(0);
+        // Threads that did something else become free meanwhile.
+        let hire = || {
+            if helpers.get() == wanted {
+                return;
+            }
+            let helper = Helpers::claim(1);
+            if helper.0 == 0 {
+                return;
+            }
+            let help = move || {
+                let _helper = helper;
+                help();
+            };
+            if Builder::new()
+                .stack_size(STACK)
+                .spawn_scoped(scope, help)
+                .is_ok()
+            {
+                helpers.set(helpers.get() + 1);
+            }
+        };
+        run(&Crew {
+            jobs: &jobs,
+            hire: state.is_some().then_some(&hire),
+        })
+    })
+}
+
 /// What is worked out once for each key, whichever thread asks for it first. The others wait.
 pub(crate) struct Table<K, V>(Mutex<HashMap<K, Arc<OnceLock<V>>>>);
 
@@ -295,7 +434,6 @@ impl<K: Eq + Hash, V: Clone> Table<K, V> {
 mod tests {
     use super::*;
     use std::{
-        cell::Cell,
         panic::catch_unwind,
         time::{Duration, Instant},
     };
@@ -463,6 +601,86 @@ mod tests {
                 )
             });
             assert_eq!(run.unwrap_err().downcast_ref(), Some(&"the caller"));
+        }
+    }
+
+    #[test]
+    fn a_crew_does_what_it_is_given() {
+        for wanted in [0, 1, 3] {
+            let states = AtomicUsize::new(0);
+            let state = || {
+                states.fetch_add(1, Relaxed);
+                0
+            };
+            let all: Vec<_> = crew(wanted, Some(state), |crew| {
+                assert!(crew.helps());
+                let slow = |at: usize| {
+                    move |done: &mut usize| {
+                        *done += 1;
+                        thread::sleep(Duration::from_millis(20_u64.saturating_sub(at as u64) / 4));
+                        at * 2
+                    }
+                };
+                let mut own = 0;
+                let tickets: Vec<_> = (0..40).map(|at| crew.give(slow(at))).collect();
+                // Nobody has to ask for all, and not in this order.
+                let mut tickets = tickets.into_iter().enumerate();
+                let some = tickets.by_ref().filter(|(at, _)| at % 7 > 0);
+                let mut some: Vec<_> = some
+                    .map(|(at, job)| (at, crew.take(&mut own, job)))
+                    .collect();
+                some.reverse();
+                assert!(wanted > 0 || own == 40);
+                some
+            });
+            assert!(all.iter().all(|(at, twice)| at * 2 == *twice));
+            assert_eq!(all.len(), 34);
+            assert!(states.into_inner() <= wanted);
+        }
+        // Without a state of their own nobody helps, also where making one fails.
+        let alone = crew(3, None::<fn() -> i32>, |crew| {
+            assert!(!crew.helps());
+            let job = crew.give(|own| (*own, thread::current().id()));
+            crew.take(&mut 7, job)
+        });
+        assert_eq!(alone, (7, thread::current().id()));
+        let fails = || -> i32 { panic!("no state") };
+        let done = crew(3, Some(fails), |crew| {
+            let jobs: Vec<_> = (0..9).map(|n| crew.give(move |own| *own + n)).collect();
+            let done = jobs.into_iter().map(|job| crew.take(&mut 7, job));
+            done.sum::<i32>()
+        });
+        assert_eq!(done, 7 * 9 + 36);
+    }
+
+    #[test]
+    fn a_crew_that_fails_ends() {
+        for wanted in [0, 1, 3] {
+            // What a job says when it fails, the caller says when it asks for it, and not before.
+            let mut seen = 0;
+            let run = catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crew(wanted, Some(|| ()), |crew| {
+                    let job = |at: usize| crew.give(move |()| assert_ne!(at, 5, "job five"));
+                    let jobs: Vec<_> = (0..40).map(job).collect();
+                    for job in jobs {
+                        crew.take(&mut (), job);
+                        seen += 1;
+                    }
+                })
+            }));
+            let panic = run.unwrap_err();
+            let said = panic.downcast_ref::<String>().unwrap();
+            assert!(said.contains("job five"), "{said}");
+            assert_eq!(seen, 5);
+            // The helpers do not wait for a caller that has failed.
+            let run = catch_unwind(|| {
+                crew(wanted, Some(|| ()), |crew| {
+                    _ = crew.give(|()| ());
+                    panic!("the caller")
+                })
+            });
+            let panic: Box<dyn std::any::Any + Send> = run.map(|(): ()| ()).unwrap_err();
+            assert_eq!(panic.downcast_ref(), Some(&"the caller"));
         }
     }
 

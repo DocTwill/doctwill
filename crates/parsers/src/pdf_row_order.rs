@@ -3,14 +3,19 @@
 //! Only trust paint order when several successive rows agree geometrically.
 use super::columns::{Gaps, parted};
 use super::compose::{Links, bullet, displayed};
-use super::{clean_key, contents, grow, links, paint, pdf_evidence, pdf_numbers};
+use super::{clean_key, contents, grow, links, paint, pdf_evidence, pdf_numbers, titled};
 use doctwill_core::is_currency;
 use doctwill_pdf::{
     layout::{TextSpan, had_room, line_runs_on},
     pipeline::converters::{entry, listed},
 };
 use std::collections::{HashMap, HashSet};
-use std::{borrow::Cow, cell::LazyCell, cmp::Reverse, ops::Range};
+use std::{
+    borrow::Cow,
+    cell::{LazyCell, OnceCell},
+    cmp::Reverse,
+    ops::Range,
+};
 
 #[derive(Clone)]
 struct Cell<'a> {
@@ -389,10 +394,8 @@ fn spaced(rows: &[Line]) -> bool {
 fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
     let mut visible: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
     visible.sort_by_key(|s| s.sequence);
-    let plain_no_bold = current.replace("**", "");
-    let plain_no_stars = current.replace('*', "");
-    let no_bold_tokens: Vec<&str> = plain_no_bold.split_whitespace().collect();
-    let no_star_tokens: Vec<&str> = plain_no_stars.split_whitespace().collect();
+    let plain_no_bold = LazyCell::new(|| current.replace("**", ""));
+    let plain_no_stars = LazyCell::new(|| current.replace('*', ""));
     let mut rows: Vec<Line> = vec![];
     let mut last: Option<&TextSpan> = None;
     for s in visible {
@@ -474,16 +477,18 @@ fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
                     && right.bytes().all(|b| b.is_ascii_digit()))
             {
                 let pair = format!("{left}{right}");
-                let tokens = if pair.contains('*') {
-                    &no_bold_tokens
+                let plain: &str = if pair.contains('*') {
+                    &plain_no_bold
                 } else {
-                    &no_star_tokens
+                    &plain_no_stars
                 };
-                joined = tokens.iter().any(|tok| {
-                    tok.starts_with(&pair)
-                        || tok.ends_with(&pair)
-                        || (pair.len() >= 3 && tok.contains(&pair))
-                });
+                // A pair has no blanks, so a text that has it has it in one of its words. A short
+                // one has to begin or to end that word.
+                joined = plain.contains(&pair)
+                    && (pair.len() >= 3
+                        || plain
+                            .split_whitespace()
+                            .any(|word| word.starts_with(&pair) || word.ends_with(&pair)));
             }
             if !joined {
                 c.text.push_str(sep);
@@ -1041,8 +1046,8 @@ fn mended<'a>(
 }
 
 /// The rows right above or below a table that stand in its columns, the nearest first, each with the
-/// lines that are its pieces: up to the last one whose value is painted apart from its name. `order`
-/// are the lines from the top of the page to its foot.
+/// lines that are its pieces: up to the last one with a value, if one of them is painted apart from
+/// its name. `order` are the lines from the top of the page to its foot.
 fn beyond<'a>(
     rows: &[Line<'a>],
     order: &[usize],
@@ -1113,8 +1118,96 @@ fn beyond<'a>(
     found
 }
 
-/// Adds the rows to the tables that `beyond` finds above and below them.
-fn extended<'a>(rows: Vec<Line<'a>>, table: &mut Vec<bool>) -> Vec<Line<'a>> {
+/// A row for a table: the index of its own row that it completes, or behind which it stands, whether
+/// it completes that one, the whole row, and the lines that it takes.
+type Inner<'a> = (usize, bool, Line<'a>, Vec<usize>);
+
+/// The rows of a table that were painted in another pass than the rest of it, or in two: with a name
+/// in the first column and all other cells under the columns of the table, in letters of its size.
+/// The first and the last one count if they have values and lack their name: the names of the
+/// columns are none.
+fn within<'a>(
+    rows: &[Line<'a>],
+    order: &[usize],
+    table: Range<usize>,
+    taken: &[bool],
+) -> Vec<Inner<'a>> {
+    let own = &rows[table.clone()];
+    let (top, foot, em) = (own[0].y, own[own.len() - 1].y, own[0].em);
+    let from = own
+        .iter()
+        .map(|row| sides(row).0)
+        .fold(f32::INFINITY, f32::min);
+    let cells = own.iter().flat_map(|row| &row.cells[1..]);
+    let values: Vec<_> = cells.map(|cell| cell.ink).collect();
+    let second = values.iter().map(|ink| ink.0).fold(f32::INFINITY, f32::min);
+    let to = values.iter().map(|ink| ink.1).fold(second, f32::max);
+    let here = |&i: &usize| {
+        rows[i].axis == own[0].axis
+            && rows[i].y < top + 0.35 * em
+            && rows[i].y > foot - 0.35 * em
+            && overlap(sides(&rows[i]), (from, to)) > 0.
+    };
+    let lines: Vec<usize> = order.iter().copied().filter(here).collect();
+    let level = |a: &usize, b: &usize| (rows[*a].y - rows[*b].y).abs() <= 0.35 * em;
+    let levels: Vec<&[usize]> = lines.chunk_by(level).collect();
+    // A line of a name that has several of them.
+    let label = |level: &&[usize]| {
+        let first = |&i: &usize| !table.contains(&i) && sides(&rows[i]).1 < second;
+        level.iter().all(first)
+    };
+    let mut found = vec![];
+    let mut last = 0;
+    for (n, level) in levels.iter().enumerate() {
+        let (inside, pieces): (Vec<usize>, Vec<usize>) =
+            level.iter().partition(|i| table.contains(i));
+        let above = last;
+        last = inside.last().copied().unwrap_or(last);
+        let around = [n.checked_sub(1), Some(n + 1)];
+        let mut around = around.iter().flatten().filter_map(|&n| levels.get(n));
+        let edge = (rows[level[0]].y - top)
+            .abs()
+            .min((rows[level[0]].y - foot).abs())
+            < 0.35 * em;
+        let bare = |&i: &usize| {
+            let mut texts = rows[i].cells.iter().map(|cell| cell.text.trim());
+            texts.clone().all(grow::value) && !texts.all(titled::year)
+        };
+        if pieces.is_empty()
+            || inside.len() > 1
+            || edge && !inside.first().is_some_and(bare)
+            || around
+                .any(|next| label(next) && (rows[next[0]].y - rows[level[0]].y).abs() < 1.5 * em)
+        {
+            continue;
+        }
+        let mut all = level.to_vec();
+        all.sort_by(|&a, &b| sides(&rows[a]).0.total_cmp(&sides(&rows[b]).0));
+        let mut row = rows[*inside.first().unwrap_or(&all[0])].clone();
+        let cells = all.iter().flat_map(|&i| rows[i].cells.iter().cloned());
+        row.cells = cells.collect();
+        row.digits = all.iter().any(|&i| rows[i].digits);
+        let (name, others) = row.cells.split_first().unwrap();
+        let under = |cell: &Cell| values.iter().any(|&ink| overlap(cell.ink, ink) > 0.);
+        let clash = |pair: &[Cell]| pair[0].ink.1 > pair[1].ink.0;
+        let free = |&i: &usize| !taken[i] && (0.75..=1.34).contains(&(rows[i].em / em));
+        if pieces.iter().all(free)
+            && name.ink.0 > from - 0.5 * em
+            && name.ink.1 < second
+            && name.text.contains(char::is_alphabetic)
+            && !others.is_empty()
+            && others.iter().all(under)
+            && !row.cells.windows(2).any(clash)
+        {
+            let at = inside.first().copied().unwrap_or(above.max(table.start));
+            found.push((at, !inside.is_empty(), row, pieces));
+        }
+    }
+    found
+}
+
+/// Adds the rows to the tables that `within` finds between their own and `beyond` above and below them.
+fn extended<'a>(mut rows: Vec<Line<'a>>, table: &mut Vec<bool>) -> Vec<Line<'a>> {
     let order = by_height(&rows);
     let mut taken = table.clone();
     // The rows with their places: before or behind an old one.
@@ -1122,22 +1215,32 @@ fn extended<'a>(rows: Vec<Line<'a>>, table: &mut Vec<bool>) -> Vec<Line<'a>> {
     let mut last = 0;
     while let Some(first) = (last..rows.len()).find(|&i| table[i]) {
         last = first + table[first..].iter().take_while(|&&inside| inside).count();
+        // They have a column for each cell, as the table has.
+        let divided = columns(&rows[first..last]).is_some();
+        let found = within(&rows, &order, first..last, &taken);
+        for (n, (at, whole, row, pieces)) in (1..).zip(found) {
+            pieces.iter().for_each(|&piece| taken[piece] = true);
+            if whole {
+                rows[at] = row;
+            } else {
+                more.push(((at, n), row));
+            }
+        }
         for (edge, step) in [(first, -1), (last - 1, 1)] {
             let found = beyond(&rows, &order, first..last, step < 0, &taken);
             let mut all = rows[first..last].to_vec();
             all.extend(found.iter().map(|(row, _)| row.clone()));
             all.sort_by(|a, b| b.y.total_cmp(&a.y));
-            // They have a column for each cell, as the table has.
-            if columns(&all).is_none() && columns(&rows[first..last]).is_some() {
+            if divided && columns(&all).is_none() {
                 continue;
             }
-            for (n, (row, pieces)) in (1..).zip(found) {
+            for (n, (row, pieces)) in (1000..).zip(found) {
                 pieces.iter().for_each(|&piece| taken[piece] = true);
                 more.push(((edge, step * n), row));
             }
         }
     }
-    if more.is_empty() {
+    if taken == *table {
         return rows;
     }
     let left = rows
@@ -1180,9 +1283,51 @@ fn unbroken(rows: &[Line]) -> bool {
     first.aligned(last) && rows.windows(2).all(close) && between.iter().all(fits)
 }
 
+/// The letters and digits of a view, made when somebody asks for them.
+struct Keys<'a> {
+    view: &'a str,
+    made: OnceCell<(String, String)>,
+}
+
+impl<'a> Keys<'a> {
+    fn of(view: &'a str) -> Self {
+        let made = OnceCell::new();
+        Self { view, made }
+    }
+
+    fn made(&self) -> &(String, String) {
+        self.made.get_or_init(|| {
+            let mut run = String::with_capacity(self.view.len());
+            let mut lines = String::with_capacity(self.view.len());
+            let mut before = false;
+            for line in self.view.lines() {
+                let inside = line.trim_start().starts_with('|');
+                if !(before && inside) {
+                    lines.push('\n');
+                }
+                let key = clean_key(line);
+                run.push_str(&key);
+                lines.push_str(&key);
+                before = inside;
+            }
+            (run, lines)
+        })
+    }
+
+    /// As they follow each other.
+    fn run(&self) -> &str {
+        &self.made().0
+    }
+
+    /// With the ends of its lines of text. The rows of a table are one line.
+    fn lines(&self) -> &str {
+        &self.made().1
+    }
+}
+
 /// The rows of tables that the view does not have as rows. `whole` tells whether another reading has these
 /// letters in one line.
-fn bands(rows: &[Line], md: &str, whole: impl Fn(&str) -> bool) -> Option<Vec<bool>> {
+fn bands(rows: &[Line], view: &Keys, whole: impl Fn(&str) -> bool) -> Option<Vec<bool>> {
     // A row must have aligned witnesses before/after it. Monotonically
     // numbered paragraphs or coincidentally paired prose columns cannot
     // establish a grid by themselves.
@@ -1198,18 +1343,6 @@ fn bands(rows: &[Line], md: &str, whole: impl Fn(&str) -> bool) -> Option<Vec<bo
     if supported.iter().filter(|&&s| s).count() < 3 {
         return None;
     }
-    // The letters of the view as they follow each other, and with the ends of its lines of text.
-    let current = clean_key(md);
-    let mut lines = String::with_capacity(current.len());
-    let mut before = false;
-    for line in md.lines() {
-        let inside = line.trim_start().starts_with('|');
-        if !(before && inside) {
-            lines.push('\n');
-        }
-        lines.push_str(&clean_key(line));
-        before = inside;
-    }
     let mut selected = vec![false; rows.len()];
     let mut i = 0;
     while i < rows.len() {
@@ -1219,9 +1352,8 @@ fn bands(rows: &[Line], md: &str, whole: impl Fn(&str) -> bool) -> Option<Vec<bo
         }
         let mut end = i;
         let mut count = 0;
-        // Rows that the view tears apart, those that it has in their order but in several lines, and
-        // how many of these the other reading has in one.
-        let (mut broken, mut divided, mut known) = (0, 0, 0);
+        // Rows that the view tears apart, and those that it has in their order but in several lines.
+        let (mut broken, mut divided) = (0, Vec::new());
         for j in i..rows.len() {
             if j > end + 8 || rows[j].axis != rows[i].axis {
                 break;
@@ -1234,22 +1366,25 @@ fn bands(rows: &[Line], md: &str, whole: impl Fn(&str) -> bool) -> Option<Vec<bo
                 end = j;
                 count += 1;
                 let key = clean_key(&rows[j].string(" "));
-                if key.len() < 7 || lines.contains(&key) {
+                if key.len() < 7 || view.lines().contains(&key) {
                     continue;
                 }
-                if current.contains(&key) {
-                    divided += 1;
-                    known += usize::from(whole(&key));
+                if view.run().contains(&key) {
+                    divided.push(key);
                 } else {
                     broken += 1;
                 }
             }
         }
-        let ended = divided >= 3
-            && 2 * (broken + divided) >= count
-            && 2 * known < divided
-            && spaced(&rows[i..=end]);
-        if count >= 3 && (broken >= 2 || ended) && (end - i + 1) <= count * 4 {
+        // The other reading has half of these in one line at most. It is made only for this
+        // question, so it is asked last.
+        let ended = || {
+            divided.len() >= 3
+                && 2 * (broken + divided.len()) >= count
+                && spaced(&rows[i..=end])
+                && 2 * divided.iter().filter(|key| whole(key)).count() < divided.len()
+        };
+        if count >= 3 && (end - i + 1) <= count * 4 && (broken >= 2 || ended()) {
             // Keep the physical header with the rows, without guessing a
             // header when the first line is actually continuation data.
             let first = if i > 0 && rows[i - 1].matches(&rows[i]) {
@@ -1395,28 +1530,25 @@ pub(super) fn recover(
     painted: impl FnOnce() -> Option<String>,
     links: impl FnOnce() -> Links,
 ) -> Option<String> {
+    let digits = |s: &&TextSpan| s.text.bytes().any(|c| c.is_ascii_digit());
+    if !(10..=5000).contains(&spans.len()) || spans.iter().filter(digits).take(3).count() < 3 {
+        return None;
+    }
     let view = current;
     let (current, addresses) = links::apart(view);
     let current = current.as_ref();
-    if !(10..=5000).contains(&spans.len())
-        || current.len() > 64_000
+    if current.len() > 64_000
         || current.contains("](")
         || current.contains("<table")
         || current
             .chars()
             .any(|c| matches!(c, '\u{0590}'..='\u{08ff}'))
-        || spans
-            .iter()
-            .filter(|s| s.text.bytes().any(|c| c.is_ascii_digit()))
-            .take(3)
-            .count()
-            < 3
     {
         return None;
     }
     let mut rows = filled(lines(spans, current)?);
     let painted = LazyCell::new(painted);
-    let view_key = LazyCell::new(|| clean_key(current));
+    let keys = Keys::of(current);
     let second = LazyCell::new(|| {
         let lines = painted.as_deref().unwrap_or_default().lines();
         let keys = lines.map(|line| clean_key(&displayed(line)));
@@ -1426,7 +1558,7 @@ pub(super) fn recover(
     // The second reading knows better which column a text belongs to.
     let behind = |left: &Line, right: &Line| {
         let key = clean_key(&(left.string(" ") + &right.string(" ")));
-        key.len() >= 7 && view_key.contains(&key) && (painted.is_none() || whole(&key))
+        key.len() >= 7 && keys.run().contains(&key) && (painted.is_none() || whole(&key))
     };
     // Whether one of the readings has a line in which the second text follows the first one.
     let first = LazyCell::new(|| {
@@ -1449,7 +1581,7 @@ pub(super) fn recover(
         };
         !row.is_empty() && (has(&first) || has(&second))
     };
-    let mut table = bands(&rows, current, whole);
+    let mut table = bands(&rows, &keys, whole);
     if table.is_none()
         && let Some(into) = flanks(&rows, behind, led)
     {
@@ -1457,7 +1589,7 @@ pub(super) fn recover(
             .into_iter()
             .flatten()
             .collect();
-        table = bands(&other, current, whole);
+        table = bands(&other, &keys, whole);
         if table.is_some() {
             rows = other;
         }
@@ -1466,7 +1598,7 @@ pub(super) fn recover(
         table
     } else {
         rows = wrapped(rows);
-        bands(&rows, current, whole)?
+        bands(&rows, &keys, whole)?
     };
     if let Some(into) = flanks(&rows, behind, led) {
         let gathered = gathered(rows, &into).into_iter().zip(table);
@@ -1548,13 +1680,13 @@ pub(super) fn recover(
     {
         wanted.retain(|heading| holds(&other, heading));
     }
-    let run = LazyCell::new(|| {
+    let painted_run = LazyCell::new(|| {
         let other = displayed(painted.as_deref().unwrap_or_default());
-        [clean_key(current), clean_key(&other)]
+        clean_key(&other)
     });
     let mut asides = labelled(&rows, &lines, &free, |label, text| {
         let key = clean_key(label) + &clean_key(text);
-        key.len() >= 7 && run.iter().any(|run| run.contains(&key))
+        key.len() >= 7 && (keys.run().contains(&key) || painted_run.contains(&key))
     });
     if !wanted.is_empty() {
         let lines = views.into_iter().flat_map(str::lines).map(str::trim);
@@ -1748,10 +1880,6 @@ fn relinked(mut text: String, addresses: &[&str]) -> Option<String> {
     let part = |c: char| c.is_alphanumeric() || "[]()/@-_.%".contains(c);
     for address in addresses {
         let shown = address.strip_prefix("mailto:").unwrap_or(address);
-        // An address without a word can stand nowhere.
-        if shown.is_empty() {
-            continue;
-        }
         let alone = |&(at, _): &(usize, &str)| {
             let after = || text[at + shown.len()..].trim_start_matches('.');
             !text[..at].ends_with(part) && !after().starts_with(part)
@@ -1861,19 +1989,22 @@ mod tests {
             view.starts_with("1 99 Urs Keller 1955 100.00 2\n\n98 Daniel"),
             "{view}"
         );
-        assert_eq!(bands(&rows, &view, |_| false), Some(vec![true; 5]));
+        assert_eq!(
+            bands(&rows, &Keys::of(&view), |_| false),
+            Some(vec![true; 5])
+        );
         // Another reading has the rows of the table.
-        assert_eq!(bands(&rows, &view, |_| true), None);
+        assert_eq!(bands(&rows, &Keys::of(&view), |_| true), None);
         // Two rows alone can be the end of a paragraph.
         let view = ends(&["2", "3"]);
-        assert_eq!(bands(&rows, &view, |_| false), None, "{view}");
+        assert_eq!(bands(&rows, &Keys::of(&view), |_| false), None, "{view}");
         for view in [whole.join("\n\n"), whole.join(" ")] {
-            assert_eq!(bands(&rows, &view, |_| false), None);
+            assert_eq!(bands(&rows, &Keys::of(&view), |_| false), None);
         }
         let table = RANKS
             .map(|row| format!("| {} |", row.join(" | ")))
             .join("\n");
-        assert_eq!(bands(&rows, &table, |_| false), None);
+        assert_eq!(bands(&rows, &Keys::of(&table), |_| false), None);
     }
 
     #[test]
@@ -1951,7 +2082,7 @@ mod tests {
                 .map(|part| part.join(" "))
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            assert_eq!(bands(&rows, &view, |_| false), found, "{view}");
+            assert_eq!(bands(&rows, &Keys::of(&view), |_| false), found, "{view}");
         }
     }
 
@@ -2209,6 +2340,16 @@ mod tests {
     }
 
     #[test]
+    fn the_letters_of_a_view_are_those_of_its_lines() {
+        let view =
+            "# Prices\r\n\n| Straße | 12,5 |\n|---|---|\n| **ÉTÉ** | 7 |\n \n4 °C, *İzmir*\n";
+        let keys = Keys::of(view);
+        assert_eq!(keys.run(), clean_key(view));
+        assert_eq!(keys.lines(), "\nprices\n\nstraße125été7\n\n4ci\u{307}zmir");
+        assert_eq!((Keys::of("").run(), Keys::of("").lines()), ("", ""));
+    }
+
+    #[test]
     fn a_label_and_its_value_come_together_if_a_reading_has_them_so() {
         let texts = [
             "Report no.:",
@@ -2291,8 +2432,5 @@ mod tests {
             None
         );
         assert_eq!(relinked(text.to_owned(), &["quay.example"]), None);
-        // An address without a word stands nowhere.
-        let empty = relinked(text.to_owned(), &["mailto:", ""]);
-        assert_eq!(empty.as_deref(), Some(text));
     }
 }

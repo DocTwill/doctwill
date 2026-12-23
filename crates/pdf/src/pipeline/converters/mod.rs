@@ -17,7 +17,7 @@ mod paragraphs;
 mod sections;
 mod tagged;
 
-pub use contents::{brief, entry, leaders, led, listed, values};
+pub use contents::{brief, entry, leaders, leading, led, listed, number, parted, values, written};
 pub use doctwill_core::titles::{caption, caption_number};
 pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
@@ -160,6 +160,18 @@ pub(crate) fn base_heading_font_size(spans: &[&OrderedTextSpan], detect_headings
         .map(|(bucket, _)| bucket as f32 / 2.0)
         .unwrap_or(12.0)
         .min(12.0)
+}
+
+/// Added by DocTwill: `text` starts with a full stop, a comma or a closing
+/// bracket that belongs to the words before it. It is no row of dots, and no
+/// part of a name or a number.
+pub fn ends_clause(text: &str) -> bool {
+    let mut chars = text.chars();
+    let sign = chars.next();
+    let behind = chars.clone().next();
+    matches!(sign, Some('.' | ',' | ')' | ']'))
+        && !behind.is_some_and(char::is_alphanumeric)
+        && !(sign == Some('.') && chars.find(|c| !c.is_whitespace()) == Some('.'))
 }
 
 /// Whether a `/Link` annotation URI is safe to emit as a hyperlink.
@@ -406,8 +418,10 @@ pub(crate) fn leads_a_note(prev: &TextSpan, current: &TextSpan) -> bool {
 pub(crate) fn reads_as_a_sentence_fragment(text: &str) -> bool {
     let trimmed = text.trim();
 
-    // Opens lowercase, closes on a full stop.
-    if trimmed.ends_with('.') {
+    // Opens lowercase, closes on a full stop. Modified by DocTwill: the star of a note can stand
+    // behind it.
+    let words = trimmed.trim_end_matches(['*', '†', '‡']);
+    if words.ends_with('.') {
         if let Some(first) = trimmed.chars().find(|c| c.is_alphabetic()) {
             if first.is_lowercase() {
                 return true;

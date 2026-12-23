@@ -9,6 +9,7 @@ use super::is_cjk_char;
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use crate::text::ideographs;
+use doctwill_core::letters::Letter;
 
 /// Lines above and below a line that are asked for the usual step.
 const NEAR: usize = 12;
@@ -22,6 +23,8 @@ pub(super) const TITLE: usize = 200;
 const ENTRY: usize = 4;
 /// How far the lines of an item can hang behind its sign, in sizes of their letters.
 const HANG: f32 = 6.;
+/// How far the first line of a paragraph can be set in, in sizes of its letters.
+const INDENT: f32 = 3.;
 /// The letters that a label before an item can have.
 const LABEL: usize = 8;
 /// The middle dots of Japanese and Korean. Inside a name none of them may stand at the beginning of
@@ -61,6 +64,9 @@ pub(super) struct Place {
     pub(super) running: bool,
     /// Whether the line above had no room for the first letter of this one.
     pub(super) full: bool,
+    /// The line above ends with a comma, so this one is part of its sentence. A title in larger
+    /// letters can stand below the end of a column.
+    pub(super) amid: bool,
 }
 
 /// A printed line. For a text that is read from the right its places are mirrored.
@@ -87,10 +93,13 @@ struct Line {
     /// Whether it begins with a letter, and whether it ends with a hyphen behind one.
     letter: bool,
     hyphen: bool,
-    /// Whether it begins in bold letters and has no others, and whether it has a letter at all: the
-    /// sign or the number of an item can be in other type than its text.
+    /// Whether it begins in bold letters and has no others, whether its last letter is bold, and
+    /// whether it has a letter at all: the sign or the number of an item can be in other type than
+    /// its text.
     bold: (bool, bool),
+    tail: bool,
     lettered: bool,
+    comma: bool,
     /// Whether it begins and ends in a script that is written without blanks, and whether it has a
     /// comma or a full stop, in such a script one of its own.
     cjk: (bool, bool),
@@ -124,7 +133,7 @@ fn unnumbered(text: &str) -> &str {
 
 /// A letter of a script that has no small ones.
 pub(super) fn caseless(c: char) -> bool {
-    c.is_alphabetic() && !c.is_lowercase() && !c.is_uppercase()
+    c.is_letter() && !c.is_lowercase() && !c.is_uppercase()
 }
 
 /// A blank where a line can be broken.
@@ -201,10 +210,14 @@ impl<'a> Run<'a> {
     }
 }
 
+/// The signs that can stand behind the last sign of a sentence or behind a comma.
+fn close(c: char) -> bool {
+    c.is_whitespace() || "\"'”’»)]」』）".contains(c)
+}
+
 /// Whether a text ends a sentence, also with a quotation mark, a bracket or the number of a note
 /// behind its last sign.
 fn ends(text: &str) -> bool {
-    let close = |c: char| c.is_whitespace() || "\"'”’»)]」』）".contains(c);
     let full = |c: char| ".!?。！？؟۔।".contains(c);
     let text = text.trim_end_matches(close);
     text.ends_with(|c| full(c) || ":;…：；".contains(c))
@@ -247,7 +260,7 @@ fn signed(text: &str) -> bool {
 
 /// Whether a text has a comma or a stop behind a word. Those within a number are none.
 fn marks(text: &str) -> bool {
-    let mark = |c: char| ".,:;!?،؛؟۔".contains(c);
+    let mark = |c| matches!(c, '.' | ',' | ':' | ';' | '!' | '?' | '،' | '؛' | '؟' | '۔');
     let mut rest = text.chars().skip_while(|c| !c.is_alphabetic()).peekable();
     while let Some(c) = rest.next() {
         if mark(c) && rest.peek().is_none_or(|next| !next.is_alphanumeric()) {
@@ -257,6 +270,45 @@ fn marks(text: &str) -> bool {
     false
 }
 
+/// What each run says about its line.
+struct Said {
+    count: usize,
+    rtl: bool,
+    ended: bool,
+    hyphen: bool,
+    lettered: bool,
+    comma: bool,
+    cjk: (bool, bool),
+    stops: bool,
+    /// Whether its last letter is of a script without small ones.
+    bare: bool,
+}
+
+impl Said {
+    fn of(text: &str) -> Self {
+        let cjk = (
+            text.starts_with(han) && unnumbered(text).len() == text.len(),
+            text.ends_with(|c| han(c) || matches!(c, '、' | '，')),
+        );
+        let last = text.chars().rfind(|c| c.is_letter());
+        Self {
+            count: text.chars().count(),
+            rtl: crate::text::bidi::looks_rtl(text),
+            ended: ends(text),
+            hyphen: (text.strip_suffix(['-', '\u{ad}', '\u{2010}']))
+                .is_some_and(|text| text.ends_with(char::is_letter)),
+            lettered: last.is_some(),
+            comma: (text.trim_end_matches(close)).ends_with([',', '،', '，', '、']),
+            cjk,
+            stops: match cjk {
+                (false, false) => marks(text),
+                _ => unnumbered(text).contains(['、', '。', '，', '．']),
+            },
+            bare: last.is_some_and(caseless),
+        }
+    }
+}
+
 impl Line {
     fn of(first: usize, run: &Run) -> Self {
         let text = run.text;
@@ -264,42 +316,34 @@ impl Line {
         let opens = |c: char| c.is_whitespace() || "\"'“”„‘’‚‹›«»([{¿¡…".contains(c);
         let letter = text.trim_start_matches(opens).chars().next();
         // An address begins in small letters wherever it stands.
-        let head = text.split(char::is_whitespace).next().unwrap_or(text);
-        let address = head.contains("://") || head.contains('@') || head.starts_with("www.");
-        let words = unnumbered(text);
-        let cjk = (
-            text.starts_with(han) && words.len() == text.len(),
-            text.ends_with(|c| han(c) || matches!(c, '、' | '，')),
-        );
-        let last = text.chars().rfind(|c| c.is_alphabetic());
+        let address = || {
+            let head = text.split(char::is_whitespace).next().unwrap_or(text);
+            head.contains("://") || head.contains('@') || head.starts_with("www.")
+        };
+        let said = Said::of(text);
         Self {
             first,
             x0: run.x0,
             x1: run.x1,
             y: run.y,
             em: run.em,
-            most: text.chars().count(),
-            count: text.chars().count(),
+            most: said.count,
+            count: said.count,
             word: run.word,
             open: run.open,
             needs: ideographs::needed(text),
-            rtl: crate::text::bidi::looks_rtl(text),
-            small: letter.is_some_and(char::is_lowercase) && !address && !counted(text),
-            ended: ends(text),
-            letter: text.starts_with(char::is_alphabetic),
-            hyphen: (text.strip_suffix(['-', '\u{ad}', '\u{2010}']))
-                .is_some_and(|text| text.ends_with(char::is_alphabetic)),
+            rtl: said.rtl,
+            small: letter.is_some_and(char::is_lowercase) && !address() && !counted(text),
+            ended: said.ended,
+            letter: text.starts_with(char::is_letter),
+            hyphen: said.hyphen,
             bold: (run.bold, run.bold),
-            lettered: text.contains(char::is_alphabetic),
-            cjk,
-            stops: match cjk {
-                (false, false) => marks(text),
-                _ => words.contains(['、', '。', '，', '．']),
-            },
-            bare: (
-                text.starts_with(|c| caseless(c) && !han(c)),
-                last.is_some_and(caseless),
-            ),
+            tail: run.bold,
+            lettered: said.lettered,
+            comma: said.comma,
+            cjk: said.cjk,
+            stops: said.stops,
+            bare: (text.starts_with(|c| caseless(c) && !han(c)), said.bare),
             leaders: leaders(text, false),
             dot: text.starts_with(DOTS),
             ring: text.starts_with(ring),
@@ -316,25 +360,35 @@ impl Line {
     fn holds(&self, run: &Run) -> bool {
         let (em, less) = (self.em.max(run.em), self.em.min(run.em));
         let rise = (self.y - run.y).abs();
-        // A raised or lowered sign in smaller letters stands on the line of its neighbour.
-        let level = rise <= 0.35 * em || less < 0.85 * em && rise < 0.65 * em;
+        // A raised or lowered sign in smaller letters stands on the line of its neighbour, and a
+        // text on that of the large letter that begins it, or of the number before it. What stands
+        // right below a title in very large letters has a line of its own.
+        let large = || match self.em > run.em {
+            true => self.count,
+            false => run.text.chars().count(),
+        };
+        let level = if less < 0.3 * em && large() > 2 {
+            rise <= 0.35 * less
+        } else {
+            rise <= 0.35 * em || less < 0.85 * em && rise < 0.65 * em
+        };
         level && self.gap(run) <= 3. * em
     }
 
     fn add(&mut self, run: &Run) {
-        let next = Self::of(0, run);
+        let next = Said::of(run.text);
         if self.open && self.gap(run) < 0.15 * self.em.max(run.em) {
-            self.word += next.word;
-            self.open = next.open;
+            self.word += run.word;
+            self.open = run.open;
         } else {
             self.open = false;
         }
-        if next.most > self.most {
-            (self.em, self.y, self.most) = (next.em, next.y, next.most);
+        if next.count > self.most {
+            (self.em, self.y, self.most) = (run.em, run.y, next.count);
         }
         self.count += next.count;
-        self.x0 = self.x0.min(next.x0);
-        self.x1 = self.x1.max(next.x1);
+        self.x0 = self.x0.min(run.x0);
+        self.x1 = self.x1.max(run.x1);
         self.rtl |= next.rtl;
         let letters = next.lettered;
         // The number of a note or a bracket behind the last sign of a sentence.
@@ -342,10 +396,12 @@ impl Line {
             self.ended = next.ended;
         }
         if letters {
-            self.bare.1 = next.bare.1;
+            self.bare.1 = next.bare;
+            self.tail = run.bold;
         }
         self.hyphen = next.hyphen;
-        self.bold.1 = next.bold.1 && (self.bold.1 || !self.lettered);
+        self.comma = next.comma;
+        self.bold.1 = run.bold && (self.bold.1 || !self.lettered);
         self.lettered |= letters;
         self.cjk.1 = next.cjk.1;
         self.stops |= next.stops;
@@ -458,11 +514,13 @@ impl<'a> Column<'a> {
         last.is_some_and(|last| (i..=last).all(goes_on))
     }
 
-    /// Whether the line above had no room for the first letter of this one.
+    /// Whether the line above had no room for the first letter of this one. A line at the right edge
+    /// or in the middle has its room before its beginning.
     fn full(&self, i: usize) -> bool {
         i == 0 || {
             let (a, b) = (&self.lines[i - 1], &self.lines[i]);
-            self.edges(i).0.min(self.edge(i)) - a.x1 < b.needs * b.em
+            let behind = self.edges(i).0.min(self.edge(i)) - a.x1;
+            behind < b.needs * b.em && a.x0 - b.x0 < INDENT * b.em
         }
     }
 
@@ -573,11 +631,13 @@ impl<'a> Column<'a> {
             let turn = if i == 0 { Turn::Open } else { self.turn(i) };
             let above = i.checked_sub(1).map(|i| &self.lines[i]);
             let alike = above.is_some_and(|above| above.alike(line.em));
-            // A title above a text can fill its line, and is told by its letters then.
+            // A title above a text can fill its line, and is told by its letters then. Bold words
+            // in a text go on over the end of a line.
+            let same = |above: &Line| {
+                above.bold.1 == line.bold.0 || turn == Turn::On && above.tail && line.bold.0
+            };
             let on = turn == Turn::Sure
-                || alike
-                    && matches!(turn, Turn::On | Turn::Open)
-                    && above.is_some_and(|above| above.bold.1 == line.bold.0);
+                || alike && matches!(turn, Turn::On | Turn::Open) && above.is_some_and(same);
             let second = i > 0 && from + 1 == i;
             if !on {
                 (from, letters) = (i, 0);
@@ -591,6 +651,7 @@ impl<'a> Column<'a> {
                 second,
                 running,
                 full: turn == Turn::Sure || self.full(i),
+                amid: turn != Turn::Far && alike && above.is_some_and(|above| above.comma),
             });
             if running && letters - line.count <= TITLE {
                 for l in &self.lines[from..i] {
@@ -629,6 +690,7 @@ pub(super) fn places(
                     second: false,
                     running: false,
                     full: true,
+                    amid: false,
                 });
                 apart = true;
                 continue;

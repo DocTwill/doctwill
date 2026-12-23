@@ -76,11 +76,20 @@ def entry(record: bytes, at: int, *, name: bytes | None = None, size: int | None
 
 
 def document(
-    slides, outline=(), notes=(), first_number=1, fonts=(), listed=(), margins=b"", size=(0, 0)
+    slides,
+    outline=(),
+    notes=(),
+    first_number=1,
+    fonts=(),
+    listed=(),
+    margins=b"",
+    size=(0, 0),
+    bare_titles=False,
 ) -> bytes:
     """The fonts, the list of the pictures, the headers and footers, and the lists of the masters, of the
     slides with the outline of the first, and of the notes."""
-    atom = ppt_record(0x03E9, struct.pack("<ii24xHH4x", *size, first_number, 0), version=1)
+    atom = struct.pack("<ii24xHHBBH", *size, first_number, 0, 0, bare_titles, 0)
+    atom = ppt_record(0x03E9, atom, version=1)
     names = [name.encode("utf-16-le").ljust(64, b"\0") + b"\0\0\4\0" for name in fonts]
     entities = (ppt_record(0x0FB7, name, instance=place) for place, name in enumerate(names))
     atom += ppt_holder(0x03F2, ppt_holder(0x07D5, *entities)) if fonts else b""
@@ -128,11 +137,13 @@ def build_deck(
     fonts: tuple = (),
     margins: bytes = b"",
     size: tuple = (0, 0),
+    styles: tuple = (),
+    bare_titles: bool = False,
 ) -> bytes:
-    """A deck with one master and a directory of its parts. `earlier` is what earlier saves left in the
-    file, and the directory names wrong places for the slides in `lost`. `pictures` are PNG files or
-    records of the Pictures stream, and `listed` the entries of their list, which has their order
-    otherwise."""
+    """A deck with one master, which holds `styles`, and a directory of its parts. `earlier` is what
+    earlier saves left in the file, and the directory names wrong places for the slides in `lost`.
+    `pictures` are PNG files or records of the Pictures stream, and `listed` the entries of their list,
+    which has their order otherwise."""
     kept = [blip(each) if each.startswith(b"\x89PNG") else each for each in pictures]
     if listed is None:
         listed = [entry(each, sum(map(len, kept[:at]))) for at, each in enumerate(kept)]
@@ -140,8 +151,18 @@ def build_deck(
     places = range(3, 3 + len(texts))
     notes = [] if notes_shapes is None else [3 + len(texts)]
     parts = [
-        document(places, outline_entries or (), notes, first_number, fonts, listed, margins, size),
-        ppt_holder(0x03F8, drawing(*(master_shapes or ()))),
+        document(
+            places,
+            outline_entries or (),
+            notes,
+            first_number,
+            fonts,
+            listed,
+            margins,
+            size,
+            bare_titles,
+        ),
+        ppt_holder(0x03F8, *styles, drawing(*(master_shapes or ()))),
         *(slide(*own, notes=NOTES * bool(notes), follows_master=follows_master) for own in texts),
     ]
     if notes:

@@ -5,6 +5,7 @@ use super::{
     pdf_held::{Prepared, prepare},
     pdf_second::Reader,
 };
+use doctwill_core::letters::Letter;
 use doctwill_pdf::{PdfDocument, layout::TextSpan, optional_content::compute_default_off_ocgs};
 // Only choose complete text views. Never guess at a digit or join values
 // in unrelated cells to make a longer number.
@@ -82,7 +83,7 @@ fn numeric_recovery(md: &str, candidate: &str) -> bool {
         return false;
     }
     let mut letters = HashMap::new();
-    for c in md.chars().filter(|c| c.is_alphabetic()) {
+    for c in md.chars().filter(|c| c.is_letter()) {
         *letters.entry(c).or_insert(0usize) += 1;
     }
     let total: usize = letters.values().sum();
@@ -140,7 +141,7 @@ impl Doubt {
         // and the page not read again for an answer that nobody can take. As
         // each operator shows a letter or more, a page with more than two for
         // each letter that was read may still have lost most of them.
-        let letters = md.chars().filter(|c| c.is_alphanumeric()).count();
+        let letters = md.chars().filter(|c| c.is_letter_or_digit()).count();
         (ops > letters * 2 || !whole(spans, md)).then_some(Self {
             numeric,
             complex,
@@ -185,7 +186,9 @@ fn has_letters_of(text: &str, primary: &str) -> bool {
         super::pdf_ligatures::expand(&mut s);
         s
     };
-    let lacking = surplus(&spelled(primary), &spelled(text), |c| c.is_alphanumeric());
+    let lacking = surplus(&spelled(primary), &spelled(text), |c| {
+        c.is_letter_or_digit()
+    });
     lacking.values().all(|count| *count <= 0)
 }
 
@@ -198,9 +201,9 @@ fn vocabulary(text: &str) -> HashSet<String> {
     for token in text.split(|c: char| !c.is_alphanumeric()) {
         let mut rest = token;
         while let Some(first) = rest.chars().next() {
-            let n = rest
-                .find(|c: char| c.is_numeric() != first.is_numeric())
-                .unwrap_or(rest.len());
+            let ends = |c: char| c.is_numeric() != first.is_numeric() || paint::cjk(c);
+            let next = (rest.char_indices().skip(1)).find(|&(_, c)| paint::cjk(first) || ends(c));
+            let n = next.map_or(rest.len(), |(at, _)| at);
             let mut key = rest[..n].to_lowercase();
             super::pdf_ligatures::expand(&mut key);
             words.insert(key);
@@ -210,22 +213,39 @@ fn vocabulary(text: &str) -> HashSet<String> {
     words
 }
 
-/// The words of a text. An ideograph is one by itself, as no blank parts it from the next one.
-fn tokens(text: &str) -> Vec<String> {
+/// Write a letter in lower case. Those of ASCII, which are most of them, need no table.
+pub(super) fn lower(out: &mut String, c: char) {
+    match c.is_ascii() {
+        true => out.push(c.to_ascii_lowercase()),
+        false => out.extend(c.to_lowercase()),
+    }
+}
+
+/// The words of a text in small letters. An ideograph is one by itself, as no blank parts it from
+/// the next one, and a reader can take the room between two of them for a blank.
+fn words(text: &str) -> Vec<String> {
     let mut words: Vec<String> = vec![];
     let mut open = false;
     for c in text.chars() {
         let alone = paint::cjk(c);
-        if !c.is_alphanumeric() {
+        if !c.is_letter_or_digit() {
             open = false;
             continue;
         }
-        match words.last_mut() {
-            Some(word) if open && !alone => word.extend(c.to_lowercase()),
-            _ => words.push(c.to_lowercase().collect()),
+        if !open || alone {
+            words.push(String::new());
+        }
+        if let Some(word) = words.last_mut() {
+            lower(word, c);
         }
         open = !alone;
     }
+    words
+}
+
+/// The words of a text with the letters of their ligatures.
+fn tokens(text: &str) -> Vec<String> {
+    let mut words = words(text);
     words.iter_mut().for_each(super::pdf_ligatures::expand);
     words
 }
@@ -301,7 +321,7 @@ fn whole(spans: &[TextSpan], reading: &str) -> bool {
 fn better(spans: &[TextSpan], first: &str, second: &str) -> bool {
     let price = price(first);
     let first = &plain(first);
-    let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+    let count = |s: &str| s.chars().filter(|c| c.is_letter_or_digit()).count();
     if count(first) * 2 < count(second) {
         return true;
     }
@@ -324,12 +344,7 @@ fn credible(primary: &str, extra: &str, fragmented: bool) -> bool {
     {
         return false;
     }
-    let words = |s: &str| {
-        s.split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect::<HashSet<_>>()
-    };
+    let words = |s: &str| words(s).into_iter().collect::<HashSet<_>>();
     let before = words(primary);
     let after = words(extra);
     let shared = before.intersection(&after).count();
@@ -349,7 +364,7 @@ fn credible(primary: &str, extra: &str, fragmented: bool) -> bool {
             .filter(|w| w.len() <= 2 && w.bytes().all(|b| b.is_ascii_alphabetic()))
             .count()
     };
-    let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+    let count = |s: &str| s.chars().filter(|c| c.is_letter_or_digit()).count();
     // Shattering intact words or numbers into short fragments/isolated digits
     // inflates the distinct-token count (`added > lost * 2`) without recovering
     // any new characters (`count(extra) <= count(primary)`). Reject `richer`
@@ -712,6 +727,15 @@ mod tests {
         // A font read by another alphabet, and an initial that is lost.
         assert!(!credible(page, &more.replace('r', "3")));
         assert!(!credible(page, &more.replace("Annual", "nnual")));
+    }
+
+    #[test]
+    fn blanks_between_ideographs_are_no_other_words() {
+        let first = "联用方法用于检测校园河水中的目标物，以探究其实际应用性能";
+        let second: String = first.chars().flat_map(|c| [c, ' ']).collect();
+        assert!(!super::credible(first, &second, false));
+        let more = format!("{second} 说明该方法的准确度与精密度足以满足分析");
+        assert!(super::credible(first, &more, false));
     }
 
     #[test]
