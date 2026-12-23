@@ -27,7 +27,7 @@ use super::{
 use doctwill_core::letters::Letter;
 use doctwill_core::{Builder, Kind, Result, Source};
 use doctwill_pdf::{
-    BandRuns, QuickMap, QuickSet,
+    BandRuns, PdfDocument, QuickMap, QuickSet,
     extractors::forms::{is_field, is_note},
     extractors::text::{ArtifactType, PaginationSubtype},
     geometry::Rect,
@@ -40,7 +40,7 @@ use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 #[path = "pdf_edge_rows.rs"]
 mod edge_rows;
@@ -1175,28 +1175,28 @@ fn step_of(early: &[String], late: &[String], pages: usize, joined: bool) -> Opt
 /// pagination, each page read once.
 pub(super) struct Margins {
     runs: BandRuns,
-    marks: Vec<OnceCell<Vec<Mark>>>,
+    marks: Vec<OnceLock<Vec<Mark>>>,
     /// On how many pages a line stands, by its key and its place, and the
     /// same for keys without their digits.
-    pages: OnceCell<[QuickMap<(String, i32), usize>; 2]>,
+    pages: OnceLock<[QuickMap<(String, i32), usize>; 2]>,
     /// The same for the parts of the lines that have several.
-    parts: OnceCell<QuickMap<(String, i32), usize>>,
+    parts: OnceLock<QuickMap<(String, i32), usize>>,
     /// The words of their lines and of each run, and how tall they stand on
     /// the page with the tallest of them and on the others.
-    words: OnceCell<HashMap<String, Tallest>>,
-    stands: OnceCell<standing::Places>,
+    words: OnceLock<HashMap<String, Tallest>>,
+    stands: OnceLock<standing::Places>,
 }
 
 impl Margins {
     pub fn new(runs: BandRuns) -> Self {
-        let marks = runs.iter().map(|_| OnceCell::new()).collect();
+        let marks = runs.iter().map(|_| OnceLock::new()).collect();
         Self {
             runs,
             marks,
-            pages: OnceCell::new(),
-            parts: OnceCell::new(),
-            words: OnceCell::new(),
-            stands: OnceCell::new(),
+            pages: OnceLock::new(),
+            parts: OnceLock::new(),
+            words: OnceLock::new(),
+            stands: OnceLock::new(),
         }
     }
 
@@ -1935,6 +1935,62 @@ fn plain(text: &str) -> String {
     // The signs of a heading and of a block of code.
     let words = words.filter(|w| !w.chars().all(|c| matches!(c, '#' | '`')));
     words.collect::<Vec<_>>().join(" ")
+}
+
+/// What all pages of a document tell about the lines in their margins. Several threads can look at it.
+pub(super) struct Edges {
+    labels: Labels,
+    margins: Option<Margins>,
+    stamps: Option<Stamps>,
+}
+
+impl Edges {
+    pub fn new(pdf: &PdfDocument, pages: usize) -> Self {
+        let labels = Labels::new(pdf, pages);
+        let (margins, stamps) = (None, None);
+        let mut edges = Self {
+            labels,
+            margins,
+            stamps,
+        };
+        edges.look(pdf);
+        edges
+    }
+
+    /// The library has the margins of all pages once it has looked through them.
+    pub fn look(&mut self, pdf: &PdfDocument) {
+        if self.margins.is_none() {
+            self.margins = pdf.band_runs().map(Margins::new);
+            let known = self.margins.as_ref();
+            self.stamps = known.map(|_| Stamps::new(pdf.turned_lines()));
+        }
+    }
+
+    /// The furniture of a page of which a reader sees the part `shown`.
+    pub fn of(
+        &self,
+        pdf: &PdfDocument,
+        (page, shown): (usize, Rect),
+        spans: &[TextSpan],
+        sheet: Option<&Sheet>,
+        drawings: &[Vec<TextSpan>],
+    ) -> Furniture {
+        let size = pdf.text_size();
+        let mut found = Furniture::find(
+            spans,
+            (page, shown),
+            self.margins.as_ref(),
+            size,
+            &self.labels,
+            sheet,
+            !drawings.is_empty(),
+        );
+        found.beside(drawings);
+        if let Some(stamps) = &self.stamps {
+            found.stamped(stamps.of(page, spans, shown, size));
+        }
+        found
+    }
 }
 
 /// The page whose furniture is looked for; see `Furniture::find`.
