@@ -219,6 +219,31 @@ def embedded_rows_hidden(package, rows, *, plot_hidden=False, padding=0):
     return copy.getvalue()
 
 
+def test_a_line_break_in_the_title_of_a_workbook_chart_parts_two_words(tmp_path):
+    xlsxwriter = pytest.importorskip("xlsxwriter")
+    f = io.BytesIO()
+    with xlsxwriter.Workbook(f) as wb:
+        sheet = wb.add_worksheet("Wells")
+        sheet.write_column(0, 0, ["Yield", 7, 8])
+        chart = wb.add_chart({"type": "line"})
+        chart.add_series({"name": "=Wells!$A$1", "values": "=Wells!$A$2:$A$3"})
+        chart.set_title({"name": "Flow of the wells"})
+        sheet.insert_chart("C2", chart)
+    part = "xl/charts/chart1.xml"
+    with zipfile.ZipFile(f) as package:
+        chart = package.read(part)
+    lines = b"</a:t></a:r><a:br><a:rPr/></a:br><a:r><a:t>of the"
+    assert b"Flow of the wells" in chart
+    path = tmp_path / "wells.xlsx"
+    path.write_bytes(changed(f.getvalue(), part, chart.replace(b" of the", lines)))
+    title = "Flow of the wells"
+    assert f": {title}\n" in doctwill.load(path).content
+    with doctwill.read_workbook(path) as book:
+        assert [chart.title for chart in book.sheets[0].charts] == [title]
+    texts = [chunk["text"] for chunk in doctwill.read_agent(path).chunks()]
+    assert any(title in text for text in texts) and not any("Flowof" in text for text in texts)
+
+
 def test_slide_charts_leave_out_points_hidden_in_their_workbook():
     pptx = pytest.importorskip("pptx")
     from pptx.chart.data import CategoryChartData
