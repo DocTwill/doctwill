@@ -43,7 +43,8 @@ pub(super) struct Props {
     vanish: Option<u8>,
     special: Option<bool>,
     binary: Option<bool>,
-    location: Option<u32>,
+    /// Where its picture stands. Of a paragraph of Word 6 and 95 the number of the look of its mark.
+    pub location: Option<u32>,
     character_style: Option<u16>,
     deleted: Option<bool>,
     /// 1 for raised text, 2 for lowered text.
@@ -69,6 +70,8 @@ pub(super) struct Props {
     pub title: bool,
     /// The style is Word's own for the names of tables and pictures.
     pub caption: bool,
+    /// The style is one of Word's own for headings, not one that is made from them.
+    pub heading: bool,
     /// Where the lines stand: 1 is the middle.
     pub place: Option<u8>,
     pub removed: bool,
@@ -510,6 +513,7 @@ pub(super) fn styles(
                 props.outline = props.outline.or(level);
                 props.title = sti == 62;
                 props.caption = sti == 34;
+                props.heading = (1..=9).contains(&sti);
                 start += 2 + n.next_multiple_of(2);
             }
             if kind & 15 == 2 || word(style, 4)? & 15 > 1 {
@@ -674,12 +678,14 @@ impl Runs {
     }
 
     pub fn at(&self, fc: u32) -> Props {
+        self.run(fc).1
+    }
+
+    /// The same with the end of the run, if there is one.
+    pub fn run(&self, fc: u32) -> (Option<u32>, Props) {
         let i = self.0.partition_point(|&(_, end, _)| end <= fc);
-        self.0
-            .get(i)
-            .filter(|&&(start, _, _)| start <= fc)
-            .map(|r| r.2)
-            .unwrap_or_default()
+        let run = self.0.get(i).filter(|&&(start, _, _)| start <= fc);
+        run.map(|run| (Some(run.1), run.2)).unwrap_or_default()
     }
 }
 

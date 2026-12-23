@@ -12,6 +12,7 @@ mod levels;
 mod lighter;
 mod notes;
 mod old;
+mod old_lists;
 mod pale;
 mod pictures;
 mod raised;
@@ -59,6 +60,8 @@ pub(super) struct Labels {
     heads: HashMap<u8, Run>,
     /// The shared reader does not read the styles of the file.
     unread: bool,
+    /// The marks of such a file.
+    marks: old_lists::Marks,
     /// Walk the text even if the file needs nothing else from it.
     thorough: bool,
     /// What left the text because the shared reader would take too long with it, or why it must not see
@@ -124,7 +127,7 @@ impl Labels {
 
     fn collect(&mut self, bytes: &[u8], available: &mut usize) -> Option<()> {
         if old::flat(bytes) {
-            self.before_97(bytes.to_vec());
+            self.before_97(bytes.to_vec(), available);
             return Some(());
         }
         let Ok(mut file) = CfbReader::new(Cursor::new(bytes)) else {
@@ -133,7 +136,7 @@ impl Labels {
         let mut doc = file.open_stream("WordDocument").ok()?;
         let magic = word(&doc, 0)?;
         if old::wrote(magic) && word(&doc, 10)? & 0x100 == 0 {
-            self.before_97(doc);
+            self.before_97(doc, available);
             return Some(());
         }
         if magic != 0xa5ec || word(&doc, 10)? & 0x100 != 0 {
@@ -259,8 +262,9 @@ impl Labels {
         Some(())
     }
 
-    /// The text of a file before Word 97, in the right language and without what Word hides.
-    fn before_97(&mut self, mut doc: Vec<u8>) {
+    /// The text of a file before Word 97, in the right language and without what Word hides, and the
+    /// marks of its lists.
+    fn before_97(&mut self, mut doc: Vec<u8>, available: &mut usize) {
         let language = records::word6_lid(&doc);
         if let Some(lid) = language {
             doc[6..8].copy_from_slice(&lid.to_le_bytes());
@@ -270,7 +274,7 @@ impl Labels {
         self.conflict = withheld.is_none() && old::may_hide(&doc);
         let withheld = withheld.unwrap_or_default();
         self.unread = true;
-        let said = old::said(&mut doc).unwrap_or_default();
+        let said = old::said(&mut doc, &mut self.marks, available).unwrap_or_default();
         let said = said.iter();
         self.said = Some(
             said.map(|(props, first)| guesses::Said::of(props, *first))
@@ -430,6 +434,11 @@ impl Labels {
             }
         }
         let mut skipped = self.skipped;
+        if self.unread {
+            let body = Part::Body as usize;
+            skipped |= self.marks.skipped;
+            self.parts[body] = self.marks.story(slots[body].visible.len());
+        }
         for (i, (story, slots)) in self.parts.into_iter().zip(slots).enumerate() {
             // Boxes may be reordered by anchor. Header stories are
             // redistributed across sections. Neither has a stable ordinal.
@@ -443,6 +452,9 @@ impl Labels {
             out.warn(
                 "Some automatic DOC list labels could not be determined and were omitted.".into(),
             );
+        }
+        if self.unread {
+            old_lists::gather(ir);
         }
         let ([notes, comments], conflict) = self.notes.withhold(ir);
         crate::visibility::left_out(out, "notes", notes);

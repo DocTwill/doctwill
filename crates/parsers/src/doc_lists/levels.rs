@@ -11,7 +11,7 @@ const NONE: u8 = 0xff;
 
 /// [MS-OSHARED] §2.2.1.3 MSONFC. Do not substitute digits for an unknown
 /// format: that would put a different clause number in the document.
-fn format(code: u8) -> Option<&'static str> {
+pub(super) fn format(code: u8) -> Option<&'static str> {
     Some(match code {
         0 | 0x28 => "decimal",
         1 => "upperRoman",
