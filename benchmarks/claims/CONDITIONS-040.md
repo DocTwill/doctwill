@@ -333,21 +333,28 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     - **DXF** stays without such a sentence. Xberg and MarkItDown hand out the raw file there, and that answers some
       questions.
 21. **A second search for set F.** *Written on 23 December 2026, 22:57, after the scores of set F with the first search
-    were known, for every reader, and before any request of the second one was built.* The question test of these rules
+    were known, for every reader, and before any request of the second one was built. The point on files left out, and
+    the numbers that follow from it, were added at 23:05, also before any request.* The question test of these rules
     finds its passages with a small encoder of 256 numbers a passage and hands the model three passages of at most 1,600
-    characters. That is no longer how such a search is built, and it holds the scores of all readers down: in at
-    least 354 of the 409 questions that `ingest()` missed over all files, the answer did not stand in the three
-    passages. So the questions of set F are asked a second time, with the search below. The first result stays as it is,
-    the two stand side by side, and every text says from which search a number comes.
+    characters. That is no longer how such a search is built, and it holds the scores of all readers down: in at least
+    354 of the 409 questions that `ingest()` missed over all files, the answer did not stand in the three passages. So
+    the questions of set F are asked a second time, with the search below. The first result stays as it is, the two
+    stand side by side, and every text says from which search a number comes.
     - **What was known.** We knew every score of set F with the first search when we chose this one, so the choice to
       ask again is not blind. From a trial on other questions (18 December) we also knew that a stronger encoder raises
       every reader, and `load()` and `ingest()` more than the others. On the same evening gemini-4-hydrogen had been
-      asked the questions of set F with the passages of the first search, for `ingest()` and Tika: for `ingest()` over
-      all files it answered 312 of 719 right, Qwen3.8 Flash Next 310. **No setting of the new search was tried on set
-      F.** Each one is common practice or the default on the model's own page. The programs were tried on 100 questions
-      of set D.
-    - **What stays:** the 1,218 questions, the seven rows, the texts of the measurement of 0.4.0 (no file is read
-      again), the windows of 256 words and the units of `ingest()`, both ways to search (the right file; all 7,205
+      asked part of the questions of set F with the passages of the first search. For `ingest()` over all files it
+      answered 276 of 635 right, Qwen3.8 Flash Next 273 of the same; replies to requests that held text of a file left
+      out below were thrown away. **No setting of the new search was tried on set F.** Each one is common practice or
+      the default on the model's own page. The programs were tried on 100 questions of set D.
+    - **Files left out.** Our public lists leave out 97 of the 7,205 files: 67 hold private data of people, 6 have an
+      address that names a person, 21 one that holds a key, and 3 are spam or copied books. None of them is in the
+      second search, for any reader: neither in the index nor in the questions, so none of their text goes to the
+      answering model. With them 57 of the 1,120 questions of the main list fall away and 8 of the 98 on merged cells.
+      Where the two searches stand side by side, the first is counted on the same 1,063 and 90 questions; it had looked
+      through all 7,205 files.
+    - **What stays:** the other questions, the seven rows, the texts of the measurement of 0.4.0 (no file is read
+      again), the windows of 256 words and the units of `ingest()`, both ways to search (the right file; all 7,108
       files), the instruction to the answering model, and the grader.
     - **Vectors:** harrier-oss-v1-0.6b of Microsoft (MIT licence, March 2026; commit `f9b9dc8d`), as its page says: its
       instruction for searches in front of a question, nothing in front of a passage, the last token, all 1,024 numbers.
