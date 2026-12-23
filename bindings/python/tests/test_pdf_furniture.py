@@ -1874,7 +1874,96 @@ def test_a_number_that_is_not_the_page_s_stays_at_its_edge(tmp_path, number):
     assert furniture(doc) == []
 
 
-@pytest.mark.parametrize("place", ["end", "middle", "item"])
+LABELS = {
+    "rules": [f"Standing Rule {n}" for n in (3, 4, 5, 8, 11, 13, 14, 17, 22, 24, 26, 27)],
+    "sheets": ["Activity Sheet 1", "Activity Sheet 2"] * 6,
+    "forms": ["", "Form 3", "Form 4", "Form 6", "Form 5"] + [""] * 7,
+    "figures": [f"Drawing H-{n}.{part}" for n in range(4, 10) for part in (2, 3)],
+}
+
+
+@pytest.mark.parametrize("kind", LABELS)
+@pytest.mark.parametrize("top", [735, 40])
+def test_a_label_with_a_number_of_its_own_stays(tmp_path, kind, top):
+    # The number of a page counts on from page to page, and that of a part
+    # stays for some pages in a row. That of a label does neither.
+    path = tmp_path / "rules.pdf"
+    page = canvas(path)
+    for n, label in enumerate(LABELS[kind], 1):
+        text(page, n)
+        page.setFont("Helvetica-Bold", 10)
+        page.drawString(72, top, label)
+        page.showPage()
+    page.save()
+    (item,) = doctwill.ingest(path)
+    for said in (doctwill.load(path).content, "\n".join(c["text"] for c in item.chunks)):
+        labels = re.findall(r"Standing Rule \d+|Activity Sheet \d|Form \d|Drawing H-\d\.\d", said)
+        assert labels == [label for label in LABELS[kind] if label]
+
+
+HEADS = {
+    "Harbour Review {}": list(range(231, 246)),
+    "Harbour Pages {}": list(range(40, 25, -1)),
+    "Harbour Slides {}": [1, 1, 2, 2, 2, 3, 4, 4, 5, 6, 6, 6, 7, 8, 8],
+    "Harbour Rules {}": [1, 2, 3, 4, 5, 1, 2, 3, 4, 1, 2, 3, 4, 5, 6],
+    "Annex {} to the harbour rules": [1] * 5 + [2] * 4 + [3] * 6,
+}
+
+
+@pytest.mark.parametrize("head", HEADS)
+@pytest.mark.parametrize("top", [735, 40])
+def test_a_head_with_the_number_of_its_page_or_part_leaves(tmp_path, head, top):
+    path = tmp_path / "review.pdf"
+    page = canvas(path)
+    numbers = HEADS[head]
+    for n, number in enumerate(numbers, 1):
+        text(page, n)
+        page.setFont("Helvetica", 10)
+        page.drawString(72, top, head.format(number))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    first = [n for n in range(1, 16) if n == 1 or "Annex" in head and numbers[n - 1] != numbers[n - 2]]
+    left = {n: words for n, _, words in furniture(doc)}
+    assert all(left.get(n) == head.format(numbers[n - 1]) for n in range(1, 16) if n not in first)
+
+
+@pytest.mark.parametrize("foot", ["{}", "Guide to the harbour forms {}"])
+def test_a_page_that_shows_its_number_has_no_other(tmp_path, foot):
+    # Each page has a rule of its own, so the numbers of both count on.
+    path = tmp_path / "bylaws.pdf"
+    page = canvas(path)
+    for n in range(1, 9):
+        text(page, n)
+        page.setFont("Helvetica-Bold", 10)
+        page.drawString(72, 735, f"Standing Rule {n + 5}")
+        page.setFont("Helvetica", 9)
+        page.drawString(200, 30, foot.format(n + 20))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert re.findall(r"Standing Rule (\d+)", doc.content) == [str(n + 5) for n in range(1, 9)]
+    first = 1 if foot == "{}" else 2
+    assert furniture(doc) == [(n, "footer", foot.format(n + 20)) for n in range(first, 9)]
+
+
+def test_the_line_of_a_print_shop_beside_the_page_number_leaves(tmp_path):
+    # It counts the sheets of its file, in letters smaller than the text.
+    path = tmp_path / "sheets.pdf"
+    page = canvas(path)
+    for n in range(1, 9):
+        text(page, n)
+        page.setFont("Helvetica", 9)
+        page.drawString(300, 40, str(n + 20))
+        page.setFont("Helvetica", 6)
+        page.drawString(40, 12, f"Harbour_rules.indd {n} 12/03/21 14:05")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count(".indd") == 1
+    assert sum(".indd" in f[2] for f in furniture(doc)) == 7
+
+
 def test_a_page_number_read_into_a_sentence_leaves(tmp_path, place):
     path = tmp_path / "gazette.pdf"
     page = canvas(path)
