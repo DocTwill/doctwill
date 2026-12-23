@@ -4765,9 +4765,7 @@ impl PdfDocument {
     /// Get a page by scanning all objects in the PDF (fallback for broken page trees)
     /// This method is used when the standard page tree traversal fails due to malformed structure.
     fn get_page_by_scanning(&self, target_index: usize) -> Result<Object> {
-        let pages = self
-            .scanned_pages
-            .get_or_init(|| self.pages_by_scanning());
+        let pages = self.scanned_pages.get_or_init(|| self.pages_by_scanning());
         if let Some(page) = pages.get(target_index) {
             return self.load_object(*page);
         }
