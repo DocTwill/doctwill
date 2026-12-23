@@ -288,9 +288,19 @@ impl Services {
     ) -> Result<Session<'a>> {
         let several = |r: &std::sync::Arc<dyn Recognizer>| callback(|| r.at_once()) > 1;
         let Some(recognizer) = self.ocr.as_ref().filter(|r| several(r)) else {
-            let mut session = session(self);
-            crate::parse(out, bytes, &mut session)?;
-            return Ok(session);
+            // Texts for pictures that the file does not have change nothing.
+            let sought = self.readings.is_some() && self.ocr.is_none();
+            let blank = sought.then(|| out.blank());
+            let mut read = session(self);
+            let result = crate::parse(out, bytes.clone(), &mut read);
+            if let Some(blank) = blank.filter(|_| read.only_told() && read.stats.supplied == 0) {
+                *out = blank;
+                read = session(self);
+                read.plain = true;
+                crate::parse(out, bytes, &mut read)?;
+                return Ok(read);
+            }
+            return result.map(|()| read);
         };
         let blank = out.blank();
         let gather = |out: &mut Builder, session: &mut Session| {

@@ -938,8 +938,9 @@ fn read(
                     title.level = title.level.max(crate::slide_titles::LEVEL);
                 }
             }
-            // Each picture is named by its place among those of its slide.
-            let apart = |name: &str| session.media() && session.charts.named(name).is_none();
+            // Each picture is named by its place among those of its slide. What OCR reads in the picture
+            // of an object takes the place of its words, so the name of the object stands apart.
+            let apart = |name: &str| session.ocr() && session.charts.named(name).is_none();
             origins.push(deck_pictures.put(index, &mut section.elements, apart));
         }
         margins.read(out, session, &mut writer, &mut section, index + 1)?;

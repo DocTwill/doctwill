@@ -821,7 +821,7 @@ fn sheet<'a, 's: 'f, 'f>(
         collect(styles, &[shape], &mut lines, 0, false)?;
         let mut found = Vec::new();
         styles.shown_pictures(shape, &mut found);
-        if styles.hands {
+        if styles.named {
             // What describes a picture stands in its sign.
             let told: Vec<&str> = (found.iter().copied())
                 .flat_map(super::odf::described)

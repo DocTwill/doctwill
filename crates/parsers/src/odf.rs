@@ -483,8 +483,10 @@ pub(super) struct Styles<'a> {
     default_cropped: bool,
     /// With OCR, pictures in a paragraph stand apart from it, to be read.
     pub pictures: bool,
-    /// The caller gets the pictures, and nobody reads them.
+    /// The caller gets the pictures, or gives texts for them, and nobody reads them.
     pub hands: bool,
+    /// The text has a sign for each picture that the caller gets.
+    pub named: bool,
     /// Without OCR, embedded EMF/WMF metafiles can carry vector text of their own.
     pub metafiles: bool,
     /// Rendered text of embedded MathML formula subdocuments (`Object N/content.xml`).
@@ -1835,6 +1837,8 @@ pub(super) fn parse(
     );
     styles.pictures = pictures.as_ref().is_some_and(|p| p.session.ocr());
     styles.hands = !styles.pictures && pictures.as_ref().is_some_and(|p| p.session.hands());
+    styles.named =
+        styles.hands && (pictures.as_ref()).is_some_and(|p| p.session.options.extract_images);
     styles.metafiles = want_metafiles;
     styles.formulas = (!formulas.is_empty()).then_some(formulas);
     if shared_tree.is_none() {
@@ -1975,6 +1979,7 @@ pub(super) fn parse(
                 let mut s = Styles::new(shared.root_element(), None);
                 s.pictures = reader.styles.pictures;
                 s.hands = reader.styles.hands;
+                s.named = reader.styles.named;
                 s.metafiles = reader.styles.metafiles;
                 s.formulas = reader.styles.formulas;
                 s
