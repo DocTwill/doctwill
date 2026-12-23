@@ -8,7 +8,7 @@ mod floats;
 
 use super::contents::{leaders, values};
 use super::marks::is_note;
-use super::{is_cjk_char, register};
+use super::{is_cjk_char, register, sections};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use crate::text::ideographs;
@@ -159,10 +159,16 @@ struct Line {
     /// What it says for an index.
     words: register::Words,
     /// The number that it begins with as the entries of a list do, or as a note does: that one stands
-    /// raised in smaller letters and has the sign `^` here. `lone` is a number that can be one, with
-    /// its height on the page.
+    /// raised in smaller letters and has the sign `^` here. One in a field of its own, as the number
+    /// of a page before a title, has the sign of a tab. `lone` is a number that can be one of these,
+    /// with its height on the page.
     number: Option<(char, u32)>,
     lone: Option<(u32, f32)>,
+    /// The number of the clause that begins with it, and whether small letters follow it.
+    clause: Vec<u16>,
+    small_clause: Option<bool>,
+    /// Whether it has nothing but a number and the signs around it.
+    only: bool,
     /// Whether that number has a stop, as the one of a day has, and a word behind it.
     day: bool,
     /// Whether it begins as only the middle of a sentence does, and whether it ends so.
@@ -215,6 +221,8 @@ pub struct Run<'a> {
     /// The width of its first word, and whether the next run can go on with that word.
     word: f32,
     open: bool,
+    /// The blank behind that word.
+    apart: f32,
 }
 
 impl<'a> Run<'a> {
@@ -236,8 +244,10 @@ impl<'a> Run<'a> {
             Some(c) if han(c) => 1,
             _ => 1 + rest.take_while(|c| !blank(c)).count(),
         };
+        let blanks = text.chars().skip(lead + word).take_while(blank).count();
         Self {
             text: text.trim(),
+            apart: width(lead + word, blanks),
             x0: x.0 + width(0, lead),
             x1: x.1 - width(count - tail, tail),
             y,
@@ -269,9 +279,23 @@ impl<'a> Run<'a> {
         };
         let x = (s.bbox.x, s.bbox.x + end);
         let bold = s.font_weight.is_bold();
+        let run = Self::new(&s.text, x, s.bbox.y, s.font_size, bold, width);
+        // The places of the letters tell how wide a blank is that the file only leaves.
+        let apart = || {
+            let word = run.text.chars().take_while(|c| !blank(c)).count();
+            let lead = s.text.chars().take_while(blank).count();
+            let behind = lead + word;
+            let blanks = s.text.chars().skip(behind).take_while(blank).count();
+            let next = s.char_x_offsets.get(behind + blanks)?;
+            let last = behind.checked_sub(1)?;
+            Some(next - s.char_x_offsets.get(last)? - width(last, 1))
+        };
+        let known = s.char_x_offsets.len() == count;
+        let apart = known.then(apart).flatten().unwrap_or(run.apart);
         Self {
             rise: s.text_rise * s.font_size,
-            ..Self::new(&s.text, x, s.bbox.y, s.font_size, bold, width)
+            apart,
+            ..run
         }
     }
 }
@@ -394,10 +418,28 @@ fn numbered(text: &str) -> Option<(char, u32)> {
     (whole && digits > 0).then(|| Some((sign, rest[..digits].parse().ok()?)))?
 }
 
+/// The sign of a number that stands in a field of its own before a text: that of a tab before a title, and
+/// another one before a text that goes on in small letters.
+fn field(text: &str) -> char {
+    let small = text.trim_start().starts_with(char::is_lowercase);
+    if small {
+        '\u{b}'
+    } else {
+        '\t'
+    }
+}
+
 /// A number that is all of a text, as that of a note is.
 fn lone(text: &str) -> Option<u32> {
     let digits = (1..=3).contains(&text.len()) && text.bytes().all(|c| c.is_ascii_digit());
     digits.then(|| text.parse().ok())?
+}
+
+/// Whether the first letter of a text is a small one, if it has a letter.
+fn small_letter(text: &str) -> Option<bool> {
+    text.chars()
+        .find(|c| c.is_alphabetic())
+        .map(char::is_lowercase)
 }
 
 /// Whether a text begins with a number, a stop and a word: "14. May", "2. (second)".
@@ -483,6 +525,8 @@ impl Line {
         };
         let said = Said::of(text);
         let (rows, before) = rows(text);
+        let head = text.split(char::is_whitespace).next().unwrap_or(text);
+        let clause = sections::clause(head);
         Self {
             first,
             x0: run.x0,
@@ -514,8 +558,16 @@ impl Line {
             ring: text.starts_with(ring),
             signed: signed(text),
             words: register::Words::of(text),
-            number: numbered(text),
+            number: numbered(text).or_else(|| {
+                let (number, title) = text.split_once(char::is_whitespace)?;
+                let own = run.apart > run.em && title.contains(char::is_alphabetic);
+                Some((field(title), lone(number).filter(|_| own)?))
+            }),
             lone: lone(text).map(|number| (number, run.y + run.rise)),
+            clause: clause.unwrap_or_default(),
+            small_clause: small_letter(&text[head.len()..]),
+            only: (text.trim_matches(|c: char| !c.is_alphanumeric()).bytes())
+                .all(|c| c.is_ascii_digit()),
             day: day(text),
             inner: (within(text), unfinished(text, false)),
             small_words: small_words(text),
@@ -560,7 +612,9 @@ impl Line {
         }
         if let Some((number, y)) = self.lone.take() {
             let raised = self.em < NOTE * run.em && y - run.y > 0.2 * run.em;
-            self.number = self.number.or(raised.then_some(('^', number)));
+            let apart = gap > em && next.lettered && self.alike(run.em);
+            let sign = raised.then_some('^').or(apart.then(|| field(run.text)));
+            self.number = self.number.or(sign.map(|sign| (sign, number)));
         }
         let (longer, alike) = (next.count > self.most, self.alike(run.em));
         if alike {
@@ -574,12 +628,14 @@ impl Line {
         if self.top - self.y <= 0.35 * self.em {
             self.top = self.y;
         }
+        self.small_clause = self.small_clause.or_else(|| small_letter(run.text));
         let (rows, before) = rows(run.text);
         self.sign |= before.is_some_and(|letters| self.count + letters <= SIGN);
         self.count += next.count;
         self.x0 = self.x0.min(run.x0);
         self.x1 = self.x1.max(run.x1);
         self.rtl |= next.rtl;
+        self.only &= !run.text.contains(char::is_alphanumeric);
         let letters = next.lettered;
         // The number of a note or a bracket behind the last sign of a sentence.
         if letters || !self.ended {
@@ -786,6 +842,14 @@ impl<'a> Column<'a> {
         let Some((sign, number)) = line.number else {
             return false;
         };
+        if matches!(sign, '\t' | '\u{b}') {
+            return self.paged(i);
+        }
+        // A sentence can end with a number in brackets, as "seen in Relation (3):".
+        let open = || i.checked_sub(1).is_some_and(|i| !self.lines[i].ended);
+        if matches!(sign, '(' | '[') && line.only && open() {
+            return false;
+        }
         let other = |l: &Line| {
             let near = (l.x0 - line.x0).abs() < 1.2 * line.em;
             l.number.filter(|other| near && other.0 == sign)
@@ -800,11 +864,52 @@ impl<'a> Column<'a> {
             || sign == '^' && next().is_some_and(|next| next.1 == number + 1)
     }
 
+    /// Whether a line begins the next clause: its number counts on from the last one above it. A
+    /// sentence can name a clause at the beginning of a line as well. It goes on in small letters then,
+    /// and the number of an item far above it says nothing.
+    fn next_clause(&self, i: usize) -> bool {
+        let (above, line) = (&self.lines[i - 1], &self.lines[i]);
+        if line.clause.is_empty() || line.small_clause == Some(true) && !above.ended {
+            return false;
+        }
+        let mut before = self.lines[i.saturating_sub(REACH)..i].iter().rev();
+        let Some(last) = before.find(|l| !l.clause.is_empty()) else {
+            return false;
+        };
+        let (a, b) = (&last.clause, &line.clause);
+        let known =
+            above.ended || a.len() > 1 && b.len() > 1 || std::ptr::eq(above, last) && b.len() > 1;
+        known && a.len() + b.len() > 2 && sections::counts_on(a, b)
+    }
+
+    /// Whether a line is an entry of a table of contents with the number of its page in front. Such
+    /// numbers stand below each other and grow. The numbers of the lines of a text do so as well, but
+    /// each of them by one, and some of these lines go on in small letters.
+    fn paged(&self, i: usize) -> bool {
+        let line = &self.lines[i];
+        let own = |l: &Line| {
+            let near = (l.x0 - line.x0).abs() < 1.2 * line.em && l.alike(line.em);
+            l.number
+                .filter(|number| near && matches!(number.0, '\t' | '\u{b}'))
+        };
+        let near = i.saturating_sub(NEAR)..self.lines.len().min(i + NEAR);
+        let found = self.lines[near].iter().filter_map(own);
+        if found.clone().any(|(sign, _)| sign != '\t') {
+            return false;
+        }
+        let numbers: Vec<u32> = found.map(|(_, number)| number).collect();
+        let mut steps = numbers.windows(2).map(|two| two[1].checked_sub(two[0]));
+        numbers.len() >= ENTRIES
+            && steps.clone().all(|step| step.is_some())
+            && steps.any(|step| step != Some(1))
+    }
+
     /// Whether the number of a line counts nothing: no other number stands at its place in the lines
     /// around it, and the next one below is not one more.
     fn alone(&self, i: usize) -> bool {
         let line = &self.lines[i];
-        let Some((sign, number)) = line.number else {
+        let own = |number: &(char, u32)| !matches!(number.0, '\t' | '\u{b}');
+        let Some((sign, number)) = line.number.filter(own) else {
             return false;
         };
         let same = |l: &&Line| {
@@ -965,7 +1070,7 @@ impl<'a> Column<'a> {
         if step > pitch.map_or_else(|| text().max(1.5 * em), |pitch| most * pitch) {
             return Turn::Far;
         }
-        if self.counts(i) {
+        if self.counts(i) || self.next_clause(i) {
             return Turn::Next;
         }
         if sure {

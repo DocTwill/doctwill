@@ -440,22 +440,34 @@ def test_a_long_list_that_pages_share_costs_time_once(place, tmp_path):
     assert many < 4 * few + 1, (few, many)
 
 
+@pytest.mark.parametrize("door", ["note", "mask"])
 @pytest.mark.parametrize("count", [1, 30])
-def test_a_note_whose_forms_have_no_end_takes_no_time(count, tmp_path):
-    """The forms of a page are counted before it is read, those of a note were not: one that draws itself, or thirty
-    of which each draws the next one twice, took for ever."""
-    lists = f"/Resources<</Font<</F 5 0 R>>/XObject<<{''.join(f'/X{n} {8 + n} 0 R' for n in range(count))}>>>>"
-    box = "/Type/XObject/Subtype/Form/BBox[0 0 240 100]"
+def test_forms_without_an_end_take_no_time_in_a_note_or_a_mask(count, door, tmp_path):
+    """The forms of a page are counted before it is read, those of a note or of a soft mask are not: one that draws
+    itself, or thirty of which each draws the next one twice, took for ever."""
+    names = "".join(f"/X{n} {8 + n} 0 R" for n in range(count))
+    lists = f"/Resources<</Font<</F 5 0 R>>/XObject<<{names}>>/ExtGState<</E 6 0 R>>>>"
+    box = "/Type/XObject/Subtype/Form/Group<</S/Transparency/CS/DeviceGray>>/BBox[0 0 600 800]"
+    annots, content, own = (
+        "/Annots[6 0 R]",
+        word("SEEN-page"),
+        "<</Type/Annot/Subtype/FreeText/F 4/Rect[60 100 300 200]/AP<</N 7 0 R>>>>",
+    )
+    if door == "mask":
+        annots, content = "", f"{word('SEEN-page')} /E gs {word('SEEN-lit', 0, 20)}"
+        own = "<</SMask<</S/Luminosity/G 7 0 R/BC[1]>>>>"
     objects = [
         "<</Type/Catalog/Pages 2 0 R>>",
         "<</Type/Pages/Kids[3 0 R]/Count 1>>",
-        f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R/Annots[6 0 R]{lists}>>",
-        stream(word("SEEN-page")),
+        f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R{annots}{lists}>>",
+        stream(content),
         FONT,
-        "<</Type/Annot/Subtype/FreeText/F 4/Rect[60 100 300 200]/AP<</N 7 0 R>>>>",
+        own,
         stream(f"{word('SEEN-note', 10, 10)} /X0 Do", box + lists),
-        *(stream(f"/X{(n + 1) % count} Do " * (2 if n + 1 < count or count == 1 else 0), box + lists) for n in range(count)),
     ]
+    for n in range(count):
+        times = 2 if n + 1 < count or count == 1 else 0
+        objects.append(stream(f"/X{(n + 1) % count} Do " * times, box + lists))
     start = time.process_time()
     doc, _, _ = read(pdf(objects), tmp_path)
     assert "SEEN-page" in words(doc.content)

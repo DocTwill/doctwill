@@ -9,7 +9,7 @@ use crate::{
     ppt_hidden::COLOR_SCHEME,
     ppt_pictures::{
         BACKGROUND, BSTORE, FBSE, FILL_FLAGS, FILLED, FSP, MASTER_BACKGROUND, MASTER_OBJECTS,
-        PATRIARCH, PROPERTIES, USES_FILLED, pib, properties, records, slide_master_ref,
+        PATRIARCH, USES_FILLED, pib, properties, records, slide_master_ref, tables,
     },
     ppt_tables::{Listed, read_u32},
 };
@@ -109,7 +109,7 @@ pub(crate) struct Grounds<'a> {
 impl Fill {
     fn of(body: &[u8]) -> Self {
         let mut fill = Self::default();
-        let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+        let tables = tables(body);
         for (property, _, value) in properties(tables) {
             match property {
                 FILL_FLAGS if value & USES_FILLED != 0 => fill.filled = Some(value & FILLED != 0),

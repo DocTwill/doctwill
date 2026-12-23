@@ -106,6 +106,44 @@ def test_titles_painted_before_all_tables_stand_above_their_own(tmp_path):
     assert places == sorted(places)
 
 
+def test_a_label_that_reaches_its_value_has_a_field_of_its_own(tmp_path):
+    # The longest label ends so close to its value that both could be the words of one field.
+    path = tmp_path / "trades.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    trades = [["Bakers", "2", "8.7%"], ["Carpenters", "6", "26.1%"], ["Glass painters", "15", "65.2%"]]
+    second = 72 + width(trades[2][0], 10) + 7
+    for n, (label, count, share) in enumerate(trades):
+        y = 700 - 12 * n
+        page.drawString(72, y, label)
+        page.drawString(second, y, count)
+        page.drawString(second + 60, y, share)
+    page.save()
+    assert rows(doctwill.load(path).content) == trades
+
+
+@pytest.mark.parametrize("dash", ["-", "\u2013"])
+def test_a_dash_is_a_value_beside_the_amount_of_the_next_column(tmp_path, dash):
+    # An amount that fills its column ends close behind the dash, and both are painted as one run.
+    path = tmp_path / "currencies.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 8)
+    amounts = [
+        ["Trade receivables", "62,253", dash, "13,124,055", "16,910,469"],
+        ["Cash and bank", dash, "4,100", "2,365,186", "4,071,771"],
+        ["Trade payables", "1,200", "7,350", "239,644", "504,709"],
+        ["Borrowings", dash, "5,900", "606,523", "5,843,427"],
+        ["Net exposure", "62,253", dash, "15,249,597", "20,477,531"],
+    ]
+    for n, row in enumerate(amounts):
+        y = 700 - 11 * n
+        page.drawString(72, y, row[0])
+        for right, value in zip((190, 220, 266, 320), row[1:], strict=True):
+            page.drawRightString(right, y, value)
+    page.save()
+    assert rows(doctwill.load(path).content) == amounts
+
+
 def test_borderless_table_painted_row_by_row(tmp_path):
     path = tmp_path / "budget.pdf"
     page = canvas(path)

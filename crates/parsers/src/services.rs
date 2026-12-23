@@ -1,4 +1,8 @@
 //! Optional OCR boundary. The parser owns routing and accounting.
+#[path = "doubts.rs"]
+mod doubts;
+#[path = "figures.rs"]
+mod figures;
 #[path = "reading.rs"]
 pub(crate) mod reading;
 #[path = "together.rs"]
@@ -7,10 +11,10 @@ use crate::{
     digest::Digest,
     workbook::{Count, Measure},
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use doctwill_core::{
-    Builder, Document, Error, Options, Picture, Result, Source, callback, invalid, silent::clear_in,
+    Builder, ChartValue, Document, Doubt, Error, Link, Options, ReadStatus, Reading, Result,
+    Source, TickBox, callback, invalid, silent::clear_in,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -38,6 +42,32 @@ pub struct Answer {
     pub cut: bool,
     /// The model that answered, as the provider names it.
     pub model: Option<String>,
+    /// The recognizer has looked and says that there is no text: an answer, not a failure.
+    #[serde(deserialize_with = "lenient")]
+    pub empty: bool,
+    /// What it says about the picture beside its text, as [`doctwill_core::Found`] explains. An answer that
+    /// calls itself `partly` or `poor` in `legibility` is asked for a second time, in another size.
+    #[serde(deserialize_with = "lenient")]
+    pub kind: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    pub legibility: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    pub unsure: Vec<Doubt>,
+    #[serde(deserialize_with = "lenient")]
+    pub values: Vec<ChartValue>,
+    #[serde(deserialize_with = "lenient")]
+    pub links: Vec<Link>,
+    #[serde(deserialize_with = "lenient")]
+    pub boxes: Vec<TickBox>,
+}
+
+/// A recognizer of a caller can use one of these names for something else. That is no reason to lose
+/// the text.
+fn lenient<'de, D: serde::Deserializer<'de>, T: DeserializeOwned + Default>(
+    value: D,
+) -> std::result::Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(value)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 pub trait Recognizer: Send + Sync {
@@ -419,8 +449,9 @@ impl Services {
         path: &Path,
         bytes: Vec<u8>,
         options: Options,
+        asks: bool,
     ) -> Result<(Document, Option<Digest>)> {
-        let read = self.read_file(path, bytes, options)?;
+        let read = self.read_file(path, bytes, options, asks)?;
         Ok((read.doc, read.digest))
     }
 
@@ -449,11 +480,12 @@ impl Services {
         bytes: Vec<u8>,
         options: Options,
     ) -> Result<(Document, Option<Vec<u8>>)> {
-        let read = self.read_file(path, bytes, options)?.settled();
+        let read = self.read_file(path, bytes, options, true)?.settled();
         Ok((read.doc, read.package))
     }
 
-    fn read_file(&self, path: &Path, bytes: Vec<u8>, options: Options) -> Result<Read> {
+    /// `asks` says whether the caller is going to ask for the digest.
+    fn read_file(&self, path: &Path, bytes: Vec<u8>, options: Options, asks: bool) -> Result<Read> {
         if bytes.len() > options.limits.max_input_bytes {
             return Err(Error::Limit(
                 "max_input_bytes",
@@ -467,7 +499,7 @@ impl Services {
         // Guard the whole read, outside Office's retry of a damaged ZIP.
         // A panic must unwind past that retry before becoming an error.
         doctwill_core::reading(crate::route::label(route.format), || {
-            self.load_as(path, bytes.into(), options, route, package, false)
+            self.load_as(path, bytes.into(), options, route, package, [false, asks])
         })
     }
 
@@ -493,12 +525,13 @@ impl Services {
         let (route, package) = crate::route::input(path, &bytes, options.limits)?;
         let notes = Beside::format(route.format);
         let read = doctwill_core::reading(crate::route::label(route.format), || {
-            self.load_as(path, bytes, options, route, package, notes)
+            self.load_as(path, bytes, options, route, package, [notes, true])
         });
         let read = read?.settled();
         Ok((read.doc, read.package, read.notes))
     }
 
+    /// The caller can want the `notes`, and it can be sure to ask for the digest.
     fn load_as(
         &self,
         path: &Path,
@@ -506,10 +539,10 @@ impl Services {
         options: Options,
         route: crate::Route,
         package: Option<Vec<u8>>,
-        notes: bool,
+        [notes, asks]: [bool; 2],
     ) -> Result<Read> {
         // The cache finds a document by the digest of its file.
-        let later = self.cache_dir.is_none();
+        let later = self.cache_dir.is_none().then_some(asks);
         // The original container is the source of the digest and size.
         let (mut out, bytes, digest) = begun(path, route.format, bytes, options, later)?;
         let bytes = workbook_input(&mut out, bytes, package);
@@ -638,7 +671,7 @@ impl Services {
         if !crate::route::is_workbook(format) {
             return Err(Error::Unsupported(format!("passages of {format:?}")));
         }
-        let (mut out, bytes, digest) = begun(path, format, bytes.into(), options, true)?;
+        let (mut out, bytes, digest) = begun(path, format, bytes.into(), options, Some(true))?;
         let bytes = if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
             let (_, package) = crate::route::input(path, &bytes, options.limits)?;
             workbook_input(&mut out, bytes, package)
@@ -722,16 +755,17 @@ fn settle(doc: &mut Document, digest: Option<Digest>) {
 
 /// A document without text, and the bytes for its reader. The digest of the file may come `later`: when
 /// somebody asks for it, or for a large file of a dear reader as soon as a thread beside it has made it.
+/// `later` says whether somebody is sure to ask.
 fn begun(
     path: &Path,
     format: doctwill_core::Format,
     bytes: Bytes,
     options: Options,
-    later: bool,
+    later: Option<bool>,
 ) -> Result<(Builder, Bytes, Option<Digest>)> {
     let mut out = Builder::undigested(path, format, bytes.len(), options.limits)?;
     let beside = crate::office::reads(format) || format == doctwill_core::Format::Pdf;
-    let digest = later.then(|| Digest::begin(&bytes, beside)).flatten();
+    let digest = later.and_then(|asks| Digest::begin(&bytes, beside, asks));
     if digest.is_none() {
         out.doc.metadata.sha256 = self::digest(&bytes);
     }
@@ -758,6 +792,8 @@ struct Stats {
     cut: u64,
     no_text: u64,
     repeats: u64,
+    /// Pieces that were asked for a second time, because the first answer was not sure.
+    twice: u64,
     /// Pictures past `max_entries` readings, not read.
     over: u64,
     /// Pictures that are files of their own, which a document only links to.
@@ -843,6 +879,8 @@ pub(crate) struct Session<'a> {
     pub(crate) drawn_hidden: std::collections::HashSet<String>,
     /// Whether the picture in hand surely stands on a dark ground.
     pub(crate) dark: bool,
+    /// The pictures that the caller gets, until all of the text is written.
+    pub(crate) handed: crate::handed::Handed,
     /// Repairs of a package are behind this pass. It reads what there is.
     pub settled: bool,
 }
@@ -880,6 +918,7 @@ impl<'a> Session<'a> {
             drawings: None,
             drawn_hidden: Default::default(),
             dark: false,
+            handed: Default::default(),
             settled: false,
         }
     }
@@ -928,6 +967,7 @@ impl<'a> Session<'a> {
             frame: None,
             same_as: None,
             reason: Some(reason.to_string()),
+            found: Default::default(),
         });
     }
 
@@ -953,6 +993,13 @@ impl<'a> Session<'a> {
     /// file that a drawing links to, named by its place.
     pub fn not_read(&mut self, out: &mut Builder, source: &Source, reason: impl std::fmt::Display) {
         let Some(provider) = &self.services.ocr else {
+            if self.hands() {
+                self.handed.left.0 += 1;
+                if self.handed.left.1.len() < PLACES {
+                    let place = format!("{} ({reason})", source.place());
+                    self.handed.left.1.push(place);
+                }
+            }
             return;
         };
         if out.doc.readings.len() >= out.limits.max_entries {
@@ -977,6 +1024,7 @@ impl<'a> Session<'a> {
             frame: None,
             same_as: None,
             reason: Some(reason.to_string()),
+            found: Default::default(),
         });
     }
 
@@ -987,51 +1035,25 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Count a decoded picture against the media budget, and keep its data
-    /// when the caller asked for picture data. OCR reads pictures apart.
-    /// False where the budget has no room for it.
-    pub fn keep(
-        &mut self,
-        out: &mut Builder,
-        png: &[u8],
-        dims: (u32, u32),
-        source: Source,
-    ) -> bool {
-        let room = self.room(out, png.len(), &source);
-        if room && self.options.extract_images {
-            out.doc.images.push(Picture {
-                source,
-                media_type: "image/png".into(),
-                data: STANDARD.encode(png),
-                sha256: digest(png),
-                width: dims.0,
-                height: dims.1,
-            });
-        }
-        room
+    /// Whether the caller gets the pictures. The pass that only gathers what OCR is asked for gives none.
+    pub(crate) fn hands(&self) -> bool {
+        self.options.extract_images && self.gathered.is_none()
     }
-    /// A kept picture at one more place, without its file.
-    pub(crate) fn keep_again(&mut self, out: &mut Builder, first: usize, source: Source) -> bool {
-        let data = out.doc.images[first].data.trim_end_matches('=');
-        let size = data.len() * 3 / 4;
-        let room = self.room(out, size, &source);
-        if room {
-            let kept = &out.doc.images[first];
-            let picture = Picture {
-                source,
-                media_type: kept.media_type.clone(),
-                data: kept.data.clone(),
-                sha256: kept.sha256.clone(),
-                width: kept.width,
-                height: kept.height,
-            };
-            out.doc.images.push(picture);
+
+    /// Whether small pictures are asked for too.
+    pub(crate) fn wants_all(&self) -> bool {
+        self.options.force_ocr || self.services.scope == Scope::All
+    }
+
+    /// Counts a picture that nobody reads or asks for.
+    pub(crate) fn count(&mut self) {
+        if self.services.ocr.is_none() {
+            self.stats.images += 1;
         }
-        room
     }
     /// Counts the bytes of one more picture. False where the document goes on
     /// without keeping them.
-    fn room(&mut self, out: &mut Builder, size: usize, source: &Source) -> bool {
+    pub(crate) fn room(&mut self, out: &mut Builder, size: usize, source: &Source) -> bool {
         if self.full() {
             return false;
         }
@@ -1054,9 +1076,7 @@ impl<'a> Session<'a> {
             }
             return false;
         }
-        if self.services.ocr.is_none() {
-            self.stats.images += 1;
-        }
+        self.count();
         self.stats.bytes = bytes;
         true
     }
@@ -1066,7 +1086,9 @@ impl<'a> Session<'a> {
         self.stats.output = self.stats.output.saturating_add(output);
     }
 
-    fn report(&self, out: &mut Builder) {
+    fn report(&mut self, out: &mut Builder) {
+        let left = std::mem::take(&mut self.handed.left);
+        self.hand_over(out);
         let s = &self.stats;
         if s.images > 0 {
             out.field("image_count", s.images);
@@ -1080,9 +1102,10 @@ impl<'a> Session<'a> {
                 "ocr",
                 json!({"calls":s.calls,"cached":s.hits,"failed":s.failed,"refused":s.refused,
                 "empty":s.empty,"cut":s.cut,"no_text":s.no_text,"repeats":s.repeats,
-                "skipped":s.skipped,"linked":s.linked,"provider":who,"model":model}),
+                "skipped":s.skipped,"linked":s.linked,"read_twice":s.twice,"provider":who,"model":model}),
             );
             unread(out);
+            unsure(out);
             if s.linked > 0 {
                 out.warn(format!(
                     "{} pictures are shown from addresses outside of the file; they are never downloaded, so they were not read.",
@@ -1103,6 +1126,14 @@ impl<'a> Session<'a> {
             1 => "1 picture".into(),
             _ => format!("{count} pictures"),
         };
+        if left.0 > 0 {
+            let more = match left.0 - left.1.len() {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            let (count, places) = (pictures(left.0), left.1.join(", "));
+            out.warn(format!("Left out {count}: {places}{more}."));
+        }
         for ((limit, most), (count, places)) in &self.too_large {
             let more = match count - places.len() {
                 0 => String::new(),
@@ -1138,6 +1169,93 @@ impl<'a> Session<'a> {
 
 /// So many places does one warning name.
 const PLACES: usize = 20;
+/// So many words of one picture.
+const WORDS: usize = 3;
+
+/// One warning for the words that can be read in another way, and one for those that nobody can read.
+fn unsure(out: &mut Builder) {
+    let (mut places, mut count) = (Vec::new(), 0);
+    let (mut gone, mut missing) = (Vec::new(), 0);
+    for reading in (out.doc.readings.iter()).filter(|r| r.status == ReadStatus::Read) {
+        let doubts = &reading.found.unsure;
+        if !doubts.is_empty() {
+            count += doubts.len();
+            let mut words: Vec<String> = (doubts.iter().take(WORDS))
+                .map(|d| {
+                    match (
+                        d.read.is_empty(),
+                        d.instead.is_empty() || d.instead == doubts::GAP,
+                    ) {
+                        (true, _) => format!("perhaps also \"{}\"", d.instead),
+                        (_, true) => format!("\"{}\"", d.read),
+                        _ => format!("\"{}\", perhaps \"{}\"", d.read, d.instead),
+                    }
+                })
+                .collect();
+            if doubts.len() > WORDS {
+                words.push(format!("{} more", doubts.len() - WORDS));
+            }
+            places.push(format!("{} ({})", place(reading), words.join("; ")));
+        }
+        let text = |block: &doctwill_core::Block| out.doc.block_text(block).unwrap_or_default();
+        let blocks = out.doc.blocks.get(reading.start_block..reading.end_block);
+        let gaps: usize = (blocks.into_iter().flatten())
+            .map(|block| text(block).matches(doubts::GAP).count())
+            .sum();
+        if gaps > 0 {
+            missing += gaps;
+            gone.push(place(reading));
+        }
+    }
+    let words = |n: usize| {
+        if n == 1 {
+            "1 word".into()
+        } else {
+            format!("{n} words")
+        }
+    };
+    if count > 0 {
+        let named = named(&places, "; ");
+        out.warn(format!("OCR is not sure of {}: {named}.", words(count)));
+    }
+    if missing > 0 {
+        let named = named(&gone, ", ");
+        let words = words(missing);
+        out.warn(format!(
+            "OCR could not read {words}, marked {} in the text: {named}.",
+            doubts::GAP
+        ));
+    }
+}
+
+/// The first places of a warning, and how many more there are.
+fn named(places: &[String], between: &str) -> String {
+    let mut named = places[..places.len().min(PLACES)].join(between);
+    if places.len() > PLACES {
+        named.push_str(&format!(" and {} more", places.len() - PLACES));
+    }
+    named
+}
+
+/// Where a picture stands, for a warning.
+fn place(r: &Reading) -> String {
+    match (r.frame, r.object.as_str()) {
+        (Some(frame), _) => format!("page {frame}"),
+        (None, "file") => "the picture".into(),
+        // Nothing says where in the document it stands.
+        (None, "picture") if r.source == Source::Document => "a picture".into(),
+        (None, "picture")
+            if r.status == ReadStatus::Skipped
+                && matches!(
+                    r.source,
+                    Source::Slide { .. } | Source::Sheet { row: None, .. }
+                ) =>
+        {
+            format!("a picture on {}", r.source.place())
+        }
+        _ => r.source.place(),
+    }
+}
 
 /// One warning for each way pictures went unread, naming their places.
 fn unread(out: &mut Builder) {
@@ -1159,39 +1277,19 @@ fn unread(out: &mut Builder) {
             .readings
             .iter()
             .filter(|r| r.status == status && !crate::media_files::is_media(r))
-            .map(|r| {
-                let place = match (r.frame, r.object.as_str()) {
-                    (Some(frame), _) => format!("page {frame}"),
-                    (None, "file") => "the picture".into(),
-                    // Nothing says where in the document it stands.
-                    (None, "picture") if r.source == Source::Document => "a picture".into(),
-                    (None, "picture")
-                        if status == Skipped && matches!(r.source, Source::Slide { .. }) =>
-                    {
-                        format!("a picture on {}", r.source.place())
-                    }
-                    _ => r.source.place(),
-                };
-                match &r.reason {
-                    Some(reason) if matches!(status, Failed | Skipped) => {
-                        format!("{place} ({reason})")
-                    }
-                    _ => place,
+            // A photo in a document that the recognizer has looked at, and that has no text.
+            .filter(|r| !(status == Empty && r.object == "picture" && r.reason.is_some()))
+            .map(|r| match &r.reason {
+                Some(reason) if matches!(status, Failed | Skipped) => {
+                    format!("{} ({reason})", place(r))
                 }
+                _ => place(r),
             })
             .collect();
         if places.is_empty() {
             continue;
         }
-        let mut named = places
-            .iter()
-            .take(PLACES)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        if places.len() > PLACES {
-            named.push_str(&format!(" and {} more", places.len() - PLACES));
-        }
+        let named = named(&places, ", ");
         let advice = if status == LowConfidence {
             " Review the picture or choose another language or provider."
         } else {

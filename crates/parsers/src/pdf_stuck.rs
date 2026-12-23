@@ -270,14 +270,22 @@ impl Furniture {
         }
         // The text can be printed over a line.
         let keys: Vec<String> = self.lines.iter().map(|l| key(&l.text)).collect();
-        let line = |(letters, r, size): &(&str, Rect, f32)| {
-            let mut lines = self.lines.iter().zip(&keys);
-            lines.position(|(line, key)| {
-                let own = line.under.is_none_or(|own| (own - size).abs() <= 0.25);
-                own && holds(&line.rect, r) && key.contains(letters)
-            })
+        let find = |parts: bool| -> Vec<Option<usize>> {
+            let line = |(letters, r, size): &(&str, Rect, f32)| {
+                let mut lines = self.lines.iter().zip(&keys);
+                lines.position(|(line, key)| {
+                    let own = line.under.is_none_or(|own| (own - size).abs() <= 0.25);
+                    own && (parts || !line.part) && holds(&line.rect, r) && key.contains(letters)
+                })
+            };
+            printed.iter().map(line).collect()
         };
-        let lines: Vec<Option<usize>> = printed.iter().map(line).collect();
+        // A part of a line leaves only if nothing but such parts and lines stand in the paragraph.
+        let lines = find(true);
+        let lines = match lines.iter().all(Option::is_some) {
+            true => lines,
+            false => find(false),
+        };
         if lines.iter().all(Option::is_none) || text.trim_start().starts_with(['|', '<']) {
             return None;
         }
@@ -399,6 +407,7 @@ mod tests {
                 doubt: false,
                 parts: Vec::new(),
                 first: None,
+                part: false,
             });
         }
         let keys: Vec<String> = runs.iter().map(|run| squeeze(run.0)).collect();

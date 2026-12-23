@@ -9,7 +9,7 @@ use crate::spreadsheet::{address, area};
 use calamine::Dimensions;
 use doctwill_core::{Block, Document, Kind, Source, is_amount, scripts};
 use serde_json::{Value, json};
-use std::{borrow::Cow, collections::HashMap, mem::replace, ops::Range, rc::Rc};
+use std::{borrow::Cow, collections::HashMap, ops::Range, rc::Rc};
 
 /// Markdown as the reader of a chart writes it, without its marks.
 fn plain(markdown: &str) -> String {
@@ -112,7 +112,7 @@ pub(super) fn texts(maker: &mut Maker<'_>, sheet: &Sheet, id: &str) {
             continue;
         }
         lines.iter().for_each(|line| maker.saw(line));
-        if shape.is_picture() {
+        if shape.is_picture() && !shape.sign {
             lines[0].insert_str(0, "Picture: ");
         }
         let texts = maker.pack(&head, &lines);
@@ -634,7 +634,7 @@ fn picture(
         let mut last: Option<&Rc<[usize]>> = None;
         let most = lines
             .iter()
-            .filter(|line| replace(&mut last, Some(&line.names)) != Some(&line.names))
+            .filter(|line| last.replace(&line.names) != Some(&line.names))
             .filter_map(|line| named(line, &none))
             .max_by_key(|names| maker.count(names));
         let part = format!("{top}\n{}", part(999, 999));

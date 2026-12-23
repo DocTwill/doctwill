@@ -230,16 +230,8 @@ pub(super) mod tests {
 
     fn lines(part: &[u8]) -> (Vec<u32>, Vec<u32>, bool) {
         let hidden = scan(part).unwrap();
-        let sorted = |lines: &std::collections::HashSet<u32>| {
-            let mut lines: Vec<_> = lines.iter().copied().collect();
-            lines.sort_unstable();
-            lines
-        };
-        (
-            sorted(&hidden.rows),
-            sorted(&hidden.columns),
-            hidden.unclear,
-        )
+        let [rows, columns] = hidden.sorted();
+        (rows, columns, hidden.unclear)
     }
 
     #[test]

@@ -107,7 +107,9 @@ impl Parsed {
         // Stored model rows are flat, and each passage already retains
         // the complete text. Avoid a second copy of millions of cells.
         loader.options.include_table_cells = !is_book && routed.format != Format::Pbix;
-        loader.options.image_references = routed.format == Format::Pdf;
+        // A caller who gets the pictures has their signs instead.
+        let hands = loader.options.extract_images;
+        loader.options.image_references = routed.format == Format::Pdf && !hands;
         let mut notes = Vec::new();
         let (read, package) = if routed.format == Format::Pbix && !convert {
             let doc = loader
@@ -148,6 +150,13 @@ impl Parsed {
                 Read::Document(Box::new(loader.load_bytes(&name, bytes)?)),
                 None,
             )
+        };
+        let read = match read {
+            Read::Document(mut doc) => {
+                doctwill::name_pictures(&mut doc);
+                Read::Document(doc)
+            }
+            book => book,
         };
         Ok(Self {
             read,

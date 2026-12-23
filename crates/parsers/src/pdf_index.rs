@@ -8,6 +8,8 @@ const LEAST: usize = 5;
 const SEVERAL: usize = 20;
 /// One entry in so many can stand before the one above it, or have other numbers than pages.
 const FALLS: usize = 8;
+/// So many entries for one with several pages where the words of an entry stand in more than one field.
+const TYPED: usize = 5;
 /// Numbers of pages that are read in one field.
 const PAGES: usize = 64;
 
@@ -83,8 +85,9 @@ pub(super) fn kind(row: &[&str]) -> Kind {
     };
     let (own, behind) = row.split_at(words);
     let last = own[words - 1];
-    // Several fields with a number each are the values of a table.
-    if !list(behind) {
+    // Several fields with a number each are the values of a table, and so is a figure behind the words.
+    let word = |text: &&str| text.contains(char::is_alphabetic);
+    if !list(behind) || !own[1..].iter().all(word) {
         return Kind::Other;
     }
     let mut found: Vec<u32> = behind.iter().flat_map(|text| pages(text).1).collect();
@@ -133,11 +136,16 @@ fn key(text: &str) -> Option<Key> {
 /// `holds` tells whether a number can be that of a page.
 pub(super) fn shown(rows: &[Vec<&str>], holds: impl Fn(u32) -> bool) -> Option<bool> {
     let (mut entries, mut others, mut several, mut odd) = (0, 0, 0, 0);
+    // Entries with words in more than one field.
+    let mut wide = 0;
     let (mut rises, mut falls) = (0, 0);
     let mut last: Option<Key> = None;
     for row in rows {
         let pages = match kind(row) {
-            Kind::Entry { pages, .. } => pages,
+            Kind::Entry { pages, words, .. } => {
+                wide += usize::from(words > 1);
+                pages
+            }
             Kind::More => continue,
             // The name of a part, below which the order begins anew.
             Kind::Other => {
@@ -161,6 +169,8 @@ pub(super) fn shown(rows: &[Vec<&str>], holds: impl Fn(u32) -> bool) -> Option<b
     }
     let shown = entries >= LEAST
         && others <= entries
+        // A table has a text in two columns as well. The words of a typed index stand far apart.
+        && (wide * FALLS <= entries || several * TYPED >= entries)
         && odd * FALLS <= entries
         && rises >= LEAST
         && falls * FALLS <= rises + falls;
@@ -351,6 +361,14 @@ mod tests {
             .copied()
             .collect();
         assert_eq!(shown(&rows(&single), holds), Some(false));
+        // A table has more columns than the words and their pages, or figures among them.
+        for more in ["wood", "41 116 22"] {
+            let table: Vec<String> = (PLACES.iter())
+                .map(|row| row.replace(" | ", &format!(" | {more} | ")))
+                .collect();
+            let table: Vec<&str> = table.iter().map(String::as_str).collect();
+            assert_eq!(shown(&rows(&table), holds), None, "{more}");
+        }
         // Prices are in no order of their goods.
         let prices = [
             "Mill | 3, 5",

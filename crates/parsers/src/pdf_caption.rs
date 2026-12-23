@@ -203,10 +203,11 @@ fn only_notice(text: &str) -> bool {
     (opens(text, usize::MAX, CUE) || named()) && NOTICE.is_match(text)
 }
 
-/// Letters and digits without case, for comparisons.
+/// Letters and digits without case, for comparisons. The digits of other scripts are the same numbers.
 pub fn squeeze(text: &str) -> String {
     let mut key = String::with_capacity(text.len());
-    let letters = text.chars().filter(|c| c.is_letter_or_digit());
+    let signs = text.chars().map(super::pdf_furniture::numbers::western);
+    let letters = signs.filter(|c| c.is_letter_or_digit());
     letters.for_each(|c| super::pdf_evidence::lower(&mut key, c));
     key
 }

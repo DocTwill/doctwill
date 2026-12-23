@@ -66,7 +66,8 @@ _LAST = re.compile(
     r"[,\s(](\d{1,4}n?(?:[-–]\d{1,4}n?)?(?:,\s\d{1,4}n?(?:[-–]\d{1,4}n?)?)*)(?:\s?ff?\.?)?\)?$"
 )
 _DIGIT = re.compile(r"\d")
-# As many characters can stand from the last digit on: `77n. ff.)**`
+# With what a line of an index can end, and as many characters can stand from its last digit on: `77n. ff.)**`
+_ENDS = frozenset("0123456789nf.)*_")
 _END = 12
 # As many characters can hold the pages of one line.
 _TAIL = 120
@@ -100,22 +101,28 @@ class _Run:
 
 def listed(blocks) -> set[str]:
     """The IDs of the blocks that are lines of contents or of an index."""
+    out: set[str] = set()
+    # Only a text with tabs can hold several entries. Most small files have fewer blocks than contents have lines.
+    if len(blocks) < _LEAST and not any("\t" in b.text for b in blocks if b.text):
+        return out
     entries, words = {}, {}
-    for i, b in enumerate(blocks):
-        text = b.text
-        if not text or b.kind not in _ENTRIES:
+    # Nearly every block has neither a tab nor such an end.
+    for i, text in [
+        (i, text) for i, b in enumerate(blocks) if (text := b.text) and (text[-1] in _ENDS or "\t" in text)
+    ]:
+        kind = blocks[i].kind
+        if kind not in _ENTRIES:
             continue
         if "\t" in text:
             if found := _entries(text):
                 entries[i] = found
         elif (
-            text[-1] in "0123456789nf.)*_"
-            and len(text) <= _SHORT
-            and b.kind != "table"
+            len(text) <= _SHORT
+            and kind != "table"
+            and _DIGIT.search(text, max(0, len(text) - _END))
             and (found := _word(text))
         ):
             words[i] = [found]
-    out: set[str] = set()
     if sum(map(len, entries.values())) < _LEAST and len(words) < _LEAST:
         return out
     known = _Known(blocks)
@@ -149,9 +156,7 @@ def _entries(text):
 
 
 def _word(text):
-    """The title and the pages of a line without a tab."""
-    if _DIGIT.search(text, max(0, len(text) - _END)) is None:
-        return None
+    """The title and the pages of a line without a tab that has a digit near its end."""
     text = text.strip(" *_")
     found = _LAST.search(text, max(0, len(text) - _TAIL))
     if found and any(map(str.isalpha, title := text[: found.start()])):

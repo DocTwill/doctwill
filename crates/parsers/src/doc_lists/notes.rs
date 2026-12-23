@@ -197,6 +197,11 @@ impl Notes {
         self.stand.is_some()
     }
 
+    /// The character that stands in for the references to notes, and where one note ends.
+    pub fn stand(&self) -> Option<char> {
+        self.stand
+    }
+
     /// Bring the references and the ends of the notes back into the finished document. Gives the
     /// marks that the authors chose.
     pub fn place(&mut self, ir: &mut DocumentIR) -> Marks {

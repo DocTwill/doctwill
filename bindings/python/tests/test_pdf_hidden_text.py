@@ -1349,6 +1349,13 @@ def test_a_drawn_word_can_begin_with_the_capital_of_one_of_its_letters(tmp_path)
     assert "Insides" in doctwill.load(path).content.split()
 
 
+def test_a_word_in_capitals_goes_with_its_drawn_line(tmp_path):
+    # Their small letters stand in the line with other shapes.
+    line = "side inside needs seeds end DINS"
+    path = _page(tmp_path / "page.pdf", *_behind(_drawn(72, 600, line), line))
+    assert line in doctwill.load(path).content
+
+
 def test_a_label_painted_twice_keeps_its_words(tmp_path):
     # The second clip takes a corner off the first letter, which still shows.
     label = "BT /F1 12 Tf 72 600 Td (O) Tj (ther) Tj ( fam) Tj (ilies) Tj ET\n"

@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[3]
 HOSTED = {
     ("ocr.md", 'ocr="gemini"'),
     ("ocr.md", "max_concurrency=8"),
+    ("ocr.md", 'doubt["read"]'),
     ("ocr.md", "OCRAgent.from_provider("),
     ("video.md", 'video="openai"'),
     ("video.md", 'doctwill.Video("openai", execution="client")'),

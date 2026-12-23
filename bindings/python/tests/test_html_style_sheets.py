@@ -1,5 +1,7 @@
 """What the style sheets in a web page or a mail take off the screen stays out of the text."""
 
+import time
+
 import doctwill
 import pytest
 
@@ -189,3 +191,18 @@ def test_many_rules_and_elements_take_little_time():
     doc = read("page.html", page(f"{rules}.off{{display:none}}", f'<b class="off">LEAK</b><p>SEEN</p>{body}'))
     assert "LEAK" not in doc.content
     assert doc.content.count("SEEN") >= 2
+
+
+def test_a_rule_that_wins_spares_the_weaker_ones():
+    """Each of 30,000 elements went through 60,000 rules that could not win any more."""
+
+    def seconds(name):
+        rules = ".a{display:none!important}" + f".{name}{{display:none}}" * 60_000
+        html = page(rules, "<p>SEEN</p>" + '<p class="a">LEAK</p>' * 30_000)
+        start = time.process_time()
+        content = read("page.html", html).content
+        assert "SEEN" in content and "LEAK" not in content
+        return time.process_time() - start
+
+    other, same = seconds("c"), seconds("a")
+    assert same < 3 * other + 1, (other, same)

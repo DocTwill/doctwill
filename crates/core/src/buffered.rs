@@ -67,7 +67,17 @@ impl Document {
             bytes += picture.data.capacity()
                 + picture.sha256.capacity()
                 + picture.media_type.capacity()
-                + source(&picture.source);
+                + picture.id.capacity()
+                + picture.object.capacity()
+                + picture.skip.as_ref().map_or(0, String::capacity)
+                + source(&picture.source)
+                + array(&picture.places);
+            for place in &picture.places {
+                bytes += source(&place.source)
+                    + place.alt.as_ref().map_or(0, String::capacity)
+                    + place.caption.as_ref().map_or(0, String::capacity)
+                    + place.bbox_pt.as_ref().map_or(0, json_bytes);
+            }
         }
         for block in &self.blocks {
             bytes += source(&block.source);
@@ -99,6 +109,22 @@ impl Document {
             for sent in &reading.sent {
                 bytes += sent.media_type.capacity();
             }
+            let found = &reading.found;
+            bytes += [&found.kind, &found.legibility]
+                .into_iter()
+                .flatten()
+                .map(String::capacity)
+                .sum::<usize>()
+                + array(&found.unsure)
+                + array(&found.values)
+                + array(&found.links)
+                + array(&found.boxes);
+            let words = (found.unsure.iter())
+                .flat_map(|d| [&d.read, &d.instead, &d.why])
+                .chain((found.values.iter()).flat_map(|v| [&v.label, &v.value, &v.unit, &v.series]))
+                .chain((found.links.iter()).flat_map(|l| [&l.from, &l.to, &l.words]))
+                .chain((found.boxes.iter()).flat_map(|b| [&b.label, &b.state]));
+            bytes += words.map(String::capacity).sum::<usize>();
         }
         bytes
     }

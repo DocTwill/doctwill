@@ -1252,7 +1252,7 @@ fn page(head: &str) -> bool {
 /// RFC 5322 header fields from the first line. Every message has at least the
 /// two that RFC 5322 requires (the date and the originator), and at least one
 /// field must be one that only mail uses.
-fn mail(head: &str) -> bool {
+pub(super) fn mail(head: &str) -> bool {
     const KNOWN: [&str; 18] = [
         "from",
         "to",

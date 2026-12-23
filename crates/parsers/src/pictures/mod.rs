@@ -542,15 +542,6 @@ fn bitmap_in_emf(bytes: &[u8]) -> Option<&[u8]> {
     Some(dib)
 }
 
-pub(crate) fn pdf_jpeg(bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
-    if bytes.len() > limits.max_media_bytes {
-        return Err(Error::Limit("max_media_bytes", limits.max_media_bytes));
-    }
-    quietly(|| raster(bytes, ImageFormat::Jpeg, limits))
-        .map_err(|_| invalid("JPEG decoder panicked"))?
-        .map(|p| p.image)
-}
-
 /// GIF logical screen and first frame each cause an allocation. No later
 /// frame is read, however many the file appends.
 fn gif(b: &[u8], limits: &Limits) -> Result<()> {

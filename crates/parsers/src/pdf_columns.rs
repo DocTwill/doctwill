@@ -11,6 +11,7 @@ use super::paint::{Bit, Cell, Group, Joint, Piece, Row, cell_text};
 use super::{ranks, several};
 use doctwill_core::{Merge, Shown, is_currency};
 use doctwill_pdf::layout::TextSpan;
+use doctwill_pdf::pipeline::converters::{clause, counts_on};
 use std::{collections::HashSet, ops::Range, sync::LazyLock};
 
 // How far the last row may stand from the place where a field which covers
@@ -261,6 +262,16 @@ fn layout(rows: &[Row], walls: &[f32]) -> Option<Vec<Column>> {
     }
 }
 
+/// How many rows have two fields in one of their columns.
+fn clashes(rows: &[Row]) -> usize {
+    let cols = layout(rows, &[]).unwrap_or_default();
+    let clash = |r: &&Row| {
+        let places: Vec<_> = r.cells.iter().map(|c| place(c, &cols)).collect();
+        places.windows(2).any(|pair| pair[1].0 <= pair[0].1)
+    };
+    rows.iter().filter(clash).count()
+}
+
 /// Columns that end at an upright rule. Texts on both sides of it can stand close to each other.
 fn walled(rows: &[Row], cols: Vec<Column>, walls: &[f32]) -> Vec<Column> {
     let mut out = Vec::with_capacity(cols.len());
@@ -473,20 +484,70 @@ pub(super) fn parted(words: &[(&str, Option<usize>)]) -> Option<Vec<(usize, Rang
     (values >= 2 && values * 3 >= parts.len() * 2).then_some(parts)
 }
 
+/// The parts of a run that holds a value and the text of the column beside it, which stand so close to each
+/// other as the words of one field do. The widest blank of the run parts them, and in both columns the other
+/// rows have texts and values of the same kind: `own` counts them for each column. Two such fields show each
+/// column where the table has few rows, `short`.
+fn beside(
+    texts: &[String],
+    places: &[Option<usize>],
+    gap: impl Fn(usize) -> f32,
+    own: &[[usize; 2]],
+    short: bool,
+) -> Option<Vec<(usize, Range<usize>)>> {
+    /// So many other fields show the two columns.
+    const KNOWN: usize = 3;
+    let at = (1..texts.len()).max_by(|a, b| gap(*a).total_cmp(&gap(*b)))?;
+    let side = |words: Range<usize>| {
+        let column = places[words.start]?;
+        let same = places[words.clone()].iter().all(|k| *k == Some(column));
+        let value = amount(&texts[words.clone()].join(" "));
+        same.then_some((column, value, own[column][usize::from(value)]))
+    };
+    let (left, right) = (side(0..at)?, side(at..texts.len())?);
+    let known = left.2.min(right.2) >= 1 + usize::from(short) && left.2 + right.2 >= KNOWN;
+    (known && left.0 < right.0 && left.1 != right.1)
+        .then(|| vec![(left.0, 0..at), (right.0, at..texts.len())])
+}
+
 /// The rows with each value of a field over several columns in a field of its own, if there is such
 /// a field.
 pub(super) fn divided<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
-    let runs = runs(rows);
-    let rows = runs.as_deref().unwrap_or(rows);
-    let cols = (!shared(rows)).then(|| ranked(rows)).flatten();
-    let touching = cols.and_then(|cols| ranks::divided(rows, &cols));
-    touching.or(runs)
+    let out = valued(rows);
+    let own = out.as_deref().unwrap_or(rows);
+    // The columns of the other rows can change with a new field, so that two values share one.
+    let pairs = runs(own, Run::Pair).filter(|pairs| clashes(pairs) <= clashes(own));
+    // A label over two columns can have hidden where they part.
+    let again = pairs.as_deref().and_then(valued);
+    again.or(pairs).or(out)
+}
+
+/// The rows with each value of a field that holds nothing else in a field of its own.
+fn valued<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
+    let values = runs(rows, Run::Values);
+    let own = values.as_deref().unwrap_or(rows);
+    let cols = (!shared(own)).then(|| ranked(own)).flatten();
+    let touching = cols.and_then(|cols| ranks::divided(own, &cols));
+    touching.or(values)
+}
+
+/// What a run of text over several columns holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Run {
+    /// Values of several columns.
+    Values,
+    /// A value, and the text of the column before it or behind it.
+    Pair,
 }
 
 /// The rows with each value of a run over several columns in a field of its own, if there is such
-/// a run. The other rows show where the columns are.
-fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
-    let run = |c: &Cell| matches!(&c.lines[..], [line] if line.counts());
+/// a run of this kind. The other rows show where the columns are.
+fn runs<'a>(rows: &[Row<'a>], kind: Run) -> Option<Vec<Row<'a>>> {
+    let run = |c: &Cell| match &c.lines[..] {
+        [line] if kind == Run::Values => line.counts(),
+        [line] => line.names_value(),
+        _ => false,
+    };
     if !rows.iter().flat_map(|r| &r.cells).any(run) {
         return None;
     }
@@ -497,8 +558,18 @@ fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
     let others = rows.iter().map(|r| Row {
         cells: r.cells.iter().filter(|c| !over(c)).cloned().collect(),
     });
-    let columns = columns(&others.collect::<Vec<_>>())?;
-    let parts = |c: &Cell<'a>| {
+    let others: Vec<Row> = others.collect();
+    let columns = columns(&others)?;
+    // How many texts and how many values stand in one column alone.
+    let mut own = vec![[0_usize; 2]; columns.len()];
+    for c in others.iter().flat_map(|r| &r.cells) {
+        let (first, last) = place(c, &columns);
+        if first == last {
+            own[first][usize::from(amount(&cell_text(c)))] += 1;
+        }
+    }
+    // `valued`: the row has a number in a column of its own, so it is no row of names.
+    let parts = |c: &Cell<'a>, valued: bool| {
         let words = c.lines[0].words()?;
         let texts: Vec<String> = words.iter().map(Piece::text).collect();
         let only = |word: &Piece| {
@@ -506,8 +577,17 @@ fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
             let mut under = (0..columns.len()).filter(|&k| under(&columns[k]));
             under.next().filter(|_| under.next().is_none())
         };
-        let places = texts.iter().map(|t| t.as_str()).zip(words.iter().map(only));
-        let parts = parted(&places.collect::<Vec<_>>())?;
+        let places: Vec<Option<usize>> = words.iter().map(only).collect();
+        let parts = match kind {
+            Run::Values => {
+                let places = texts.iter().map(|t| t.as_str()).zip(places);
+                parted(&places.collect::<Vec<_>>())?
+            }
+            Run::Pair => {
+                let gap = |at: usize| words[at].x0 - words[at - 1].x1;
+                beside(&texts, &places, gap, &own, rows.len() < 5).filter(|_| valued)?
+            }
+        };
         let field = |(at, part): (usize, Range<usize>)| {
             let bits = words[part].iter().flat_map(|word| word.bits.clone());
             (at, Cell::of(vec![c.lines[0].with(bits.collect())]))
@@ -518,6 +598,8 @@ fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         let mut cells = Vec::with_capacity(r.cells.len());
+        let number = |c: &Cell| !over(c) && Shown::of(&cell_text(c)) == Shown::Number;
+        let valued = r.cells.iter().any(number);
         for (i, c) in r.cells.iter().enumerate() {
             // No other field of the row stands over one of the columns.
             let free = |parts: &Vec<(usize, Cell)>| {
@@ -526,7 +608,7 @@ fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
                 before.is_none_or(|k| k < parts[0].0)
                     && after.is_none_or(|k| k > parts[parts.len() - 1].0)
             };
-            match over(c).then(|| parts(c)).flatten().filter(free) {
+            match over(c).then(|| parts(c, valued)).flatten().filter(free) {
                 Some(parts) => {
                     any = true;
                     cells.extend(parts.into_iter().map(|part| part.1));
@@ -547,20 +629,24 @@ pub(super) enum Grid {
     /// share. Nothing on the page divides such fields but the space between
     /// them: each row is a line of its own.
     Lines,
+    /// The lines of a text in a narrow column, see [`spread`].
+    Text,
 }
 
 /// A table, lines, or nothing. The first rows are a `head` whose columns the others show, `text`
 /// writes a field, and `edges` are the lines around the rows. The columns stand between the upright
-/// rules `walls` of a grid, if there is one.
+/// rules `walls` of a grid, if there is one. `clauses`: those of a contract are a list, as in `marked`.
 pub(super) fn grid(
     rows: &[Row],
     head: usize,
     edges: &Edges,
-    walls: &[f32],
+    (walls, clauses): (&[f32], bool),
     text: impl Fn(&Cell) -> String,
 ) -> Option<Grid> {
     let body = &rows[head..];
-    if listing(body) && !ruled(body, walls) || sums(body) || spread(body) {
+    let is_text = spread(body);
+    let several = body.iter().all(|r| r.cells.len() > 1);
+    if listing(body, clauses) && !ruled(body, walls) || sums(body) || is_text && several {
         return None;
     }
     let chart = if head == 0 && walls.is_empty() {
@@ -579,9 +665,13 @@ pub(super) fn grid(
         if paragraphs(body) {
             return None;
         }
-        return Some(Grid::Table(Body::Table(fields, merges)));
+        return Some(match is_text {
+            true => Grid::Text,
+            false => Grid::Table(Body::Table(fields, merges)),
+        });
     }
-    (wide(body) && !justified(body)).then_some(Grid::Lines)
+    let lines = if is_text { Grid::Text } else { Grid::Lines };
+    (wide(body) && !justified(body)).then_some(lines)
 }
 
 /// The amount that a figure stands for, without its currency or unit.
@@ -645,22 +735,34 @@ fn bars(rows: &[Row]) -> Option<Vec<Column>> {
 /// edges. A first line can be set in. The gaps in the rows of a list stand below each other, those in
 /// a text do not.
 fn justified(rows: &[Row]) -> bool {
+    parted_anew(rows.iter()) && filled(rows).all(|fills| fills)
+}
+
+/// For each row whether it fills the space between the outer edges of those with several fields, or
+/// of all if there are none.
+fn filled(rows: &[Row]) -> impl Iterator<Item = bool> {
     let ends = |r: &Row| (r.cells[0].x0, r.cells[r.cells.len() - 1].x1);
     let left = rows.iter().map(|r| ends(r).0).fold(f32::MAX, f32::min);
-    let right = rows.iter().map(|r| ends(r).1).fold(f32::MIN, f32::max);
-    let fills = |r: &Row| {
+    let several = rows.iter().any(|r| r.cells.len() > 1);
+    let wide = rows.iter().filter(move |r| !several || r.cells.len() > 1);
+    let right = wide.map(|r| ends(r).1).fold(f32::MIN, f32::max);
+    rows.iter().map(move |r| {
         let (x0, x1) = ends(r);
-        x0 - left < 3. * r.em() && right - x1 < 0.5 * r.em()
-    };
+        x0 - left < 3. * r.em() && (right - x1).abs() < 0.5 * r.em()
+    })
+}
+
+/// Whether most gaps of the rows stand elsewhere than those of the row above.
+fn parted_anew<'a>(rows: impl Iterator<Item = &'a Row<'a>> + Clone) -> bool {
     let (mut all, mut below) = (0, 0);
-    for pair in rows.windows(2) {
-        let near = |a: f32, b: f32| (a - b).abs() < 0.2 * pair[1].em();
-        for (x0, x1) in gaps(&pair[1]) {
+    for (above, row) in rows.clone().zip(rows.skip(1)) {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.2 * row.em();
+        for (x0, x1) in gaps(row) {
             all += 1;
-            below += usize::from(gaps(&pair[0]).any(|gap| near(gap.0, x0) || near(gap.1, x1)));
+            below += usize::from(gaps(above).any(|gap| near(gap.0, x0) || near(gap.1, x1)));
         }
     }
-    2 * below <= all && rows.iter().all(fills)
+    2 * below <= all
 }
 
 /// Where the gaps between the first fields of a row begin and end.
@@ -669,8 +771,23 @@ fn gaps(row: &Row) -> impl Iterator<Item = (f32, f32)> {
     gaps.take(heads::MAX_ROWS)
 }
 
+/// Whether a word begins with a small letter, or with two behind an opening sign: "(b)" and "(n=12)"
+/// stand in tables.
+fn is_small(word: &str) -> bool {
+    let bare = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let letters = if bare.len() < word.len() { 2 } else { 1 };
+    bare.chars()
+        .take_while(|c| c.is_lowercase())
+        .take(letters)
+        .count()
+        == letters
+}
+
 /// Whether rows are justified lines of a few words, each of which stands as a field. The space between
 /// the words of such a line is the same, and most of them begin with a small letter.
+///
+/// A line of more words between them is in one piece. One that fills the column, or a short one that
+/// ends a sentence, shows that all are lines of its text. One justified line alone shows nothing.
 fn spread(rows: &[Row]) -> bool {
     let even = |r: &Row| {
         let gaps = r.cells.windows(2).map(|w| w[1].x0 - w[0].x1);
@@ -679,19 +796,33 @@ fn spread(rows: &[Row]) -> bool {
         });
         most < 1.3 * least
     };
-    if !justified(rows) || !rows.iter().all(even) {
-        return false;
-    }
-    let words = rows.iter().flat_map(|r| &r.cells).map(cell_text);
+    let (mut lines, mut whole, mut shown) = (0, 0, 0);
     let (mut all, mut small) = (0, 0);
-    for word in words {
-        if word.trim().contains(char::is_whitespace) {
+    for (row, fills) in rows.iter().zip(filled(rows)) {
+        if let [one] = &row.cells[..] {
+            let words = cell_text(one);
+            let full = fills && words.trim().contains(char::is_whitespace);
+            whole += 1;
+            shown += usize::from(full || words.trim().ends_with(['.', '!', '?', '…']));
+            continue;
+        }
+        if !fills || !even(row) {
             return false;
         }
-        all += 1;
-        small += usize::from(word.trim().starts_with(char::is_lowercase));
+        lines += 1;
+        for word in row.cells.iter().map(cell_text) {
+            if word.trim().contains(char::is_whitespace) {
+                return false;
+            }
+            all += 1;
+            small += usize::from(is_small(word.trim()));
+        }
     }
-    2 * small > all
+    let is_text = whole == 0 && lines > 0 || shown > 0 && lines > 1;
+    let mut stretched: Vec<&Row> = rows.iter().filter(|r| r.cells.len() > 1).collect();
+    // The same words again have their gaps at the same places.
+    stretched.dedup_by_key(|r| r.cells.iter().map(cell_text).collect::<Vec<_>>());
+    is_text && 2 * small > all && parted_anew(stretched.iter().copied())
 }
 
 /// How many of the rows above a table, the last ones, are its head. `limit` is the baseline of the
@@ -949,7 +1080,7 @@ pub(super) fn headed(groups: Vec<Group>) -> Vec<Group> {
     for g in groups {
         let head = out.last().filter(|head| checks > 0 && above(head, &g));
         // Values of one run are not under one name.
-        let parted = head.and_then(|_| runs(&g.rows));
+        let parted = head.and_then(|_| runs(&g.rows, Run::Values));
         let body = parted.as_deref().unwrap_or(&g.rows);
         if let Some(head) = head.filter(|head| names(&head.rows[head.rows.len() - 1], body)) {
             checks -= 1;
@@ -986,12 +1117,12 @@ pub(super) fn holds(rows: &[Row]) -> bool {
         let edges = Edges::of(&[], 0);
         assign(rows, 0, &cols, &edges, |_| String::new()).is_some()
     };
-    !listing(rows) && corridors(rows).is_some_and(table)
+    !listing(rows, true) && corridors(rows).is_some_and(table)
 }
 
 /// How many columns some rows have, if they are a table.
 pub(super) fn count(rows: &[Row]) -> Option<usize> {
-    match grid(rows, 0, &Edges::of(&[], 0), &[], |_| String::new()) {
+    match grid(rows, 0, &Edges::of(&[], 0), (&[], true), |_| String::new()) {
         Some(Grid::Table(Body::Table(fields, _))) => fields.first().map(Vec::len),
         _ => None,
     }
@@ -1050,18 +1181,55 @@ fn pairs<'a, 'b>(rows: &'b [Row<'a>]) -> Option<Vec<&'b Row<'a>>> {
     (two * 10 >= multi.len() * 8).then_some(multi)
 }
 
-/// Whether rows are items with a sign or a number before each. A year with an amount is none.
-pub(super) fn marked(rows: &[Row]) -> bool {
+/// Whether rows are items with a sign or a number before each. A year with an amount is none. The clauses of
+/// a contract are items as well, if `counts` says so.
+pub(super) fn marked(rows: &[Row], counts: bool) -> bool {
     let text = |r: &Row, k: usize| cell_text(&r.cells[k]);
     let year = |r: &Row| Shown::of(&text(r, 0)) == Shown::Year && amount(&text(r, 1));
     let item = |r: &&&Row| enumerator(&text(r, 0)) && !year(r);
-    pairs(rows).is_some_and(|rows| rows.iter().filter(item).count() * 10 >= rows.len() * 8)
+    // The clauses of a contract say something: at least half of them are sentences. Numbers and names alone
+    // are contents or a list of papers, and a row with more fields is one of a table.
+    let clauses = |rows: &[&Row]| {
+        let said = |r: &&&Row| {
+            let text = text(r, 1);
+            let end = text.trim_end_matches(['"', '”', '’', ')', '*', ' ']);
+            end.ends_with(['.', ';', ':', ',', '?', '!'])
+        };
+        let two = rows.iter().all(|r| r.cells.len() == 2);
+        if !counts || !two || rows.iter().filter(said).count() * 2 < rows.len() {
+            return 0;
+        }
+        let words = |r: &&&Row| !amount(&text(r, 1));
+        let numbers = rows
+            .iter()
+            .filter(words)
+            .filter_map(|r| clause(&text(r, 0)));
+        counted(&numbers.collect::<Vec<_>>())
+    };
+    pairs(rows).is_some_and(|rows| {
+        let items = rows.iter().filter(item).count() + clauses(&rows);
+        items * 10 >= rows.len() * 8
+    })
+}
+
+/// How many numbers of several parts count on from the one before or to the one behind, as those of
+/// clauses do. Decimals in a column do not.
+fn counted(numbers: &[Vec<u16>]) -> usize {
+    let next: Vec<bool> = numbers
+        .windows(2)
+        .map(|n| counts_on(&n[0], &n[1]))
+        .collect();
+    let beside = |n: usize| next.get(n) == Some(&true) || n > 0 && next[n - 1];
+    (0..numbers.len())
+        .filter(|&n| numbers[n].len() > 1 && beside(n))
+        .count()
 }
 
 // Numbered or bulleted items, and labels beside paragraphs, are prose.
-fn listing(rows: &[Row]) -> bool {
+fn listing(rows: &[Row], clauses: bool) -> bool {
     let long = |r: &&&Row| r.cells.iter().any(|c| c.length() > 240);
-    marked(rows) || pairs(rows).is_some_and(|r| r.iter().filter(long).count() * 2 >= r.len())
+    marked(rows, clauses)
+        || pairs(rows).is_some_and(|r| r.iter().filter(long).count() * 2 >= r.len())
 }
 
 /// Whether an upright rule stands between the first two texts of most rows. Numbers and words are
@@ -1189,10 +1357,11 @@ fn paragraphs(rows: &[Row]) -> bool {
 /// The items of a list among rows that are no table for it. Each has its sign or number in a field of
 /// its own, or stands below a sentence in the field of the sentence.
 pub(super) fn items(rows: &[Row]) -> usize {
-    if !listing(rows) {
+    if !listing(rows, true) {
         return 0;
     }
-    let own = |r: &&Row| r.cells.len() >= 2 && enumerator(&cell_text(&r.cells[0]));
+    let named = |text: String| enumerator(&text) || clause(&text).is_some();
+    let own = |r: &&Row| r.cells.len() >= 2 && named(cell_text(&r.cells[0]));
     let below = |l: &&Piece| match &l.bits[..] {
         [sign, text, ..] => text.x0 - sign.x1 > 0.4 * l.em && enumerator(sign.text.trim()),
         _ => false,
@@ -1226,7 +1395,7 @@ fn unnumbered(rows: &[Row], start: usize, end: usize) -> (usize, usize) {
     };
     let last = (first..=end).rfind(own).unwrap_or(first);
     let less = (first, last) != (start, end) && first < last;
-    if less && !listing(&rows[start..=end]) {
+    if less && !listing(&rows[start..=end], true) {
         (first, last + 1)
     } else {
         all
@@ -2246,6 +2415,65 @@ mod tests {
         assert_eq!(page(["2003", "2004", "2005", "2006"])[1], "2004|11,785");
         assert_eq!(page(["•"; 4]), [""; 0]);
         assert_eq!(page(["1.", "2.", "3.", "4."]), [""; 0]);
+    }
+
+    #[test]
+    fn the_numbers_of_clauses_are_no_column_of_a_table() {
+        let page = |numbers: [&'static str; 5]| {
+            let texts = [
+                "The buyer pays within a month.",
+                "The seller sends the goods.",
+                "Both parties keep the terms secret.",
+                "Duties of the buyer",
+                "The buyer names a person.",
+            ];
+            let rows: Vec<_> = (0..5)
+                .map(|n| [(numbers[n], 72.), (texts[n], 120.)])
+                .collect();
+            table(&rows.iter().map(|row| &row[..]).collect::<Vec<_>>()).len()
+        };
+        assert_eq!(page(["3.5", "3.6", "3.7", "4.", "4.1"]), 0);
+        assert_eq!(page(["2.b.1", "2.b.2", "2.b.3", "2.c", "2.c.1"]), 0);
+        // Decimals do not count on.
+        assert_eq!(page(["3.5", "2.8", "3.1", "4.7", "1.9"]), 5);
+        // Names alone are contents or a list of papers.
+        let papers = [
+            ("3.1", "Certificate of the company"),
+            ("3.2", "Change of the certificate"),
+            ("3.3", "Rules of the company"),
+            ("4.1", "Plan for the shares"),
+        ];
+        let rows: Vec<_> = papers
+            .iter()
+            .map(|(n, name)| [(*n, 72.), (*name, 120.)])
+            .collect();
+        assert_eq!(
+            table(&rows.iter().map(|row| &row[..]).collect::<Vec<_>>()).len(),
+            4
+        );
+        // And so are the steps of a plan, where some rows name the aim before them.
+        let step = |n, text| vec![(n, 300.), (text, 340.)];
+        let aim = |n, text, row: Vec<_>| [vec![(n, 72.), (text, 112.)], row].concat();
+        let plan = [
+            aim(
+                "2.3",
+                "Better paths",
+                step("2.3.1", "Build a path to the mill."),
+            ),
+            step("2.3.2", "Mend the path at the river."),
+            step("2.3.3", "Put up signs at each gate."),
+            step("2.3.4", "Cut the trees beside it."),
+            step("2.3.5", "Count those who come."),
+            aim(
+                "2.4",
+                "Old houses",
+                step("2.4.1", "Make a list of the houses."),
+            ),
+        ];
+        assert_eq!(
+            table(&plan.iter().map(|row| &row[..]).collect::<Vec<_>>()).len(),
+            6
+        );
     }
 
     #[test]

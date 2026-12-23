@@ -698,10 +698,10 @@ def test_letters_of_a_word_97_file_in_a_style_for_letters(tmp_path):
 
 
 def test_two_styles_of_a_word_97_file_with_one_name(tmp_path):
-    """Nobody can tell which of the two a paragraph has, so that it is not set apart."""
+    """Only the letters tell which of the two a paragraph has."""
     rows = [(MEASURED, 0), ("Piles", 1), (MEASURED, 0), ("Two of the gates", 2), (MEASURED, 0)]
     path, mine = tmp_path / "quay.doc", (4094, "Mine", 0, BOLD)
-    assert headings(path, rows, [mine, (4094, "Mine", 0, b"")]) == []
+    assert headings(path, rows, [mine, (4094, "Mine", 0, b"")]) == ["Piles"]
     assert headings(path, rows, [mine, mine]) == ["Piles", "Two of the gates"]
 
 
@@ -740,7 +740,7 @@ def test_letters_of_a_word_97_file_that_are_the_opposite_of_their_style(tmp_path
         ("Both of them are made of wood, as the others are.", 2, NOT_AS_SLANTED, ""),
         ("The harbour master closes the road to the quay.", 0, NOT_AS_BOLD, "**"),
         ("New piles come in the spring of the next year.", 0, NOT_AS_SLANTED, "*"),
-        ("The gates stay open for those who work there.", 1, NOT_AS_SLANTED, "*"),
+        ("The gates stay open for those who work there.", 1, NOT_AS_SLANTED, "***"),
     ]
     runs = [(f"{text}\r", look) for text, _, look, _ in lines]
     styles = [(0, "Normal", 0xFFF, USUAL), (4094, "Mine", 0, BOLD), (4094, "Other", 0, slanted)]

@@ -294,21 +294,42 @@ fn identifies_ot1(w: &[f64; 256]) -> bool {
         && (w[28] == 0.0 || w[28] == o)
 }
 
+/// The slot whose character is the name of a glyph.
+pub(super) fn slot_of(name: &str) -> Option<u8> {
+    match name.as_bytes() {
+        [slot] => Some(*slot),
+        [b'#', _, _] => u8::from_str_radix(name.get(1..)?, 16).ok(),
+        _ => None,
+    }
+}
+
+/// The sign that TeX's letters for formulas have in a slot, besides the letters themselves.
+fn formula_sign(slot: u8) -> Option<char> {
+    const GREEK: &str = "ΓΔΘΛΞΠΣΥΦΨΩαβγδϵζηθικλμνξπρστυϕχψωεϑϖϱςφ";
+    match slot {
+        ..=0x27 => GREEK.chars().nth(slot.into()),
+        b'0'..=b'9' | b'<' | b'>' => Some(slot.into()),
+        b':' => Some('.'),
+        b';' => Some(','),
+        b'=' => Some('/'),
+        b'?' => Some('⋆'),
+        b'@' => Some('∂'),
+        b'`' => Some('ℓ'),
+        _ => None,
+    }
+}
+
 /// Modified by DocTwill: the signs of a bitmap font whose glyphs are named by the character of
 /// their slot, /a and /3 and /, as old versions of dvips do. Distiller writes /#0C for a control
 /// character. The letters are names of glyphs as well, and only the others need this.
 pub(super) fn signs_by_name(
     names: &HashMap<u8, String>,
     width: impl Fn(u8) -> Option<f32>,
+    is_of_formulas: bool,
 ) -> HashMap<u8, String> {
-    let slot = |name: &str| match name.as_bytes() {
-        [slot] => Some(*slot),
-        [b'#', _, _] => u8::from_str_radix(name.get(1..)?, 16).ok(),
-        _ => None,
-    };
     let slots: HashMap<u8, u8> = names
         .iter()
-        .filter_map(|(code, name)| Some((*code, slot(name)?)))
+        .filter_map(|(code, name)| Some((*code, slot_of(name)?)))
         .collect();
     let letters = || slots.iter().filter(|(_, slot)| slot.is_ascii_alphabetic());
     // Numbers of glyphs, also those with the letters A to F, do not stand at their own codes.
@@ -333,6 +354,7 @@ pub(super) fn signs_by_name(
         .iter()
         .any(|(code, slot)| joined(*code, *slot).is_some());
     let text = |code: u8, slot: u8| match slot {
+        _ if is_of_formulas => formula_sign(slot).map(String::from),
         b'0'..=b'9' => Some(char::from(slot).to_string()),
         _ if !is_text => None,
         b'!'

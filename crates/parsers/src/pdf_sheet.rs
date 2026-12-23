@@ -6,7 +6,7 @@ use doctwill_pdf::{
     structure::McidScope,
 };
 use serde_json::{Value, json};
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 /// Pages beyond these sizes are drawings or damaged. They give no evidence.
 const MAX_SPANS: usize = 12_000;
@@ -94,7 +94,7 @@ pub struct Frame {
     /// From the top of the page to its bottom.
     pub lines: Vec<Line>,
     pub boxes: Vec<Area>,
-    edges: [OnceCell<Vec<Area>>; 2],
+    edges: [OnceLock<Vec<Area>>; 2],
 }
 
 /// A glyph without text on a line of the page.

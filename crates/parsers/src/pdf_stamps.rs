@@ -8,6 +8,7 @@ use doctwill_pdf::TurnedLines;
 use doctwill_pdf::geometry::Rect;
 use doctwill_pdf::layout::{TextSpan, TurnedLine, is_slanted};
 use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 /// Space between a line up the side of a page and its text, in em. The label of an axis stands at the
 /// numbers of its chart.
@@ -22,12 +23,12 @@ const INNER: f32 = 0.05;
 /// The marks of all pages, as far as they were asked for.
 pub struct Stamps {
     lines: TurnedLines,
-    marks: Vec<OnceCell<Vec<Mark>>>,
+    marks: Vec<OnceLock<Vec<Mark>>>,
 }
 
 impl Stamps {
     pub fn new(lines: TurnedLines) -> Self {
-        let marks = lines.iter().map(|_| OnceCell::new()).collect();
+        let marks = lines.iter().map(|_| OnceLock::new()).collect();
         Self { lines, marks }
     }
 

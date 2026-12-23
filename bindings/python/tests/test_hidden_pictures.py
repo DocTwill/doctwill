@@ -89,6 +89,11 @@ class Reader:
 def read(name, data, **options):
     reader = Reader()
     doc = doctwill.load_bytes(name, data, ocr=reader, **options)
+    if not options:
+        # A caller who asks for the pictures gets the same ones, and no hidden one either.
+        given = doctwill.load_bytes(name, data, extract_images=True).images
+        sent = {"img-" + one["sha256"][:12] for one in readings(doc) if one["status"] == "read"}
+        assert {image["id"] for image in given if "skip" not in image} == sent
     return doc, reader
 
 
