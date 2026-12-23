@@ -14,6 +14,7 @@ const FALLS: usize = 8;
 /// page behind it, as in an entry of a table of contents. `before` tells whether the text stands
 /// behind such a row.
 pub fn leaders(text: &str, before: bool) -> (bool, bool) {
+    let text = several(text).map_or(text, |(end, _)| &text[..end]);
     let mut rest = text.trim_end_matches(char::is_alphanumeric);
     let number = &text[rest.len()..];
     let digits = number.ends_with(char::is_numeric);
@@ -41,6 +42,48 @@ pub fn leaders(text: &str, before: bool) -> (bool, bool) {
     };
     let whole = row.whole() || text.chars().any(|c| row.goes_on(c));
     (whole, whole && !number.is_empty())
+}
+
+/// The pages that an entry can have: a line of numbers is none.
+const PAGES: usize = 32;
+
+/// Where the first of several numbers of pages ends with which a text ends, and where it begins:
+/// "18 – 19", "78, 181", "47 + 103". An amount has no blank behind its comma, and a range rises.
+fn several(text: &str) -> Option<(usize, usize)> {
+    let blank = |c: char| c.is_whitespace() || c == '\u{ad}';
+    // The text before the number that it ends with, and the number.
+    let last = |text: &str| {
+        let rest = text.trim_end_matches(|c: char| c.is_ascii_digit());
+        let number = &text[rest.len()..];
+        let page = (1..=PART).contains(&number.len());
+        page.then(|| Some((rest.len(), number.parse::<u32>().ok()?)))?
+    };
+    let (mut at, mut value) = last(text)?;
+    let mut found = None;
+    for _ in 1..PAGES {
+        let before = text[..at].trim_end_matches(blank);
+        let Some(sign) = before.chars().next_back() else {
+            return found;
+        };
+        let apart = before.len() < at;
+        let rest = &before[..before.len() - sign.len_utf8()];
+        let end = rest.trim_end_matches(blank).len();
+        let Some((from, first)) = last(&text[..end]) else {
+            return found;
+        };
+        let joined = match sign {
+            '-' | '–' => apart && end < rest.len() && first < value,
+            ',' => apart,
+            '+' | '&' => true,
+            _ => false,
+        };
+        if !joined {
+            return found;
+        }
+        found = Some((end, from));
+        (at, value) = (from, first);
+    }
+    found
 }
 
 /// Whether a capital right behind the leaders is the letter of an annex: "Glossary ..... D". Behind
@@ -103,6 +146,7 @@ pub fn values(line: &str) -> impl Iterator<Item = usize> + '_ {
 /// ("1,204", "3.50") is a value and no page. A roman number has no value here.
 fn page(text: &str) -> Option<(&str, Option<u32>)> {
     let text = text.trim_end();
+    let text = several(text).map_or(text, |(end, _)| &text[..end]);
     let title = text.trim_end_matches(char::is_alphanumeric);
     let number = &text[title.len()..];
     if number.ends_with(char::is_numeric) && number.chars().count() > PART {
@@ -122,6 +166,10 @@ fn page(text: &str) -> Option<(&str, Option<u32>)> {
 /// The first page stands for a range of pages. A roman number has no value here.
 pub fn number(text: &str) -> Option<(&str, Option<u32>)> {
     let text = text.trim_matches(|c: char| c == '*' || c.is_whitespace());
+    let text = match several(text) {
+        Some((end, 0)) => &text[..end],
+        _ => text,
+    };
     let digits = |t: &str| (1..=PART).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit());
     if digits(text) {
         return Some(("", text.parse().ok()));
@@ -285,6 +333,30 @@ fn emphasis(mut open: bool, last: char, row: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::{brief, entry, leaders, led, listed, values};
+
+    #[test]
+    fn an_entry_can_have_several_pages() {
+        for (text, want) in [
+            ("Complaints ......... 18 – 19", "Complaints\t18 – 19"),
+            ("The Mill ........... 78, 181", "The Mill\t78, 181"),
+            ("**COSMO ............. 47 + 103**", "**COSMO\t47 + 103**"),
+            (
+                "The Bakery ........ 3, 14, 15 - 17",
+                "The Bakery\t3, 14, 15 - 17",
+            ),
+        ] {
+            assert_eq!(brief(text).as_deref(), Some(want));
+        }
+        for text in [
+            "The Mill ........... 1,204",
+            "The Mill ........... 19 – 18",
+            "The Mill ........... 380 / 610",
+            "Call ............... 419 896 – 2337 – 3",
+            "The sum of 78, 181",
+        ] {
+            assert!(!entry(text), "{text}");
+        }
+    }
 
     #[test]
     fn a_tab_stands_for_the_leaders_of_an_entry() {

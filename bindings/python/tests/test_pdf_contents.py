@@ -264,3 +264,14 @@ def test_a_number_can_stand_right_behind_a_long_title(tmp_path):
     name, *found = page(tmp_path, ["Contents", *(entry(*line) for line in lines)], step=26)
     assert name == "Contents"
     assert found == [f"{title}\t{n}" for title, n in lines]
+
+
+def test_an_entry_can_lead_to_several_pages(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    pages = ["3", "18 – 19", "78, 181", "12", "47 + 103", "104"]
+    lines = [entry(title, page) for title, page in zip(TITLES * 2, pages)]
+    for i, line in enumerate(lines):
+        canvas.drawRightString(RIGHT, 760 - 14 * i, line)
+    canvas.save()
+    assert blocks(tmp_path) == [f"{title}\t{page}" for title, page in zip(TITLES * 2, pages)]
