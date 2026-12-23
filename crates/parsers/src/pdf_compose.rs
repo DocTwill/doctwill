@@ -3127,7 +3127,8 @@ pub(super) fn recover(
         let text = (better.as_ref())
             .and_then(|order| turned::reordered(view, &parts, &order.places, evidence.body));
         if let Some(text) = text.filter(|text| text != view) {
-            return tables(parts, Some(text));
+            let titled = titles_first(&text, &parts);
+            return tables(parts, titled.or(Some(text)));
         }
         // The view cannot be brought into that order: the page as it was painted has it, if nothing else is worse.
         let painted = better.is_some_and(|order| order.painted);
