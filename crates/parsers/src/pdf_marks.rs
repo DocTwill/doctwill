@@ -1113,38 +1113,29 @@ impl<'t> Line<'t> {
                 Sort::Stars(shown) if *shown < range.len() => {
                     let row = range.start + shown..range.end;
                     let (begins, ends) = self.sides(&row);
-                    let is = |held: &Held| open.last() == Some(held);
-                    // `*` beside `**` and stars of the page beside ours are read by other rules.
-                    let known = match row.len() {
-                        _ if *shown > 0 || begins == ends => false,
-                        1 if ends => is(&Held::Italic) && !open.contains(&Held::Bold),
-                        2 if ends => is(&Held::Bold) && !open.contains(&Held::Italic),
-                        3 if ends => {
-                            let last = open.len().checked_sub(2).map(|n| &open[n..]);
-                            last.is_some_and(|last| !last.contains(&Held::Pair))
-                        }
-                        1 | 2 => {
-                            let more = !open.contains(&Held::Bold) && !open.contains(&Held::Italic);
-                            open.push(if row.len() == 1 {
-                                Held::Italic
-                            } else {
-                                Held::Bold
-                            });
-                            if !more {
-                                return false;
+                    let has = |held| open.contains(&held);
+                    let is = |held| open.last() == Some(&held);
+                    // A row that could do both ends what is open, if that has as many stars. `*` beside `**` and
+                    // stars of the page beside ours are read by other rules.
+                    let ends = ends
+                        && match row.len() {
+                            1 => is(Held::Italic) && !has(Held::Bold),
+                            2 => is(Held::Bold) && !has(Held::Italic),
+                            3 => {
+                                let last = open.len().checked_sub(2).map(|n| &open[n..]);
+                                last.is_some_and(|last| !last.contains(&Held::Pair))
                             }
-                            continue;
-                        }
-                        3 if open.iter().all(|held| *held == Held::Pair) => {
-                            open.extend([Held::Bold, Held::Italic]);
-                            continue;
-                        }
-                        _ => false,
-                    };
-                    if !known {
-                        return false;
+                            _ => false,
+                        };
+                    let free = !has(Held::Bold) && !has(Held::Italic);
+                    match row.len() {
+                        _ if *shown > 0 => return false,
+                        n if ends => open.truncate(open.len() - n.div_ceil(2)),
+                        1 if begins && free => open.push(Held::Italic),
+                        2 if begins && free => open.push(Held::Bold),
+                        3 if begins && free => open.extend([Held::Bold, Held::Italic]),
+                        _ => return false,
                     }
-                    open.truncate(open.len() - row.len().div_ceil(2));
                 }
                 _ => {}
             }
@@ -1405,6 +1396,15 @@ mod tests {
             (
                 "H<sub>2</sub>O and* i<sup>th</sup>* item",
                 "H<sub>2</sub>O and *i<sup>th</sup>* item",
+            ),
+            // These could also begin marked text. They end what is open, so they are right.
+            (
+                "the *E<sub>y</sub>*(*x*,*y*) of it",
+                "the *E<sub>y</sub>*(*x*,*y*) of it",
+            ),
+            (
+                "**r<sup>2</sup>**, *n<sub>i</sub>*(**2**)",
+                "**r<sup>2</sup>**, *n<sub>i</sub>*(**2**)",
             ),
         ] {
             assert_eq!(ours(text), wanted, "{text}");
