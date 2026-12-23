@@ -113,3 +113,78 @@ def test_the_codes_of_zapf_dingbats_have_the_signs_that_adobe_gave_them(tmp_path
     }
     text = doctwill.load(write(tmp_path / "a.pdf", objects)).content
     assert f"the first shelf {sign} the second shelf" in text
+
+
+def test_a_sign_with_its_name_of_the_registry_of_ibm_marks_a_list(tmp_path: Path):
+    """The fonts of the books of IBM name a sign as code page 437 does, and give no letter for it."""
+    content = [b"BT /F 11 Tf 72 720 Td (%s) Tj ET" % BEFORE.encode()]
+    for n, words in enumerate(GOODS, 1):
+        content.append(
+            b"BT /S 11 Tf 72 %d Td (\\002) Tj /F 11 Tf 16 0 Td (%s) Tj ET" % (720 - 16 * n, words.encode())
+        )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+        b"/Resources<</Font<</F 5 0 R/S 6 0 R>>>>>>",
+        4: stream(b"\n".join(content)),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        6: b"<</Type/Font/Subtype/Type1/BaseFont/BookMaster/FirstChar 2/LastChar 2/Widths[500]"
+        b"/Encoding<</Type/Encoding/Differences[2/SM590000]>>>>",
+    }
+    text = doctwill.load(write(tmp_path / "a.pdf", objects)).content
+    assert "\n".join(f"- {words}" for words in GOODS) in text
+
+
+def nameless(path, lines):
+    """One page with a font of signs that the file gives no letters for. Each part of a line has its place
+    on it, or None behind the last one, its font (F for words, S for signs) and what it paints."""
+    content = []
+    for n, line in enumerate(lines):
+        content.append(b"BT")
+        for x, font, text in line:
+            place = b"" if x is None else b"1 0 0 1 %.1f %d Tm " % (x, 720 - 16 * n)
+            content.append(place + b"/%s 11 Tf (%s) Tj" % (font.encode(), text.encode()))
+        content.append(b"ET")
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+        b"/Resources<</Font<</F 5 0 R/S 6 0 R>>>>>>",
+        4: stream(b"\n".join(content)),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        6: b"<</Type/Font/Subtype/Type1/BaseFont/Signs/FirstChar 2/LastChar 3/Widths[500 500]"
+        b"/Encoding<</Type/Encoding/Differences[2/SV610000/SV620000]>>>>",
+    }
+    return doctwill.load(write(path / "a.pdf", objects))
+
+
+def test_a_sign_without_a_letter_in_front_of_three_lines_marks_a_list(tmp_path: Path):
+    items = [[(72, "S", r"\002"), (88, "F", words)] for words in GOODS]
+    doc = nameless(tmp_path, [[(72, "F", BEFORE)], *items])
+    assert "\n".join(f"- {words}" for words in GOODS) in doc.content
+    assert not doc.warnings
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # Two lines are too few for a list whose sign nobody can read,
+        [[(72, "S", r"\002"), (88, "F", words)] for words in GOODS[:2]],
+        # and different glyphs at one place tell the items apart, as boxes with and without a tick do.
+        [[(72, "S", sign), (88, "F", words)] for sign, words in zip([r"\002", r"\003", r"\002"], GOODS)],
+        # A minus stands before its amount,
+        [[(72, "S", r"\002"), (77.5, "F", f"{n}.50 for flour from the mill")] for n in (4, 7, 9)],
+        # and a letter of formulas also between the words of a sentence.
+        [
+            [(72, "S", r"\002"), (88, "F", f"{words} of "), (None, "S", r"\002"), (None, "F", " or ")]
+            + [(None, "S", r"\002"), (None, "F", " kilos")]
+            for words in GOODS
+        ],
+    ],
+    ids=["two lines", "two signs", "minus", "formula"],
+)
+def test_a_glyph_without_a_letter_that_can_say_something_stays_missing(tmp_path: Path, lines):
+    doc = nameless(tmp_path, [[(72, "F", BEFORE)], *lines])
+    assert "•" not in doc.content and "\n- " not in doc.content
+    assert any("glyph" in warning for warning in doc.warnings)

@@ -403,7 +403,7 @@ def test_a_caption_and_a_label_beside_a_table_keep_their_own_lines():
 
 
 def test_the_unit_of_a_table_with_a_caption_cites_both(tmp_path):
-    """The caption stands on a line of its own below the heading, and the search finds it with the rows."""
+    """The heading and the caption have a line each, so the citation of the caption is the caption alone."""
     html = (
         f"<h1>Stock of the depot</h1><p>{long('Coal', 90)}</p>"
         "<table><caption>Table 1: Stock at the end of May</caption><tr><th>Item</th><th>Pieces</th></tr>"
@@ -416,9 +416,10 @@ def test_the_unit_of_a_table_with_a_caption_cites_both(tmp_path):
     ids = {e["kind"]: e["id"] for e in packet["evidence"]}
     title = "Table 1: Stock at the end of May"
     assert spans["caption"] == title and spans["table"].startswith(f"{title}\n| Item | Pieces |")
+    assert packet["text"].count("Stock of the depot") == 1
     (unit,) = (u for u in packet.units if "Nut M8" in packet["text"][slice(*u["span"])])
     assert set(unit["source_ids"]) == {ids["table"], ids["caption"]}
-    assert unit["text"].startswith(f"Stock of the depot\n{title}\n") and "#" not in unit["text"]
+    assert unit["text"].split("\n")[:2] == ["Stock of the depot", title] and "#" not in unit["text"]
 
 
 def test_both_lines_of_a_caption_are_cited_with_the_line_that_joins_them(tmp_path):
