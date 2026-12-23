@@ -154,7 +154,8 @@ pub use route::Route;
 pub use services::{Answer, Recognizer, Services, Tesseract};
 pub use to_png::to_png;
 
-/// Reads the workbook of another spreadsheet program by way of the package that it is written as.
+/// Reads a workbook that the shared reader does not know, or not well, by way of the package that it
+/// is written as.
 fn foreign(out: &mut Builder, bytes: &[u8], session: &mut services::Session) -> Result<()> {
     let format = out.doc.metadata.format;
     let name = std::path::Path::new(&out.doc.metadata.filename).file_stem();
@@ -169,7 +170,11 @@ fn foreign(out: &mut Builder, bytes: &[u8], session: &mut services::Session) -> 
         points: 0,
     };
     let formulas = session.options.include_formulas || session.book.is_some();
-    let book = match markup::workbooks::read(bytes, format, &name, caps, formulas) {
+    let book = match format {
+        Format::Xls => xls_book::read(bytes, &caps, formulas),
+        _ => markup::workbooks::read(bytes, format, &name, caps, formulas),
+    };
+    let book = match book {
         Err(Error::Limit("max_total_bytes", most)) => {
             return Err(Error::Limit("max_archive_bytes", most));
         }
@@ -309,6 +314,11 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
         }
         Format::Pdf => pdf::parse(out, bytes, session)?,
         f if f.is_picture() => media::standalone(out, session, &bytes)?,
+        Format::Xls if xls_book::is_of_excel_2(&bytes) => match foreign(out, &bytes, session) {
+            // The shared reader says what is wrong with a file that is cut.
+            Err(Error::Invalid(_)) => office::parse(out, bytes, session)?,
+            read => read?,
+        },
         f if office::reads(f) => office::parse(out, bytes, session).map_err(|error| {
             // All Office streams come from the bytes already in memory.
             // A failed checksum or decompression is a document error.

@@ -128,6 +128,40 @@ def test_the_note_below_a_grid_is_no_row(tmp_path):
     assert len(rows(doc.content)) == 5
 
 
+@pytest.mark.parametrize("sides", [[], [(SIDES[0], 0), (SIDES[1], 1)]])
+def test_the_last_name_of_a_row_needs_no_rule_behind_it(tmp_path, sides):
+    # Names over two columns, as LaTeX sets them right below a caption. The rules between these columns
+    # begin below the names. The outer sides are not drawn at all, or the right one is missing beside the
+    # last name.
+    lines = [[(175, "Strong"), (265, "Weak")], line(NAMES), *map(line, BODY)]
+    level = [(n, *SIDES) for n in range(7)]
+    upright = [(x, first, 6) for x, first in [(130, 0), (170, 1), (220, 0), (270, 1), *sides]]
+
+    def caption(page):
+        page.setFont("Helvetica", 9)
+        page.drawCentredString(
+            183, 703, "Table 1: How well all parts of the brain were found in the first year of the trial"
+        )
+
+    doc = load(draw(tmp_path / "names.pdf", lines, level, upright, before=caption))
+    assert rows(doc.content)[1:] == [NAMES, *BODY]
+    assert {(1, 2, 1, 2, "Strong"), (1, 4, 1, 2, "Weak")} <= cells(doc)
+
+
+def test_a_triple_rule_parts_no_table(tmp_path):
+    # The upright rules are interrupted by it, and those between the columns begin below the names of
+    # each part.
+    names = [(-62, "Method"), (175, "Strong"), (265, "Weak")]
+    lines = [names, *map(line, BODY[:2]), [], names, *map(line, BODY[2:])]
+    level = [(n, *SIDES) for n in (0, 1, 2, 3.6, 3.6 + 2 / STEP, 3.6 + 4 / STEP, 5, 6, 7)]
+    ends = [(0, 3.6), (3.6 + 4 / STEP, 7)]
+    upright = [(x, *own) for x in [130, 220] for own in ends]
+    upright += [(x, *own) for x in [170, 270] for own in [(1, 3.6), (5, 7)]]
+    doc = load(draw(tmp_path / "triple.pdf", lines, level, upright))
+    assert [r for r in rows(doc.content) if r[0] != "Method"] == BODY
+    assert {(n, *at) for n in (1, 4) for at in [(2, 1, 2, "Strong"), (4, 1, 2, "Weak")]} <= cells(doc)
+
+
 def test_an_open_corner_is_an_empty_cell(tmp_path):
     # Word leaves out the pieces of the upright rules beside each level rule, and the rules around the
     # corner above the labels.

@@ -214,7 +214,8 @@ impl<'c> Text<'c> {
         let mut linked = Vec::new();
         for block in blocks {
             let text = content.get(block.start..block.end).unwrap_or_default();
-            let found = links_of(text, |words, at| Some(address(&words[at..])?.len() + 3));
+            let length = |words: &str, at| Some(address(&words[at..])?.len() + 3);
+            let found = links_of(text, length, |_| false);
             linked.extend(
                 found
                     .into_iter()

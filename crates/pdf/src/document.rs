@@ -379,6 +379,11 @@ const TURNED: (usize, usize) = (500, 32);
 /// lines (`MAX_ROWS` in doctwill-parsers) looks at no more than these.
 pub const BAND_RUNS: usize = 5_000;
 
+/// Modified by DocTwill: the lowest line of a page is one of its margins too,
+/// wherever it stands, if it is no longer than a page number with its word:
+/// points between its runs, and signs.
+const LAST_LINE: (f32, usize) = (2.0, 24);
+
 /// Modified by DocTwill: the depth of these bands, in parts of the height of
 /// the page. Deeper than the band of the signatures: a letterhead or the head
 /// of a form has several lines.
@@ -963,6 +968,8 @@ pub struct PdfDocument {
     table_shapes: Mutex<HashMap<usize, Vec<crate::structure::TableShape>>>,
     /// Modified by DocTwill: the pages whose last Markdown follows the order of the tags.
     tag_ordered: Mutex<HashSet<usize>>,
+    /// Modified by DocTwill: the pages whose tables are those of the structure tree.
+    tag_tables: Mutex<HashSet<usize>>,
     /// Modified by DocTwill: how the last regions of pages were divided for their reading order.
     pub(crate) divided: Arc<crate::pipeline::reading_order::Divided>,
     /// Modified by DocTwill: the pages that are known to have no form field.
@@ -1557,8 +1564,9 @@ enum Columns<'a> {
     Found,
     /// The gutters of three and more columns.
     Many,
-    /// None of them: the runs come in the order in which they are read, and these are the tables.
-    Given(&'a [crate::structure::Table]),
+    /// None of them: the runs come in the order in which they are read, and these are the tables. Whether the tags
+    /// of the page can change that order.
+    Given(&'a [crate::structure::Table], bool),
 }
 
 /// A gutter that parts a page of columns, with the gutters that part the half
@@ -1794,6 +1802,7 @@ impl PdfDocument {
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
             tag_ordered: Mutex::default(),
+            tag_tables: Mutex::default(),
             divided: Arc::default(),
             without_fields: Mutex::default(),
             hidden_fields: Mutex::default(),
@@ -16229,6 +16238,17 @@ impl PdfDocument {
                 *sizes.entry((s.font_size * 2.0).round() as i32).or_default() += letters;
             }
             let mut seen_this_page = crate::QuickMap::<String, String>::default();
+            // Modified by DocTwill: the number of a page can stand right below its text, high on a
+            // sheet that is only partly filled.
+            let level = |s: &&TextSpan| {
+                let shown = !s.is_invisible && !s.text.trim().is_empty();
+                shown && s.rotation_degrees == 0.0 && s.bbox.y.is_finite()
+            };
+            let lowest = body.iter().filter(level).map(|s| s.bbox.y);
+            let lowest = lowest.fold(f32::INFINITY, f32::min) + LAST_LINE.0;
+            let last = body.iter().filter(level).filter(|s| s.bbox.y <= lowest);
+            let mut last = last.flat_map(|s| s.text.trim().chars());
+            let short = last.nth(LAST_LINE.1).is_none();
             // Modified by DocTwill: a field in a margin can say the same on every page.
             let fields = self.fields_in_margins(pi, |place| {
                 Self::in_chrome_band(place, page_width, page_height, vertical)
@@ -16249,7 +16269,7 @@ impl PdfDocument {
                 let b = &s.bbox;
                 let finite = [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite());
                 let margin = b.y - page_bottom < deep || page_height - b.y - b.height < head;
-                if (margin || said)
+                if (margin || said || short && b.y <= lowest)
                     && !vertical
                     && s.rotation_degrees == 0.0
                     && finite
@@ -19462,11 +19482,13 @@ impl PdfDocument {
                             .lock_or_recover()
                             .insert(page_index, shapes);
                     }
+                    self.tag_tables.lock_or_recover().insert(page_index);
                     return tables;
                 }
             }
         }
 
+        self.tag_tables.lock_or_recover().remove(&page_index);
         // Spatial tables require text. A tagged empty grid, if one
         // exists, was handled above. A region filter can hide text
         // still used by the unfiltered word reader, so keep that path.
@@ -19842,6 +19864,12 @@ impl PdfDocument {
         self.tag_ordered.lock_or_recover().contains(&page_index)
     }
 
+    /// Modified by DocTwill: whether the last Markdown of a page has the tables of the tags. Many files
+    /// tag the fields of a table as paragraphs.
+    pub fn tags_tables(&self, page_index: usize) -> bool {
+        self.tag_tables.lock_or_recover().contains(&page_index)
+    }
+
     /// Convert a page to Markdown format.
     ///
     /// Extracts text from the specified page and converts it to Markdown with
@@ -19939,16 +19967,18 @@ impl PdfDocument {
             .map(Some)
     }
 
-    /// Markdown of a page whose runs come in the order in which they are read, with these `tables` in it.
+    /// Markdown of a page whose runs come in the order in which they are read, with these `tables` in it. With `tags`
+    /// the ones of the page have a say in that order.
     pub fn ordered_markdown(
         &self,
         page_index: usize,
         options: &crate::converters::ConversionOptions,
         spans: Vec<TextSpan>,
-        tables: &[crate::structure::Table],
+        (tables, tags): (&[crate::structure::Table], bool),
     ) -> Result<String> {
         let _sink = self.sink_scope();
-        self.to_markdown_inner(page_index, options, spans, None, Columns::Given(tables))
+        let columns = Columns::Given(tables, tags);
+        self.to_markdown_inner(page_index, options, spans, None, columns)
     }
 
     /// The tables of a page, as its first Markdown finds them.
@@ -20000,9 +20030,9 @@ impl PdfDocument {
         // fallback: a short-cell two-column body must read column-major as
         // prose, not be re-gridded row-wise into a table.
         // Modified by DocTwill: or a two-column body whose first column is the right one.
-        let given = match columns {
-            Columns::Given(tables) => Some(tables),
-            _ => None,
+        let (given, by_tags) = match columns {
+            Columns::Given(tables, tags) => (Some(tables), tags),
+            _ => (None, true),
         };
         let two_col_prose = given.is_none()
             && (Self::prose_two_column_gutter(&base_spans).is_some()
@@ -20234,7 +20264,8 @@ impl PdfDocument {
             .with_page(page_index as u32)
             .with_divided(&self.divided)
             .with_preserve_input_order(prose_reordered || sidebar_reordered);
-        if let Some(order) = mcid_order {
+        // Modified by DocTwill: the caller can have found that the tags tear the text.
+        if let Some(order) = mcid_order.filter(|_| by_tags) {
             context = context
                 .with_mcid_order(order)
                 .with_goes_across(self.cached_goes_across_for_page(page_index as u32));

@@ -499,7 +499,9 @@ def _chunk(packet: dict, name: str, layers: tuple[str, ...] | None) -> Chunk:
             for e in embedding_layers(packet)
             if e["kind"] in layers
         ]
-    source, cite = _place(name, packet.get("evidence") or [], packet.get("data"))
+    # The data of a record are its own fields, of any names.
+    data = packet.get("data") if packet.get("kind") in {"table", "grid"} else None
+    source, cite = _place(name, packet.get("evidence") or [], data)
     sha = (packet.get("document") or {}).get("sha256") or ""
     return {
         "id": f"{sha[:12]}.{packet['id']}" if sha else str(packet["id"]),

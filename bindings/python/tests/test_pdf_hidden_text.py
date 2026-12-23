@@ -877,6 +877,24 @@ UNSEEN = {
     "clipped": (BODY + "q 0 0 9 9 re W n\n" + _t(200, 600, "LEAK_out") + "Q\n" + _t(72, 580, "SEEN_after"),),
     "a clip without an inside": (BODY + "q 0 0 0 0 re W n\n" + _t(200, 600, "LEAK_out") + "Q\n",),
     "inside a clip": (BODY + "q 60 590 400 30 re W n\n" + _t(72, 600, "SEEN_in") + "Q\n",),
+    # A path begins with a point or a rectangle. Viewers skip what stands before it, and without one they have no path.
+    "a clip whose lines have no start": (BODY + "10 10 l 50 10 l 50 50 l h W n\n" + _t(72, 600, "SEEN_all"),),
+    "a clip whose curves have no start": (
+        BODY + "10 10 20 50 50 10 c 60 60 10 10 v 5 5 9 9 y W* n\n" + _t(72, 600, "SEEN_all"),
+    ),
+    "a clip of one point": (BODY + "60 590 m W n\n" + _t(72, 600, "LEAK_out"),),
+    "lines without a start before a clip": (
+        BODY + "60 590 l 400 590 l 400 640 l 60 640 l h 10 10 20 20 re W n\n" + _t(72, 600, "LEAK_out"),
+    ),
+    "white lines without a start over a text": (
+        BODY + _t(72, 600, "SEEN_all") + "1 g 60 590 l 400 590 l 400 640 l 60 640 l h f\n",
+    ),
+    "white curves without a start over a text": (
+        BODY + _t(72, 600, "SEEN_all") + "1 g 60 590 60 640 400 640 c 400 590 60 590 60 590 c f\n",
+    ),
+    "an end of an array in a string": (
+        BODY + "BT /F1 12 Tf 72 660 Td [(LEAK) x (]) ET\n" + _t(72, 600, "SEEN_rest"),
+    ),
     "a clip in a clip": (
         BODY
         + "q 60 590 400 30 re W n 300 0 99 792 re W n\n"
@@ -1306,6 +1324,13 @@ def test_only_text_that_the_page_shows_is_read(tmp_path, name):
     _assert_no_leak(path, [word for word in words if word != "LEAK"])
     counted = doctwill.load(path).metadata.get("hidden_content", {})
     assert ("text" in counted) == ("LEAK" in words), counted
+
+
+@pytest.mark.parametrize("array", ["[x <42(43>]", "[x % (\n3]", "[x (]) 3]", "[x << /A (]) >> 3]"])
+def test_a_bracket_that_opens_no_string_leaves_an_array_its_end(tmp_path, array):
+    # It stands among digits or in a comment. What follows the array is shown.
+    content = f"{BODY}{array} 0 d\n" + _t(72, 600, "SEEN_rest")
+    assert "SEEN_rest" in doctwill.load(_page(tmp_path / "page.pdf", content)).content
 
 
 @pytest.mark.parametrize("wide", [150, 200, 250])
