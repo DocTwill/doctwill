@@ -1185,6 +1185,18 @@ def test_rows_are_also_cut_where_only_the_names_are_too_long_for_a_unit():
     assert len(seen) == 240
 
 
+@pytest.mark.parametrize("words", range(4, 40, 3))
+def test_the_rows_below_long_column_names_all_stand_in_a_unit(words):
+    # Names that fill a unit leave no room for the rule line below them, and the next unit begins with it.
+    names = " | ".join(["Goods", *(f"{2015 + k} " + " ".join(["tonnes"] * words) for k in range(9))])
+    rows = [f"| Cargo {k} | " + " | ".join(str(k * 7 + n) for n in range(9)) + " |" for k in range(12)]
+    packet = _packet("Harbour", ["\n".join([f"| {names} |", "|" + " --- |" * 10, *rows])], kind="table")
+    found = ChunkPacket(packet).units
+    for row in rows:
+        assert sum(row in packet["text"][slice(*unit["span"])] for unit in found) == 1
+        assert any(row in unit["excerpt"] for unit in found)
+
+
 @pytest.mark.parametrize(
     "labels", [("Westfield", "Steel"), ("7", "Westfield", "Steel"), ("Westfield", "Steel", "Rolled")]
 )

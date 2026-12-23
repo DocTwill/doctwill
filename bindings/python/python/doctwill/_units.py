@@ -413,11 +413,15 @@ def units(packet, primary=None, size=UNIT, measure=None):
     # after the last line too, as required by the fit tests below.
     used = 0
 
+    def ruled(piece):
+        """Whether a piece of a unit is the rule of a table alone. The rows below it can be one piece with it."""
+        return piece[5] in rules and piece[1] == lines[piece[5]][1]
+
     def flush(part=None):
         nonlocal current, used
         # A stretch without text, such as the empty line after a passage's last line break, is no unit. Nor is the rule
         # below a row that ends the unit before it.
-        bare = all(s[5] in rules for s in current)
+        bare = all(map(ruled, current))
         if not bare and text[current[0][0] : current[-1][1]].strip():
             a, b = current[0][0], current[-1][1]
             owners = dict.fromkeys(s[3] for s in current if s[3])
@@ -573,12 +577,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
             # Titles alone can fill a unit too.
             if 2 * used >= size or used + n + 1 > room:
                 flush()
-        elif (
-            current
-            and (n > room or apart or not headers)
-            and is_row(i)
-            and all(s[5] in rules for s in current)
-        ):
+        elif current and (n > room or apart or not headers) and is_row(i) and all(map(ruled, current)):
             # The rule below a row that is longer than a unit has no text.
             current, used = [], 0
         elif current and apart:
