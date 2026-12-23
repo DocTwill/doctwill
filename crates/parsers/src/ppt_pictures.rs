@@ -15,16 +15,17 @@ use crate::office_cut::{Crop, Cut, both};
 use crate::ppt_hidden::{
     COLOR_SCHEME, Covered, Place, TEXT_BYTES, TEXT_CHARS, UNREAD, speaks, whole,
 };
+use bytes::Bytes;
 use doctwill_core::Builder;
 use office_oxide::{
-    cfb::CfbReader,
+    cfb::{CfbReader, blip::BlipFormat},
     ir::{Element, Image, ImageFormat, Section},
     ppt::{PptDocument, PptImage, images::extract_images},
 };
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
-    io::{Read, Seek},
+    io::{Cursor, Read, Seek},
 };
 
 const DOCUMENT: u16 = 0x03E8;
@@ -134,6 +135,10 @@ pub(crate) struct Shapes {
     /// The pictures that office_oxide does not find, and whether it looks into another storage.
     own: Vec<PptImage>,
     apart: bool,
+    /// All that it does find, unless one of them is damaged or beyond a limit: it says so itself.
+    whole: Option<Vec<PptImage>>,
+    /// The length of their stream.
+    length: usize,
     pub(crate) covered: Covered,
 }
 
@@ -225,6 +230,7 @@ impl Shapes {
             return Self::default();
         };
         let pics = std::mem::take(&mut deck.pics);
+        let whole = (!deck.apart).then(|| unpacked(&pics)).flatten();
         let mut stored = Stored::read(&pics, deck.apart);
         let walked = stored.count;
         let current_user = deck.current_user.as_deref();
@@ -233,14 +239,30 @@ impl Shapes {
         for image in &mut shapes.own {
             image.index += walked;
         }
-        shapes.apart = deck.apart;
+        (shapes.apart, shapes.whole, shapes.length) = (deck.apart, whole, pics.len());
         shapes
     }
 
     /// The pictures of the file that can be read.
     fn images<'a>(&'a self, deck: &'a PptDocument) -> impl Iterator<Item = &'a PptImage> {
-        let shared = if self.apart { &[] } else { deck.images() };
+        let shared = match &self.whole {
+            Some(whole) => whole,
+            None if self.apart => &[][..],
+            None => deck.images(),
+        };
         shared.iter().chain(&self.own)
+    }
+
+    /// The deck for office_oxide, which unpacks all pictures and copies each of them up to three times.
+    /// Where they are read already, their stream is empty for it. Those of a deck without slides get a
+    /// section there.
+    pub(crate) fn without(&self, file: Bytes) -> Bare {
+        let places = match self.whole.is_some() && !self.slides.is_empty() {
+            true => lengths(&file, self.length),
+            false => Vec::new(),
+        };
+        let file = Cursor::new(file);
+        Bare { file, places }
     }
 
     /// The metafiles that some shape that shows them crops or draws at zero/sub-point size, or that
@@ -504,11 +526,144 @@ impl DeckStreams {
     }
 }
 
-/// The main stream, optional Pictures stream, and optional Current User stream of the deck.
-pub(crate) fn streams(file: &mut CfbReader<impl Read + Seek>) -> Option<DeckStreams> {
+/// A file that shows zeros at the eight bytes from each of the `places` on, which go up.
+pub(crate) struct Bare {
+    file: Cursor<Bytes>,
+    places: Vec<u64>,
+}
+
+impl Read for Bare {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let start = self.file.position();
+        let count = self.file.read(out)?;
+        let end = start + count as u64;
+        let first = self.places.partition_point(|&place| place + 8 <= start);
+        for &place in self.places[first..]
+            .iter()
+            .take_while(|&&place| place < end)
+        {
+            let zeros = place.max(start) - start..(place + 8).min(end) - start;
+            out[zeros.start as usize..zeros.end as usize].fill(0);
+        }
+        Ok(count)
+    }
+}
+
+impl Seek for Bare {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
+/// Where a compound file says that a `Pictures` stream has this length ([MS-CFB] 2.6.1). Many decks have old
+/// copies of their directory in sectors that are free now, and nobody reads those.
+fn lengths(file: &[u8], length: usize) -> Vec<u64> {
+    const NAME: &[u8; 18] = b"P\0i\0c\0t\0u\0r\0e\0s\0\0\0";
+    const LENGTH: usize = 120;
+    let own = |entry: &[u8; 128]| {
+        // The length of the name and the kind of the entry, a stream, stand behind the name.
+        let stream = entry.starts_with(NAME) && entry[64..67] == [18, 0, 2];
+        let size = entry[LENGTH..].first_chunk().copied();
+        stream && size.map(u32::from_le_bytes) == u32::try_from(length).ok()
+    };
+    // Sectors begin at multiples of 512 bytes.
+    let entries = file.as_chunks::<128>().0.iter().enumerate();
+    let own = entries.filter(|(_, entry)| own(entry));
+    own.map(|(at, _)| (at * 128 + LENGTH) as u64).collect()
+}
+
+/// Unpacks a zlib stream in one step into room of the size that the file gives. None if the stream is
+/// damaged or longer, or if nothing packed like that is so much larger.
+pub(crate) fn inflated(packed: &[u8], size: usize) -> Option<Vec<u8>> {
+    let size = Some(size).filter(|&size| size <= packed.len().saturating_mul(1000))?;
+    let mut out = vec![0; size];
+    let mut inflate = libdeflater::Decompressor::new();
+    let size = inflate.zlib_decompress(packed, &mut out).ok()?;
+    out.truncate(size);
+    Some(out)
+}
+
+/// All pictures of a `Pictures` stream with their places, as `office_oxide::cfb::blip` has them. None where
+/// it would leave one out for a limit or for damage, and where that is not sure.
+fn unpacked(pics: &[u8]) -> Option<Vec<PptImage>> {
+    /// Far below what it unpacks for one deck.
+    const MOST: usize = 64 << 20;
+    /// Its header for a metafile, and where that says how the rest is packed ([MS-ODRAW] 2.2.31)
+    const HEADER: usize = 34;
+    const PACKED: usize = 32;
+    let mut left = MOST;
+    let mut picture =
+        |instance: u16, kind: u16, body: &[u8]| -> Option<Option<(BlipFormat, Vec<u8>)>> {
+            let format = match kind {
+                0xF01A => BlipFormat::Emf,
+                0xF01B => BlipFormat::Wmf,
+                0xF01C => BlipFormat::Pict,
+                0xF01D | 0xF02A => BlipFormat::Jpeg,
+                0xF01E => BlipFormat::Png,
+                0xF01F => BlipFormat::Dib,
+                0xF029 => BlipFormat::Tiff,
+                _ => return Some(None),
+            };
+            let digests = 16 * (1 + usize::from(instance & 1));
+            let data = if matches!(kind, 0xF01A..=0xF01C) {
+                let Some((header, data)) = body
+                    .get(digests..)
+                    .and_then(|own| own.split_at_checked(HEADER))
+                else {
+                    return Some(None);
+                };
+                match header[PACKED] {
+                    0 => {
+                        let size = u32::from_le_bytes(*header.first_chunk()?) as usize;
+                        left = left.checked_sub(size)?;
+                        inflated(data, size)?
+                    }
+                    0xFE => data.to_vec(),
+                    _ => return Some(None),
+                }
+            } else {
+                // A tag stands behind the digests.
+                body.get(digests + 1..).unwrap_or_default().to_vec()
+            };
+            Some((!data.is_empty()).then_some((format, data)))
+        };
+    let (mut found, mut at, mut index) = (Vec::new(), 0, 0);
+    while let Some((version, instance, kind, body, next)) = record(pics, at) {
+        let own = match kind {
+            // The entry of a list, which can hold its picture behind its name ([MS-ODRAW] 2.2.32)
+            FBSE => {
+                let name = body.get(33).filter(|_| body.len() >= 36);
+                let inner = name.and_then(|&name| record(body, 36 + usize::from(name)));
+                inner.map(|(_, instance, kind, body, _)| picture(instance, kind, body))
+            }
+            _ => Some(picture(instance, kind, body)),
+        };
+        let own = own.unwrap_or(Some(None))?;
+        if own.is_none() && kind != FBSE && version == 0xF {
+            at += 8;
+            continue;
+        }
+        found.extend(own.map(|(format, data)| PptImage {
+            format,
+            data,
+            index,
+        }));
+        index += 1;
+        at = next;
+    }
+    Some(found)
+}
+
+/// The main stream, optional Pictures stream, and optional Current User stream of the deck. The second one
+/// can be most of the file: it is empty here unless somebody wants the `pictures`.
+pub(crate) fn streams(
+    file: &mut CfbReader<impl Read + Seek>,
+    pictures: bool,
+) -> Option<DeckStreams> {
     if let Ok(main) = file.open_stream_by_path("PP97_DUALSTORAGE/PowerPoint Document") {
-        let own = file.open_stream_by_path("PP97_DUALSTORAGE/Pictures").ok();
-        let root = file.open_stream("Pictures").ok();
+        let own = pictures.then(|| file.open_stream_by_path("PP97_DUALSTORAGE/Pictures").ok());
+        let root = pictures.then(|| file.open_stream("Pictures").ok());
+        let (own, root) = (own.flatten(), root.flatten());
         let apart = own.is_some() && own != root;
         let current_user = file
             .open_stream_by_path("PP97_DUALSTORAGE/Current User")
@@ -523,7 +678,10 @@ pub(crate) fn streams(file: &mut CfbReader<impl Read + Seek>) -> Option<DeckStre
     }
     Some(DeckStreams {
         main: file.open_stream("PowerPoint Document").ok()?,
-        pics: file.open_stream("Pictures").unwrap_or_default(),
+        pics: match pictures {
+            true => file.open_stream("Pictures").unwrap_or_default(),
+            false => Vec::new(),
+        },
         apart: false,
         current_user: file.open_stream("Current User").ok(),
     })
@@ -1489,6 +1647,176 @@ mod tests {
                 record(0xF00B, &table, properties.len() as u16, 3),
             ],
         )
+    }
+
+    /// Numbers that are the same in each run.
+    fn dice() -> impl FnMut(usize) -> usize {
+        let mut seed = 5_u64;
+        move |most| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005);
+            seed = seed.wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % most
+        }
+    }
+
+    /// A record with a picture. A metafile is packed in one of the `ways` in which a file can say so,
+    /// rightly or not.
+    fn stored(kind: u16, second: bool, data: &[u8], way: usize) -> Vec<u8> {
+        let mut body = vec![7; if second { 32 } else { 16 }];
+        if !matches!(kind, 0xF01A..=0xF01C) {
+            body.push(0xFF);
+            return record(kind, &[&body, data].concat(), u16::from(second), 0);
+        }
+        let level = libdeflater::CompressionLvl::fastest();
+        let mut packer = libdeflater::Compressor::new(level);
+        let mut packed = vec![0; packer.zlib_compress_bound(data.len())];
+        let size = packer.zlib_compress(data, &mut packed).unwrap();
+        packed.truncate(size);
+        let says = match way {
+            1 => data.len() / 2,
+            2 => data.len() + 9,
+            3 => 40 << 20,
+            _ => data.len(),
+        };
+        match way {
+            4 => packed.truncate(size / 2),
+            5 => packed[size / 2] ^= 0x55,
+            6 => packed.extend(b"more"),
+            _ => {}
+        }
+        body.extend((says as u32).to_le_bytes());
+        body.extend([0; 28]);
+        body.extend([[0, 0xFE, 3][way.saturating_sub(6)], 0xFE]);
+        body.extend(if way == 7 { data } else { &packed });
+        record(kind, &body, u16::from(second), 0)
+    }
+
+    /// Our own walk has the same pictures in the same places as the shared reader, or none at all where
+    /// that one leaves out a picture that is there.
+    #[test]
+    fn pictures_are_those_of_the_shared_reader() {
+        let mut dice = dice();
+        let mut whole = [0; 2];
+        for _ in 0..6000 {
+            let ways = [1, 9][dice(2)];
+            let mut stream = Vec::new();
+            for _ in 0..dice(6) {
+                let kind = PICTURES[dice(PICTURES.len())];
+                let data: Vec<u8> = (0..dice(400)).map(|n| (n * n % 251) as u8).collect();
+                let own = stored(kind, dice(3) == 0, &data, dice(ways));
+                stream.extend(match dice(9) {
+                    0 => record(FBSE, &[vec![0; 36], own].concat(), 0, 2),
+                    1 => {
+                        let mut entry = vec![0; 36];
+                        entry[33] = 6;
+                        record(FBSE, &[entry, vec![0; 6], own].concat(), 0, 2)
+                    }
+                    2 => record(FBSE, &vec![0; dice(50)], 0, 2),
+                    3 => container(BSTORE, &[own.clone(), own]),
+                    4 => record(0xF999, &own, 0, 0),
+                    5 => record(kind, &own, 0, 0xF),
+                    _ => own,
+                });
+            }
+            if dice(4) == 0 {
+                stream.truncate(dice(stream.len() + 1));
+            }
+            let own = unpacked(&stream);
+            whole[usize::from(own.is_some())] += 1;
+            let told = |pictures: Vec<PptImage>| {
+                let pictures = pictures.into_iter();
+                let told = pictures.map(|picture| (picture.format, picture.data, picture.index));
+                told.collect::<Vec<_>>()
+            };
+            if let Some(own) = own {
+                assert_eq!(told(own), told(extract_images(&stream)));
+            }
+        }
+        assert!(whole.iter().all(|&count| count > 1000), "{whole:?}");
+    }
+
+    #[test]
+    fn a_stream_is_unpacked_in_one_step_or_not_at_all() {
+        let data: Vec<u8> = (0..9000).map(|n| (n / 7) as u8).collect();
+        // A metafile has 34 bytes behind the eight of its record and the sixteen of its digest.
+        let packed = &stored(0xF01A, false, &data, 0)[8 + 16 + 34..];
+        for (packed, size, whole) in [
+            (packed, data.len(), true),
+            (packed, data.len() + 1, true),
+            (packed, data.len() - 1, false),
+            (packed, packed.len() * 1001, false),
+            (packed, u32::MAX as usize, false),
+            (&packed[..packed.len() - 5], data.len(), false),
+            (&packed[1..], data.len(), false),
+            (&[], 0, false),
+        ] {
+            assert_eq!(inflated(packed, size), whole.then(|| data.clone()));
+        }
+    }
+
+    #[test]
+    fn the_shared_reader_gets_a_deck_without_its_pictures() {
+        use std::io::{SeekFrom, Write};
+        let pictures = stored(0xF01E, false, &[5; 9000], 0);
+        let deck = |embedded: &[u8]| {
+            let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+            for (name, data) in [
+                ("PowerPoint Document", embedded),
+                ("Pictures", &pictures),
+                ("Current User", b"user"),
+            ] {
+                file.create_stream(name).unwrap().write_all(data).unwrap();
+            }
+            file.into_inner().into_inner()
+        };
+        let opened = |shapes: &Shapes, file: &[u8]| {
+            let file = shapes.without(file.to_vec().into());
+            let mut file = CfbReader::new(file).unwrap();
+            ["PowerPoint Document", "Pictures", "Current User"]
+                .map(|name| file.open_stream(name).unwrap())
+        };
+        let shapes = |file: &[u8]| {
+            let mut file = CfbReader::new(Cursor::new(file)).unwrap();
+            Shapes::read(streams(&mut file, true).as_mut())
+        };
+        let main = record(DOCUMENT, &[3; 6000], 0, 0xF);
+        let file = deck(&main);
+        let mut own = shapes(&file);
+        assert_eq!(own.whole.as_ref().unwrap()[0].data, [5; 9000]);
+        // Without a slide the pictures stay.
+        let mut expected = [main, pictures.clone(), b"user".to_vec()];
+        assert_eq!(opened(&own, &file), expected);
+        own.slides.push(Vec::new());
+        expected[1].clear();
+        assert_eq!(opened(&own, &file), expected);
+        // An earlier save can leave its directory behind.
+        let place = lengths(&file, pictures.len())[0] as usize;
+        let old = &file[place - 120..place + 8];
+        let mut two = [&file[..], old, &[0; 128], old, &[0; 128]].concat();
+        two[file.len() + 256 + 120] += 1;
+        assert_eq!(opened(&own, &two), expected);
+        let places = [place, file.len() + 120].map(|place| place as u64);
+        assert_eq!(lengths(&two, pictures.len()), places);
+        let whole = own.whole.take();
+        expected[1] = pictures;
+        assert_eq!(opened(&own, &two), expected);
+        own.whole = whole;
+        // Pieces of any size from any place show the same.
+        let mut plain = file.clone();
+        plain[place..place + 8].fill(0);
+        let mut bare = own.without(file.into());
+        let mut dice = dice();
+        for _ in 0..5000 {
+            let start = place - 40 + dice(80);
+            let mut part = vec![1; 1 + dice(60)];
+            bare.seek(SeekFrom::Start(start as u64)).unwrap();
+            bare.read_exact(&mut part).unwrap();
+            assert_eq!(part, plain[start..start + part.len()]);
+        }
+        let mut all = Vec::new();
+        bare.seek(SeekFrom::Start(0)).unwrap();
+        bare.read_to_end(&mut all).unwrap();
+        assert!(all == plain);
     }
 
     #[test]
