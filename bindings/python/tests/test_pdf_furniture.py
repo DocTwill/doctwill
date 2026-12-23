@@ -2037,6 +2037,22 @@ def test_a_number_beside_that_of_the_page_stays(tmp_path, folio):
     assert furniture(doc) == [(n, "footer", folio.format(n)) for n in range(1, 13)]
 
 
+def test_the_labels_of_scanned_pages_stay(tmp_path):
+    path = tmp_path / "annexes.pdf"
+    page = canvas(path)
+    for n in range(12):
+        page.rect(60, 90, 490, 640, stroke=0, fill=1)
+        page.setFont("Helvetica", 10)
+        page.drawString(80, 40, f"Item 7.2 Annex {3 + n // 4}")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert re.findall(r"Item 7\.2 Annex \d", doc.content) == [
+        f"Item 7.2 Annex {3 + n // 4}" for n in range(12)
+    ]
+    assert furniture(doc) == []
+
+
 def test_a_page_with_a_picture_alone_loses_the_head_that_the_pages_of_text_have(tmp_path):
     path = tmp_path / "plates.pdf"
     page = canvas(path)
