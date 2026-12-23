@@ -12,6 +12,7 @@ mod edges;
 #[cfg(test)]
 mod effort;
 mod folders;
+mod frames;
 mod legacy_cad;
 mod long_sheets;
 mod odf;

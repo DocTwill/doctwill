@@ -8,6 +8,7 @@ mod shapes;
 use super::{
     bands::{DIGIT, Hiding, LINE},
     display::{self, Style},
+    frames::{Frames, Sides},
     xls_pages::Page,
     xls_texts::{Fonts, Pieces, font_place, runs},
 };
@@ -564,6 +565,8 @@ pub(super) struct Shown {
     /// one below that size.
     low: Vec<(u16, u16)>,
     narrow: Vec<u16>,
+    /// The empty cells between filled rows. Files from before Excel 5 have none here.
+    frames: Frames,
     /// The charts, pictures and shapes with text.
     objects: Vec<Object>,
     /// What somebody wrote about cells.
@@ -604,6 +607,9 @@ impl Hiding for Shown {
         let width = self.narrow.get(column as usize).copied()?;
         (width > 0).then(|| points(width))
     }
+    fn lines(&self, row: u32, columns: &[u32]) -> usize {
+        self.frames.lines(row, columns)
+    }
 }
 
 /// The width of a column in points. The file counts it in parts of a digit.
@@ -622,6 +628,30 @@ struct SingleStyles {
 }
 
 impl Shown {
+    /// Notes the styles of the empty cells in a record of cells, and that others are filled.
+    fn note_cells(&mut self, tag: u16, data: &[u8]) {
+        let (Some(row), Some(first)) = (word(data, 0), word(data, 2)) else {
+            return;
+        };
+        let (row, first) = (u32::from(row), u32::from(first));
+        match tag {
+            // MULBLANK
+            0x00be => {
+                let (styles, _) = data[4..data.len() - 2].as_chunks();
+                for (column, &style) in (first..).zip(styles) {
+                    let style = u32::from(u16::from_le_bytes(style));
+                    self.frames.cell((row, column), Some(style), false);
+                }
+            }
+            // BLANK
+            0x0201 => {
+                let style = word(data, 4).map(u32::from);
+                self.frames.cell((row, first), style, false);
+            }
+            _ => self.frames.cell((row, first), None, true),
+        }
+    }
+
     /// A note before Excel 97. A long text goes on in further records, which name no cell.
     fn note(&mut self, data: &[u8], page: Page) {
         let head = word(data, 0).zip(word(data, 2)).zip(word(data, 4));
@@ -675,6 +705,9 @@ impl Shown {
                 };
                 if let Some(short) = short {
                     sheet.short_cells |= short;
+                    if !short && biff != Biff::Single {
+                        sheet.note_cells(tag, data);
+                    }
                     continue;
                 }
             }
@@ -826,6 +859,7 @@ impl Shown {
         sheet.open_rows.dedup();
         sheet.low.sort_unstable();
         sheet.low.dedup_by_key(|&mut (row, _)| row);
+        sheet.frames.end_row();
         Some(sheet)
     }
 
@@ -1081,6 +1115,7 @@ impl Records {
         // BIFF8 begins with Excel 97. The records of Excel 5 and 95 differ in their texts.
         let wide = word(stream, 0)? == BOF && word(stream, 4)? == 0x0600;
         let (mut fonts, mut looks) = (Vec::new(), Vec::new());
+        let mut sides = Vec::new();
         let mut raised = Fonts::default();
         if !wide {
             self.page = Page::of(stream);
@@ -1115,7 +1150,16 @@ impl Records {
                     self.raised = raised.shared(Pieces::new(stream, &mut at, data));
                 }
                 // XF
-                0x00e0 => looks.push(word(data, 0).zip(word(data, 2))),
+                0x00e0 => {
+                    looks.push(word(data, 0).zip(word(data, 2)));
+                    // The kinds of the lines at the left and at the right, zero for none
+                    sides.push(match wide {
+                        true => word(data, 10).map(|lines| (lines & 0xf != 0, lines & 0xf0 != 0)),
+                        false => {
+                            word(data, 12).map(|lines| (lines & 0x38 != 0, lines & 0x1c0 != 0))
+                        }
+                    });
+                }
                 // FORMAT
                 0x041e => {
                     if let Some(id) = word(data, 0) {
@@ -1171,6 +1215,7 @@ impl Records {
             let looks = looks.map(|look| look.map(|(font, format)| (format, bold(font))));
             self.looks = Some(looks.collect());
         }
+        let sides: Sides = sides.into_iter().map(Option::unwrap_or_default).collect();
         let (mut starts, mut sheets, mut whole_file) = (0, Vec::new(), true);
         loop {
             let start = at;
@@ -1191,6 +1236,7 @@ impl Records {
             // Worksheets, charts and macro sheets. A module of macros is no sheet.
             if matches!(kind, None | Some(0x0010 | 0x0020 | 0x0040)) {
                 let raised = self.raised(&stream[start..at]);
+                sheet.frames.look(|| sides.clone());
                 let own = Shown {
                     kind,
                     raised,
