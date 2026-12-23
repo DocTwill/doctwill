@@ -4235,6 +4235,9 @@ pub struct TextExtractor<'doc> {
     /// Cells that the words of this content stream are spread over, once an
     /// array looks like it.
     columns: Option<Columns>,
+    /// Added by DocTwill: whether codes of two bytes are characters in this content stream,
+    /// once a string without a font asks for it.
+    lost_codes: Option<bool>,
     /// For damaged forms that select an undeclared name, try the caller's
     /// resources as before. Such placements cannot be cached across pages.
     parent_fonts: Vec<FontSet>,
@@ -4451,6 +4454,7 @@ impl<'doc> TextExtractor<'doc> {
             state_stack: GraphicsStateStack::new(),
             fonts: FontSet::default(),
             columns: None,
+            lost_codes: None,
             parent_fonts: Vec::new(),
             font_fallbacks: 0,
             state_fonts: HashMap::new(),
@@ -5667,10 +5671,27 @@ impl<'doc> TextExtractor<'doc> {
     }
 
     fn run_content_stream(&mut self, content_stream: &[u8]) -> Result<()> {
-        let outer = self.columns.take();
+        let outer = (self.columns.take(), self.lost_codes.take());
         let result = self.run_operators(content_stream);
-        self.columns = outer;
+        (self.columns, self.lost_codes) = outer;
         result
+    }
+
+    /// Added by DocTwill: find out what the codes of the page are, once a string has no font.
+    fn look_for_codes(&mut self, op: &Operator, content: &[u8]) {
+        let is_known = self.lost_codes.is_some() || self.state_stack.current().font.is_some();
+        if is_known || lost_font::strings(op).is_empty() {
+            return;
+        }
+        let mut codes = lost_font::Codes::default();
+        // What cannot be read of the page says nothing.
+        let _ = execute_with_recovery(content, |op| {
+            lost_font::strings(&op)
+                .iter()
+                .for_each(|text| codes.add(text));
+            Ok(())
+        });
+        self.lost_codes = Some(codes.are_characters());
     }
 
     /// Look for words spread over cells, once an array may hold one.
@@ -5701,6 +5722,7 @@ impl<'doc> TextExtractor<'doc> {
                     return Ok(());
                 }
                 self.look_for_columns(&op, content_stream);
+                self.look_for_codes(&op, content_stream);
                 self.execute_operator(op)
             })?
         } else {
@@ -5709,6 +5731,7 @@ impl<'doc> TextExtractor<'doc> {
                     return Ok(());
                 }
                 self.look_for_columns(&op, content_stream);
+                self.look_for_codes(&op, content_stream);
                 self.execute_operator(op)
             })?
         };
@@ -8749,26 +8772,14 @@ impl<'doc> TextExtractor<'doc> {
     /// Added by DocTwill: a font without letters takes the place of one that is not there, if the
     /// codes of a string are the numbers of its glyphs.
     fn stand_in(&mut self, op: &Operator) -> Result<()> {
-        let numbers = match op {
-            Operator::Tj { text }
-            | Operator::Quote { text }
-            | Operator::DoubleQuote { text, .. } => {
-                lost_font::numbers(std::iter::once(text.as_slice()))
-            }
-            Operator::TJ { array } => {
-                lost_font::numbers(array.iter().filter_map(|part| match part {
-                    TextElement::String(text) => Some(text.as_slice()),
-                    TextElement::Offset(_) => None,
-                }))
-            }
-            _ => false,
-        };
+        let numbers = lost_font::numbers(lost_font::strings(op).into_iter());
         let name = self.state_stack.current().font_name.clone();
         let (true, Some(name), Some(doc)) = (numbers, name, self.document) else {
             return Ok(());
         };
         self.flush_tj_span_buffer()?;
-        if let Ok(font) = lost_font::stand_in(&name, doc) {
+        let characters = self.lost_codes.unwrap_or(false);
+        if let Ok(font) = lost_font::stand_in(&name, characters, doc) {
             let font = Arc::new(font);
             self.state_stack.current_mut().font = Some(Arc::clone(&font).into());
             self.fonts.insert(name, font);
