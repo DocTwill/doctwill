@@ -1284,6 +1284,9 @@ def test_a_box_with_an_unknown_sign_in_it_is_told_as_unreadable(tmp_path, told):
         read = lettered(path, {1: FRAMES[1], 2: (width, [outer, hole, sign]), 3: FRAMES[2]}, told)
         assert " ".join(read.split()).endswith("Yes □ No Later ☒"), read
         assert "unreadable text" in str(doctwill.load(path).warnings)
+        # An icon can have a frame too, and nobody misses it.
+        lettered(path, {1: FRAMES[1], 2: (width, [outer, hole, sign]), 3: FRAMES[2]}, "\ue905")
+        assert not doctwill.load(path).warnings
 
 
 def compact(glyphs):
