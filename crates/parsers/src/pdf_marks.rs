@@ -593,6 +593,15 @@ impl<'p> Page<'p> {
             });
         }
         stars.retain(|star| !star.rows.is_empty());
+        let first: Vec<_> = lines.iter().map(|(_, line)| line.first()).collect();
+        for (gap, (i, pieces)) in gaps.all.iter().enumerate() {
+            let (shown, right) = &first[*i];
+            if shown.binary_search(&pieces[0]).is_ok() {
+                let count = lines[*i].1.pieces[pieces[0]].1.len();
+                let ours = if *right { gaps.stars[gap] - count } else { 0 };
+                gaps.first[gap] = Some((count, ours));
+            }
+        }
         let odd: Vec<bool> = lines.iter().map(|(_, line)| !line.right()).collect();
         let (found, lost) = gaps.pairs(&all, &stars, &odd);
         for same in found.chunk_by(|a, b| a.0 == b.0) {
@@ -613,6 +622,9 @@ impl<'p> Page<'p> {
                     }
                 }
                 line.show_raised();
+            }
+            for at in line.first().0 {
+                line.pieces[at].0 = Sort::Stars(line.pieces[at].1.len());
             }
         }
     }
@@ -684,6 +696,8 @@ type Key = (usize, Option<Vec<char>>, Option<Vec<char>>);
 const EVEN: usize = 0;
 const ODD: usize = 1;
 const RAISED: usize = 2;
+/// So many stars and more: they stand before a blank at the start of a line, and are not ours.
+const FIRST: usize = usize::MAX / 2;
 
 /// The places between two letters that have stars.
 #[derive(Default)]
@@ -696,6 +710,8 @@ struct Gaps {
     beside: Vec<(Vec<char>, Vec<char>)>,
     /// Whether it is a raised row, which is one of the page wherever that has it.
     raised: Vec<bool>,
+    /// The stars of the first row, if it begins a line and is one of the page, and how many others are ours.
+    first: Vec<Option<(usize, usize)>>,
 }
 
 impl Gaps {
@@ -716,6 +732,7 @@ impl Gaps {
                         self.stars.push(0);
                         self.beside.push((before[near..].to_vec(), Vec::new()));
                         self.raised.push(raised);
+                        self.first.push(None);
                     }
                     self.all[gap].1.push(at);
                     self.stars[gap] += range.len();
@@ -776,6 +793,9 @@ impl Gaps {
             }
             if after.len() == NEAR {
                 put((fit, None, Some(after.clone())));
+                if let Some((count, _)) = self.first[gap] {
+                    put((FIRST + count, None, Some(after.clone())));
+                }
             }
             put((fit, Some(before), Some(after)));
         }
@@ -784,6 +804,14 @@ impl Gaps {
         // side, and can be drawn anywhere: so marks that do not fit without it tell its place.
         let alone = |star: &Star| star.own == [0, 0];
         search.round(0..2 * NEAR + 1, &[RAISED], &|_| true);
+        // The star before a note is often a run of its own, and the letters before it are those of the
+        // paragraph above.
+        for (n, star) in stars.iter().enumerate() {
+            if star.own[0] == 0 && all.len() - star.at >= NEAR && !search.placed[n] {
+                let after = all[star.at..star.at + NEAR].to_vec();
+                search.take(n, vec![(FIRST + star.rows[0].count, None, Some(after))]);
+            }
+        }
         search.round(NEAR + 1..2 * NEAR + 1, &[ODD, EVEN], &|_| true);
         search.round(0..NEAR + 1, &[ODD, EVEN], &|star| !alone(star));
         search.round(0..NEAR + 1, &[ODD], &alone);
@@ -946,7 +974,8 @@ impl Search<'_> {
             }
         }
         if let Some((_, gap)) = best {
-            let taken = self.used[gap].map_or(0, |(_, taken)| taken);
+            let ours = self.gaps.first[gap].map_or(0, |(_, ours)| ours);
+            let taken = self.used[gap].map_or(ours, |(_, taken)| taken);
             self.used[gap] = Some((star.at, taken + count));
             self.found.push((gap, n));
             self.placed[n] = true;
@@ -962,6 +991,30 @@ struct Open {
 }
 
 impl Open {
+    /// All that can be open, each at its number.
+    const ALL: [Self; 4] = [
+        Self {
+            bold: false,
+            italic: false,
+        },
+        Self {
+            bold: false,
+            italic: true,
+        },
+        Self {
+            bold: true,
+            italic: false,
+        },
+        Self {
+            bold: true,
+            italic: true,
+        },
+    ];
+
+    fn number(self) -> usize {
+        2 * usize::from(self.bold) + usize::from(self.italic)
+    }
+
     /// What a row of so many stars of ours changes. One row can end marked text and begin the next.
     fn after(self, stars: usize) -> Self {
         let bold = matches!(stars, 2 | 3) || stars == 4 && self.italic;
@@ -1017,6 +1070,51 @@ impl<'t> Line<'t> {
                 self.pieces[at].0 = Sort::Stars(self.pieces[at].1.len());
             }
         }
+    }
+
+    /// Whether a row of stars begins a line and a blank follows it. Marked text of ours begins with its words.
+    fn begins(&self, at: usize) -> bool {
+        let before = at.checked_sub(1).map(|at| &self.pieces[at].0);
+        let (sort, range) = &self.pieces[at];
+        *sort == Sort::Stars(0)
+            && matches!(before, None | Some(Sort::Break))
+            && self.text[range.end..].starts_with(' ')
+    }
+
+    /// The rows of stars that begin a line before a blank and fit better as stars of the page, and
+    /// whether all others fit as ours then. A note can stand twice in the text and once on the page, or far
+    /// from its star.
+    fn first(&self) -> (Vec<usize>, bool) {
+        let begins: Vec<bool> = (0..self.pieces.len()).map(|at| self.begins(at)).collect();
+        if !begins.contains(&true) {
+            return (Vec::new(), false);
+        }
+        // The fewest faults from each piece on, for all that can be open before it.
+        let mut rest = vec![Open::ALL.map(|open| usize::from(open != Open::default()))];
+        for (piece, begins) in self.pieces.iter().zip(&begins).rev() {
+            let behind = rest[rest.len() - 1];
+            rest.push(match self.row(piece) {
+                Some(row) => Open::ALL.map(|open| {
+                    let ours = self.fault(open, &row) + behind[open.after(row.len()).number()];
+                    ours.min(if *begins { behind[open.number()] } else { ours })
+                }),
+                None => behind,
+            });
+        }
+        rest.reverse();
+        let mut open = Open::default();
+        let mut shown = Vec::new();
+        for (at, piece) in self.pieces.iter().enumerate() {
+            if let Some(row) = self.row(piece) {
+                let next = open.after(row.len());
+                let ours = self.fault(open, &row) + rest[at + 1][next.number()];
+                match begins[at] && rest[at + 1][open.number()] < ours {
+                    true => shown.push(at),
+                    false => open = next,
+                }
+            }
+        }
+        (shown, rest[0][0] == 0)
     }
 
     /// These rows of the page stand among the `places`.
@@ -1081,12 +1179,16 @@ impl<'t> Line<'t> {
 
     /// The rows of stars of ours: where they stand and how many they are.
     fn rows(&self) -> impl Iterator<Item = Range<usize>> + '_ {
-        self.pieces.iter().filter_map(|(sort, range)| match sort {
+        self.pieces.iter().filter_map(|piece| self.row(piece))
+    }
+
+    fn row(&self, (sort, range): &(Sort, Range<usize>)) -> Option<Range<usize>> {
+        match sort {
             Sort::Stars(shown) => {
                 Some(range.start + shown..range.end).filter(|row| !row.is_empty())
             }
             _ => None,
-        })
+        }
     }
 
     /// Whether our stars end all that they begin.
@@ -1113,15 +1215,21 @@ impl<'t> Line<'t> {
     /// How many rows of our stars begin or end marked text where no reader takes them for that.
     fn wrong(&self, start: Open) -> usize {
         let mut open = start;
-        let wrong = self.rows().filter(|row| {
-            let next = open.after(row.len());
-            let (begins, ends) = self.sides(row);
-            let more = next.bold && !open.bold || next.italic && !open.italic;
-            let less = open.bold && !next.bold || open.italic && !next.italic;
-            open = next;
-            more && !begins || less && !ends
+        let wrong = self.rows().map(|row| {
+            let wrong = self.fault(open, &row);
+            open = open.after(row.len());
+            wrong
         });
-        wrong.count()
+        wrong.sum()
+    }
+
+    /// One if this row does that.
+    fn fault(&self, open: Open, row: &Range<usize>) -> usize {
+        let next = open.after(row.len());
+        let (begins, ends) = self.sides(row);
+        let more = next.bold && !open.bold || next.italic && !open.italic;
+        let less = open.bold && !next.bold || open.italic && !next.italic;
+        usize::from(more && !begins || less && !ends)
     }
 
     /// The same, and one more if they do not end all that they begin.
@@ -1371,6 +1479,117 @@ mod tests {
             false,
         ))[1]
             .to_owned()
+    }
+
+    #[test]
+    fn a_star_before_a_note_stays() {
+        for (runs, text, wanted) in [
+            (
+                &[
+                    "Vienna ",
+                    "* ",
+                    "Submitted by the Natural Resources Canada",
+                    " ",
+                ][..],
+                "* **Submitted by the Natural Resources Canada**",
+                r"\* **Submitted by the Natural Resources Canada**",
+            ),
+            (
+                &[
+                    "article* ",
+                    "*",
+                    "One member had challenges calling into that ",
+                    "meeting ",
+                ],
+                "* *One member had challenges calling into that meeting*",
+                r"\* *One member had challenges calling into that meeting*",
+            ),
+            (
+                &[
+                    "COLECTIVO",
+                    "* ",
+                    "*",
+                    "Gloria Mabel Carrillo",
+                    ". ",
+                    "Profesora ",
+                ],
+                "* *Gloria Mabel Carrillo. Profesora*",
+                r"\* *Gloria Mabel Carrillo. Profesora*",
+            ),
+            (
+                &[
+                    "je ",
+                    "**",
+                    " ",
+                    "ili prirodna pozadina koncentracije ",
+                    " ",
+                ],
+                "** *ili prirodna pozadina koncentracije*",
+                // No reader takes two stars before a blank for a mark.
+                "** *ili prirodna pozadina koncentracije*",
+            ),
+            (
+                &[
+                    "Indicates where a score has been",
+                    "*",
+                    "** No score for these years.",
+                    "suppressed",
+                ],
+                "* Indicates where a score has been suppressed",
+                r"\* Indicates where a score has been suppressed",
+            ),
+        ] {
+            assert_eq!(
+                blocks(&page(runs, &["Before", text, "After"], false))[1],
+                wanted
+            );
+        }
+        // The star of the line above, which ends its words, and the one before the note
+        let runs = [
+            "The Committee voted 6-0 in favor of this article* ",
+            "*",
+            "One member had challenges",
+        ];
+        let texts = [
+            "*The Committee voted 6-0 in favor of this article**",
+            "* *One member had challenges*",
+        ];
+        let doc = page(&runs, &texts, false);
+        let wanted = [
+            r"*The Committee voted 6-0 in favor of this article\**",
+            r"\* *One member had challenges*",
+        ];
+        assert_eq!(blocks(&doc), wanted);
+        // Two rows between the same letters: each stands before its own note.
+        let runs = [
+            "Indicates where a score has been suppressed",
+            "*",
+            "** No score for these years.",
+        ];
+        let texts = [
+            "** No score for these years.",
+            "* Indicates where a score has been suppressed",
+        ];
+        let wanted = [
+            "** No score for these years.",
+            r"\* Indicates where a score has been suppressed",
+        ];
+        assert_eq!(blocks(&page(&runs, &texts, false)), wanted);
+        // Two notes in one block, whose stars the page has elsewhere
+        let text = "* Note one of the table\n* Note two of the table";
+        let doc = page(
+            &["one of the table", "*", "* 12", "two of the"],
+            &[text],
+            false,
+        );
+        let both = "\\* Note one of the table\n\\* Note two of the table";
+        assert_eq!(blocks(&doc), [both]);
+        // The page has the star once, and a cell and the text have the note.
+        let runs = ["* Number and kind of packages; description  ", "Signature"];
+        let note = "* Number and kind of packages; description";
+        for block in &blocks(&page(&runs, &[note, "Between", note], false))[..] {
+            assert!(!block.starts_with([' ', '*']), "{block}");
+        }
     }
 
     #[test]

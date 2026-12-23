@@ -13,6 +13,7 @@ from reportlab.pdfgen.canvas import Canvas
 FONTS = {
     "": ("Helvetica", 11),
     "b": ("Helvetica-Bold", 11),
+    "i": ("Helvetica-Oblique", 11),
     "m": ("Courier", 11),
     "title": ("Helvetica-Bold", 18),
 }
@@ -112,6 +113,41 @@ def test_bold_text_ends_where_every_reader_takes_its_mark(tmp_path):
         r"**Total 4\*** for the whole year of the report.",
         "(**net**) and **“gross**”ly paid.",
     ]
+
+
+NOTES = {
+    "in the font of the text": ("", r"\* "),
+    "a bold note": ("b", r"\* **"),
+    "a slanted note": ("i", r"\* *"),
+}
+
+
+@pytest.mark.parametrize("look", NOTES)
+def test_a_star_before_a_note_stays(tmp_path, look):
+    """The star is written on its own, and the words before it on the page end with a star or not."""
+    font, begin = NOTES[look]
+    note = "Submitted by the harbour office of the town"
+    for line in ("The committee agreed to all of this in May.", "The committee agreed to all of this*"):
+        for star in ("*", "**"):
+            path = make(
+                tmp_path / "a.pdf", body(), line, [[(star, "", ""), (" ", "", ""), (note, font, "")]], body()
+            )
+            blocks, text, page, passages = told(path)
+            # Two stars before a blank are no mark for any reader.
+            wanted = begin if star == "*" else begin.replace("\\*", "**", 1)
+            assert blocks == [line, wanted + note + wanted[3:].strip()]
+            for other in (text, page):
+                assert f"{line}\n" in other and f"{star} {note}" in other
+            assert passages.count(star + " ") == 1
+
+
+def test_two_notes_with_a_star_and_two(tmp_path):
+    notes = ["* No numbers for this year.", "** The numbers of the year before are shown for these."]
+    path = make(tmp_path / "a.pdf", body(), *([[(note, "", "")]] for note in notes), body())
+    blocks, text, page, passages = told(path)
+    assert blocks == ["\\" + notes[0], notes[1]]
+    for other in (text, page, passages):
+        assert all(note in other for note in notes)
 
 
 def test_the_pieces_of_a_link_are_one_link(tmp_path):
