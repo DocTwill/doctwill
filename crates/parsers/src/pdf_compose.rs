@@ -131,6 +131,8 @@ struct Line<'a, 'b> {
     entry: bool,
     /// Whether it is the number of a page that a gap parts from its title.
     number: bool,
+    /// Text in the type of a typewriter, whose letters look larger than others of its size.
+    typed: bool,
 }
 
 impl contents::Printed for Line<'_, '_> {
@@ -170,6 +172,7 @@ impl<'a, 'b> Line<'a, 'b> {
             item: false,
             entry: contents::entry(&pieces),
             number: false,
+            typed: false,
             pieces,
         }
     }
@@ -369,6 +372,45 @@ fn uneven(pieces: &[Piece]) -> bool {
             TELL.. => 2 * other >= pairs,
             _ => 2 * most < lines,
         }
+}
+
+/// Whether lines in the type of a typewriter are a program and no text: one of four at least has a sign
+/// that stands in no sentence.
+fn coded(lines: &[Line]) -> bool {
+    let signs = lines.iter().filter(|line| {
+        let text: Vec<String> = line.pieces.iter().map(|p| p.text()).collect();
+        signed(text.join(" ").trim())
+    });
+    4 * signs.count() >= lines.len()
+}
+
+/// Whether a line has a sign of a program: a brace, the call of a function, a field of a list, an equals
+/// sign, a tag, an option or a prompt.
+fn signed(line: &str) -> bool {
+    let mut before = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let after = chars.peek().copied();
+        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        let named = |c: Option<char>| c.is_some_and(char::is_alphabetic);
+        let found = match c {
+            '{' | '}' | '\\' => true,
+            '(' | '[' => word(before) || before == Some('_'),
+            '=' => before != Some('=') && after.is_some_and(|c| c != '='),
+            '<' => named(after) || matches!(after, Some('/' | '!' | '?')),
+            '>' => matches!(before, Some('-' | '=' | '>')),
+            '_' => word(before) && word(after),
+            '-' => matches!(before, Some('-' | '[')) && named(after),
+            '$' => before.is_none() && after == Some(' '),
+            '#' => before.is_none() && (named(after) || after == Some('!')),
+            _ => false,
+        };
+        if found {
+            return true;
+        }
+        before = Some(c);
+    }
+    false
 }
 
 /// The lines of a program as they are printed, each with the blanks before it and between its parts.
@@ -827,7 +869,7 @@ fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
     let ratio = line.em / body;
     let mut bits = line.pieces.iter().flat_map(|p| &p.bits);
     // What somebody wrote into a form is no title of it.
-    if !title(text, ratio >= 1.4) || bits.all(|b| is_field(b.span)) {
+    if !title(text, ratio >= 1.4) || bits.all(|b| is_field(b.span)) || line.typed {
         return None;
     }
     if ratio >= 1.8 {
@@ -1153,12 +1195,22 @@ impl Composer<'_> {
         let all = ends(&lines);
         let mut at = 0;
         let mut close = false;
+        // Where the lines end that are typed like a program and are none.
+        let mut typed = 0;
         while at < lines.len() {
-            let code = lines[at..]
-                .iter()
-                .take_while(|line| self.code(line))
-                .count();
-            if code > 0 {
+            let code = match at < typed {
+                true => 0,
+                false => lines[at..]
+                    .iter()
+                    .take_while(|line| self.code(line))
+                    .count(),
+            };
+            if code > 0 && !coded(&lines[at..at + code]) {
+                typed = at + code;
+                lines[at..typed]
+                    .iter_mut()
+                    .for_each(|line| line.typed = true);
+            } else if code > 0 {
                 for i in at..at + code {
                     self.joints(&lines, i, false);
                 }
@@ -4350,6 +4402,84 @@ The door stays open until the last boat is in.";
         // Words in that type that the view shows in a sentence are part of it.
         let said = view.replace("```\n", "");
         assert!(!beside(&spans, Some(&said)).concat().contains("```"));
+    }
+
+    #[test]
+    fn a_program_has_signs_that_no_sentence_has() {
+        let code = [
+            "door.turn(90)",
+            "for (i = 0; i < 9; i++)",
+            "a[1]",
+            "x = 5",
+            "<p>The boats",
+            "</body>",
+            ">>> 5",
+            "let door_key: u8;",
+            "usage: door [-h]",
+            "door --help",
+            "$ door 90",
+            "#include <io.h>",
+            "}",
+        ];
+        code.iter().for_each(|line| assert!(signed(line), "{line}"));
+        let text = [
+            "(20 days), holidays (4 days) and",
+            "Copyright code :",
+            "4d633f5fef5271d8bbe6",
+            "$10,000 and more",
+            "Etude #5 (page 7)",
+            "The dock - an old one",
+            "=====",
+            "#1 of the boats",
+            "Name: ________",
+        ];
+        text.iter()
+            .for_each(|line| assert!(!signed(line), "{line}"));
+    }
+
+    #[test]
+    fn a_text_in_the_type_of_a_typewriter_is_no_program() {
+        // The first view puts it into a program for its type alone.
+        let typed = [
+            "Inspection of the scales",
+            "Nominal value up to",
+            "one pound of salt",
+        ];
+        let mut lines = vec![(
+            "The prices of this year hold for all of the scales in the town:",
+            72.,
+            700.,
+        )];
+        lines.extend(
+            typed
+                .iter()
+                .enumerate()
+                .map(|(i, line)| (*line, 72., 660. - 26. * i as f32)),
+        );
+        lines.push((
+            "They are paid at the desk of the harbour before the end of May.",
+            72.,
+            560.,
+        ));
+        let mut spans = painted(&lines, 6.);
+        for span in &mut spans[1..4] {
+            (span.is_monospace, span.font_size, span.bbox.height) = (true, 14., 14.);
+        }
+        let view = format!(
+            "{}\n\n```\n{}\n```\n\n{}",
+            lines[0].0,
+            typed.join(" "),
+            lines[4].0
+        );
+        let read = beside(&spans, Some(&view));
+        // Its letters look larger than those of the text and make no headings.
+        assert!(
+            !read
+                .iter()
+                .any(|part| part.contains("```") || part.starts_with('#')),
+            "{read:?}"
+        );
+        assert!(read.len() > 2);
     }
 
     #[test]
