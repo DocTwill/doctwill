@@ -100,12 +100,13 @@ fn values(labels: &[&Piece], lines: &[&Piece]) -> Option<Vec<Option<usize>>> {
         return None;
     }
     let right = lines.iter().map(|p| p.x1).fold(f32::MIN, f32::max);
-    let mut at = 0;
+    let (mut at, mut last) = (0, None);
     let mut found = Vec::with_capacity(labels.len());
     for label in labels {
+        // A sign in large type can be level with two labels. It belongs to the first of them.
         while lines
             .get(at)
-            .is_some_and(|p| p.y > label.y && !level(p, label))
+            .is_some_and(|p| last == Some(at) || p.y > label.y && !level(p, label))
         {
             at += 1;
         }
@@ -115,6 +116,7 @@ fn values(labels: &[&Piece], lines: &[&Piece]) -> Option<Vec<Option<usize>>> {
         if own.is_some() && at > 0 && goes_on(lines[at - 1], lines[at], right) {
             return None;
         }
+        last = own.map(|_| at).or(last);
         found.push(own.map(|_| at));
     }
     let own = found.iter().flatten().count();
@@ -291,6 +293,24 @@ mod tests {
             ])[2..],
             ["Seal:", "Telephone: | 555 1234"]
         );
+    }
+
+    #[test]
+    fn a_sign_in_large_type_has_one_label() {
+        // The type of the dash is so large that it is level with two labels.
+        let labels = [("Boat:", 700.), ("Captain:", 688.), ("Pier:", 676.)];
+        let labels = labels.map(|(text, y)| run(text, 72., y, 5., 0));
+        let mut dash = run("-", 200., 682., 20., 1);
+        dash.font_size = 60.;
+        let lines = [
+            run("11400", 200., 700., 5., 0),
+            dash,
+            run("Lake Road 1117", 200., 676., 5., 2),
+        ];
+        let (left, right) = (pieces(&labels).unwrap(), pieces(&lines).unwrap());
+        let [left, right] = [&left, &right].map(|p| p.iter().collect::<Vec<_>>());
+        assert!(level(left[1], right[1]) && level(left[2], right[1]));
+        assert_eq!(values(&left, &right), Some(vec![Some(0), Some(1), Some(2)]));
     }
 
     #[test]
