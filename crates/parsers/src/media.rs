@@ -501,6 +501,14 @@ pub(crate) fn drawn(
     Ok(())
 }
 
+/// What the picture of a chart says about its trend lines.
+pub(crate) fn fits(out: &Builder, bytes: &[u8]) -> Vec<String> {
+    match pictures::said(bytes, &out.limits, None) {
+        Ok(Some((_, pictures::Said::Lines(words)))) => words.fits,
+        _ => Vec::new(),
+    }
+}
+
 /// What the metafile pictures of a document left out of their text, told once.
 pub(crate) fn drawn_report(out: &mut Builder, session: &mut Session) {
     let left = std::mem::take(&mut session.drawn_left);

@@ -15,8 +15,10 @@ import pytest
 from test_hidden_pictures import compound_file, hidden, padded, ppt_holder, ppt_record, shown
 from test_hidden_pictures import read as recognized
 from test_old_workbooks import BOF, EOF, FORMAT, STOCK, book, drawn, places, rows, text
+from test_metafile_text import box as filled
+from test_metafile_text import emf, font, run
 from test_ppt_outline import CLEAR, chars, header, shape
-from test_xls_charts import hidden_column, hidden_row, prices
+from test_xls_charts import hidden_column, hidden_row, prices, trend, words
 from test_xls_shapes import box
 
 GRAPH, EXCEL = "MSGraph.Chart.8", "Excel.Chart.8"
@@ -63,7 +65,7 @@ def stands(number, flags=None, picture=0, frame=None):
 
 def deck(*things, slides=None, pictures=()):
     """A deck with these objects, on one slide or on `slides`: the title of each, whether it is hidden, and its
-    shapes."""
+    shapes. A picture is a PNG or an EMF."""
     slides = slides or [("Sales", False, [stands(n) for n in range(1, len(things) + 1)])]
     count = len(slides)
     entries = [
@@ -71,10 +73,13 @@ def deck(*things, slides=None, pictures=()):
     ]
     objects = [thing.entry(n, count + 1 + n) for n, thing in enumerate(things, 1)]
     blips, store = b"", []
-    for png in pictures:
-        blip = ppt_record(0xF01E, bytes(17) + png, instance=0x6E0)
-        own = struct.pack("<BB16sHIIIBBBB", 6, 6, bytes(16), 0xFF, len(blip), 1, len(blips), 0, 0, 0, 0)
-        store.append(ppt_record(0xF007, own, instance=6, version=2))
+    for picture in pictures:
+        kind, blip = 6, ppt_record(0xF01E, bytes(17) + picture, instance=0x6E0)
+        if picture[:4] == b"\1\0\0\0":
+            head = struct.pack("<I4i2iIBB", len(picture), 0, 0, 320, 160, 0, 0, len(picture), 0xFE, 0xFE)
+            kind, blip = 2, ppt_record(0xF01A, bytes(16) + head + picture, instance=0x3D4)
+        own = struct.pack("<BB16sHIIIBBBB", kind, kind, bytes(16), 0xFF, len(blip), 1, len(blips), 0, 0, 0, 0)
+        store.append(ppt_record(0xF007, own, instance=kind, version=2))
         blips += blip
     document = ppt_holder(
         0x03E8,
@@ -119,10 +124,11 @@ def outside(places):
     return b"".join(struct.pack("<HH", *run) for run in runs)
 
 
-def graph(table, *, along=True, without=((), ()), formats=(), codes=(), change=list, **options):
+def graph(table, *, along=True, without=((), ()), formats=(), codes=(), change=list, trends=(), **options):
     """The file of a chart that Microsoft Graph draws from this sheet, by its rows or by its columns. `without` are
     the rows and the columns that somebody has taken out of the chart, and `formats` the numbers of the formats of some
-    cells, whose codes are `codes`. `change` gets the records of the chart."""
+    cells, whose codes are `codes`. `trends` are the lines through the points of its series, and `change` gets the
+    records of the chart."""
     formats = dict(formats)
     cells = []
     for r, line in enumerate(table):
@@ -157,7 +163,7 @@ def graph(table, *, along=True, without=((), ()), formats=(), codes=(), change=l
         records += [(0x1006, struct.pack("<4H", 0xFFFF, line - 1, line - 1, 0)), (0x1034, b"")]
         drawings.append(records)
     begin = (BOF, struct.pack("<4H", 0x0680, 0x8000, 0, 0))
-    chart = [begin, *sheet, *drawn(*drawings, **options)[1:]]
+    chart = [begin, *sheet, *drawn(*drawings, *trends, **options)[1:]]
     records = [
         (BOF, struct.pack("<4H", 0x0680, 5, 0, 0)),
         (0x0042, struct.pack("<H", 1200)),
@@ -439,6 +445,46 @@ def test_the_picture_of_a_chart_says_nothing_more():
     things = [Thing(GRAPH, graph(TOWNS)), Thing("Word.Document.8", b"")]
     doc, reader = recognized("deck.ppt", deck(*things, slides=slides, pictures=[hidden(1), shown(1)]))
     assert reader.seen == ["SHOWN"] and TABLE in doc.content
+
+
+def fitted(*more):
+    """A picture of a chart with an equation. The programs draw each exponent as a run of its own."""
+    return emf(
+        font(1, 20),
+        run(20, 20, "y = 0.5x"),
+        font(2, 14),
+        run(100, 17, "2"),
+        font(3, 20),
+        run(110, 20, " + 1"),
+        run(20, 50, "R"),
+        font(4, 14),
+        run(30, 47, "2"),
+        font(5, 20),
+        run(40, 50, " = 0.97"),
+        run(20, 100, "Bolts"),
+        *more,
+    )
+
+
+def test_the_picture_of_a_chart_says_what_stands_beside_its_trend_line():
+    """The file of the chart has no text for an equation that the program computes."""
+    equation = "y = 0.5x<sup>2</sup> + 1\n\nR<sup>2</sup> = 0.97"
+    line = "Trend line of South: polynomial of order 2"
+
+    def content(shows, *more, titles=("Sales",), beside=()):
+        chart = Thing(GRAPH, graph(TOWNS, trends=[trend(2, 0, 2, shows=shows)], kept=beside))
+        slides = [(title, False, [stands(1, picture=1)]) for title in titles]
+        return doctwill.load_bytes("deck.ppt", deck(chart, slides=slides, pictures=[fitted(*more)])).content
+
+    whole = f"{TABLE}\n\n{line}"
+    assert content((1, 1)).endswith(f"{whole}\n\n{equation}")
+    # Two slides show the chart.
+    assert content((1, 0), titles=("Sales", "Again")).count(equation) == 2
+    # Nothing stands beside the line, or the file has the text.
+    assert content((0, 0)).endswith(whole)
+    assert content((1, 1), beside=words(4, "y = 7x", 2)).endswith(f"{whole}, y = 7x")
+    # Something lies over a part of the equation.
+    assert content((1, 1), filled(95, 0, 112, 40)).endswith(whole)
 
 
 def test_charts_without_room_are_left_out_with_a_warning():

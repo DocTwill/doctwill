@@ -141,7 +141,7 @@ pub(crate) fn old(
             return Ok(None);
         }
     };
-    chart.notes = old.notes;
+    chart.notes.extend(old.notes);
     chart.blocks_told = true;
     let frame = Frame {
         part: String::new(),

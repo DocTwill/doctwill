@@ -118,6 +118,43 @@ struct Series<'a> {
     shown: Cells,
     /// The sources of the labels, values and sizes as the file writes them.
     ranges: [&'a str; 3],
+    trends: Vec<Trend>,
+}
+
+/// A line that the program draws through the points of a series.
+struct Trend {
+    /// Its name, if somebody gave it one.
+    name: String,
+    kind: String,
+    /// What stands beside it, if the file holds that.
+    label: String,
+    /// The program writes the equation there, or how well it fits.
+    fitted: bool,
+}
+
+impl Trend {
+    fn new(line: Node<'_, '_>) -> Self {
+        let own = child(line, "name").and_then(|name| name.text());
+        let count = |name| setting(line, name).and_then(|n| n.parse::<u8>().ok());
+        let kind = match setting(line, "trendlineType") {
+            Some("exp") => "exponential".into(),
+            Some("log") => "logarithmic".into(),
+            Some("power") => "power".into(),
+            Some("poly") => format!("polynomial of order {}", count("order").unwrap_or(2)),
+            Some("movingAvg") => {
+                format!("moving average of {} points", count("period").unwrap_or(2))
+            }
+            _ => "linear".into(),
+        };
+        let told = flag(line, "dispEq") || flag(line, "dispRSqr");
+        let label = words(child(line, "trendlineLbl").filter(|_| told));
+        Self {
+            name: own.map(one_line).unwrap_or_default(),
+            kind,
+            fitted: told && label.is_empty(),
+            label,
+        }
+    }
 }
 
 impl Series<'_> {
@@ -140,6 +177,8 @@ struct Plan<'a> {
     axes: Vec<String>,
     series: Vec<Series<'a>>,
     omitted_series: usize,
+    /// How many trend lines the series have. One counts as a series.
+    trends: usize,
 }
 
 impl Plan<'_> {
@@ -665,6 +704,7 @@ fn classic<'a>(
                 stored: [stored, behind],
                 shown: Cells::new(),
                 ranges: [labels.range, values.range, sizes.range],
+                trends: Vec::new(),
             };
             item.shown = printed(
                 series,
@@ -700,6 +740,11 @@ fn classic<'a>(
                 if item.values.is_empty() && (valued || names.all(Cells::is_empty)) {
                     continue;
                 }
+            }
+            if !item.values.is_empty() {
+                let lines = children(series, "trendline").take(MAX_SERIES - plan.trends);
+                item.trends = lines.map(Trend::new).collect();
+                plan.trends += item.trends.len();
             }
             plan.series.push(item);
         }
@@ -758,7 +803,7 @@ fn load<R: Read + Seek>(
     let mut chart = read(&part_text(zip, part)?, dates, sheets)?;
     // Text boxes that cannot be read leave the chart as it is.
     match notes(zip, part) {
-        Ok(notes) => chart.notes = notes,
+        Ok(notes) => chart.notes.extend(notes),
         Err(error @ Error::Limit(..)) => {
             chart
                 .skipped
