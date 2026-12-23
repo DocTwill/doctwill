@@ -250,6 +250,28 @@ def test_other_small_runs_stay_plain(tmp_path, line):
     assert "<su" not in text, text
 
 
+@pytest.mark.parametrize("size", [BODY, 7])
+def test_a_fraction_is_parted_from_the_whole_number_before_it(tmp_path, size):
+    """33⅓ % is no 331/3 %."""
+
+    def number(whole, high, low):
+        return [body(whole), up(high), (b"/", size, 0), (low, 7, 0)]
+
+    text = read(
+        tmp_path,
+        runs(72, 700, *number(b"It may not exceed 33", b"1", b"3"), body(b"% of the sum")),
+        runs(72, 660, *number(b"A pipe of 2", b"7", b"16"), body(b" inches, or 7/16 of them")),
+    )
+    assert "exceed 33 1/3% of the sum" in text and "of 2 7/16 inches, or 7/16 of" in text, text
+
+
+def test_a_fraction_behind_a_whole_number_in_a_cell(tmp_path):
+    rows = [["Size", "Name"], ["19^1^/~2~", "small"], ["23", "large"]]
+    doc = ruled(tmp_path, rows, include_table_cells=True)
+    assert "| 19 1/2 | small |" in doc.content, doc.content
+    assert "19 1/2" in [cell["text"] for cell in doc.tables[0]["cells"]]
+
+
 def test_a_raised_sign_is_no_ornament(tmp_path):
     """The mark of a note at the end of its line, before its note, and behind a number that bears it."""
     text = read(
@@ -291,6 +313,41 @@ def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path, size, rise,
     page.save()
     content = doctwill.load(path).content
     assert content.startswith(f"# The Summer Book by Ann Lee{star}\n"), content
+
+
+@pytest.mark.parametrize("mark", ["", "*", "\u2020"])
+def test_the_end_of_a_sentence_in_large_type_is_no_heading(tmp_path, mark):
+    """The mark of a note can stand behind its full stop."""
+    path = tmp_path / "piece.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 20)
+    page.drawString(72, 700, f"members of the community.{mark}")
+    page.setFont("Helvetica", 11)
+    for n in range(6):
+        page.drawString(
+            72, 640 - 14 * n, f"The members of the board, all {n + 7} of them, met in the harbour."
+        )
+    page.save()
+    content = doctwill.load(path).content
+    assert content.startswith(f"members of the community.{mark}\n"), content
+
+
+@pytest.mark.parametrize(
+    ("price", "words"),
+    [
+        ([(b"$", 16, 9), (b"49", 27, 0), (b".99", 16, 9)], "$49"),
+        ([(b"94,-", 30, 0), (b" $", 12, 0)], "94,- $"),
+    ],
+)
+def test_a_price_keeps_its_small_sign_of_money(tmp_path, price, words):
+    """On a poster the sign is much smaller than the number, and no word stands beside them."""
+    text = read(
+        tmp_path,
+        runs(72, 700, body(b"Brushes for the carpet")),
+        runs(72, 660, *price),
+        runs(72, 620, body(b"In stores of the town from the first of May")),
+    )
+    assert words in text.replace("*", ""), text
 
 
 def test_letters_that_the_page_also_shows_on_the_line_stay_plain(tmp_path):

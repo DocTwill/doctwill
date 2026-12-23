@@ -329,6 +329,7 @@ pub(crate) fn build_context(doc: &PdfDocument, page_index: usize) -> ReadingOrde
 
     let mut ctx = ReadingOrderContext::new()
         .with_page(page_index as u32)
+        .with_divided(&doc.divided)
         .with_bbox(bbox);
 
     // Use logical structure order only when the tree is trustworthy

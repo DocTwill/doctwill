@@ -66,6 +66,7 @@ pub use cache::NumberMap;
 pub use document::{BandRuns, PdfDocument};
 pub use error::{Error, Result};
 pub use fonts::global_cache::set_global_font_cache_capacity;
+pub use text::emphasis;
 pub use unseen::{ShownForm, ShownPage};
 
 pub(crate) mod utils {

@@ -93,8 +93,12 @@ fn stack(spans: &[&OrderedTextSpan], group: &[(usize, usize)]) -> bool {
 
 /// The blanks that say nothing: those without a mark in the middle of a marked item, since a file can
 /// write the blanks between the words of a page once more, in a layer that its tags leave out; and
-/// between two lines those that the tags call an item, as an empty paragraph of a list is.
-pub(super) fn loose_blanks(spans: &[&OrderedTextSpan]) -> Vec<bool> {
+/// between two lines those that the tags call an item, as an empty paragraph of a list is, and those
+/// that a line paints before the sign of its item.
+pub(super) fn loose_blanks(
+    spans: &[&OrderedTextSpan],
+    is_sign: impl Fn(usize) -> bool,
+) -> Vec<bool> {
     let mut out = vec![false; spans.len()];
     let mut last: Option<usize> = None;
     let words = (0..spans.len()).filter(|&at| !spans[at].span.text.trim().is_empty());
@@ -103,11 +107,17 @@ pub(super) fn loose_blanks(spans: &[&OrderedTextSpan]) -> Vec<bool> {
         let (before, after) = (from.map(|from| spans[from]), spans.get(at));
         let block = after.and_then(|s| s.block_id);
         let inside = block.is_some() && before.is_some_and(|s| s.block_id == block);
-        let line = before.zip(after).is_some_and(|(a, b)| {
-            super::baseline_distance(&a.span, &b.span) < 0.5 * b.span.font_size.max(1.)
-        });
-        for n in from.map_or(0, |from| from + 1)..at {
-            out[n] = inside && spans[n].block_id.is_none() || !line && has_item_role(spans[n]);
+        let beside = |a: &OrderedTextSpan| {
+            after.is_some_and(|b| {
+                super::baseline_distance(&a.span, &b.span) < 0.5 * b.span.font_size.max(1.)
+            })
+        };
+        let line = before.is_some_and(beside);
+        let from = from.map_or(0, |from| from + 1);
+        let sign = !line && from < at && at < spans.len() && is_sign(at);
+        for n in from..at {
+            let item = !line && has_item_role(spans[n]);
+            out[n] = inside && spans[n].block_id.is_none() || item || sign && beside(spans[n]);
         }
     }
     out

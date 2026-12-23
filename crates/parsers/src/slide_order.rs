@@ -110,6 +110,18 @@ pub(crate) struct Node {
 /// The members of a slide and of each group on it, in order.
 pub(crate) type Order = BTreeMap<Option<usize>, Vec<usize>>;
 
+/// The share of the slide that a frame takes.
+pub(crate) fn share([left, top, right, bottom]: [f64; 4], [width, height]: [f64; 2]) -> f64 {
+    let wide = right.min(width) - left.max(0.0);
+    let high = bottom.min(height) - top.max(0.0);
+    wide.max(0.0) * high.max(0.0) / (width * height)
+}
+
+/// Whether a frame stands beside the slide.
+pub(crate) fn beside([left, top, right, bottom]: [f64; 4], [width, height]: [f64; 2]) -> bool {
+    left >= width || top >= height || right <= 0.0 && left < 0.0 || bottom <= 0.0 && top < 0.0
+}
+
 /// The order of reading of the shapes of a slide of this `size`, if their places contradict the one in
 /// which they are listed, a group before its members. `single` tells what a shape is that is no group, by
 /// its frame, and `seen` where one sees something of it, if that is not its whole frame.

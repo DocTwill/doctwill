@@ -13,11 +13,12 @@
 use super::pdf_caption::letters;
 use super::pdf_furniture::Desk;
 use super::pdf_sheet::{Area, Cell, Frame, Line, Sheet};
+use doctwill_core::letters::Letter;
 use doctwill_core::{Document, Kind, Source, parts, titles};
 use doctwill_pdf::extractors::forms::is_labels;
 use doctwill_pdf::geometry::Rect;
 use doctwill_pdf::pipeline::converters::{
-    caption, caption_number, depth, inner_stars, led, no_title, numbered_title,
+    caption, caption_number, depth, inner_stars, led, no_title, numbered_title, written,
 };
 use serde_json::{Map, Value};
 use std::{
@@ -177,6 +178,8 @@ pub struct Titles {
     heads: HashMap<usize, Look>,
     /// Those that are the first copy of a running line.
     running: HashSet<usize>,
+    /// Lines of the page that is read next that are no titles.
+    left: HashSet<usize>,
     /// The lines with the name and the number of a part that have another line right below them.
     parts: Vec<usize>,
     /// The headings in the first or the last line of their page that are known without this pass.
@@ -200,6 +203,11 @@ struct Edge {
 }
 
 impl Titles {
+    /// Take some lines of the next page for no titles, such as those between entries of contents.
+    pub fn leave(&mut self, lines: HashSet<usize>) {
+        self.left = lines;
+    }
+
     /// Look at the headings of a page, and for titles among its other blocks. `boxes` are measured like
     /// those of its sheet.
     pub fn read(
@@ -283,7 +291,7 @@ impl Titles {
             if self.found.len() >= MAX_TITLES || count >= BOLD {
                 break;
             }
-            if known.contains(&block) {
+            if self.left.contains(&block) || known.contains(&block) {
                 continue;
             }
             // The first view of a page gives numbered titles in bold type a level by their number.
@@ -365,7 +373,7 @@ impl Titles {
                 row: Row::default(),
                 side: print.side,
                 star: print.star,
-                key: words.chars().filter(|c| c.is_alphabetic()).collect(),
+                key: words.chars().filter(|c| c.is_letter()).collect(),
                 top: place.y0.round() as i32,
                 beside: String::new(),
             });
@@ -390,7 +398,8 @@ impl Titles {
             // Lines that stand below each other in a paragraph are a list or an address.
             let text = page.doc.blocks.get(block);
             let text = text.and_then(|block| page.doc.block_text(block));
-            if known.contains(&block) || text.is_some_and(|text| text.trim().contains('\n')) {
+            let known = self.left.contains(&block) || known.contains(&block);
+            if known || text.is_some_and(|text| text.trim().contains('\n')) {
                 continue;
             }
             let words = plain(page.doc, block).filter(|(words, marked)| !marked && title(words));
@@ -449,6 +458,10 @@ impl Titles {
         for (block, name) in blocks.zip(&named) {
             if self.found.len() >= MAX_TITLES || self.parts.len() >= MAX_TITLES {
                 break;
+            }
+            if self.left.contains(&block) {
+                above = None;
+                continue;
             }
             let given = heading(page.doc, block).is_some();
             let place = Place::of(page.boxes, block);
@@ -891,7 +904,7 @@ impl Heads {
 
 /// The letters and digits of a heading.
 fn signs(words: &str) -> String {
-    words.chars().filter(|c| c.is_alphanumeric()).collect()
+    words.chars().filter(|c| c.is_letter_or_digit()).collect()
 }
 
 fn half_points(size: f32) -> Reverse<u32> {
@@ -1032,8 +1045,8 @@ fn chapter(text: &str) -> Option<&str> {
     let digits = number.len() <= 3 && number.iter().all(u8::is_ascii_digit);
     let roman = number.iter().all(|b| b"IVX".contains(b));
     let letter = matches!(number, [b'A'..=b'Z']);
-    let known = parts::names(word) && !number.is_empty() && (digits || roman || letter);
-    known.then_some(rest.trim_start())
+    let numbered = !number.is_empty() && (digits || roman || letter);
+    (numbered && parts::names(word)).then_some(rest.trim_start())
 }
 
 /// A title or another short line in bold type on a page.
@@ -1273,6 +1286,10 @@ fn plain(doc: &Document, block: usize) -> Option<(String, bool)> {
     // "**Molecular weight:** 313.4" is a value with its label.
     let behind = text.rsplit("**").next().unwrap_or_default();
     if marked && behind.contains(char::is_numeric) {
+        return None;
+    }
+    // An entry of contents.
+    if written(text) {
         return None;
     }
     // A star behind the words that no star before them opens refers to a note. Those that do not come in

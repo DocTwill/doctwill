@@ -5,10 +5,11 @@
 //! one is wider: the place goes through a line or two of it then, and other words of it are taken for those of the frame
 //! beside it. The white between the frames tells where they part: it goes past the lines that cross the first place, and
 //! has columns above and below them.
-use super::{Line, Part, Region, Side, PAIRS, ROW};
+use super::{near, Line, Part, Region, Side, PAIRS, ROW};
 use crate::extractors::forms::is_box;
 use crate::utils::safe_float_cmp;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::ops::Range;
 
 /// Places in a region, and places of white at each, that are looked at.
@@ -115,6 +116,8 @@ impl Region<'_> {
         let paired = |n| std::iter::repeat_n(false, n);
         Some(Region {
             all: self.all,
+            near: near(&lines),
+            markers: vec![OnceCell::new(); lines.len()],
             lines: Cow::Owned(lines),
             sides: sides(before)
                 .chain(own.sides.iter().copied())
