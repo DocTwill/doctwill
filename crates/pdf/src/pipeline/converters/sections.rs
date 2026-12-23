@@ -8,6 +8,7 @@ use super::tagged::in_one_item;
 use super::{baseline_distance, lists};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
+use doctwill_core::parts;
 use doctwill_core::titles::{self, caption, caption_number};
 use std::{borrow::Cow, collections::HashSet};
 
@@ -37,13 +38,18 @@ struct Number<'a> {
 fn number(text: &str) -> Option<Number<'_>> {
     let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
     let first = text.chars().next()?;
+    // Japanese has wide digits: "１．概要".
+    let wide = |c: char| ('０'..='９').contains(&c);
     let mut at = match first {
         '0'..='9' => digits(text),
+        '０'..='９' => text
+            .find(|c| !wide(c))
+            .filter(|at| *at <= 2 * first.len_utf8())?,
         'I' | 'V' | 'X' => text.bytes().take_while(|b| b"IVX".contains(b)).count(),
         'A'..='Z' => 1,
         _ => return None,
     };
-    if at > 5 || first.is_ascii_digit() && at > 3 {
+    if at > 5 && !wide(first) || first.is_ascii_digit() && at > 3 {
         return None;
     }
     // "0.7" and "000" are values.
@@ -62,11 +68,13 @@ fn number(text: &str) -> Option<Number<'_>> {
     let rest = &text[at..];
     let behind = rest.strip_prefix(['.', '．', '、']);
     // "I", "IV" and "A" alone are words, or the initial of a name.
-    let roman = first.is_ascii_digit() || behind.is_some() && b"IVX".contains(&(first as u8));
+    let roman = !first.is_ascii_uppercase() || behind.is_some() && "IVX".contains(first);
     if parts == 1 && !roman {
         return None;
     }
-    let after = behind.unwrap_or(rest);
+    // "2.1 | Study design". One number before a bar can be that of the page.
+    let barred = || rest.trim_start().strip_prefix('|').filter(|_| parts > 1);
+    let after = behind.or_else(barred).unwrap_or(rest);
     let dashed = behind.and_then(|text| text.strip_prefix(['-', '–', '—']));
     // Chinese, Japanese and Korean titles need no space behind the full stop. Without one, "12月"
     // is a month and "3年" are three years.
@@ -98,7 +106,7 @@ pub fn numbered_title(text: &str) -> Option<&str> {
     let opens = first
         .chars()
         .next()
-        .is_some_and(|c| c.is_alphabetic() && !c.is_lowercase());
+        .is_some_and(|c| c.is_alphabetic() && !parts::small_letter(c));
     let stops = title.ends_with(STOPS) && !(title.ends_with('.') && capitals(title));
     // In these scripts a full stop is nothing but the end of a sentence.
     let sentence = title.contains(|c| c != '.' && STOPS.contains(&c));
@@ -653,6 +661,9 @@ mod tests {
             ("II.-FORMAS DE PAGO.", "FORMAS DE PAGO."),
             ("1.- Objeto", "Objeto"),
             ("5. St. Mary Church", "St. Mary Church"),
+            ("１．基本情報", "基本情報"),
+            ("１２　研究方法", "研究方法"),
+            ("2. მეთოდი", "მეთოდი"),
         ] {
             assert_eq!(numbered_title(line), Some(title), "{line}");
         }
@@ -697,6 +708,9 @@ mod tests {
             "12月31日",
             "12 月 31 日",
             "3年",
+            "３ 月から再開します",
+            "１０月",
+            "２０２０ 概要",
             "7 月から再開します",
             "3 年間",
             "3. 再開します。先着順",

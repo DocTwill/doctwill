@@ -18,13 +18,13 @@ use doctwill_core::{Document, Kind, Source, parts, titles};
 use doctwill_pdf::extractors::forms::is_labels;
 use doctwill_pdf::geometry::Rect;
 use doctwill_pdf::pipeline::converters::{
-    caption, caption_number, depth, inner_stars, led, numbered_title, written,
+    caption, caption_number, depth, inner_stars, led, no_title, numbered_title, written,
 };
 use serde_json::{Map, Value};
 use std::{
     cell::{Cell as Count, OnceCell},
     cmp::Reverse,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
 };
 
@@ -61,12 +61,22 @@ const LIKE: usize = 2;
 const ROW: usize = 4;
 /// Blocks to look at below the number of a part.
 const NEXT: usize = 3;
+/// The letters of a running head are less than so many times as large as the text. The title of a page of a
+/// catalogue is larger.
+const HEAD: f32 = 1.6;
+/// They have less than this share of the height of their page. The title of a slide has more.
+const LOW: f32 = 0.03;
 /// How much larger than the text below them the letters of a light title are, in points.
 const LARGER: f32 = 0.4;
 /// How many times its size a line in light type is at most below the name that it goes with.
 const TIGHT: f32 = 1.5;
+/// How many times as large as the text below them the letters of a title in the same font are.
+const STEP: f32 = 1.1;
 /// A line to write on.
 const BLANK: &str = "____";
+/// The most parts of a title below its first line, and the letters of that line.
+const BEHIND: usize = 5;
+const FIRST: usize = 6;
 
 const OPENING: [char; 11] = ['"', '\'', '“', '‘', '«', '„', '¿', '¡', '「', '『', '《'];
 const CLOSING: [char; 11] = ['"', '\'', '”', '’', '»', '“', ')', ']', '」', '』', '》'];
@@ -149,6 +159,11 @@ impl Place {
         })
     }
 
+    /// Whether a line at this height from the bottom of a page stands in it.
+    fn holds(self, height: f32, y: f32) -> bool {
+        (height - self.y1 - 1. ..=height - self.y0).contains(&y)
+    }
+
     /// The same place, measured from the bottom of a page of this height.
     fn rect(self, height: f32) -> Rect {
         Rect::from_points(self.x0, height - self.y1, self.x1, height - self.y0)
@@ -167,6 +182,24 @@ pub struct Titles {
     left: HashSet<usize>,
     /// The lines with the name and the number of a part that have another line right below them.
     parts: Vec<usize>,
+    /// The headings in the first or the last line of their page that are known without this pass.
+    edges: Vec<Edge>,
+    /// How many pages were read.
+    pages: usize,
+}
+
+/// A heading at the edge of its page.
+struct Edge {
+    block: usize,
+    page: usize,
+    /// Its letters and digits.
+    key: String,
+    /// Its upper edge in points.
+    top: i32,
+    /// Its letters are hardly larger than those of the text.
+    small: bool,
+    /// They are small beside the page as well.
+    low: bool,
 }
 
 impl Titles {
@@ -187,17 +220,39 @@ impl Titles {
         let Some(frame) = sheet.frames.iter().find(|frame| frame.turn == 0) else {
             return;
         };
+        self.pages += 1;
+        // The heights of the first and the last line with words.
+        let words = |line: &&Line| line.cells.iter().any(|cell| letters(&cell.text) > 0);
+        let ends = [
+            frame.lines.iter().find(words),
+            frame.lines.iter().rev().find(words),
+        ];
+        let ends = ends.map(|line| line.map_or(f32::MAX, |line| line.y));
+        let mut text = None;
         for block in blocks.clone() {
             let words = heading(doc, block).filter(|_| self.heads.len() < MAX_TITLES);
             let place = words.and_then(|_| Place::of(boxes, block));
             let Some((words, place)) = words.zip(place) else {
                 continue;
             };
-            if let Some(look) = printed(&frame.lines, place, height, words) {
+            let look = printed(&frame.lines, place, height, words);
+            if let Some(look) = look {
                 self.heads.insert(block, look);
             }
             if desk.first_copy(&place.rect(height)) {
                 self.running.insert(block);
+            }
+            if let Some(look) = look.filter(|_| ends.iter().any(|y| place.holds(height, *y))) {
+                let text = *text.get_or_insert_with(|| text_size(&frame.lines));
+                let size = look.size.0 as f32 / 2.;
+                self.edges.push(Edge {
+                    block,
+                    page: sheet.page,
+                    key: words.chars().filter(|c| c.is_alphanumeric()).collect(),
+                    top: place.y0.round() as i32,
+                    small: size < HEAD * text,
+                    low: size < LOW * height,
+                });
             }
         }
         let drawn = Drawn::of(frame);
@@ -242,7 +297,13 @@ impl Titles {
             // The first view of a page gives numbered titles in bold type a level by their number.
             let known = numbered(doc, block);
             let words = known.map(|words| (words.to_owned(), true));
-            let words = words.or_else(|| plain(doc, block).filter(|(words, _)| title(words)));
+            let words = words.or_else(|| {
+                let (words, marked) = plain(doc, block)?;
+                let words = unstopped(&words);
+                // The first line of the title of an act can end in a comma.
+                let whole = title(words.strip_suffix(',').unwrap_or(words));
+                whole.then(|| (words.to_owned(), marked))
+            });
             let Some((words, marked)) = words else {
                 continue;
             };
@@ -274,7 +335,11 @@ impl Titles {
             let listed = near.any(|(words, _)| section(&words) == part);
             let part = part.is_some() && !listed && !cut(doc, (&words, block + 1));
             // The next block can stand in another column than the lines below the title.
-            let sure = known.is_some() || part || running_below(&frame.lines, line);
+            let act = || marked && act(doc, boxes, (&words, place), block + 1..blocks.end);
+            if words.ends_with(',') && !act() {
+                continue;
+            }
+            let sure = known.is_some() || part || running_below(&frame.lines, line) || act();
             let below =
                 || heads(doc, &frame.lines, line, (block + 1, next)).filter(|_| next.y0 > place.y0);
             let Some(sure) = sure.then_some(true).or_else(below) else {
@@ -333,7 +398,8 @@ impl Titles {
             // Lines that stand below each other in a paragraph are a list or an address.
             let text = page.doc.blocks.get(block);
             let text = text.and_then(|block| page.doc.block_text(block));
-            if known.contains(&block) || text.is_some_and(|text| text.trim().contains('\n')) {
+            let known = self.left.contains(&block) || known.contains(&block);
+            if known || text.is_some_and(|text| text.trim().contains('\n')) {
                 continue;
             }
             let words = plain(page.doc, block).filter(|(words, marked)| !marked && title(words));
@@ -516,21 +582,28 @@ impl Titles {
         let tied: HashSet<_> = (heads.titles.values().chain(heads.numbers.values()))
             .copied()
             .collect();
+        let running = if tagged {
+            HashSet::new()
+        } else {
+            running_heads(&self.edges, self.pages)
+        };
         // On how many pages the same words are a heading, and the last of them.
         let mut again: HashMap<String, (usize, usize)> = HashMap::new();
         for (i, block) in doc.blocks.iter().enumerate() {
             let title = titles.get(&i);
             let given = block.level.filter(|_| block.kind == Kind::Heading);
             let known = || self.heads.get(&i).copied().unwrap_or(UNSEEN);
+            let runs = running.contains(&i);
             match (title, given) {
                 (None, Some(level)) if tagged => drop(heads.given.insert(i, level)),
-                (Some(_), _) | (_, Some(_)) if tied.contains(&i) => {}
+                (Some(_), _) | (_, Some(_)) if runs || tied.contains(&i) => {}
                 (Some(look), _) => heads.looks.entry(*look).or_default().push(i),
                 (None, Some(_)) => heads.looks.entry(known()).or_default().push(i),
                 (None, None) => continue,
             }
             let text = doc.block_text(block).unwrap_or_default().replace('*', "");
-            if let Some(parts) = rank(text.trim_start_matches(['#', ' '])) {
+            let parts = rank(text.trim_start_matches(['#', ' ']));
+            if let Some(parts) = parts.filter(|_| !runs) {
                 heads.parts.insert(i, parts);
             }
             if let Source::Page { page } = block.source {
@@ -550,6 +623,7 @@ impl Titles {
         }
         let mut levels = heads.levels();
         levels.retain(|i, level| doc.blocks[*i].level != Some(*level));
+        levels.extend(running.into_iter().map(|block| (block, 0)));
         if !levels.is_empty() {
             let stars = self.found.iter().filter(|title| title.star);
             write(doc, &levels, &stars.map(|title| title.block).collect());
@@ -666,7 +740,7 @@ impl Parts<'_> {
         let lines = &self.drawn.frame.lines;
         let below = cell_below(lines, place, print)?;
         let larger = print.size - below.size >= LARGER;
-        if !larger && (parts < 2 || parts == PLAIN) {
+        if !larger && parts == PLAIN {
             return None;
         }
         let count = numbers(words);
@@ -684,6 +758,7 @@ impl Parts<'_> {
             }
         }
         let own = || below.face != print.face && self.face() != print.face;
+        let step = print.size >= STEP * below.size;
         let below = line_below(lines, place, print).unwrap_or_default();
         // The next paragraph with a number is no text of this one.
         let text = || {
@@ -692,10 +767,12 @@ impl Parts<'_> {
                 && running_below(lines, (words, place, print))
         };
         match parts {
-            PLAIN if !own() || formula(words) || !text() => None,
+            PLAIN if !(own() || step && !mailbox(lines, place, print)) => None,
+            PLAIN if formula(words) || !text() => None,
             // The label of a drawing can stand above its caption.
             PLAIN => Some((false, titles::title(&below).is_none())),
-            1 => (own() && text()).then_some((true, true)),
+            // "１．概要" in a font without serifs. An item of a list can have one as well.
+            1 => (own() && text()).then_some((larger, true)),
             _ if own() => Some(text()).map(|text| (text, text)),
             _ => (larger && text()).then_some((true, true)),
         }
@@ -837,6 +914,7 @@ fn half_points(size: f32) -> Reverse<u32> {
 /// How many numbers the number of a heading has: "2.1 Method" has two, "Section 2: Method" has one.
 fn rank(words: &str) -> Option<usize> {
     let digits = |number: &str| number.bytes().all(|b| b.is_ascii_digit());
+    let words = unstopped(words);
     let part = || parts::part(words).filter(|part| !part.number.is_empty() && digits(part.number));
     depth(words).or_else(|| part().map(|_| 1))
 }
@@ -901,6 +979,48 @@ fn cut(doc: &Document, (words, next): (&str, usize)) -> bool {
         || text.contains(".....")
 }
 
+/// Whether a line in capitals begins a title that goes on below it in parts of its own, as that of a law
+/// does: "REGULATION (EU) 2026/787", "of 8 April 2026", "on the sale of boats". All of them are bold and
+/// have the same middle.
+fn act(
+    doc: &Document,
+    boxes: &Map<String, Value>,
+    (words, title): (&str, Place),
+    below: Range<usize>,
+) -> bool {
+    if words.contains(char::is_lowercase) || letters(words) < FIRST {
+        return false;
+    }
+    let bold = |block: usize| {
+        let found = doc.blocks.get(block).filter(|b| b.kind == Kind::Text)?;
+        let text = doc.block_text(found)?.trim();
+        let whole = text.strip_prefix("**")?.strip_suffix("**")?;
+        (!whole.contains("**")).then_some(whole)
+    };
+    let mut parts = below.map_while(|block| Some((bold(block)?, Place::of(boxes, block)?)));
+    let parts: Vec<_> = parts.by_ref().take(BEHIND + 1).collect();
+    let Some((first, _)) = parts.first().filter(|_| parts.len() <= BEHIND) else {
+        return false;
+    };
+    // The next part is no sentence of its own, or a date.
+    let year = |word: &str| {
+        let word = word.trim_matches(|c: char| !c.is_ascii_digit());
+        word.len() == 4 && (word.starts_with("19") || word.starts_with("20"))
+    };
+    let goes_on = first.starts_with(char::is_lowercase)
+        || first.starts_with(|c: char| c == '(' || c.is_ascii_digit())
+            && first.split_whitespace().any(year);
+    let middle = |place: &Place| (place.x0 + place.x1 - title.x0 - title.x1).abs() < 6.;
+    let address = |text: &str| ["@", "www.", "://"].iter().any(|mark| text.contains(mark));
+    goes_on
+        && parts
+            .iter()
+            .all(|(text, place)| middle(place) && !address(text))
+        && parts
+            .iter()
+            .any(|(_, place)| (place.x0 - title.x0).abs() > 6.)
+}
+
 /// What shows a line to be the title of a section, alike for those of one kind: how many numbers it has,
 /// two in "2.1 Method", or the word before its number in "Chapter 2. Method". One number alone can be
 /// that of an item.
@@ -945,7 +1065,8 @@ impl Bold {
     ) -> Option<Self> {
         let line = || {
             let (words, marked) = plain(doc, block)?;
-            let short = !words.ends_with(STOPS) && words.split_whitespace().count() <= WORDS;
+            let stops = unstopped(&words).ends_with(STOPS);
+            let short = !stops && words.split_whitespace().count() <= WORDS;
             let named = letters(&words) >= 2 && !words.contains("__");
             (marked && short && named).then_some(words)
         };
@@ -1182,6 +1303,17 @@ fn plain(doc: &Document, block: usize) -> Option<(String, bool)> {
     Some((words, marked))
 }
 
+/// The words of a short title with a number without the full stop behind them: "5.3 Duties of the captain.",
+/// "SEC. 12. FEES." One without a number, or a long one that has small letters, is a sentence.
+fn unstopped(words: &str) -> &str {
+    let bare = words.strip_suffix('.').filter(|bare| {
+        let part = || parts::part(bare).is_some_and(|part| !part.title.is_empty());
+        let few = bare.split_whitespace().count() <= LABEL || !bare.contains(char::is_lowercase);
+        few && (depth(bare).is_some() || part())
+    });
+    bare.unwrap_or(words)
+}
+
 /// Whether words can be a title: no sentence, no value, no caption, no address on the net.
 fn title(text: &str) -> bool {
     let words = numbered_title(text).or_else(|| lettered(text));
@@ -1189,7 +1321,7 @@ fn title(text: &str) -> bool {
     let signs = words.chars().filter(|c| !c.is_whitespace()).count();
     let count = words.split_whitespace().count();
     let first = words.trim_start_matches(OPENING);
-    let opens = first.starts_with(|c: char| c.is_alphabetic() && !c.is_lowercase());
+    let opens = first.starts_with(|c: char| c.is_alphabetic() && !parts::small_letter(c));
     let last = words.trim_end_matches(CLOSING);
     let stops = last.ends_with(STOPS) && !last.ends_with("...") || last.ends_with(PAUSES);
     let lead = words.ends_with(COLONS) && count > LABEL;
@@ -1244,7 +1376,7 @@ fn person(text: &str) -> bool {
 }
 
 /// The words behind the number of an article or a part, which is none of a section: "§ 3 Scope",
-/// "(b) Scope", "ii. Scope" and "3-1 Scope".
+/// "(b) Scope", "ii. Scope", "3-1 Scope", "3) Scope" and "3.Scope".
 fn lettered(text: &str) -> Option<&str> {
     let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
     // "3a"
@@ -1268,17 +1400,36 @@ fn lettered(text: &str) -> Option<&str> {
                 }
                 at = text.len() - part.len() + n;
             }
-            let rest = (at > first).then(|| &text[behind(text, at)..])?;
+            let letter = |c: char| c.is_alphabetic() && !parts::small_letter(c);
+            let one = text[at..].strip_prefix(['.', ')']).filter(|rest| {
+                rest.starts_with(letter) || text[at..].starts_with(')') && rest.starts_with(' ')
+            });
+            let rest = if at > first {
+                &text[behind(text, at)..]
+            } else {
+                one?
+            };
             let rest = rest.strip_prefix(['.', ')']).unwrap_or(rest);
             // "3-1 – Scope"
             rest.trim_start_matches([' ', '–', '—', '-'])
         }
         _ => {
-            let text = text.strip_prefix('(').unwrap_or(text);
+            let inside = text.strip_prefix(['(', '（']);
+            let text = inside.unwrap_or(text);
             let roman = text.bytes().take_while(|b| b"ivxIVX".contains(b)).count();
             let one = usize::from(text.starts_with(|c: char| c.is_ascii_alphabetic()));
-            let at = if (2..=5).contains(&roman) { roman } else { one };
-            text[at..].strip_prefix(['.', ')']).filter(|_| at > 0)?
+            // "(2) Scope", and in the wide digits of Japanese "（２）概要"
+            let digit = |c: char| c.is_ascii_digit() || ('０'..='９').contains(&c);
+            let number = text.find(|c| !digit(c)).unwrap_or(0);
+            let few = inside.is_some() && text[..number].chars().count() < 3;
+            let at = match roman {
+                _ if few && number > 0 => number,
+                2..=5 => roman,
+                _ => one,
+            };
+            text[at..]
+                .strip_prefix(['.', ')', '）'])
+                .filter(|_| at > 0)?
         }
     };
     // A range of days goes on with its month and year.
@@ -1348,7 +1499,8 @@ fn alone(
             return None;
         }
         let (mine, others): (Vec<_>, Vec<_>) = line.cells.iter().partition(inside);
-        let named = |c: &&&Cell| letters(&c.text) > 1 || parts == PART;
+        // "IV." can stand apart from the words behind it, as "4." can.
+        let named = |c: &&&Cell| letters(&c.text) > 1 && !roman(&c.text) || parts == PART;
         let words: Vec<_> = mine.iter().filter(named).collect();
         let [words, ref more @ ..] = words[..] else {
             if mine.is_empty() {
@@ -1416,6 +1568,12 @@ fn alone(
         }
     }
     Some(print)
+}
+
+/// Whether words are nothing but a number in Roman figures.
+fn roman(words: &str) -> bool {
+    let number = words.trim().trim_end_matches(['.', ')']);
+    !number.is_empty() && number.bytes().all(|b| b"IVX".contains(&b))
 }
 
 /// Whether a line stands right below another one or beside it, as the title of "Art. 5" can.
@@ -1495,6 +1653,15 @@ fn line_below(lines: &[Line], title: Place, print: &Print) -> Option<String> {
         at -= 1;
     }
     Some(joined(&line.cells[at..]))
+}
+
+/// Whether a line in the paragraphs right below another one holds an address for mail and hardly more, as
+/// below the name of an author.
+fn mailbox(lines: &[Line], title: Place, print: &Print) -> bool {
+    let over = |c: &&Cell| c.x0 < title.x1 && c.x1 > title.x0;
+    let below = lines[print.lines.end..].iter().take(BELOW);
+    let mut words = below.filter_map(|line| line.cells.iter().take(CELLS).find(over));
+    words.any(|cell| cell.text.contains('@') && cell.text.split_whitespace().count() <= 3)
 }
 
 /// How many numbers the first word of a line has: two in "11.3. Noise".
@@ -1669,9 +1836,17 @@ fn counts(cell: &Cell, x: f32) -> bool {
     cell.x1 < x && (number || letters(&cell.text) < 2)
 }
 
-/// Whether a cell is part of a column of running text: it or a line near it is as wide as one and does
-/// not run over `beside`.
+/// Whether a cell is part of a column of running text, or the number before such a part, as in a list of
+/// references.
 fn column(lines: &[Line], at: usize, cell: &Cell, beside: Option<(f32, f32)>) -> bool {
+    let behind = |c: &&Cell| (0. ..3. * cell.size.max(1.)).contains(&(c.x0 - cell.x1));
+    let text = || lines[at].cells.iter().take(CELLS).find(behind);
+    let numbers = || counts(cell, f32::MAX) && text().is_some_and(|c| wide(lines, at, c, beside));
+    wide(lines, at, cell, beside) || numbers()
+}
+
+/// Whether a cell or a line near it is as wide as a column of running text and does not run over `beside`.
+fn wide(lines: &[Line], at: usize, cell: &Cell, beside: Option<(f32, f32)>) -> bool {
     let em = cell.size.max(1.);
     let over = |c: &Cell, (x0, x1): (f32, f32)| c.x0 < x1 && c.x1 > x0;
     let wide = |c: &Cell| {
@@ -1824,7 +1999,7 @@ fn open_end(words: &str, next: &str) -> bool {
 /// Whether the last word is a small one, as "of" and "the" are.
 fn small_end(words: &str) -> bool {
     let last = words.split_whitespace().last().unwrap_or_default();
-    last.chars().count() < 4 && last.chars().all(char::is_lowercase)
+    last.chars().count() < 4 && last.chars().all(parts::small_letter)
 }
 
 /// The edges of the column of running text around a title, by the lines near it.
@@ -1865,6 +2040,50 @@ fn ended((words, title, size): (&str, Place, f32), text: &str, column: (f32, f32
     room > (word + 0.5) * size
 }
 
+/// The headings that are running heads: their words stand at the same height on three pages or more, each one
+/// or two behind the one before it, as left and right pages can have their own. The first of such a row stays
+/// a heading. Words in larger letters, as the title of a slide has them, stand on most pages of the file.
+fn running_heads(edges: &[Edge], pages: usize) -> HashSet<usize> {
+    let mut places: HashMap<(&str, i32), BTreeSet<usize>> = HashMap::new();
+    for edge in edges {
+        for top in edge.top - 1..=edge.top + 1 {
+            let place = places.entry((edge.key.as_str(), top)).or_default();
+            place.insert(edge.page);
+        }
+    }
+    // The first page of each row, and how many it has.
+    let rows = places.into_iter().map(|(place, pages)| {
+        let mut rows: Vec<(usize, usize)> = Vec::new();
+        let mut last = 0;
+        for &page in &pages {
+            match rows.last_mut() {
+                Some((_, n)) if page - last <= 2 => *n += 1,
+                _ => rows.push((page, 1)),
+            }
+            last = page;
+        }
+        (place, (rows, pages.len()))
+    });
+    let rows: HashMap<_, _> = rows.collect();
+    let again = |edge: &&Edge| {
+        let (rows, all) = &rows[&(edge.key.as_str(), edge.top)];
+        let row = rows.partition_point(|(first, _)| *first <= edge.page) - 1;
+        let (first, n) = rows[row];
+        (edge.small && edge.low || 2 * all > pages) && first < edge.page && n >= PAGES
+    };
+    edges.iter().filter(again).map(|edge| edge.block).collect()
+}
+
+/// The size in which most letters of a page are set.
+fn text_size(lines: &[Line]) -> f32 {
+    let mut sizes: HashMap<u32, usize> = HashMap::new();
+    for cell in lines.iter().flat_map(|line| &line.cells) {
+        *sizes.entry(half_points(cell.size).0).or_default() += letters(&cell.text);
+    }
+    let most = sizes.into_iter().max_by_key(|(size, n)| (*n, *size));
+    most.map_or(0., |(size, _)| size as f32 / 2.)
+}
+
 /// Write some blocks as headings and move all blocks to match. The page prints a star in some of them.
 fn write(doc: &mut Document, titles: &BTreeMap<usize, u8>, stars: &HashSet<usize>) {
     // No text has this character: it is none of Unicode.
@@ -1881,7 +2100,10 @@ fn write(doc: &mut Document, titles: &BTreeMap<usize, u8>, stars: &HashSet<usize
         };
         doc.content.push_str(before);
         doc.content.push_str(&"#".repeat(level.into()));
-        if block.kind == Kind::Heading {
+        if level == 0 {
+            let words = words.trim_start_matches('#').trim_start();
+            doc.content.push_str(&no_title(words));
+        } else if block.kind == Kind::Heading {
             doc.content.push_str(words.trim_start_matches('#'));
         } else {
             let words = match stars.contains(&i) {
@@ -1894,7 +2116,10 @@ fn write(doc: &mut Document, titles: &BTreeMap<usize, u8>, stars: &HashSet<usize
             }
         }
         at = block.end;
-        (block.kind, block.level) = (Kind::Heading, Some(level));
+        (block.kind, block.level) = match level {
+            0 => (Kind::Text, None),
+            _ => (Kind::Heading, Some(level)),
+        };
         moved.push((at, doc.content.len() as isize - at as isize));
     }
     doc.content.push_str(&old[at..]);
