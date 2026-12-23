@@ -1581,9 +1581,10 @@ pub(crate) fn layered(groups: &[Group]) -> bool {
 #[derive(Default)]
 pub(crate) struct Joints {
     text: Vec<char>,
-    cuts: Vec<usize>,
+    /// The places, each with whether it stands between two fields of a grid of boxes.
+    cuts: Vec<(usize, bool)>,
     start: usize,
-    windows: Vec<(usize, usize)>,
+    windows: Vec<(usize, usize, bool)>,
 }
 
 const WINDOW: usize = 8;
@@ -1591,12 +1592,26 @@ const WINDOW: usize = 8;
 impl Joints {
     pub fn piece(&mut self, p: &Piece, linked: bool) {
         if linked {
-            if self.text.len() > self.start {
-                self.cuts.push(self.text.len());
-            }
+            self.link(false);
         } else {
             self.close();
         }
+        self.write(p);
+    }
+
+    /// The first line of a field in a grid of boxes, which follows the field before it.
+    pub fn answer(&mut self, p: &Piece) {
+        self.link(true);
+        self.write(p);
+    }
+
+    fn link(&mut self, grid: bool) {
+        if self.text.len() > self.start {
+            self.cuts.push((self.text.len(), grid));
+        }
+    }
+
+    fn write(&mut self, p: &Piece) {
         for b in &p.bits {
             self.text
                 .extend(b.text.chars().filter(|c| c.is_alphanumeric()));
@@ -1617,19 +1632,19 @@ impl Joints {
             return;
         }
         self.text.extend(last.iter().rev());
-        self.cuts.push(self.text.len());
+        self.cuts.push((self.text.len(), false));
         self.text.extend(after.chars().filter(letters).take(WINDOW));
         self.close();
     }
 
     fn close(&mut self) {
         let end = self.text.len();
-        for cut in self.cuts.drain(..) {
+        for (cut, grid) in self.cuts.drain(..) {
             let from = cut.saturating_sub(WINDOW / 2).max(self.start);
             let to = (from + WINDOW).min(end);
             let from = to.saturating_sub(WINDOW).max(self.start);
             if cut < to && to - from == WINDOW {
-                self.windows.push((from, to));
+                self.windows.push((from, to, grid));
             }
         }
         self.start = end;
@@ -1638,7 +1653,7 @@ impl Joints {
     /// How many of these places the other reading separates, and how many
     /// exist. A line break separates the fields of a row, but not a sentence.
     pub fn broken(&mut self, text: &str, rows: bool) -> (usize, usize) {
-        let found = self.found(text, rows);
+        let found = self.found(text, rows, true);
         let lost = found
             .values()
             .map(|(want, have)| want.saturating_sub(*have));
@@ -1646,14 +1661,16 @@ impl Joints {
     }
 
     /// How many of the places of sentences the other reading does not have at all. Those near the end of a
-    /// line can have the same letters around them, and it has these letters once.
+    /// line can have the same letters around them, and it has these letters once. In a grid of boxes no
+    /// sentence goes on from one field into the next one: these are a question and the names of its answers,
+    /// and another reading can put other lines of the head between them.
     pub fn absent(&mut self, text: &str) -> usize {
-        let found = self.found(text, false);
+        let found = self.found(text, false, false);
         found.values().filter(|(_, have)| *have == 0).count()
     }
 
     /// How often the letters around each place stand on the page, and in the other reading.
-    fn found(&mut self, text: &str, rows: bool) -> HashMap<&[char], (usize, usize)> {
+    fn found(&mut self, text: &str, rows: bool, grids: bool) -> HashMap<&[char], (usize, usize)> {
         self.close();
         let page: Vec<char> = text
             .chars()
@@ -1666,7 +1683,7 @@ impl Joints {
             |key: u64, c: &char| key << 8 ^ u64::from(*c).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut keys = vec![false; 1 << 16];
         let mut left: HashMap<&[char], (usize, usize)> = HashMap::new();
-        for &(from, to) in &self.windows {
+        for &(from, to, _) in self.windows.iter().filter(|w| grids || !w.2) {
             let window = &self.text[from..to];
             keys[(window.iter().fold(0, next) >> 48) as usize] = true;
             left.entry(window).or_default().0 += 1;

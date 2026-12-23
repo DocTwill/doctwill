@@ -1568,25 +1568,30 @@ def test_the_columns_of_a_table_without_lines_are_named_above_it(tmp_path):
     assert "\n".join(rows) in read
 
 
-def test_a_row_of_such_a_table_can_have_several_lines(tmp_path):
+@pytest.mark.parametrize("first", [False, True])
+def test_a_row_of_such_a_table_can_have_several_lines(tmp_path, first):
+    """The boxes stand beside the middle of a question or beside its first line. The column of the
+    questions can have a name too, which is painted after the others and beside their last line."""
     words = [HEAD]
     for x, lines_of_head in ((330, ("Very", "good")), (400, ("Rather", "good")), (470, ("Not", "good"))):
         words += [(x, 700 - 11 * n, 10, line) for n, line in enumerate(lines_of_head)]
+    name = "How do you like" if first else ""
+    words.append((72, 689, 10, name))
     asked = [
         (["How we answered your", "questions on the telephone"], 0),
         (["The hours of the office"], 2),
         (["The room in which you had", "to wait"], 1),
     ]
-    fields, y = [], 660
+    fields, y = [], 666
     for question, on in asked:
         words += [(72, y - 12 * n, 10, line) for n, line in enumerate(question)]
-        middle = y - 6 * (len(question) - 1)
+        beside = y - (0 if first else 6 * (len(question) - 1))
         fields += [
-            box(x + 8, middle - 2, "/AS/Yes" if k == on else "/AS/Off") for k, x in enumerate((330, 400, 470))
+            box(x + 8, beside - 2, "/AS/Yes" if k == on else "/AS/Off") for k, x in enumerate((330, 400, 470))
         ]
-        y -= 40
+        y -= 12 * len(question) + 12
     read = doctwill.load(form(tmp_path / "house.pdf", words, fields)).content
-    assert "|  | Very good | Rather good | Not good |" in read
+    assert f"| {name} | Very good | Rather good | Not good |" in read
     for question, on in asked:
         assert f"| {' '.join(question)} | {' | '.join('☒' if k == on else '☐' for k in range(3))} |" in read
 
