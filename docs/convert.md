@@ -32,7 +32,7 @@ A part that the text can do without costs only what it held, with a warning that
 
 | Input | Format names |
 | --- | --- |
-| Documents and spreadsheets | PDF, DOCX, DOC, PPTX, PPT, PPS, XLSX, XLSM, XLS, ODT, ODP, ODS, RTF |
+| Documents and spreadsheets | PDF, DOCX, DOC, PPTX, PPT, PPS, XLSX, XLSM, XLS, SLK, DIF, Gnumeric, ODT, ODP, ODS, RTF |
 | Text, records, markup and mail | TXT, MD, CSV, TSV, JSON, JSONL, HTML, XML, EML |
 | Power BI | PBIX, PBIT, PBIP with its report and model folders, PBIR, BIM, TMDL ([guide](powerbi.md)) |
 | CAD drawings | DXF (text or binary), DWG |

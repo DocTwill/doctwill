@@ -9,7 +9,7 @@ pub(crate) mod commands;
 mod drawn;
 mod expression;
 mod formatting;
-mod formula;
+pub(crate) mod formula;
 mod labels;
 mod layout;
 mod marks;

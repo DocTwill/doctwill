@@ -36,6 +36,11 @@ class DocumentFormat(Enum):
     RTF = "rtf"
     PPS = "pps"
 
+    # Workbooks of other programs
+    SLK = "slk"
+    DIF = "dif"
+    GNUMERIC = "gnumeric"
+
     DXF = "dxf"
     DWG = "dwg"
 
@@ -109,6 +114,7 @@ class DocumentFormat(Enum):
     WMZ = "wmz"
     SVGZ = "svgz"
     DOT = "dot"
+    SYLK = "sylk"
     POT = "pot"
     DOCM = "docm"
     DOTX = "dotx"
