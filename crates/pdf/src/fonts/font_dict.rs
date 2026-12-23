@@ -5074,6 +5074,23 @@ impl FontInfo {
         sign.map_or(text, String::from)
     }
 
+    /// Added by DocTwill: the sign of a formula that a glyph of a Type 1 font is by its
+    /// name, where the table of the file has a letter, a digit, a control code or a key of
+    /// a keyboard for it. No such glyph is one: the table was written from the number of
+    /// the glyph in its font, "6" for the stroke of "≠" and "P" for a sum.
+    fn sign_by_name(&self, code: u32, text: &str) -> Option<char> {
+        let Encoding::Custom(names) = &self.encoding else {
+            return None;
+        };
+        let sign = *names.get(&u8::try_from(code).ok()?)?;
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return None;
+        };
+        let type1 = matches!(self.subtype.as_str(), "Type1" | "MMType1");
+        (type1 && c != sign && is_formula_sign(sign) && !can_stand_for(c, sign)).then_some(sign)
+    }
+
     /// Uncached decode cascade behind [`Self::char_to_unicode`].
     pub(super) fn char_to_unicode_uncached(&self, code: u32, width: usize) -> Option<String> {
         // ISO 32000-1 §9.10.2 orders the evidence per character. A partial
@@ -5090,6 +5107,9 @@ impl FontInfo {
                 return None;
             }
             if let Some(text) = cmap.get_with_width(code, width) {
+                if let Some(sign) = self.sign_by_name(code, &text) {
+                    return Some(sign.to_string());
+                }
                 if !text.is_empty()
                     && text.chars().all(|c| {
                         matches!(c, '\u{fffd}'..='\u{ffff}') || c.is_control() && !c.is_whitespace()
@@ -6001,6 +6021,49 @@ pub(super) fn program_name(
                 strings.insert(byte, text);
             }
             _ => {}
+        }
+    }
+}
+
+/// Whether a character is a sign that only formulas have.
+fn is_formula_sign(c: char) -> bool {
+    matches!(
+        c,
+        '\u{338}' | '×' | '′'..='‴' | '‖' | '←'..='⋿' | '⌈'..='⌋' | '⌢' | '⌣' | '⟂'..='⧿' | '⨀'..='⫿'
+    )
+}
+
+/// Whether a file can mean this sign by the other character: another sign, or
+/// the letter or mark of a keyboard that looks like it.
+fn can_stand_for(c: char, sign: char) -> bool {
+    match c {
+        // The keys of a Mac, which has them at the numbers below 32.
+        '⇠'..='⇪' | '⌃' | '⌘' | '⌤'..='⌦' | '⌫' | '⎋' => false,
+        'Δ' => sign == '∆',
+        'Σ' => sign == '∑',
+        'Π' => sign == '∏',
+        'Ø' | 'ø' => sign == '∅',
+        'x' | 'X' => sign == '×',
+        'o' => sign == '∘',
+        'v' => sign == '∨',
+        '-' => sign == '−',
+        '*' => sign == '∗',
+        '|' => matches!(sign, '∣' | '‖' | '∥'),
+        '~' => sign == '∼',
+        '/' => sign == '∕',
+        '\\' => sign == '∖',
+        '<' => sign == '⟨',
+        '>' => sign == '⟩',
+        '.' => sign == '⋅',
+        '\'' => sign == '′',
+        '"' => sign == '″',
+        _ => {
+            let mark = matches!(c, '\u{300}'..='\u{36f}' | '\u{591}'..='\u{5bd}' | '\u{20d0}'..='\u{20ff}');
+            let unknown =
+                matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fff0}'..='\u{ffff}') || c >= '\u{f0000}';
+            !(c.is_ascii() || c.is_control() || c.is_whitespace() || c.is_alphanumeric())
+                && !mark
+                && !unknown
         }
     }
 }

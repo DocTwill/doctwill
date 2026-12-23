@@ -165,6 +165,26 @@ def test_signs_of_formulas_are_known_by_their_names(tmp_path):
     assert "strings of ℓ bits, and A ⊨ b if M" in (text := named(tmp_path, words)) and "⊤" in text
 
 
+def test_a_table_that_was_written_from_the_numbers_of_the_glyphs(tmp_path):
+    # In its font the slash has the number of "6", "∈" that of "2" and "∃" that of "9".
+    words = [
+        "for all J ",
+        ("negationslash", 54),
+        "= I there ",
+        ("existential", 57),
+        " c ",
+        ("element", 50),
+        " C",
+    ]
+    assert "for all J ≠ I there ∃ c ∈ C" in named(tmp_path, words, chr)
+    # A Mac gives the pictures of its keys for the numbers below 32, others a control code.
+    words = ["the value a ", ("multiply", 2), " b ", ("minus", 0), " c"]
+    assert "the value a × b − c" in named(tmp_path, words, lambda code: {2: "⇥", 0: "\1"}[code])
+    # A sign or a letter that looks like the one of the name is what the file means.
+    words = ["a ", ("minus", 0), " b ", ("bardbl", 107), " c"]
+    assert "a - b ∥ c" in named(tmp_path, words, lambda code: {0: "-", 107: "∥"}[code])
+
+
 def test_an_arrow_beside_formulas_is_no_ornament(tmp_path):
     lines = t(72, 200, "a(x) + b(x)") + t(300, 200, "⇒") + t(72, 214, "c(x) + d(x)")
     assert "⇒" in read(tmp_path, lines)
