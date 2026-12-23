@@ -90,7 +90,8 @@ def word_97(stories, fonts=(), wide=False, tables=(), data=b"", styles=(), marks
         places = [*(stops[i] for i in firsts), stops[-1]]
         numbers = range((start + len(body)) // 512 + 1, (start + len(body)) // 512 + 1 + len(firsts))
         paragraphs = struct.pack(f"<{len(places) + len(numbers)}I", *places, *numbers)
-        tables = [*tables, (0xA2, style_sheet(styles)), (0x102, paragraphs)]
+        tables = [*tables, (0x102, paragraphs)]
+    tables = [(0xA2, style_sheet(styles or [(0, "Normal")])), *tables]
     for at, record in [
         (0xFA, struct.pack("<III", ends[0], ends[-1], (start + len(body)) // 512)),
         (0x112, struct.pack("<HH", len(names), 0) + b"".join(bytes([len(n)]) + n for n in names)),
