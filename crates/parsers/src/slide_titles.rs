@@ -24,7 +24,7 @@ const LAID: f64 = 0.25;
 const ALONE: usize = 12;
 const USUAL: u32 = 180;
 
-/// A paragraph with words, as one sees it.
+/// A line with words, as one sees it: a paragraph, or what stands in one behind a break.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Line {
     pub text: String,
@@ -40,6 +40,63 @@ pub(crate) struct Line {
     pub at: usize,
 }
 
+/// A line in hand, up to a break or the end of its paragraph.
+#[derive(Default)]
+pub(crate) struct Hand {
+    pub line: Line,
+    /// The size of its largest letters in hundredths of a point, and how many of them are not bold and are.
+    size: Option<i32>,
+    heavy: [usize; 2],
+    /// Whether another one stands above it in its paragraph.
+    soft: bool,
+}
+
+impl Hand {
+    /// The first one of a paragraph.
+    pub fn new(at: usize) -> Self {
+        let line = Line {
+            at,
+            formula: true,
+            ..Line::default()
+        };
+        Self {
+            line,
+            ..Self::default()
+        }
+    }
+
+    /// The one behind the break that ends this one.
+    pub fn below(&self, at: usize) -> Self {
+        Self {
+            soft: self.soft || self.size.is_some(),
+            ..Self::new(at)
+        }
+    }
+
+    pub fn say(&mut self, words: &str, size: i32, bold: bool) {
+        if !words.trim().is_empty() {
+            self.size = self.size.max(Some(size));
+        }
+        self.line.text.push_str(words);
+        self.heavy[usize::from(bold)] += words.len();
+    }
+
+    /// Add it to those of its text if one sees something of it. Its letters are drawn at so much of their
+    /// size, and `rows` tells how many rows it takes with letters of a size.
+    pub fn end(self, fit: f64, rows: impl FnOnce(f64) -> f64, lines: &mut Vec<Line>) {
+        let Some(size) = self.size.map(|size| f64::from(size) * fit) else {
+            return;
+        };
+        let line = Line {
+            size: (size / 10.0).round() as u32,
+            bold: self.heavy[1] > self.heavy[0],
+            rows: rows(size),
+            ..self.line
+        };
+        add(lines, line, self.soft);
+    }
+}
+
 /// A text of a slide, or a table.
 pub(crate) struct Text {
     /// Its lines, or none if it is a table.
@@ -50,6 +107,22 @@ pub(crate) struct Text {
     pub level: bool,
     /// Whether all its lines have marks of a list if they do not say otherwise.
     pub listed: bool,
+}
+
+/// How many of the first lines of a text in a placeholder for the title are the title: all of them if none
+/// stands out.
+pub(crate) fn within(lines: &[Line]) -> usize {
+    match first(lines) {
+        0 => lines.len(),
+        many => many,
+    }
+}
+
+/// Whether lines are short enough for a title.
+pub(crate) fn short(head: &[Line]) -> bool {
+    let words: usize = head.iter().map(|line| words(&line.text)).sum();
+    let rows: f64 = head.iter().map(|line| line.rows).sum();
+    words <= WORDS && rows <= ROWS
 }
 
 impl Text {
@@ -69,14 +142,35 @@ impl Text {
             return None;
         }
         let head = &self.lines[..first(&self.lines)];
-        let words: usize = head.iter().map(|line| words(&line.text)).sum();
-        let rows: f64 = head.iter().map(|line| line.rows).sum();
         let list = head.len() > 1 && (self.listed || head.iter().any(|line| line.listed));
-        let short = words <= WORDS && rows <= ROWS;
         let says = head.iter().any(|line| !line.formula && letters(&line.text))
             && !head.iter().any(|line| address(&line.text));
-        (short && says && !list).then_some(head)
+        (short(head) && says && !list).then_some(head)
     }
+}
+
+/// Add a line to those of its text. One behind a `soft` break belongs to the line above unless that stands
+/// out from it. A small letter goes on with a sentence.
+fn add(lines: &mut Vec<Line>, line: Line, soft: bool) {
+    let goes_on = |text: &str| {
+        let small = text.trim_start().starts_with(char::is_lowercase);
+        small && !address(text)
+    };
+    if let Some(last) = lines.last_mut().filter(|_| soft) {
+        let bolder = last.bold && !line.bold && last.size >= line.size;
+        if goes_on(&line.text) || !(larger(last.size, line.size, ABOVE) || bolder) {
+            if line.text.len() > last.text.len() {
+                last.bold = line.bold;
+            }
+            last.text.push(' ');
+            last.text.push_str(&line.text);
+            last.size = last.size.max(line.size);
+            last.rows += line.rows;
+            last.formula &= line.formula;
+            return;
+        }
+    }
+    lines.push(line);
 }
 
 /// How many of these lines stand out from all below them: they are larger, or bold where the others are
@@ -287,6 +381,30 @@ mod tests {
         let body = || text(BODY, &[line("Sales grew", 180, false)]);
         list.listed = true;
         assert_eq!(title(&[list, body()], HEIGHT), None);
+    }
+
+    #[test]
+    fn a_line_behind_a_break_is_one_of_its_own_if_the_one_above_stands_out() {
+        let of = |parts: &[(&str, u32, bool)]| {
+            let mut lines = Vec::new();
+            for (at, (text, size, bold)) in parts.iter().enumerate() {
+                add(&mut lines, line(text, *size, *bold), at > 0);
+            }
+            let lines = lines.into_iter();
+            lines.map(|line| (line.text, line.size)).collect::<Vec<_>>()
+        };
+        let two = |a: &str, b: &str| vec![(a.to_owned(), 400), (b.to_owned(), 200)];
+        let one = |text: &str, size| vec![(text.to_owned(), size)];
+        assert_eq!(of(&[("A", 400, false), ("B", 200, false)]), two("A", "B"));
+        assert_eq!(of(&[("A", 400, false), ("B", 380, false)]), one("A B", 400));
+        assert_eq!(of(&[("A", 200, false), ("B", 400, false)]), one("A B", 400));
+        assert_eq!(of(&[("A", 200, false), ("B", 200, true)]), one("A B", 200));
+        assert_eq!(of(&[("A", 200, true), ("B", 200, false)]).len(), 2);
+        assert_eq!(of(&[("A", 400, false), ("b", 200, false)]), one("A b", 400));
+        assert_eq!(
+            of(&[("A", 400, false), ("www.b.org", 200, false)]),
+            two("A", "www.b.org")
+        );
     }
 
     #[test]
