@@ -20593,6 +20593,9 @@ impl PdfDocument {
             }
         }
 
+        // Modified by DocTwill: a tag can call the word before a paragraph a heading.
+        Self::keep_labels_in_their_lines(&mut ordered_spans);
+
         // Apply struct-tree-scope /ActualText (ISO 32000-1 §14.9.4):
         // replace covered MCIDs' text with the emission's replacement,
         // suppress non-anchor spans of multi-MCID subtrees. Untagged
@@ -20637,6 +20640,33 @@ impl PdfDocument {
             && r.font_size.is_finite()
             && r.font_size > 0.0
             && !crate::text::bidi::looks_rtl(&r.text)
+    }
+
+    /// Added by DocTwill: a label with a colon, such as "Methods:" in an abstract, is no heading if the text goes on right
+    /// behind it in letters of the same size, also where a tag calls it one. The rest of the line would come into the
+    /// heading, and the paragraph would begin with its second line.
+    fn keep_labels_in_their_lines(ordered_spans: &mut [crate::pipeline::OrderedTextSpan]) {
+        use crate::pipeline::StructRole;
+        let shown: Vec<usize> = (0..ordered_spans.len())
+            .filter(|&i| !ordered_spans[i].span.text.trim().is_empty())
+            .collect();
+        for pair in shown.windows(2) {
+            let (label, text) = (&ordered_spans[pair[0]], &ordered_spans[pair[1]]);
+            let (a, b) = (&label.span, &text.span);
+            let heading = |role| matches!(role, Some(StructRole::Heading(_)));
+            let em = a.font_size;
+            let gap = b.bbox.x - (a.bbox.x + a.bbox.width);
+            if heading(label.struct_role)
+                && !heading(text.struct_role)
+                && a.text.trim_end().ends_with(':')
+                && b.text.chars().any(char::is_lowercase)
+                && (a.bbox.y - b.bbox.y).abs() <= 0.1 * em
+                && (b.font_size - em).abs() <= 0.05 * em
+                && (-0.5 * em..=em).contains(&gap)
+            {
+                ordered_spans[pair[0]].struct_role = None;
+            }
+        }
     }
 
     /// Put the pieces of a printed line together that belong to different tags.

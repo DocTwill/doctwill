@@ -32,6 +32,14 @@ impl Unit {
     fn right(&self) -> f32 {
         self.rect.x + self.rect.width
     }
+    /// Its lines. Those of a ruled table are not known.
+    fn count(&self) -> usize {
+        if self.lines == usize::MAX {
+            1
+        } else {
+            self.lines
+        }
+    }
     fn prose(&self) -> bool {
         self.lines >= 3 && (self.item || self.chars / 25 >= self.lines)
     }
@@ -373,9 +381,36 @@ fn parallel(units: &[Unit]) -> bool {
         .any(|(i, a)| prose[..i].iter().any(|b| a.beside(b) > 24.))
 }
 
-// The producer may have painted the page backwards. A step up belongs to the
-// next column; only a few blocks, such as captions, are painted later.
+/// Blocks of a page that are looked at in pairs. More of them are a drawing, or a page of many short lines.
+const PAIRED: usize = 600;
+
+/// Lines that are painted before others above them in their column, or lines painted behind others below them, if these
+/// are fewer: one line painted late can stand above all others.
+fn raised(units: &[Unit]) -> usize {
+    let mut late = vec![false; units.len()];
+    let mut early = 0;
+    for (n, a) in units.iter().enumerate() {
+        let mut raised = false;
+        for (b, late) in units.iter().zip(&mut late).skip(n + 1) {
+            let shared = a.right().min(b.right()) - a.rect.x.max(b.rect.x);
+            let column = shared > 0.2 * a.rect.width.min(b.rect.width);
+            if column && b.rect.y > a.top() - 2. {
+                (*late, raised) = (true, true);
+            }
+        }
+        early += if raised { a.count() } else { 0 };
+    }
+    let late = units.iter().zip(late).filter(|(_, late)| *late);
+    early.min(late.map(|(u, _)| u.count()).sum())
+}
+
+// The producer may have painted the page backwards, or its lower part before the upper one. A step up
+// belongs to the next column; only a few blocks, such as captions, are painted later.
 fn plausible(units: &[Unit]) -> bool {
+    let all: usize = units.iter().map(Unit::count).sum();
+    if units.len() <= PAIRED && 3 * raised(units) > all {
+        return false;
+    }
     let back = units
         .windows(2)
         .filter(|w| w[1].top() > w[0].top() + 2. && w[1].rect.x <= w[0].right() - 2.)
@@ -506,6 +541,29 @@ mod tests {
         assert!(!units[2].prose());
         // Only the title, painted last, moves to the top.
         assert_eq!(order(&units), [3, 0, 1, 2]);
+    }
+
+    /// A page can be painted from its middle on: the last sections, the columns at its foot, and then the first
+    /// sections. A few lines painted late, such as a note beside a picture, do not count.
+    #[test]
+    fn the_lower_part_painted_first_comes_behind_the_upper_one() {
+        let page = |first: usize| {
+            let unit = |x: f32, right: f32, low: f32, top: f32, lines| Unit {
+                rect: Rect::new(x, low, right - x, top - low),
+                lines,
+                chars: 40 * lines,
+                item: false,
+            };
+            order(&[
+                unit(50., 550., 700., 720., 1),
+                unit(50., 550., 290., 350., 5),
+                unit(50., 290., 100., 270., 14),
+                unit(310., 550., 100., 270., 14),
+                unit(50., 550., 690. - 12. * first as f32, 690., first),
+            ])
+        };
+        assert_eq!(page(20), [0, 4, 1, 2, 3]);
+        assert_eq!(page(4), [0, 1, 2, 3, 4]);
     }
 
     /// Items with a box of three lines or more are running text, however few letters a line of a narrow
