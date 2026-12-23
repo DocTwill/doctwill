@@ -14,6 +14,7 @@ use std::cell::OnceCell;
 use std::ops::Range;
 
 mod answers;
+mod strip;
 
 /// Lines that have to stand beside each other for columns in a part of a region.
 const PAIRS: usize = 3;
@@ -99,8 +100,15 @@ impl<'a> Lines<'a> {
     }
 
     fn decide(&self, region: &Region, x: f32) -> Cut {
-        let every = 0..region.lines.len();
         let parts = region.parts();
+        match region.moved(&parts) {
+            Some(moved) => self.cut_of(&moved, moved.parts(), x),
+            None => self.cut_of(region, parts, x),
+        }
+    }
+
+    fn cut_of(&self, region: &Region, parts: Vec<Part>, x: f32) -> Cut {
+        let every = 0..region.lines.len();
         let labels =
             region.listed(every.clone()) || parts.iter().any(|part| matches!(part, Part::Rows(_)));
         let over = region.of(&every, Side::Over).count();
@@ -1072,6 +1080,72 @@ mod tests {
         // The first two of three tables would stay together, and their rows are not level.
         let three = [table(40.0, 692.5), table(325.0, 700.0), table(610.0, 699.5)];
         assert!((438.0..525.0).contains(&cut(&three.concat(), 481.0)));
+    }
+
+    /// The names in each part of a cut at `x` that goes through some lines and between others.
+    fn parts_at(spans: &[TextSpan], x: f32) -> Vec<String> {
+        let every: Vec<usize> = (0..spans.len()).collect();
+        let Cut::InParts(parts) = Lines::of(spans, &every).judge(x) else {
+            panic!("no parts")
+        };
+        let name = |i: usize| spans[i].text.split('|').next().unwrap_or("").to_owned();
+        let names = |part: Vec<usize>| {
+            let mut names: Vec<String> = part.into_iter().map(name).collect();
+            names.dedup();
+            names.join(" ")
+        };
+        parts.into_iter().map(names).collect()
+    }
+
+    #[test]
+    fn a_block_that_is_wider_than_the_column_above_it_is_whole() {
+        // The first place for a gutter lies in a wide blank of the last line of the left block.
+        let mut spans = column("top|", 35.0, 555.0, 780.0, 12);
+        spans.extend(column("left|☐", 35.0, 130.0, 600.0, 4));
+        spans.extend(column("right|☐", 300.0, 400.0, 600.0, 4));
+        for (x0, x1, y) in [
+            (37.0, 277.0, 540.0),
+            (37.0, 180.0, 528.0),
+            (37.0, 98.0, 516.0),
+            (187.0, 222.0, 516.0),
+            (37.0, 180.0, 504.0),
+        ] {
+            spans.push(run("frame|", x0, x1, y));
+        }
+        spans.extend(column("beside|", 303.0, 547.0, 540.0, 4));
+        // The foot of the page belongs to neither.
+        spans.push(run("foot|", 71.0, 143.0, 400.0));
+        spans.push(run("foot|", 246.0, 378.0, 400.0));
+        let parts = parts_at(&spans, 183.0);
+        assert_eq!(parts, ["top", "left frame", "right beside", "foot"]);
+        // Without boxes the two columns above are a text, which shows its gutter.
+        spans
+            .iter_mut()
+            .for_each(|s| s.text = s.text.replace('☐', "a"));
+        assert_ne!(parts_at(&spans, 183.0), parts);
+    }
+
+    #[test]
+    fn a_title_across_two_columns_moves_no_gutter() {
+        // The white behind the numbers goes past the title, but the title begins with none of the blocks there.
+        let mut spans = Vec::new();
+        for top in [700.0, 600.0] {
+            for k in 0..6 {
+                let y = top - 12.0 * k as f32;
+                let mut number = run("", 50.0, 56.0, y);
+                number.text = format!("{}", k + 1);
+                spans.extend([
+                    number,
+                    run("text|", 100.0, 280.0, y),
+                    run("right|", 310.0, 540.0, y),
+                ]);
+            }
+        }
+        spans.push(run("title|", 200.0, 400.0, 620.0));
+        let every: Vec<usize> = (0..spans.len()).collect();
+        let lines = Lines::of(&spans, &every);
+        let region = lines.cut(295.0).unwrap();
+        assert!(region.moved(&region.parts()).is_none());
     }
 
     #[test]
