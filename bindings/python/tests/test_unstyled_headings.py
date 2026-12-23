@@ -226,6 +226,26 @@ def test_a_text_that_begins_with_a_short_line():
     assert headings(*rows, ("Harbour master", BOLD), "Name: Doe", MORE) == ["# Piles"]
 
 
+@pytest.mark.parametrize(
+    ("first", "title"),
+    [
+        ("Care of the quay", True),
+        ("Minutes of 12 March 2024", True),
+        ("Dear Colleague Letter", True),
+        ("Hello World", True),
+        ("12 March 2024", False),
+        ("Berlin, den 12. März 2024", False),
+        ("New York, May 3, 2023", False),
+        ("Dear Ms Doe", False),
+        ("Sehr geehrte Damen und Herren", False),
+        ("Hi all", False),
+        ("Hello everyone!", False),
+    ],
+)
+def test_a_letter_has_no_title(first, title):
+    assert headings(first, TEXT, MORE) == (["# " + first] if title else [])
+
+
 def test_a_short_sentence_is_a_text():
     assert headings(MORE, ("Gates", BOLD), "All of the gates are closed in the winter.") == ["# Gates"]
     assert not headings(MORE, ("Gates", BOLD), "All of them are closed.")

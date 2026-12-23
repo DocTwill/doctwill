@@ -61,6 +61,116 @@ const COLON: usize = 5;
 const DIGITS: usize = 3;
 const UNIT: usize = 3;
 
+/// Words of a place before a date, and letters of the small words in one: `New York`, `den`.
+const PLACE: usize = 3;
+const MINOR: usize = 3;
+/// How the first line of a letter speaks to its reader, whoever that is.
+const ADDRESSES: &[&str] = &[
+    "to whom it may concern",
+    "sehr geehrte",
+    "madame, monsieur",
+    "geachte ",
+    "prezad",
+    "szanown",
+    "уважаем",
+];
+/// Words that do so alone or before one of the readers below: `Dear Ms Doe`, `Hello`, `Hi all`.
+const GREETINGS: &[&str] = &[
+    "dear",
+    "hi",
+    "hello",
+    "hey",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "liebe",
+    "lieber",
+    "hallo",
+    "guten tag",
+    "guten morgen",
+    "cher",
+    "chers",
+    "chère",
+    "chères",
+    "bonjour",
+    "estimado",
+    "estimada",
+    "estimados",
+    "estimadas",
+    "hola",
+    "gentile",
+    "gentili",
+    "cari",
+    "buongiorno",
+    "olá",
+    "caros",
+    "beste",
+];
+const READERS: &[&str] = &[
+    // English
+    "all",
+    "colleagues",
+    "dr",
+    "everybody",
+    "everyone",
+    "folks",
+    "friends",
+    "madam",
+    "miss",
+    "mr",
+    "mrs",
+    "ms",
+    "prof",
+    "professor",
+    "sir",
+    "sirs",
+    "team",
+    "there",
+    // German and Dutch
+    "alle",
+    "allemaal",
+    "collega",
+    "collega's",
+    "eltern",
+    "frau",
+    "freunde",
+    "heer",
+    "herr",
+    "kollege",
+    "kollegen",
+    "kollegin",
+    "kolleginnen",
+    "leser",
+    "leserinnen",
+    "mevrouw",
+    "mitglieder",
+    "zusammen",
+    // French, Spanish, Portuguese, Italian
+    "ami",
+    "amigos",
+    "amis",
+    "clientes",
+    "colega",
+    "colegas",
+    "colleghi",
+    "collègue",
+    "collègues",
+    "dott",
+    "madame",
+    "monsieur",
+    "señor",
+    "señora",
+    "señores",
+    "signor",
+    "signora",
+    "sr",
+    "sra",
+    "todos",
+    "tous",
+    "à",
+    "a",
+];
+
 /// The deepest level of a heading.
 const DEEPEST: usize = 6;
 
@@ -1122,12 +1232,15 @@ impl<'a> Page<'a> {
     fn loudest(&self, can: &[bool], chosen: &[bool]) -> Vec<usize> {
         let known = || (0..self.first).filter_map(|at| Some((at, self.seen(at)?)));
         let Some((first, _)) = known().find(|(_, seen)| seen.stands_out()) else {
-            // A single line above the first text names it, even if it looks like that text.
+            // A single line above the first text names it, even if it looks like that text. A date or
+            // a form of address begins a letter.
             let names = self.first == 1
                 && self.proven(0)
-                && known().all(|(_, seen)| {
+                && known().all(|(at, seen)| {
                     let line = !seen.stops && seen.count <= SHORT && !seen.words.contains('\n');
-                    seen.title && line && seen.name.is_none() && !person(seen.words)
+                    let title = seen.title && line && seen.name.is_none();
+                    let text = self.lines[at].text();
+                    title && !person(seen.words) && !day(text) && !greets(text)
                 });
             return if names { vec![0] } else { Vec::new() };
         };
@@ -1651,6 +1764,48 @@ fn dated(text: &str) -> bool {
     numbers.len() >= 2 && numbers.iter().any(year) && words.take(3).count() < 3
 }
 
+/// Whether a line is only a date, perhaps behind a place or a day of the week: a day, one long word
+/// for the month, a year. `Berlin, den 12. März 2024`
+fn day(line: &str) -> bool {
+    let place = |text: &str| !text.contains(char::is_numeric) && count(text) <= PLACE;
+    let date = match line.split_once(',') {
+        Some((before, date)) if place(before) => date,
+        _ => line,
+    };
+    let (mut days, mut years, mut short, mut long) = (0, 0, 0, 0);
+    for word in date.split_whitespace() {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let digits = word.bytes().take_while(u8::is_ascii_digit).count();
+        let small = word[digits..].chars().count() <= MINOR && !word.contains(char::is_uppercase);
+        match digits {
+            4 if word.len() == 4 => years += 1,
+            1 | 2 if small => days += 1,
+            _ if word.is_empty() => {}
+            0 if small => short += 1,
+            _ => long += 1,
+        }
+    }
+    days == 1 && years == 1 && long <= 1 && long + short > 0
+}
+
+/// Whether a line speaks to its reader, as the first one of a letter or a post does.
+fn greets(line: &str) -> bool {
+    let line = line.to_lowercase();
+    let signs = |c: char| !c.is_alphanumeric() && c != '\'';
+    let greeting = |start: &&str| {
+        let Some(rest) = line.strip_prefix(*start) else {
+            return false;
+        };
+        let mut readers = rest.split(signs).filter(|word| !word.is_empty());
+        let first = readers.next();
+        rest.is_empty()
+            || rest.starts_with(signs)
+                && (first.is_none_or(|word| READERS.contains(&word))
+                    || *start == "dear" && readers.next().is_none())
+    };
+    ADDRESSES.iter().any(|start| line.starts_with(start)) || GREETINGS.iter().any(greeting)
+}
+
 /// The words of a text. Scripts without spaces have about one in two letters.
 pub(crate) fn count(text: &str) -> usize {
     let unspaced = |c: char| {
@@ -1753,6 +1908,70 @@ mod tests {
                 colon: count > 0,
             };
             assert_eq!(Signs::of(&"Ab1: Äß二 —".repeat(count)), signs);
+        }
+    }
+
+    #[test]
+    fn a_letter_begins_with_a_date_or_a_form_of_address() {
+        for text in [
+            "12 March 2024",
+            "March 12, 2024",
+            "3rd May 2023",
+            "le 12 mars 2024",
+            "Monday, 4 March 2024",
+            "New York, May 3, 2023",
+            "Berlin, den 12. März 2024",
+            "Madrid, 3 de mayo de 2023",
+            "3 мая 2023 г.",
+        ] {
+            assert!(day(text), "{text}");
+        }
+        for text in [
+            "Minutes of 3 May 2023",
+            "Minutes 3 May 2023",
+            "Procurement Act 2023",
+            "5. Procurement Act 2023",
+            "Dropped, 3 lines",
+            "Apollo 11",
+            "1984",
+            "May 2024",
+            "2001: A Space Odyssey",
+            "Version 3.2, May 2023",
+        ] {
+            assert!(!day(text), "{text}");
+        }
+        for text in [
+            "Dear Ms Doe",
+            "Dear Jane",
+            "Hi all",
+            "HELLO",
+            "Hello everyone!",
+            "Good morning everyone",
+            "To whom it may concern",
+            "Sehr geehrter Herr Müller",
+            "Liebe Kolleginnen und Kollegen",
+            "Chers collègues",
+            "Bonjour à tous",
+            "Estimados colegas",
+            "Beste collega’s",
+            "Уважаемые коллеги",
+        ] {
+            assert!(greets(text), "{text}");
+        }
+        for text in [
+            "Dear Colleague Letter",
+            "Dearborn Quay Survey",
+            "Hello World",
+            "Welcome to the quay!",
+            "Hi-Fi Systems",
+            "Highways",
+            "Good Practice Guide",
+            "Good Morning Vietnam",
+            "Liebe und Tod in Venedig",
+            "Estimados de costos",
+            "Bestellung 12/2024",
+        ] {
+            assert!(!greets(text), "{text}");
         }
     }
 

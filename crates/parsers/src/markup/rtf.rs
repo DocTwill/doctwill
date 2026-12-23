@@ -569,6 +569,34 @@ fn same(text: &str) -> String {
     words.join(" ")
 }
 
+/// Whether a word says nothing about the text: fonts and languages of other scripts, borders, cells,
+/// spaces, the edit that wrote it. These are the most frequent ones, six in ten of all words, so the
+/// others are compared only with what the reader knows.
+fn idle(word: &str) -> bool {
+    let Some((first, rest)) = word.as_bytes().split_first() else {
+        return false;
+    };
+    let has = |start: &[u8]| rest.starts_with(start);
+    match first {
+        b'a' => matches!(rest, b"f" | b"fs" | b"lang" | b"djustright") || has(b"sp"),
+        b'b' => has(b"rdr"),
+        // `\clmrg` and `\clvmrg` merge cells.
+        b'c' => {
+            let cell = |of: &u8| b"Nbcfpstw".contains(of);
+            has(b"lver") || has(b"l") && rest.get(1).is_some_and(cell) || word == "charrsid"
+        }
+        b'f' => matches!(rest, b"cs" | b"i" | b"prq" | b"bidi" | b"aauto"),
+        b'i' => rest == b"nsrsid",
+        b'l' => has(b"ang") || has(b"tr") || rest == b"in",
+        b'p' => rest == b"ararsid",
+        b'r' => matches!(rest, b"i" | b"in" | b"sid") || has(b"tl"),
+        b's' => matches!(rest, b"a" | b"b" | b"l"),
+        b't' => rest == b"x",
+        b'w' => has(b"idctl") || has(b"rap"),
+        _ => false,
+    }
+}
+
 /// The text of a heading with its marks.
 fn heading_of(level: u8, text: &str) -> String {
     marks::own(&("#".repeat(level.into()) + " ")) + &text.replace('\n', " ")
@@ -1319,6 +1347,9 @@ impl Reader<'_> {
                 return Ok(());
             }
             self.enter(Part::RecoveredTable);
+        }
+        if !starred && idle(word) {
+            return Ok(());
         }
         if self.destination(word) {
             return Ok(());
