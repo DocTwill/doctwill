@@ -29,7 +29,9 @@ nothing of 0.4.0 is scored before that.
    nothing of 0.4.0 had been scored. The commit of the release is entered here when it is made. These rules were closed at
    16:57, at commit 8b547ad9cee1f3e1afb95505a06edab5bd9a412c, and stay so.
    *Entered on 23 December 2026, 19:46, before the first score:* v0.4.0 is commit
-   0943d96b4d83c925ee8232f5d657503cc2c1be2f.
+   0943d96b4d83c925ee8232f5d657503cc2c1be2f, published at 19:45. More went into it than the one change named above: 105 merges
+   between 17:46 and 19:35. By then the model had been asked the questions of the sets A to E, from a build of 17:59, as
+   rule 5 allows. No question of set F had been asked, and no answer had been graded.
 2. **One version.** As before: every number of the public texts is 0.4.0's, and the way there from 0.3.2 stands only in the
    changelog and the release notes. Until the texts are made from 0.4.0's numbers they keep those of 0.3.2 and say so in
    one sentence.
