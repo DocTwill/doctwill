@@ -1,0 +1,307 @@
+//! The title of a slide whose author wrote it into a plain text box.
+//!
+//! No placeholder says so, but one sees it: its letters are the largest of the slide, or bold where the
+//! others as large are not, it is short, and it stands above the text. A slide on which nothing stands
+//! out like that has no title, because a wrong one is worse than none.
+use unicode_normalization::char::is_combining_mark;
+
+/// The most words and rows of a title. One in a hundred of those in placeholders has more.
+const WORDS: usize = 25;
+const ROWS: f64 = 5.0;
+/// How far down a title begins, as a share of the height of the slide.
+const TOP: f64 = 0.5;
+/// How many times larger than all that follows in the same text its first lines are if they alone are the
+/// title.
+const ABOVE: f64 = 1.15;
+/// How many times larger than all other letters those of a title are that has other text above it.
+const FAR: f64 = 1.5;
+/// How far a text may reach into the one below it, as a share of the height.
+const SLACK: f64 = 0.01;
+/// How much of a title may lie on another text that begins above it. That would be a remark on it.
+const LAID: f64 = 0.25;
+/// The most words of a text that is alone on its slide. Its letters are larger than these, in tenths of a
+/// point: those of a text box of which nobody has changed the size.
+const ALONE: usize = 12;
+const USUAL: u32 = 180;
+
+/// A paragraph with words, as one sees it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Line {
+    pub text: String,
+    /// The size of its largest letters, in tenths of a point.
+    pub size: u32,
+    /// Whether most of it is bold.
+    pub bold: bool,
+    pub rows: f64,
+    /// Whether it has a mark or a number of a list, and whether it is nothing but a formula.
+    pub listed: bool,
+    pub formula: bool,
+    /// Where it begins, in whatever the caller counts.
+    pub at: usize,
+}
+
+/// A text of a slide, or a table.
+pub(crate) struct Text {
+    /// Its lines, or none if it is a table.
+    pub lines: Vec<Line>,
+    /// The left, top, right and bottom of its letters.
+    pub seen: [f64; 4],
+    /// Whether its lines run across the slide.
+    pub level: bool,
+    /// Whether all its lines have marks of a list if they do not say otherwise.
+    pub listed: bool,
+}
+
+impl Text {
+    /// Whether it has words and not only numbers, signs and formulas.
+    fn speaks(&self) -> bool {
+        let words = |line: &Line| !line.formula && letters(&line.text);
+        self.lines.is_empty() || self.lines.iter().any(words)
+    }
+
+    fn largest(&self) -> u32 {
+        self.lines.iter().map(|line| line.size).max().unwrap_or(0)
+    }
+
+    /// Its first lines, if they can be a title.
+    fn head(&self, height: f64) -> Option<&[Line]> {
+        if !self.level || self.seen[1] > TOP * height {
+            return None;
+        }
+        let head = &self.lines[..first(&self.lines)];
+        let words: usize = head.iter().map(|line| words(&line.text)).sum();
+        let rows: f64 = head.iter().map(|line| line.rows).sum();
+        let list = head.len() > 1 && (self.listed || head.iter().any(|line| line.listed));
+        let short = words <= WORDS && rows <= ROWS;
+        let says = head.iter().any(|line| !line.formula && letters(&line.text))
+            && !head.iter().any(|line| address(&line.text));
+        (short && says && !list).then_some(head)
+    }
+}
+
+/// How many of these lines stand out from all below them: they are larger, or bold where the others are
+/// not. All of them if they are alike, and none if it is otherwise.
+pub(crate) fn first(lines: &[Line]) -> usize {
+    let Some(top) = lines.first() else {
+        return 0;
+    };
+    let alike = |line: &&Line| (line.size, line.bold) == (top.size, top.bold);
+    let many = lines.iter().take_while(alike).count();
+    let below = &lines[many..];
+    let most = below.iter().map(|line| line.size).max().unwrap_or(0);
+    let bolder = top.bold && most <= top.size && !below.iter().any(|line| line.bold);
+    match larger(top.size, most, ABOVE) || bolder {
+        true => many,
+        false => 0,
+    }
+}
+
+/// Which of the texts of a slide of this height is its title, and how many of its lines.
+pub(crate) fn title(texts: &[Text], height: f64) -> Option<(usize, usize)> {
+    let heads = texts.iter().enumerate();
+    let heads = heads.filter_map(|(at, text)| Some((at, text.head(height)?)));
+    let heads: Vec<(usize, &[Line])> = heads.collect();
+    let weight = |head: &[Line]| (head[0].size, head[0].bold);
+    let most = heads.iter().map(|(_, head)| weight(head)).max()?;
+    let mut best = heads.iter().filter(|(_, head)| weight(head) == most);
+    // Several that are alike are the heads of columns, or labels.
+    let (Some(&(at, head)), None) = (best.next(), best.next()) else {
+        return None;
+    };
+    let (own, (size, bold)) = (&texts[at], most);
+    let others = texts.iter().enumerate().filter(|(other, _)| *other != at);
+    let others: Vec<&Text> = others
+        .map(|(_, text)| text)
+        .filter(|t| t.speaks())
+        .collect();
+    let largest = others.iter().map(|text| text.largest()).max().unwrap_or(0);
+    let above = |text: &&Text| text.seen[3] <= own.seen[1] + SLACK * height;
+    let below = |text: &&Text| text.seen[1] < own.seen[1] && share(own.seen, text.seen) > LAID;
+    if others.iter().any(above) && !larger(size, largest, FAR) || others.iter().any(below) {
+        return None;
+    }
+    let alone = others.iter().all(|text| text.lines.is_empty()) && head.len() == own.lines.len();
+    if alone {
+        let words: usize = head.iter().map(|line| words(&line.text)).sum();
+        return (words <= ALONE && size > USUAL).then_some((at, head.len()));
+    }
+    let as_bold = |line: &Line| line.bold && line.size >= size;
+    let bolder = bold && !others.iter().any(|text| text.lines.iter().any(as_bold));
+    (size > largest || size == largest && bolder).then_some((at, head.len()))
+}
+
+fn larger(size: u32, other: u32, times: f64) -> bool {
+    f64::from(size) >= f64::from(other) * times
+}
+
+/// The share of the first area that the other one covers.
+fn share([a, b, c, d]: [f64; 4], [p, q, r, s]: [f64; 4]) -> f64 {
+    let shared = (c.min(r) - a.max(p)).max(0.0) * (d.min(s) - b.max(q)).max(0.0);
+    shared / ((c - a) * (d - b)).max(1.0)
+}
+
+/// Whether a text names a place on the web or a mailbox.
+fn address(text: &str) -> bool {
+    let mailbox = |word: &str| {
+        let parts = word.split_once('@');
+        parts.is_some_and(|(name, host)| !name.is_empty() && host.contains('.'))
+    };
+    text.contains("://") || text.contains("www.") || text.split_whitespace().any(mailbox)
+}
+
+/// The signs that stand for a word or a part of one, without blanks between them.
+fn sign(c: char) -> bool {
+    c >= '\u{2E80}' && c.is_alphabetic()
+}
+
+/// Whether a text has two letters in a row, or a sign of East Asia.
+fn letters(text: &str) -> bool {
+    let mut before = false;
+    text.chars().any(|c| {
+        let letter = c.is_alphabetic();
+        sign(c) || letter && std::mem::replace(&mut before, letter) || {
+            before = letter;
+            false
+        }
+    })
+}
+
+/// The words of a text. Two signs of East Asia count as one.
+fn words(text: &str) -> usize {
+    let (mut words, mut signs, mut within) = (0, 0, false);
+    for c in text.chars() {
+        if sign(c) {
+            (signs, within) = (signs + 1, false);
+        } else if c.is_alphanumeric() {
+            words += usize::from(!std::mem::replace(&mut within, true));
+        } else if !is_combining_mark(c) {
+            within = false;
+        }
+    }
+    words + usize::div_ceil(signs, 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEIGHT: f64 = 100.0;
+
+    fn line(text: &str, size: u32, bold: bool) -> Line {
+        Line {
+            text: text.to_owned(),
+            size,
+            bold,
+            rows: 1.0,
+            ..Line::default()
+        }
+    }
+
+    fn text(seen: [f64; 4], lines: &[Line]) -> Text {
+        Text {
+            lines: lines.to_vec(),
+            seen,
+            level: true,
+            listed: false,
+        }
+    }
+
+    const HEAD: [f64; 4] = [5.0, 5.0, 60.0, 15.0];
+    const BODY: [f64; 4] = [5.0, 30.0, 95.0, 90.0];
+
+    #[test]
+    fn the_largest_letters_above_the_text_are_the_title() {
+        let body = text(BODY, &vec![line("Sales grew", 180, false); 3]);
+        let of = |head: Text| title(&[text(BODY, &body.lines), head], HEIGHT);
+        assert_eq!(of(text(HEAD, &[line("Results", 280, false)])), Some((1, 1)));
+        assert_eq!(of(text(HEAD, &[line("Results", 180, true)])), Some((1, 1)));
+        assert_eq!(of(text(HEAD, &[line("Results", 180, false)])), None);
+        assert_eq!(of(text(HEAD, &[line("Results", 160, true)])), None);
+        // Numbers, addresses, long texts, and what stands in the lower half.
+        assert_eq!(of(text(HEAD, &[line("2026", 280, false)])), None);
+        assert_eq!(of(text(HEAD, &[line("www.example.org", 280, false)])), None);
+        assert_eq!(
+            of(text(HEAD, &[line("Mail to me@example.org", 280, false)])),
+            None
+        );
+        assert_eq!(
+            of(text(HEAD, &[line("Results @ home", 280, false)])),
+            Some((1, 1))
+        );
+        let long = "word ".repeat(26);
+        assert_eq!(of(text(HEAD, &[line(&long, 280, false)])), None);
+        let low = [5.0, 92.0, 60.0, 99.0];
+        assert_eq!(of(text(low, &[line("Results", 280, false)])), None);
+        let mut turned = text(HEAD, &[line("Results", 280, false)]);
+        turned.level = false;
+        assert_eq!(of(turned), None);
+    }
+
+    #[test]
+    fn a_title_below_other_text_is_much_larger() {
+        let above = [5.0, 5.0, 95.0, 20.0];
+        let of = |size| {
+            let head = text([5.0, 30.0, 95.0, 45.0], &[line("Results", size, false)]);
+            title(
+                &[text(above, &[line("Yearly meeting", 200, false)]), head],
+                HEIGHT,
+            )
+        };
+        assert_eq!((of(290), of(300)), (None, Some((1, 1))));
+    }
+
+    #[test]
+    fn several_that_are_alike_or_lie_on_the_text_are_none() {
+        let body = || text(BODY, &[line("Sales grew", 180, false)]);
+        let head = |left: f64| {
+            let seen = [left, 5.0, left + 30.0, 15.0];
+            text(seen, &[line("Results", 280, false)])
+        };
+        assert_eq!(title(&[head(5.0), body()], HEIGHT), Some((0, 1)));
+        assert_eq!(title(&[head(5.0), head(50.0), body()], HEIGHT), None);
+        let at = |top: f64| {
+            let mut head = head(5.0);
+            head.seen = [10.0, top, 60.0, top + 10.0];
+            title(&[body(), head], HEIGHT)
+        };
+        assert_eq!((at(26.0), at(40.0)), (Some((1, 1)), None));
+    }
+
+    #[test]
+    fn the_first_lines_of_a_text_can_be_the_title() {
+        let lines = |first: Line| {
+            let below = line("Sales grew", 200, false);
+            text(HEAD, &[first, below.clone(), below])
+        };
+        assert_eq!(
+            title(&[lines(line("Results", 230, false))], HEIGHT),
+            Some((0, 1))
+        );
+        assert_eq!(
+            title(&[lines(line("Results", 200, true))], HEIGHT),
+            Some((0, 1))
+        );
+        assert_eq!(title(&[lines(line("Results", 220, false))], HEIGHT), None);
+        // A list is no title of several lines.
+        let mut list = text(HEAD, &[line("One", 280, false), line("Two", 280, false)]);
+        let body = || text(BODY, &[line("Sales grew", 180, false)]);
+        list.listed = true;
+        assert_eq!(title(&[list, body()], HEIGHT), None);
+    }
+
+    #[test]
+    fn a_text_alone_on_its_slide_is_a_title_if_somebody_made_it_large() {
+        let of = |words: &str, size| title(&[text(HEAD, &[line(words, size, false)])], HEIGHT);
+        assert_eq!(of("Questions?", 400), Some((0, 1)));
+        assert_eq!(of("Questions?", 180), None);
+        assert_eq!(of(&"word ".repeat(13), 400), None);
+    }
+
+    #[test]
+    fn words_are_counted_in_all_writings() {
+        assert_eq!(words("Costs, and 3.5 more"), 5);
+        assert_eq!(words("今年の予算"), 3);
+        assert_eq!(words("مُحَمَّد يكتب"), 2);
+        assert!(letters("of") && letters("章") && !letters("A 4 b") && !letters("12 %"));
+    }
+}

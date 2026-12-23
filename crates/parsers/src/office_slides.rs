@@ -8,7 +8,7 @@
 //! contradict it, the shapes are put into the order in which one reads them,
 //! and so are the members of each group.
 use super::package::{self, Edits, Package};
-use super::scene::{Cover, Family, Look, Scene, Shared, UPRIGHT, from_right};
+use super::scene::{Cover, Family, Look, Scene, Shared, Title, UPRIGHT, from_right};
 use super::xml::Tags;
 use crate::picture_signs::Picture;
 use crate::slide_order::Order;
@@ -1808,8 +1808,8 @@ pub(super) struct Shape {
     painted: [Option<bool>; 2],
     styled: [bool; 2],
     pub table: bool,
-    /// Where it says that it is a title.
-    title: Option<Range<usize>>,
+    /// Where it says which placeholder it is.
+    mark: Option<Range<usize>>,
     pub filled: bool,
     /// Where its text stands.
     body: Option<Range<usize>>,
@@ -1828,6 +1828,28 @@ pub(super) struct Shape {
 }
 
 impl Shape {
+    /// Whether it is a placeholder for the title of the slide, with words.
+    pub fn titled(&self) -> bool {
+        self.filled && matches!(self.holder, Some((Family::Title, _)))
+    }
+
+    /// The edit that makes it a placeholder of this kind.
+    fn become_holder(&self, xml: &str, kind: &str) -> Option<(Range<usize>, String)> {
+        let own = self.mark.clone().or(self.plain.clone())?;
+        let tag = &xml[own.clone()];
+        let name = tag[1..]
+            .split(|c: char| c.is_ascii_whitespace() || "/>".contains(c))
+            .next();
+        let name = name.unwrap_or_default();
+        let prefix = name.trim_end_matches(char::is_alphanumeric);
+        let mark = format!("<{prefix}ph type=\"{kind}\"/>");
+        Some(match (&self.mark, tag.strip_suffix("/>")) {
+            (Some(_), _) => (own, mark),
+            (None, Some(open)) => (own, format!("{open}>{mark}</{name}>")),
+            (None, None) => (own.end..own.end, mark),
+        })
+    }
+
     /// Whether one sees its frame: a ground, or an outline.
     pub fn framed(&self) -> bool {
         let mut sides = self.painted.into_iter().zip(self.styled);
@@ -1874,7 +1896,7 @@ enum Role {
     /// A child of a shape whose name begins with `nv`.
     Names,
     Transform,
-    Title,
+    Holder,
     /// A field for the number of the slide.
     Number,
     Text(bool),
@@ -2043,17 +2065,17 @@ fn slide(
         mut edits,
         mut positions,
         mut shapes,
-        count,
+        mut count,
         hidden: mut concealed,
         mut pictures,
         mut idle,
         backward,
         ..
     } = found;
-    let mut order = None;
+    let (mut order, mut title) = (None, None);
     if let Some((scene, package)) = stage {
         let look: Look = scene.look(package, xml, &shapes, backward);
-        order = look.order;
+        (order, title) = (look.order, look.title);
         for at in look.filled {
             // The shared reader passes over a box without words, but not one that somebody described and
             // that has no place for words.
@@ -2075,7 +2097,7 @@ fn slide(
             edits.push((shape.span.clone(), String::new()));
             // Nothing of it counts from here on.
             shape.filled = false;
-            shape.title = None;
+            shape.mark = None;
             shape.number = false;
         }
     }
@@ -2086,30 +2108,44 @@ fn slide(
     // The reader takes one title per slide and drops the text of every other
     // title placeholder. Those become plain text in their place.
     let read = order.iter().flat_map(Order::values).flatten().copied();
-    let titled = |&at: &usize| shapes[at].filled && shapes[at].title.is_some();
-    let first = read.chain(0..shapes.len()).find(titled);
+    let first = title.map(|title| title.at);
+    let first = first.or_else(|| read.chain(0..shapes.len()).find(|&at| shapes[at].titled()));
+    let marked = title.map(|title| (title, shapes[title.at].titled()));
+    if let Some((Title { at, cut }, titled)) = marked
+        && let Some(mark) = shapes[at].become_holder(xml, "title")
+    {
+        // The lines below the title become a box of their own, which says of itself what the whole one says.
+        let shape = &shapes[at];
+        if let (Some((from, below)), Some(body)) = (cut, &shape.body) {
+            let mut own: Edits = (edits.iter().chain(&positions))
+                .filter(|(range, _)| shape.span.start <= range.start && range.end <= from)
+                .cloned()
+                .collect();
+            if let (true, Some(mark)) = (titled, &shape.mark) {
+                own.push((mark.clone(), String::new()));
+            }
+            package::sort(&mut own);
+            let end = xml[..body.end].rfind("</").unwrap_or(body.end);
+            let mut next = xml[end..shape.span.end].to_owned();
+            package::piece(xml, &own, shape.span.start..from, &mut next);
+            edits.push((below..below, next));
+            count += 1;
+        }
+        if !titled {
+            edits.push(mark);
+        }
+    }
     for (at, shape) in shapes.iter().enumerate() {
-        if let Some(title) = shape.title.clone().filter(|_| Some(at) != first) {
-            edits.push((title, String::new()));
+        let title = matches!(shape.holder, Some((Family::Title, _))) && Some(at) != first;
+        if let Some(mark) = shape.mark.clone().filter(|_| title) {
+            edits.push((mark, String::new()));
         }
     }
     // A text box that shows the number of its slide and nothing else is what a placeholder for that
     // number is.
     for shape in shapes.iter().filter(|shape| shape.number && !shape.words) {
-        if let Some(own) = &shape.plain {
-            let tag = &xml[own.clone()];
-            let name = tag[1..]
-                .split(|c: char| c.is_ascii_whitespace() || "/>".contains(c))
-                .next();
-            let name = name.unwrap_or_default();
-            let mark = format!(
-                "<{}ph type=\"sldNum\"/>",
-                name.strip_suffix("nvPr").unwrap_or_default()
-            );
-            edits.push(match tag.strip_suffix("/>") {
-                Some(open) => (own.clone(), format!("{open}>{mark}</{name}>")),
-                None => (own.end..own.end, mark),
-            });
+        if shape.holder.is_none() {
+            edits.extend(shape.become_holder(xml, "sldNum"));
         }
     }
     if count > 1 {
@@ -2366,10 +2402,7 @@ fn begin(
                 let number = attribute("idx").and_then(|number| number.trim().parse().ok());
                 shape.holder = Some((family, number));
             }
-            match family {
-                Family::Title => Role::Title,
-                _ => Role::Other,
-            }
+            Role::Holder
         }
 
         "fld" if attribute("type").as_deref() == Some("slidenum") => Role::Number,
@@ -2517,7 +2550,7 @@ fn close(found: &mut Slide, open: &mut Vec<Open>, tag: Range<usize>) {
             }
         }
         // A group or picture suspends the outer shape just as a nested text shape does.
-        Role::Title | Role::Text(true) => {
+        Role::Holder | Role::Text(true) => {
             let number = matches!(
                 open.last(),
                 Some(Open {
@@ -2529,7 +2562,7 @@ fn close(found: &mut Slide, open: &mut Vec<Open>, tag: Range<usize>) {
                 && shape.kind == Kind::Text
             {
                 match role {
-                    Role::Title => shape.title = Some(start..end),
+                    Role::Holder => shape.mark = Some(start..end),
                     _ => {
                         shape.filled = true;
                         shape.number |= number;

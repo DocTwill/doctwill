@@ -97,7 +97,9 @@ pub fn table_row<'a>(
 }
 
 mod header;
+mod look;
 pub use header::Header;
+pub use look::{Look, Looks, shows};
 
 use doctwill_core::{Document, Error, Merge, Shown, Table, TableStyle, invalid};
 use std::{borrow::Cow, ops::RangeInclusive};
@@ -357,13 +359,21 @@ impl Grid {
             None,
         )
     }
-    pub fn finish(mut self, out: &mut Builder) -> Result<()> {
+    pub fn finish(self, out: &mut Builder) -> Result<()> {
+        self.end(out, None)
+    }
+    /// The same, where the file also says how its cells look. It asks for the first
+    /// [`Header::LOOKS`] rows at most.
+    pub fn finish_shown(self, out: &mut Builder, looks: Looks) -> Result<()> {
+        self.end(out, Some(looks))
+    }
+    fn end(mut self, out: &mut Builder, looks: Option<Looks>) -> Result<()> {
         if self.row != self.table.rows || self.next_merge != self.table.merges.len() {
             return Err(invalid("incomplete grid"));
         }
         self.table.end_block = out.doc.blocks.len();
         (self.table.headers, self.table.header_rows) =
-            self.header.read(&self.table.merges, self.declared);
+            self.header.read(&self.table.merges, self.declared, looks);
         // A PDF page shows no rows of its own. `headed_grid` says there which of them it marks.
         if out.doc.metadata.format != doctwill_core::Format::Pdf {
             let last = self.table.header_rows.last().copied().unwrap_or(0);
@@ -506,6 +516,18 @@ pub fn headed_grid(
     source: Source,
     header: usize,
 ) -> Result<()> {
+    shown_grid(out, fields, merges, source, header, None)
+}
+
+/// The same, where the file also says how its cells look.
+pub fn shown_grid(
+    out: &mut Builder,
+    fields: &[Vec<String>],
+    merges: Vec<Merge>,
+    source: Source,
+    header: usize,
+    looks: Option<Looks>,
+) -> Result<()> {
     let width = fields.iter().map(Vec::len).max().unwrap_or_default();
     if width == 0 {
         return Ok(());
@@ -536,7 +558,7 @@ pub fn headed_grid(
     for row in fields {
         grid.row(out, row, source.clone())?;
     }
-    grid.finish(out)
+    grid.end(out, looks)
 }
 
 /// The merged cells of a table in a document that can be drawn. A merged cell
