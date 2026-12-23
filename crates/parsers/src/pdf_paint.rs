@@ -114,7 +114,7 @@ fn ink(c: char) -> bool {
 // and shift the text up to the next match, and a short run can be found in
 // another column. The character before a merged run can be as wide as the gap:
 // it counts as a common letter then, or as the square of a Chinese character.
-fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
+fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Rc<[(f32, f32)]>> {
     let n = span.char_x_offsets.len();
     if n == 0
         || span.rotation_degrees != 0.
@@ -124,24 +124,29 @@ fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
         return None;
     }
     let em = size(span);
-    let mut seen = Vec::with_capacity(n);
-    let mut out: Vec<(f32, f32)> = Vec::with_capacity(n);
-    for ((x, w), c) in (span.char_x_offsets.iter().zip(&span.char_widths)).zip(span.text.chars()) {
-        let width = match *w > 1.3 * em {
-            true if cjk(c) => em,
-            true => 0.6 * em,
-            false => *w,
-        };
-        seen.push(ink(c));
-        out.push((*x, x + width));
+    let mut wide = false;
+    let places = span.char_x_offsets.iter().zip(&span.char_widths);
+    let mut kept: Rc<[(f32, f32)]> = places
+        .map(|(x, w)| {
+            wide |= *w > 1.3 * em;
+            (*x, x + w)
+        })
+        .collect();
+    let out = Rc::get_mut(&mut kept)?;
+    if wide {
+        for ((e, w), c) in out.iter_mut().zip(&span.char_widths).zip(span.text.chars()) {
+            if *w > 1.3 * em {
+                e.1 = e.0 + if cjk(c) { em } else { 0.6 * em };
+            }
+        }
     }
     // The first word starts with the box, and no word ends behind it. The box
     // can be too wide, unless the next run starts exactly where it ends. Its
     // first letter with a width starts the word: a soft hyphen in front of it
     // has none, and can stand anywhere.
     let (left, right) = (span.bbox.x, span.bbox.x + span.bbox.width);
-    let first = seen.iter().take_while(|s| **s).count();
-    let last = seen.iter().rev().take_while(|s| **s).count();
+    let first = span.text.chars().take_while(|c| ink(*c)).count();
+    let last = span.text.chars().rev().take_while(|c| ink(*c)).count();
     let shift = |word: &mut [(f32, f32)], by: f32| {
         word.iter_mut().for_each(|e| *e = (e.0 + by, e.1 + by));
     };
@@ -159,9 +164,9 @@ fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
     }
     // Where the previous character has to end.
     let mut next = f32::MAX;
-    for i in (0..n).rev() {
+    for (i, c) in (0..n).rev().zip(span.text.chars().rev()) {
         let (x0, x1) = out[i];
-        if !seen[i] {
+        if !ink(c) {
             let step = out.get(i + 1).map_or(0., |e| e.0 - x0);
             next -= if step > 0. {
                 step.min(x1 - x0)
@@ -177,15 +182,16 @@ fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
         }
         next = out[i].0;
     }
-    let start = seen.iter().position(|s| *s).map_or(left, |i| out[i].0);
-    let end = seen.iter().rposition(|s| *s).map_or(right, |i| out[i].1);
-    (start > left - em && end < right + em).then_some(out)
+    let start = span.text.chars().position(ink).map_or(left, |i| out[i].0);
+    let end = span.text.chars().rev().position(ink);
+    let end = end.map_or(right, |i| out[n - 1 - i].1);
+    (start > left - em && end < right + em).then_some(kept)
 }
 
 /// Where each word of a run begins and ends, if the places of its letters are known.
 pub(crate) fn words(span: &TextSpan) -> Option<Vec<(f32, f32)>> {
     let edges = edges(span, None)?;
-    let letters: Vec<(char, (f32, f32))> = span.text.chars().zip(edges).collect();
+    let letters: Vec<(char, (f32, f32))> = (span.text.chars().zip(edges.iter().copied())).collect();
     let words = letters
         .split(|letter| !ink(letter.0))
         .filter(|w| !w.is_empty());
@@ -202,7 +208,7 @@ fn bits<'a>(span: &'a TextSpan, next: Option<&TextSpan>, out: &mut Vec<Bit<'a>>)
     let (x, y, axis) = frame(span);
     let em = size(span);
     let text = span.text.as_str();
-    let edges: Option<Rc<[_]>> = edges(span, next).map(Rc::from);
+    let edges = edges(span, next);
     let mut push = |from: usize, to: usize, at: usize, x0: f32, x1: f32| {
         out.push(Bit {
             x0,
@@ -1740,6 +1746,97 @@ pub(crate) mod tests {
             char_widths: vec![w; n],
             ..Default::default()
         }
+    }
+
+    /// The places of the letters, with a list of those that are no blanks.
+    fn edges_by_a_list(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
+        let n = span.char_x_offsets.len();
+        if n == 0 || span.char_widths.len() != n || span.text.chars().count() != n {
+            return None;
+        }
+        let em = size(span);
+        let seen: Vec<bool> = span.text.chars().map(ink).collect();
+        let mut out = Vec::new();
+        for (i, c) in span.text.chars().enumerate() {
+            let (x, w) = (span.char_x_offsets[i], span.char_widths[i]);
+            let common = if cjk(c) { em } else { 0.6 * em };
+            out.push((x, x + if w > 1.3 * em { common } else { w }));
+        }
+        let (left, right) = (span.bbox.x, span.bbox.x + span.bbox.width);
+        let first = seen.iter().take_while(|s| **s).count();
+        let last = seen.iter().rev().take_while(|s| **s).count();
+        let anchor = (0..first).find(|&i| out[i].1 > out[i].0).unwrap_or(0);
+        let miss = left - out[anchor].0;
+        if miss.abs() > 0.5 * em {
+            (out[..first].iter_mut()).for_each(|e| *e = (e.0 + miss, e.1 + miss));
+        }
+        let miss = right - out[n - 1].1;
+        let exact = next.is_some_and(|t| {
+            (t.bbox.y - span.bbox.y).abs() < 0.2 * em && (t.bbox.x - right).abs() < 0.35 * em
+        });
+        if last < n && (miss < -0.5 * em || miss > 0.5 * em && exact) {
+            (out[n - last..].iter_mut()).for_each(|e| *e = (e.0 + miss, e.1 + miss));
+        }
+        let mut next = f32::MAX;
+        for i in (0..n).rev() {
+            let (x0, x1) = out[i];
+            if !seen[i] {
+                let step = out.get(i + 1).map_or(0., |e| e.0 - x0);
+                next -= if step > 0. {
+                    step.min(x1 - x0)
+                } else {
+                    x1 - x0
+                };
+                continue;
+            }
+            if x1 > next {
+                let part = next - x0 > 0.4 * (x1 - x0);
+                out[i] = (if part { x0 } else { next - x1 + x0 }, next);
+            }
+            next = out[i].0;
+        }
+        let start = seen.iter().position(|s| *s).map_or(left, |i| out[i].0);
+        let end = seen.iter().rposition(|s| *s).map_or(right, |i| out[i].1);
+        (start > left - em && end < right + em).then_some(out)
+    }
+
+    #[test]
+    fn the_letters_of_a_run_are_placed_without_a_list_of_its_blanks() {
+        let mut state = 9_u64;
+        let mut below = |n: u64| {
+            state = (state.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        let letters: Vec<char> = "abc,é字漢\u{ad} \u{a0}\u{200b}".chars().collect();
+        let mut known = [0; 2];
+        for round in 0..20_000 {
+            let n = below(9);
+            let few = 1 + below(letters.len() as u64);
+            let text: String = (0..n).map(|_| letters[below(few) as usize]).collect();
+            let mut s = run(&text, 50., 100., 5., 0);
+            for (x, w) in s.char_x_offsets.iter_mut().zip(&mut s.char_widths) {
+                *x += [0., 0., 0., 1.7, -2.3, 30.][below(6) as usize];
+                *w = [5., 5., 5., 0., 9., 14., 40., f32::NAN][below(8 - round % 2) as usize];
+            }
+            s.bbox.width += [0., 0., 3., 12., -4.][below(5) as usize];
+            s.bbox.x += [0., 0., 6., -6.][below(4) as usize];
+            let next = run("x", s.bbox.x + s.bbox.width + below(5) as f32, 100., 5., 1);
+            let next = (below(2) == 0).then_some(&next);
+            let bits = |places: &[(f32, f32)]| -> Vec<(u32, u32)> {
+                places
+                    .iter()
+                    .map(|e| (e.0.to_bits(), e.1.to_bits()))
+                    .collect()
+            };
+            let (new, old) = (edges(&s, next), edges_by_a_list(&s, next));
+            assert_eq!(
+                new.as_deref().map(bits),
+                old.as_deref().map(bits),
+                "{text:?}"
+            );
+            known[usize::from(new.is_some())] += 1;
+        }
+        assert!(known.iter().all(|n| *n > 1000), "{known:?}");
     }
 
     // The text of runs on one line.
