@@ -255,6 +255,20 @@ def test_a_note_is_no_part_of_the_text_above_it(tmp_path, tab):
     assert begins == [f"<sup>{at}</sup>" for at in (49, 50, 51)], found
 
 
+@pytest.mark.parametrize("gap", [1.5, 5, 14])
+def test_a_short_note_alone_begins_a_paragraph(tmp_path, gap):
+    """Behind a wide space its number goes to the line of the text, but the rise still tells what it is."""
+    lines = [
+        (700, b"the council heard the miller in the winter"),
+        (688, b"and once more the keeper of the bridge"),
+        (500, b"This is another text that stands far below and has two lines"),
+        (488, b"in the letters of all others and it ends here."),
+    ]
+    page = [runs(60, y, (line, 9, 0)) for y, line in lines]
+    text = load(tmp_path, *page, runs(60, 664, (b"12", 6, 3.1), (b"Ibid p. 155", 9, 0, gap))).content
+    assert "of the bridge\n\n<sup>12</sup> Ibid p. 155\n" in text, text
+
+
 def test_the_star_of_a_note_is_no_sign_of_an_item(tmp_path):
     page = runs(60, 700, body(b"The rule says so and the notes below give the source."))
     notes = [b"\\(Miller, Ann. The river.\\)", b"\\(Keeper, Paul. The bridge.\\)"]

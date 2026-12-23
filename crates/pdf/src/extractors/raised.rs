@@ -144,8 +144,9 @@ pub struct Scripts {
     pub parts: Vec<usize>,
     /// In the order of the text.
     pub runs: Vec<Script>,
-    /// The spans of the runs that are signs only: the number of each, the line
-    /// of its word, and its height above that line in em of its own.
+    /// The spans of the runs that are signs only, and those of the numbers that go to the
+    /// line of their note: the number of each, the line of its word, and its height above
+    /// that line in em of its own.
     signs: Vec<(usize, f32, f32)>,
     /// The place of the span of each run behind a word in the page's list, and of
     /// that of the word.
@@ -164,7 +165,8 @@ impl Scripts {
 
     /// Put the signs on the line of their word and note their rise there, as a
     /// file can do it itself (`Ts`). A sign alone on a height of its own is an
-    /// ornament to the readers of the page, and they leave it out.
+    /// ornament to the readers of the page, and they leave it out. The number of a
+    /// note stands on its line already, but only its rise tells that it is one.
     pub(crate) fn settle(&mut self, spans: &mut [TextSpan]) {
         let mut signs = std::mem::take(&mut self.signs);
         if signs.is_empty() {
@@ -176,7 +178,9 @@ impl Scripts {
                 continue;
             };
             let (_, line, rise) = signs[at];
-            if span.text_rise == 0.0 && !span.text.contains(char::is_letter_or_digit) {
+            let moved = (span.bbox.y - line).abs() <= span.font_size * LEVEL;
+            let sign = !span.text.contains(char::is_letter_or_digit);
+            if span.text_rise == 0.0 && (sign || moved) {
                 (span.bbox.y, span.text_rise) = (line, rise);
             }
         }
@@ -1433,7 +1437,12 @@ impl Scripts {
             };
             if goes {
                 let own = runs[group.runs.clone()].iter();
-                self.bases.extend(own.map(|run| (run.span, word.span)));
+                self.bases
+                    .extend(own.clone().map(|run| (run.span, word.span)));
+                if before {
+                    let height = |run: &Run| (run.sequence, word.y, (run.y - word.y) / run.size);
+                    self.signs.extend(own.map(height));
+                }
             }
             if before && goes && on_ground(own, word) {
                 continue;
