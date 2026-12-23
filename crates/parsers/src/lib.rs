@@ -121,6 +121,7 @@ mod sheet_shapes;
 mod slide_feet;
 mod slide_order;
 mod slide_titles;
+mod small_lists;
 mod spreadsheet;
 mod spreadsheet_links;
 mod symbol_fonts;

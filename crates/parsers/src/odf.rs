@@ -4,6 +4,7 @@ use super::{
     bands::{LINE, MAX_COLUMNS},
     media::Pictures,
     slide_feet::Feet,
+    small_lists::{Inner, LONG},
 };
 use doctwill_core::{
     Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, invalid, marks,
@@ -1171,6 +1172,33 @@ impl<'a> Styles<'a> {
         depth: usize,
     ) -> Result<()> {
         self.placed_lines(node, None, lines, aside, depth, false)
+    }
+
+    /// The lines of a table in a cell if it is a small list, and the pictures and notes in it.
+    fn list(
+        &self,
+        table: Element<'a>,
+        limits: Limits,
+        depth: usize,
+    ) -> Result<Option<(String, Vec<Element<'a>>)>> {
+        let is_table = |node: &Element| tag(*node) == "table";
+        // With more tables inside it is none, and those would be read again for each table around them.
+        if !is_table(&table)
+            || table.descendants().skip(1).any(|node| is_table(&node))
+            || self.hides("table", table)
+        {
+            return Ok(None);
+        }
+        let counted = (self.concealed.get(), self.unseen.get());
+        let layout = Layout::new(self, table, limits, depth)?;
+        let list = layout.list(self, table);
+        if list.is_none() {
+            // It is read again, as a table.
+            self.concealed.set(counted.0);
+            self.unseen.set(counted.1);
+        }
+        let aside = layout.aside.into_iter().map(|(.., node)| node);
+        Ok(list.map(|list| (list, aside.collect())))
     }
 
     fn placed_lines(
@@ -2590,6 +2618,11 @@ impl<'a> Layout<'a> {
                     .children()
                     .filter(|n| n.is_element() && split.is_none())
                 {
+                    if let Some((list, aside)) = styles.list(child, limits, depth + 1)? {
+                        lines.push(list);
+                        inside.extend(aside);
+                        continue;
+                    }
                     styles.lines(child, &mut lines, &mut inside, depth + 1)?;
                 }
                 lines.retain(|line| !line.trim().is_empty());
@@ -2717,6 +2750,35 @@ impl<'a> Layout<'a> {
         }
         looks.sort_by_key(|look| look.0);
         looks
+    }
+
+    /// The lines of the table if it is a small list, which hides nothing and has few cells.
+    fn list(&self, styles: &Styles<'a>, table: Element<'a>) -> Option<String> {
+        let (height, width) = self.size;
+        if height > LONG || self.concealed != (0, 0) {
+            return None;
+        }
+        let (mut rows, mut size) = (Vec::with_capacity(height), 0usize);
+        for row in &self.rows {
+            let repeat = row.repeat.min(height - rows.len());
+            let mut line = Vec::new();
+            for (start, end, text, _) in row.cells.iter().filter(|cell| !cell.2.is_empty()) {
+                let columns = self.hidden.1.index(*start)..self.hidden.1.index(*end);
+                size = size.saturating_add((text.len() + 1) * columns.len() * repeat);
+                if size > LONG {
+                    return None;
+                }
+                line.extend(columns.map(|column| (column, text.clone())));
+            }
+            rows.extend(std::iter::repeat_n(line, repeat));
+        }
+        let inner = Inner {
+            rows: &rows,
+            columns: width,
+            spans: &self.merges(),
+            headers: self.headers,
+        };
+        inner.lines(&mut |row| self.looks(styles, table, row))
     }
 
     /// The merges as a reader sees them, without hidden rows and columns.

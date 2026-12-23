@@ -2013,7 +2013,12 @@ impl Reader<'_> {
             }
             match flow.tables.last_mut() {
                 Some(parent) => {
-                    parent.cell.nested.extend(plans);
+                    for plan in plans {
+                        match plan.list() {
+                            Some(list) => texts.push(list),
+                            None => parent.cell.nested.push(plan),
+                        }
+                    }
                     for text in texts.into_iter().filter(|t| !t.is_empty()) {
                         if !parent.cell.text.is_empty() {
                             parent.cell.text.push('\n');
@@ -2093,7 +2098,10 @@ impl Reader<'_> {
             for block in frames {
                 match block {
                     Block::Text { text, .. } => lines.push(text),
-                    Block::Table(plan) => cell.nested.push(plan),
+                    Block::Table(plan) => match plan.list() {
+                        Some(list) => lines.push(list),
+                        None => cell.nested.push(plan),
+                    },
                     // A picture in a cell is read before its table.
                     picture @ Block::Picture { .. } => pictures.push(picture),
                 }
