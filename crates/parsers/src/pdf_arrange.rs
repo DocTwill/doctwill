@@ -36,6 +36,14 @@ impl Unit {
     fn right(&self) -> f32 {
         self.rect.x + self.rect.width
     }
+    /// Its lines. Those of a ruled table are not known.
+    fn count(&self) -> usize {
+        if self.lines == usize::MAX {
+            1
+        } else {
+            self.lines
+        }
+    }
     fn prose(&self) -> bool {
         self.lines >= 3 && (self.item || self.chars / 25 >= self.lines)
     }
@@ -378,11 +386,37 @@ fn parallel(units: &[Unit], of: impl Fn(&Unit) -> bool) -> bool {
         .any(|(i, a)| prose[..i].iter().any(|b| a.beside(b) > 24.))
 }
 
-// The producer may have painted the page backwards. A step up belongs to the
-// next column; only a few blocks, such as captions, are painted later. Lists
-// that have got their figures are no columns of text: beside each other they
-// need an order without any step up.
+/// Blocks of a page that are looked at in pairs. More of them are a drawing, or a page of many short lines.
+const PAIRED: usize = 600;
+
+/// Lines that are painted before others above them in their column, or lines painted behind others below them, if these
+/// are fewer: one line painted late can stand above all others.
+fn raised(units: &[Unit]) -> usize {
+    let mut late = vec![false; units.len()];
+    let mut early = 0;
+    for (n, a) in units.iter().enumerate() {
+        let mut raised = false;
+        for (b, late) in units.iter().zip(&mut late).skip(n + 1) {
+            let shared = a.right().min(b.right()) - a.rect.x.max(b.rect.x);
+            let column = shared > 0.2 * a.rect.width.min(b.rect.width);
+            if column && b.rect.y > a.top() - 2. {
+                (*late, raised) = (true, true);
+            }
+        }
+        early += if raised { a.count() } else { 0 };
+    }
+    let late = units.iter().zip(late).filter(|(_, late)| *late);
+    early.min(late.map(|(u, _)| u.count()).sum())
+}
+
+// The producer may have painted the page backwards, or its lower part before the upper one. A step up
+// belongs to the next column; only a few blocks, such as captions, are painted later. Lists that have
+// got their figures are no columns of text: beside each other they need an order without any step up.
 fn plausible(units: &[Unit]) -> bool {
+    let all: usize = units.iter().map(Unit::count).sum();
+    if units.len() <= PAIRED && 3 * raised(units) > all {
+        return false;
+    }
     let back = units
         .windows(2)
         .filter(|w| w[1].top() > w[0].top() + 2. && w[1].rect.x <= w[0].right() - 2.)
@@ -519,6 +553,30 @@ mod tests {
         assert_eq!(order(&units), [3, 0, 1, 2]);
     }
 
+    /// A page can be painted from its middle on: the last sections, the columns at its foot, and then the first
+    /// sections. A few lines painted late, such as a note beside a picture, do not count.
+    #[test]
+    fn the_lower_part_painted_first_comes_behind_the_upper_one() {
+        let page = |first: usize| {
+            let unit = |x: f32, right: f32, low: f32, top: f32, lines| Unit {
+                rect: Rect::new(x, low, right - x, top - low),
+                lines,
+                chars: 40 * lines,
+                item: false,
+                table: false,
+            };
+            order(&[
+                unit(50., 550., 700., 720., 1),
+                unit(50., 550., 290., 350., 5),
+                unit(50., 290., 100., 270., 14),
+                unit(310., 550., 100., 270., 14),
+                unit(50., 550., 690. - 12. * first as f32, 690., first),
+            ])
+        };
+        assert_eq!(page(20), [0, 4, 1, 2, 3]);
+        assert_eq!(page(4), [0, 1, 2, 3, 4]);
+    }
+
     /// Items with a box of three lines or more are running text, however few letters a line of a narrow
     /// column has. A number that is painted last and stands across both columns puts no line of one
     /// between those of the other.
@@ -545,8 +603,8 @@ mod tests {
         assert_ne!(page(false), [0, 1, 2, 3, 4, 5]);
     }
 
-    /// A page that is painted from its foot to its head, with a table of which each row is a block and that
-    /// is painted before the text above it. The rows do not make the steps up few.
+    /// A page whose table was read line by line, so that each row is a block, and with four titles above it
+    /// that are painted last, from the lowest to the highest. The rows do not make these steps up few.
     #[test]
     fn the_rows_of_a_table_do_not_speak_for_the_order_of_the_paint() {
         let page = |table| {
@@ -558,22 +616,22 @@ mod tests {
                 table,
             };
             let mut units = vec![
-                unit(40., 120., 24., 32., 1, 12, false),
-                unit(50., 290., 100., 700., 30, 1200, false),
-                unit(50., 200., 710., 722., 1, 20, false),
-                unit(50., 300., 740., 760., 1, 20, false),
+                unit(50., 290., 100., 700., 40, 1600, false),
+                unit(320., 560., 450., 600., 10, 500, false),
             ];
             units.extend((0..16).map(|n| {
-                let low = 300. - 12. * n as f32;
+                let low = 290. - 12. * n as f32;
                 unit(320., 560., low, low + 8., 1, 30, table)
             }));
-            units.push(unit(320., 560., 400., 600., 10, 500, false));
-            units.push(unit(320., 560., 610., 622., 1, 20, false));
+            units.extend((0..4).map(|n| {
+                let low = 320. + 30. * n as f32;
+                unit(320., 560., low, low + 10., 1, 20, false)
+            }));
             order(&units)
         };
         let text_first = |order: Vec<usize>| {
             let place = |unit| order.iter().position(|n| *n == unit);
-            place(20) < place(4)
+            place(21) < place(2)
         };
         assert!(text_first(page(true)));
         assert!(!text_first(page(false)));

@@ -11,7 +11,7 @@ from test_pdf_mapping import composite
 from test_pdf_order import FONTS, key, t, width
 
 
-def tagged_page(path, data, order, fonts=FONTS):
+def tagged_page(path, data, order, fonts=FONTS, roles=None):
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R/MarkInfo<</Marked true>>>>",
         2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
@@ -21,7 +21,8 @@ def tagged_page(path, data, order, fonts=FONTS):
         **fonts,
     }
     for i in order:
-        objects[8 + i] = b"<</Type/StructElem/S/P/P 7 0 R/Pg 3 0 R/K %d>>" % i
+        role = (roles or {}).get(i, b"P")
+        objects[8 + i] = b"<</Type/StructElem/S/%s/P 7 0 R/Pg 3 0 R/K %d>>" % (role, i)
     objects[4] = stream(data)
     return write(path, dict(sorted(objects.items())))
 
