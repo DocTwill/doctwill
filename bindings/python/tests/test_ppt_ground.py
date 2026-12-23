@@ -83,8 +83,9 @@ def holder(kind):
     return ppt_record(0x0BC3, struct.pack("<IBBH", 0, kind, 0, 0))
 
 
-def deck(*shapes, below=(plain(NAVY),), scheme=None, takes=SHAPES | COLOURS | GROUND, words="SEEN", **more):
+def deck(*shapes, below=None, scheme=None, takes=SHAPES | COLOURS | GROUND, words="SEEN", **more):
     """A slide with a title and these shapes. Picture 1 is a drawing with these words, and picture 2 a photo."""
+    below = (plain(NAVY),) if below is None else below
     record, photo = held(drawing(words)), blip(png("white"))
     return build_deck(
         slide_shapes=[text((300, 200, 5000, 500), line("Yield", 40)), *shapes],
