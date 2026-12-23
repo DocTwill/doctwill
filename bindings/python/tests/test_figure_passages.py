@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import re
+import zlib
 from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -538,3 +539,59 @@ def test_a_picture_in_the_header_of_a_word_document_is_a_figure_too(tmp_path, ro
         == 1
     )
     assert re.findall(r"end\d", told) == [f"end{n}" for n in range(5)]
+
+
+def printed(captions, y):
+    """A PDF with a page for each caption, which is printed at this height beside a picture of its own."""
+    objects = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"",
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+    ]
+    kids = []
+    for n, caption in enumerate(captions):
+        size = 600 + 2 * n
+        data = zlib.compress(picture((size, 240)).tobytes())
+        objects.append(
+            b"<</Type/XObject/Subtype/Image/Width %d/Height 240/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter"
+            b"/FlateDecode/Length %d>>stream\n%s\nendstream" % (size, len(data), data)
+        )
+        shown = len(objects)
+        texts = [(700 - 14 * k, line) for k, line in enumerate(TEXT)]
+        texts += [(y, caption), *((340 - 14 * k, line) for k, line in enumerate(TEXT))]
+        content = "q 300 0 0 120 72 400 cm /I Do Q\n"
+        content += "".join(f"BT /R 11 Tf 72 {at} Td ({line}) Tj ET\n" for at, line in texts)
+        kids.append(f"{shown + 1} 0 R")
+        objects.append(
+            f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {shown + 2} 0 R/Resources"
+            f"<</Font<</R 3 0 R>>/XObject<</I {shown} 0 R>>>>>>".encode()
+        )
+        objects.append(b"<</Length %d>>stream\n%s\nendstream" % (len(content), content.encode()))
+    objects[1] = f"<</Type/Pages/Kids[{' '.join(kids)}]/Count {len(kids)}>>".encode()
+    out = bytearray(b"%PDF-1.7\n")
+    for n, body in enumerate(objects, 1):
+        out += b"%d 0 obj\n%s\nendobj\n" % (n, body)
+    return bytes(out + b"trailer\n<</Size %d/Root 1 0 R>>\n%%%%EOF\n" % (len(objects) + 1))
+
+
+TEXT = (
+    "The waterworks supplied four districts in the year. Demand rose in summer, when the",
+    "pumps in the northern hall ran without a break for nine weeks, and fell in autumn.",
+)
+
+
+@pytest.mark.parametrize("y", [384, 528])
+def test_a_figure_of_a_pdf_page_has_its_printed_caption_and_its_place(tmp_path, y):
+    captions = [f"Figure {n}. Coal of the yards in part {n}" for n in range(1, 4)]
+    answers = [figure(4, title=f"# Yard {n}") for n in range(1, 4)]
+    parts = of_figures(ingest(tmp_path, "pdf", printed(captions, y), *answers))
+    assert len(parts) == 3
+    for n, packet in enumerate(parts, 1):
+        (shown,) = packet["figures"]
+        stretch = packet["text"][slice(*shown["span"])]
+        assert [caption in stretch for caption in captions] == [k == n for k in range(1, 4)]
+        assert f"**Yard {n}**" in stretch and TEXT[0] not in stretch
+        # The place of the picture on its page, from the top left corner.
+        cited = [entry for entry in packet["evidence"] if entry.get("reading") == n - 1]
+        assert cited and all(entry["page"] == n for entry in cited)
+        assert all(entry["bbox_pt"] == [72.0, 272.0, 372.0, 392.0] for entry in cited)
