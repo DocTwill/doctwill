@@ -809,6 +809,14 @@ def test_the_names_of_one_table_of_a_form_name_no_columns_of_the_next(tmp_path):
     assert of_merged(tmp_path, [*costs, *costs[2:]])[1] == [3]
 
 
+def test_a_long_text_above_figures_is_their_name(tmp_path):
+    parts = "Density (J), heat of the plate (J), width (nm), roughness of the edge (mm), loss (W), depth (m); " * 3
+    names = bold("Pressure (GPa)", parts)
+    assert of_merged(tmp_path, [names, ["61", "3.54 2.68 85.4 1,898 9.9 10/15 200"]])[1] == [1]
+    # Such a text above a few others explains them.
+    assert of_merged(tmp_path, [names, ["61", "The plate was cold."]])[1] == []
+
+
 JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:", "Ruler, pencil"]]
 
 

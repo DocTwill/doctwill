@@ -1737,7 +1737,10 @@ impl<'a> Lines<'a> {
             let text = self.text(cell);
             if longer(text, NAME) {
                 let below = below(cell);
-                return below.len() < ANSWERS || below.iter().any(|text| longer(text, LONG));
+                // Names typed into one cell with blanks between them stand above figures typed the same way.
+                let figures = |text: &&str| !text.contains(char::is_alphabetic);
+                return (below.is_empty() || !below.iter().all(figures))
+                    && (below.len() < ANSWERS || below.iter().any(|text| longer(text, LONG)));
             }
             prose(text) && {
                 let below = below(cell);
