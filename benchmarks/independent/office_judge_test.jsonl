@@ -1,0 +1,79 @@
+{"id": "791", "format": "Word", "right": "With status 200, `result.msg` carries the text saying that the record was created successfully.", "wrong": "With status 200, `result.msg` is empty; it only ever carries the text of an error."}
+{"id": "881", "format": "Word", "right": "The metadata name Kevin Scheirer as the author.", "wrong": "The metadata name Karen Schreiber as the author."}
+{"id": "845", "format": "Word", "right": "The Lessor pays for shipping the equipment back when the lease Term expires or is terminated.", "wrong": "The Lessee pays for shipping the equipment back when the lease Term expires or is terminated."}
+{"id": "636", "format": "Word", "right": "Multiply it by √[ ((MBL/MBL_SD)*) / (MBL/MBL_SD) ], where the starred ratio belongs to the lines that will really be supplied.", "wrong": "Multiply it by ((MBL/MBL_SD)*) / (MBL/MBL_SD), without taking a root."}
+{"id": "746", "format": "Word", "right": "The part called \"Summary of the Activity/ Initiative and its Achievements*\" may not be longer than 300 words.", "wrong": "The limit of 300 words applies to the part called \"Background of the Applicant\"."}
+{"id": "785", "format": "Word", "right": "The callback calls `sn_risk_advanced.AssignFormUtils.assignAssessorApprover()`, which sets both people.", "wrong": "The callback calls `sn_risk_advanced.RiskFormUtils.saveAssessment()`, which sets both people."}
+{"id": "1008", "format": "Word", "right": "Author, from the file's properties: Sikorsky Aircraft.", "wrong": "Author, from the file's properties: Lockheed Martin Rotary Systems."}
+{"id": "999", "format": "Word", "right": "The comment reads in full: \"Is there a way to un-do a move? Once a RP has moved it doesn't appear it can move back to the original dates, or can only be adjusted into the future, not retrospectively anymore. Need to figure out how to adjust that.\"", "wrong": "The comment reads in full: \"Is there a way to un-do a move? Please ask the project office before you change any dates.\""}
+{"id": "978", "format": "Word", "right": "Three pieces of text have a yellow highlight.", "wrong": "Five pieces of text have a yellow highlight."}
+{"id": "916", "format": "Word", "right": "It is set in the built-in style Heading 3.", "wrong": "It is set in the built-in style Heading 2."}
+{"id": "693", "format": "Word", "right": "The deductibles stand under the heading \"Deductible\".", "wrong": "The deductibles stand under the heading \"Retention\"."}
+{"id": "749", "format": "Word", "right": "The award's name goes into the column \"Title of Awards\".", "wrong": "The award's name goes into the column \"Awarding Body\"."}
+{"id": "795", "format": "Word", "right": "The notes are issued by RBC, that is Royal Bank of Canada, through its London Branch.", "wrong": "The notes are issued by Barclays Bank PLC."}
+{"id": "825", "format": "Word", "right": "At least one and a half times the employee's eligible compensation.", "wrong": "At least twice the employee's eligible compensation."}
+{"id": "937", "format": "Word", "right": "The address is marked in yellow.", "wrong": "The address is marked in bright green."}
+{"id": "954", "format": "Word", "right": "\"Contents\" is set in CiscoSansTT ExtraLight.", "wrong": "\"Contents\" is set in Arial Narrow."}
+{"id": "965", "format": "Word", "right": "The footer of the pages has just one word: Private.", "wrong": "The footer of the pages says: Confidential, do not copy."}
+{"id": "855", "format": "Word", "right": "For this option the customer commits to Total Service Charges of $2.8 million over the Initial Term.", "wrong": "For this option the customer commits to Total Service Charges of $1.8 million over the Initial Term."}
+{"id": "789", "format": "Word", "right": "It is a Sys Id.", "wrong": "It is an integer."}
+{"id": "648", "format": "Word", "right": "That was P.L. 93-626, which let vehicles onto the beaches only for administrative purposes.", "wrong": "That was P.L. 94-325, which let vehicles onto the beaches only for administrative purposes."}
+{"id": "771", "format": "Word", "right": "The update goes to https://<host>/c/services/wem/lwp/updatemetadata.", "wrong": "The update goes to https://<host>/c/services/wem/lwp/getmetadata."}
+{"id": "943", "format": "Word", "right": "I count six equations.", "wrong": "I count four equations."}
+{"id": "679", "format": "Word", "right": "At the foot of the table stands the \"Domestic Workers Compensation Experience Modifier\".", "wrong": "At the foot of the table stands the \"Foreign Voluntary Compensation Experience Modifier\"."}
+{"id": "720", "format": "Word", "right": "Notes and accounts payable stood at 46.4 percent on 1 January 2012.", "wrong": "Notes and accounts payable stood at 44.6 percent on 1 January 2012."}
+{"id": "837", "format": "Word", "right": "Two percent of the purchase price for each full calendar day that the delivery is late.", "wrong": "Half a percent of the purchase price for each full calendar day that the delivery is late."}
+{"id": "973", "format": "Word", "right": "The first text box says \"Aftermarket Sales: Africa Middle East\".", "wrong": "The first text box says \"Aftermarket Sales: Asia Pacific\"."}
+{"id": "748", "format": "Word", "right": "The one headed \"Year\".", "wrong": "The one headed \"Level of Award\"."}
+{"id": "938", "format": "Word", "right": "There are seven comments.", "wrong": "There are nine comments."}
+{"id": "912", "format": "Word", "right": "The footer reads \"© NSW Department of Education, Nov-23\".", "wrong": "The footer reads \"© NSW Department of Health, March 2021\"."}
+{"id": "684", "format": "Word", "right": "Automatic coverage up to $250k applies, with High Hazard Countries excluded.", "wrong": "Automatic coverage up to $500,000 applies, without any exclusions."}
+{"id": "804", "format": "Word", "right": "Diane Eshleman holds that position.", "wrong": "Daniel Ashworth holds that position."}
+{"id": "1000", "format": "Word", "right": "That comment is by Ella Schwierske.", "wrong": "That comment is by Emma Swanson."}
+{"id": "164", "format": "Excel", "right": "Besides the champions, Auto, Corinthians and Santos won more games than they lost.", "wrong": "Besides the champions, only Ypiranga and Sílex won more games than they lost."}
+{"id": "305", "format": "Excel", "right": "The big number is the £55,000 in the row \"Total uses of funds\": all that the business has put its money into.", "wrong": "The big number is the £55,000 in the row \"Retained earnings\": the profit that was kept in the business."}
+{"id": "179", "format": "Excel", "right": "Apples cost less than apricots here.", "wrong": "Apricots cost less than apples here."}
+{"id": "204", "format": "Excel", "right": "The Pval values are decimal numbers.", "wrong": "The Pval values are whole numbers."}
+{"id": "381", "format": "Excel", "right": "I would not forecast it: the seasonality of NUMBER OF PERSONS INJURED is under 30 percent, which is too weak for a reliable value for next year.", "wrong": "The seasonality of NUMBER OF PERSONS INJURED is 62 percent, so the series can be forecast well: about 41,000 people next year."}
+{"id": "347", "format": "Excel", "right": "That cannot be worked out: the data I was given have no Fnode column. Please share it and I will compute the mean.", "wrong": "The average of Fnode is 1,284.6."}
+{"id": "147", "format": "Excel", "right": "About 18,786, taking the values as a sample.", "wrong": "About 12,431, taking the values as a sample."}
+{"id": "234", "format": "Excel", "right": "The earliest date for Colorado Springs is 1/1/1900, which looks like a placeholder; after it comes Bibles For The World.", "wrong": "The earliest date for Colorado Springs is 1 March 1952, for the Broadmoor Garden Club."}
+{"id": "339", "format": "Excel", "right": "I cannot tell: the file has no field for accepted payment methods, and without it they cannot be counted.", "wrong": "There were five different accepted payment methods."}
+{"id": "130", "format": "Excel", "right": "Yes. Items that sell more also tend to have better ratings.", "wrong": "No. Items that sell more tend to have worse ratings."}
+{"id": "248", "format": "Excel", "right": "Manager B: the people there have the longest service by far, so that is where new hires should go.", "wrong": "Manager D: the people there have the longest service by far, so that is where new hires should go."}
+{"id": "209", "format": "Excel", "right": "One seat for each admission, 1 to 1.", "wrong": "One seat for every three admissions, 1 to 3."}
+{"id": "241", "format": "Excel", "right": "2015: Socks (3,700). 2016: Locks (29,800). 2017: Tires and Tubes (63,700).", "wrong": "2015: Helmets. 2016: Jerseys. 2017: Bike Racks."}
+{"id": "340", "format": "Excel", "right": "| X | Y | Object ID |\n| --- | --- | --- |\n| 1204531.2 | 452110.8 | 1 |\n| 1204877.5 | 452390.1 | 2 |", "wrong": "X and Y are the coordinates of a point, and Object ID is its number."}
+{"id": "199", "format": "Excel", "right": "The values in baseMeanA(AMPHID2) are whole numbers.", "wrong": "The values in baseMeanA(AMPHID2) are decimal numbers with two places."}
+{"id": "299", "format": "Excel", "right": "Yes, one: row 100 of the sheet \"Medicine details\" is blank.", "wrong": "No, every row of the medicine table is filled."}
+{"id": "314", "format": "Excel", "right": "The legend names nine: Cash at Bank, Inventory, Accounts Receivable, Gross Property, Plant and Equipment, Less: Ac Depn & Amort, Accounts Payable, Bank Loan, Owner's Funds and Retained Earnings.", "wrong": "The legend names four: Sales, Cost of Goods Sold, Wages and Net Profit."}
+{"id": "264", "format": "Excel", "right": "Yes, TOOLS_BOM_Data is protected.", "wrong": "No, none of the sheets is protected."}
+{"id": "294", "format": "Excel", "right": "A data validation rule on that cell lets in only whole numbers between 0 and 100, and 999 is above that.", "wrong": "The sheet is protected with a password, so no cell can be changed."}
+{"id": "270", "format": "Excel", "right": "H7 is the growth of sales from 2015 to 2016 in percent: (sales 2016 - sales 2015) / sales 2015.", "wrong": "H7 is the profit margin of 2017: profit divided by sales."}
+{"id": "545", "format": "PowerPoint", "right": "It uses up precious room on the poster.", "wrong": "It makes the poster harder to print in colour."}
+{"id": "419", "format": "PowerPoint", "right": "The caption gives a name and years: \"Frank Riessman 1924-2004\".", "wrong": "The caption gives a name and years: \"Audre Lorde 1934-1992\"."}
+{"id": "606", "format": "PowerPoint", "right": "n-type: ρ = 1 / [q μₙ (N_D − N_A)]; p-type: ρ = 1 / [q μₚ (N_A − N_D)].", "wrong": "n-type: ρ = q μₙ (N_D − N_A); p-type: ρ = q μₚ (N_A − N_D)."}
+{"id": "429", "format": "PowerPoint", "right": "For Motion #167 the yellow text says that it stood on the consent agenda and passed by unanimous consent.", "wrong": "For Motion #167 the yellow text says that it was put off until the next meeting."}
+{"id": "413", "format": "PowerPoint", "right": "Swallowing in the mouth and throat, then peristalsis along the rest of the tract.", "wrong": "Chewing in the mouth, and the churning of the stomach."}
+{"id": "534", "format": "PowerPoint", "right": "The green bar holds the heading \"Acknowledgements\".", "wrong": "The green bar holds the heading \"References\"."}
+{"id": "511", "format": "PowerPoint", "right": "About $2.61T goes into climate change and carbon.", "wrong": "About $1.26T goes into climate change and carbon."}
+{"id": "547", "format": "PowerPoint", "right": "To show a summary of your research in a visual form, as an aid to the talk that you give beside it.", "wrong": "To replace the written paper with a complete account of all data and methods."}
+{"id": "401", "format": "PowerPoint", "right": "The red value is -0.4140*** (0.046).", "wrong": "The red value is -0.144** (0.064)."}
+{"id": "445", "format": "PowerPoint", "right": "\"Service Chaining\" stands in red there.", "wrong": "\"Network Functions\" stands in red there."}
+{"id": "443", "format": "PowerPoint", "right": "Schmidt, Alexander.", "wrong": "Schneider, Andreas."}
+{"id": "426", "format": "PowerPoint", "right": "MarkLogic, Cloudera and 10gen.", "wrong": "IBM, Oracle and SAP."}
+{"id": "408", "format": "PowerPoint", "right": "Two words are purple: \"survive\" and \"survival\".", "wrong": "Two words are purple: \"selection\" and \"mutation\"."}
+{"id": "461", "format": "PowerPoint", "right": "Norther Cape has the smallest share of distinctions.", "wrong": "Gauteng has the smallest share of distinctions."}
+{"id": "572", "format": "PowerPoint", "right": "The table gives 57.99 for the age.", "wrong": "The table gives 75.99 for the age."}
+{"id": "565", "format": "PowerPoint", "right": "Level A stands for high-quality evidence from more than one randomized trial, from meta-analyses of good RCTs, or from one or more RCTs that good registry studies back up.", "wrong": "Level A stands for the opinion of experts based on clinical experience, without any trials."}
+{"id": "546", "format": "PowerPoint", "right": "Headings are set 8 points larger than the text (32 against 24).", "wrong": "Headings are set 4 points larger than the text (28 against 24)."}
+{"id": "490", "format": "PowerPoint", "right": "One is a dancing banana; the others are small moving arrows.", "wrong": "One is a spinning globe; the others are small moving arrows."}
+{"id": "581", "format": "PowerPoint", "right": "$5.7 billion.", "wrong": "$7.5 billion."}
+{"id": "486", "format": "PowerPoint", "right": "Its rows are banded: every second one is shaded.", "wrong": "Its columns are banded: every second one is shaded."}
+{"id": "579", "format": "PowerPoint", "right": "69B more than the 11B of today.", "wrong": "58B more than the 11B of today."}
+{"id": "510", "format": "PowerPoint", "right": "It grew a great deal, starting from $2.5T in 2010.", "wrong": "It fell, starting from $5.2T in 2010."}
+{"id": "437", "format": "PowerPoint", "right": "The Hasso Plattner Institute (HPI).", "wrong": "SAP SE."}
+{"id": "431", "format": "PowerPoint", "right": "Only one slide has notes.", "wrong": "Three slides have notes."}
+{"id": "578", "format": "PowerPoint", "right": "Six areas of a business.", "wrong": "Four areas of a business."}
+{"id": "463", "format": "PowerPoint", "right": "The two are 2 points apart.", "wrong": "The two are 12 points apart."}
+{"id": "425", "format": "PowerPoint", "right": "First, leave from home and visit the nearest city. Second, stick to a route around the outside.", "wrong": "First, begin with the city that is farthest away. Second, cross the middle of the map as often as needed."}
