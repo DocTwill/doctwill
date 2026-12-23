@@ -317,9 +317,11 @@ pub(super) fn annotate(node: Element, words: &mut Words, begin: usize) {
         let label = words.text[begin..].trim();
         if !label.is_empty() && !url.ends_with(label) {
             if words.addresses {
-                words.link(begin, url);
+                words.link(begin, url, false);
             } else {
-                words.text.insert_str(begin, &marks::own("["));
+                if !marks::rejoin(&mut words.text, begin, url, |_| true) {
+                    words.text.insert_str(begin, &marks::own("["));
+                }
                 marks::put(&mut words.text, &format!("]({url})"));
             }
         }

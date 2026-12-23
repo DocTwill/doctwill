@@ -2528,6 +2528,41 @@ fn is_citation_context(
     prev_is_superscript || next_is_superscript
 }
 
+/// Whether glyphs show by a thin line along their edges: they are not filled, or in white.
+///
+/// Added by DocTwill.
+fn is_outlined(state: &GraphicsState, size: f32) -> bool {
+    let is_white = |(red, green, blue): (f32, f32, f32)| red.min(green).min(blue) > 0.95;
+    let is_open = match state.render_mode {
+        1 | 5 => true,
+        2 | 6 => is_white(state.fill_color_rgb) && !is_white(state.stroke_color_rgb),
+        _ => false,
+    };
+    let scale = (state.ctm.a * state.ctm.d - state.ctm.b * state.ctm.c)
+        .abs()
+        .sqrt();
+    is_open && state.line_width * scale < size / 10.0
+}
+
+/// The sign that a filled one becomes when only its edges show.
+///
+/// Added by DocTwill.
+fn without_fill(sign: char) -> char {
+    match sign {
+        '■' => '□',
+        '▪' => '▫',
+        '◼' => '◻',
+        '●' => '○',
+        '◆' => '◇',
+        '▲' => '△',
+        '▶' => '▷',
+        '▼' => '▽',
+        '◀' => '◁',
+        '★' => '☆',
+        _ => sign,
+    }
+}
+
 /// Buffer for accumulating text from TJ array elements into a single span.
 ///
 /// Per PDF Spec ISO 32000-1:2008, Section 9.4.4 NOTE 6:
@@ -2581,6 +2616,8 @@ struct TjBuffer {
     /// Cached font reference — avoids per-Tj HashMap lookup in append.
     /// Set once at buffer creation, never changes (font change flushes buffer).
     cached_font: Option<PageFont>,
+    /// Whether only the edges of the glyphs show, so that a filled box is an empty one.
+    outlined: bool,
     /// Pre-computed effective font size (CTM × text_matrix scaling × font_size).
     /// Computed once at buffer creation to avoid matrix multiply + sqrt per flush.
     effective_font_size: f32,
@@ -3093,6 +3130,7 @@ impl TjBuffer {
             mcid,
             accumulated_width: 0.0,
             cached_font,
+            outlined: is_outlined(state, effective_font_size),
             effective_font_size,
             font_weight,
             is_italic,
@@ -3219,7 +3257,10 @@ impl TjBuffer {
             attach_marks, logical_run, lone_word, presentation, rtl_letter, stands_still,
             visual_order,
         };
-        let text = std::mem::take(&mut self.unicode);
+        let mut text = std::mem::take(&mut self.unicode);
+        if self.outlined {
+            text = text.chars().map(without_fill).collect();
+        }
         if self.leftward {
             return (text, true, false);
         }
@@ -8657,25 +8698,34 @@ impl<'doc> TextExtractor<'doc> {
     }
 
     /// Modified by DocTwill: some programs turn the page upside down and set the letters
-    /// upright again by a negative size and a negative scale. While a text operator works,
-    /// both are positive here and the lines of text space count the other way, which paints
-    /// the same letters at the same places (ISO 32000-1, 9.4.4): every rule that measures by
-    /// the size of the letters needs the one that they have on the page.
+    /// upright again by a negative size and a negative scale, or by a negative size alone
+    /// where the page has half a turn. While a text operator works, both are positive here
+    /// and text space counts the other way, which paints the same letters at the same places
+    /// (ISO 32000-1, 9.4.4): every rule that measures by the size of the letters needs the
+    /// one that they have on the page.
     fn execute_operator(&mut self, op: Operator) -> Result<()> {
         if self.state_stack.current().font.is_none() {
             self.stand_in(&op)?;
         }
         let state = self.state_stack.current();
-        if state.font_size >= 0.0 || state.horizontal_scaling >= 0.0 {
+        if state.font_size >= 0.0 || state.horizontal_scaling == 0.0 {
             return self.carry_out(op);
         }
+        let is_mirrored = state.horizontal_scaling < 0.0;
+        let along = |x: f32| if is_mirrored { x } else { -x };
         let op = match op {
             Operator::Tm { a, b, c, d, e, f } => {
-                let (c, d) = (-c, -d);
+                let (a, b, c, d) = (along(a), along(b), -c, -d);
                 Operator::Tm { a, b, c, d, e, f }
             }
-            Operator::Td { tx, ty } => Operator::Td { tx, ty: -ty },
-            Operator::TD { tx, ty } => Operator::TD { tx, ty: -ty },
+            Operator::Td { tx, ty } => Operator::Td {
+                tx: along(tx),
+                ty: -ty,
+            },
+            Operator::TD { tx, ty } => Operator::TD {
+                tx: along(tx),
+                ty: -ty,
+            },
             Operator::DoubleQuote {
                 word_space,
                 char_space,
@@ -8691,9 +8741,9 @@ impl<'doc> TextExtractor<'doc> {
             | Operator::Quote { .. } => op,
             _ => return self.carry_out(op),
         };
-        self.state_stack.current_mut().turn_text_space();
+        self.state_stack.current_mut().turn_text_space(is_mirrored);
         let done = self.carry_out(op);
-        self.state_stack.current_mut().turn_text_space();
+        self.state_stack.current_mut().turn_text_space(is_mirrored);
         done
     }
 
@@ -9413,9 +9463,10 @@ impl<'doc> TextExtractor<'doc> {
                 }
                 self.state_stack.current_mut().render_mode = render;
             }
+            // Modified by DocTwill: the edges of the letters make them bold, or fill a sign or leave it empty.
             Operator::SetLineWidth { width } => {
                 let state = self.state_stack.current();
-                if matches!(state.render_mode, 2 | 6) && state.line_width != width {
+                if matches!(state.render_mode, 1 | 2 | 5 | 6) && state.line_width != width {
                     self.flush_tj_span_buffer()?;
                 }
                 self.state_stack.current_mut().line_width = width;

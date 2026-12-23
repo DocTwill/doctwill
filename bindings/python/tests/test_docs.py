@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[3]
 # Identify only examples that contact a provider. Keep this list narrow so new examples run.
 HOSTED = {
     ("ocr.md", 'ocr="gemini"'),
+    ("ocr.md", "max_concurrency=8"),
     ("ocr.md", "OCRAgent.from_provider("),
     ("video.md", 'video="openai"'),
     ("video.md", 'doctwill.Video("openai", execution="client")'),

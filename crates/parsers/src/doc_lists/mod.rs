@@ -5,6 +5,7 @@
 //! text, links, source positions and other formatting are preserved.
 mod boxes;
 mod dense;
+mod eastern;
 mod forms;
 mod guesses;
 mod heads;
@@ -63,6 +64,7 @@ pub(super) struct Labels {
     /// What left the text because the shared reader would take too long with it, or why it must not see
     /// the file at all.
     calmed: Vec<String>,
+    letters: eastern::Turned,
     limit: Option<Error>,
 }
 
@@ -272,13 +274,15 @@ impl Labels {
     /// The text of a file before Word 97, in the right language and without what Word hides, and the
     /// marks of its lists.
     fn before_97(&mut self, mut doc: Vec<u8>, available: &mut usize) {
+        let turned = eastern::turn(&mut doc);
         let language = records::word6_lid(&doc);
         if let Some(lid) = language {
             doc[6..8].copy_from_slice(&lid.to_le_bytes());
         }
         let expanded = old::expand(&mut doc);
         let withheld = old::conceal(&mut doc);
-        self.conflict = withheld.is_none() && old::may_hide(&doc);
+        let hides = || turned.hides.unwrap_or_else(|| old::may_hide(&doc));
+        self.conflict = withheld.is_none() && hides();
         let withheld = withheld.unwrap_or_default();
         self.unread = true;
         let said = old::said(&mut doc, &mut self.marks, available).unwrap_or_default();
@@ -288,7 +292,7 @@ impl Labels {
                 .collect(),
         );
         let calmer = self.settle(old::calm(&mut doc));
-        if language.is_some() || expanded || withheld.any || calmer {
+        if language.is_some() || turned.any || expanded || withheld.any || calmer {
             self.text = Some(Private {
                 text: doc,
                 withheld,
@@ -296,6 +300,7 @@ impl Labels {
                 pages: None,
             });
         }
+        self.letters = turned;
     }
 
     /// Keeps what `turns` says. Gives whether the text has changed.
@@ -375,6 +380,8 @@ impl Labels {
                     false
                 }
             };
+            let said = self.letters.said(replaced);
+            said.into_iter().for_each(|said| out.warn(said.into()));
             if let Some(left) = private.pages.filter(|_| replaced) {
                 self.pages = left;
             }
