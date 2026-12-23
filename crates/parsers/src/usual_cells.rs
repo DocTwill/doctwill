@@ -788,14 +788,14 @@ fn dated(format: &str) -> Option<ExcelDateTimeType> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::visibility::worksheets;
     use calamine::{Reader as _, Xlsx};
     use std::io::Write;
 
     /// A workbook with one sheet, `S`.
-    fn package(sheet: &str, strings: &str, styles: &str) -> Vec<u8> {
+    pub(crate) fn package(sheet: &str, strings: &str, styles: &str) -> Vec<u8> {
         const RELATIONS: &str =
             "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         let relations = |all: &[(&str, &str, &str)]| {
