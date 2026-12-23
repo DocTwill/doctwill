@@ -1344,17 +1344,27 @@ impl<'a> Styles<'a> {
 
 /// Whether the shared styles have a say in what shows. They can be large, and most of them do not.
 fn can_hide(styles: &str) -> bool {
-    styles.split('<').any(|set| {
-        let name = set.split([' ', '\t', '\r', '\n']).next();
-        let value = match name.and_then(|name| name.rsplit(':').next()) {
-            Some("text-properties" | "layer") => "none",
-            Some("table-properties") => "false",
-            _ => return false,
+    const KEY: &str = "display=";
+    // The place that was reached, and the tag there with its name.
+    let (mut reached, mut tag, mut name) = (0, 0, None);
+    memchr::memmem::find_iter(styles.as_bytes(), KEY).any(|at| {
+        if let Some(start) = styles[reached..at].rfind('<') {
+            (tag, name) = (reached + start + 1, None);
+        }
+        reached = at;
+        let given = styles[at + KEY.len()..].trim_start_matches(['"', '\'']);
+        let sets: &[&str] = if given.starts_with("none") {
+            &["text-properties", "layer"]
+        } else if given.starts_with("false") {
+            &["table-properties"]
+        } else {
+            return false;
         };
-        set.match_indices("display=").any(|(at, key)| {
-            let given = set[at + key.len()..].trim_start_matches(['"', '\'']);
-            given.starts_with(value)
-        })
+        let read = || {
+            let name = styles[tag..at].split([' ', '\t', '\r', '\n']).next();
+            name.and_then(|name| name.rsplit(':').next())
+        };
+        sets.contains(name.get_or_insert_with(|| read().unwrap_or_default()))
     })
 }
 
@@ -3052,6 +3062,42 @@ mod tests {
         let bytes = package.finish().map_err(invalid)?.into_inner();
         let doc = Services::default().load(Path::new(name), bytes, Default::default())?;
         Ok(doc.tables.len())
+    }
+
+    #[test]
+    fn styles_say_whether_they_can_hide_something() {
+        for text in [
+            "<s:text-properties t:display=\"none\"/>",
+            "<s:text-properties\nfo:color='#000000' t:display='none'/>",
+            "<s:text-properties t:display=\"true\" t:display=\"none\"/>",
+            "<s:table-properties t:display=\"false\"/>",
+            "<d:layer d:name=\"a\" d:display=\"none\">",
+            "<a display=\"none\"/><s:layer/><text-properties display=\"none\"/>",
+        ] {
+            assert!(can_hide(text), "{text}");
+        }
+        for text in [
+            "",
+            "display=\"none\"",
+            "<s:text-properties t:display=\"true\"/>",
+            "<s:text-properties t:display=\"false\"/>",
+            "<s:table-properties t:display=\"none\"/>",
+            "<s:text-properties/><s:style s:display=\"none\"/>",
+            "<s:text-properties/> t:layer display=\"none\"",
+        ] {
+            assert!(!can_hide(text), "{text}");
+        }
+        for text in [
+            "display=",
+            "display=\"none\" ",
+            "<a display=\"none\"",
+            "<a ",
+        ] {
+            let growth = crate::effort::growth(20_000, |times| {
+                assert!(!can_hide(&format!("<a {}", text.repeat(times))));
+            });
+            assert!(growth < 10.0, "{text}: {growth}");
+        }
     }
 
     #[test]

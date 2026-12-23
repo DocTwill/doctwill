@@ -50,7 +50,10 @@ impl Look {
             "font-style" => self.italic = Some(value != "normal"),
             "text-underline-style" => self.underlined = Some(value != "none"),
             "text-transform" => self.capitals = Some(value == "uppercase"),
-            "text-position" => self.raised = Some(script(value) == Some(Script::Raised)),
+            "text-position" => {
+                let moved = !value.starts_with("0%");
+                self.raised = Some(moved && script(value) == Some(Script::Raised));
+            }
             "text-align" => self.centred = Some(value == "center"),
             "font-size" => {
                 let share = value.strip_suffix('%').and_then(|share| share.parse().ok());
@@ -105,7 +108,7 @@ impl Look {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Family {
     Paragraph,
     Text,
@@ -123,35 +126,125 @@ impl Family {
     }
 }
 
-/// What is known of a style with all its parents.
+/// So many parents of a style are read.
+const PARENTS: usize = 32;
+
+/// What is known of a style with all its parents, and for a paragraph with what holds for all of them.
 #[derive(Clone, Copy, Default)]
 struct Known {
     look: Look,
-    /// One of them is shared by the document. The first of these is the one that the paragraph was
-    /// given.
-    shared: bool,
-    /// That one is for the title of the document.
+    /// The first of them that the document shares is the one that the paragraph was given. It is for the
+    /// title of the document.
     title: bool,
     /// One of them is for the title of a table or a picture.
     caption: bool,
 }
 
+/// So many shared styles are looked for one by one. Most documents use a few of them.
+const ASKED: usize = 8;
+
+/// The shared styles in a file that was not read as a whole, each with its text from its tag on.
+#[derive(Default)]
+struct Written<'a> {
+    /// The text of all of them
+    group: &'a str,
+    /// How many were looked for one by one
+    asked: usize,
+    /// All of them, once that was too often
+    all: [Map<&'a str, &'a str>; 2],
+}
+
+impl<'a> Written<'a> {
+    fn of(common: &'a str) -> Self {
+        // The automatic styles beside them belong to the heads and feet of pages.
+        let tag = memmem::Finder::new(":styles>");
+        let start = tag.find(common.as_bytes());
+        let rest = start.map_or("", |start| &common[start + 1..]);
+        let end = tag.find(rest.as_bytes()).unwrap_or(rest.len());
+        Self {
+            group: &rest[..end],
+            ..Self::default()
+        }
+    }
+
+    /// What holds for all paragraphs.
+    fn base(&self) -> Option<&'a str> {
+        let mut places = memmem::find_iter(self.group.as_bytes(), ":default-style ");
+        places.find_map(|at| {
+            let style = &self.group[at + 1..];
+            let family = Keys(style).find(|(key, _)| *key == "family");
+            family.filter(|(_, of)| *of == "paragraph").map(|_| style)
+        })
+    }
+
+    fn get(&mut self, family: Family, name: &str) -> Option<&'a str> {
+        if self.asked < ASKED {
+            self.asked += 1;
+            let key = format!(":name=\"{name}\"");
+            let places = memmem::find_iter(self.group.as_bytes(), &key);
+            // Styles of other families and lists can have the same name.
+            let found = places.take(ASKED).find_map(|at| {
+                let style = &self.group[self.group[..at].rfind('<')? + 1..];
+                (named(style) == Some((family, name))).then_some(style)
+            });
+            if found.is_some() {
+                return found;
+            }
+            self.asked = ASKED;
+        }
+        if self.asked == ASKED {
+            self.asked += 1;
+            for at in memchr::memchr_iter(b'<', self.group.as_bytes()) {
+                let style = &self.group[at + 1..];
+                if let Some((family, own)) = named(style) {
+                    self.all[family as usize].entry(own).or_insert(style);
+                }
+            }
+        }
+        self.all[family as usize].get(name).copied()
+    }
+}
+
+/// The family and the name of a style. The text begins behind the sign that opens its tag.
+fn named(style: &str) -> Option<(Family, &str)> {
+    if name_of(style) != "style" || style.starts_with('/') {
+        return None;
+    }
+    let (mut family, mut own) = (None, None);
+    for (key, value) in Keys(style) {
+        match key {
+            "family" => family = Some(Family::of(value)?),
+            "name" => own = Some(value),
+            _ => continue,
+        }
+        if family.is_some() && own.is_some() {
+            break;
+        }
+    }
+    family.zip(own)
+}
+
 /// The looks of the styles of paragraphs and of text, of each family by its own.
 struct Looks<'a, 's> {
     styles: &'s Styles<'a>,
-    /// The shared styles as they are written in a file that was not read as a whole.
-    written: [Map<&'a str, &'a str>; 2],
+    written: Written<'a>,
     known: [Map<&'a str, Known>; 2],
+    /// The style that was asked for last. Most paragraphs have the style of the one above.
+    last: [Option<(&'a str, Known)>; 2],
     /// What holds where no style says anything.
     base: Look,
 }
 
 impl<'a, 's> Looks<'a, 's> {
     fn new(styles: &'s Styles<'a>, shared: Shared<'a>) -> Self {
+        // Room for the styles of most documents
+        let room = styles.all.len().min(256);
+        let known = || Map::with_capacity_and_hasher(room, Default::default());
         let mut looks = Self {
             styles,
-            written: Default::default(),
-            known: Default::default(),
+            written: Written::default(),
+            known: [known(), known()],
+            last: Default::default(),
             base: Look::default(),
         };
         match shared {
@@ -162,96 +255,67 @@ impl<'a, 's> Looks<'a, 's> {
                 });
                 looks.base = default.map(look_of).unwrap_or_default();
             }
-            Shared::Written(common) => looks.scan(common),
+            Shared::Written(common) => {
+                looks.written = Written::of(common);
+                let base = looks.written.base().map(|style| said(style).1);
+                looks.base = base.unwrap_or_default();
+            }
         }
         looks
     }
 
-    /// Find the shared styles in the text of their file.
-    fn scan(&mut self, common: &'a str) {
-        let [group, style, ends] = [":styles>", "style ", "style>"].map(memmem::Finder::new);
-        // The automatic styles beside them belong to the heads and feet of pages.
-        let Some(start) = group.find(common.as_bytes()) else {
-            return;
-        };
-        let rest = &common[start + 1..];
-        let mut rest = &rest[..group.find(rest.as_bytes()).unwrap_or(rest.len())];
-        // Where no style ends any more, none further on does. A damaged file can have very many.
-        let mut closed = true;
-        while let Some(at) = style.find(rest.as_bytes()) {
-            let Some(length) = memchr::memchr(b'>', &rest.as_bytes()[at..]) else {
-                break;
-            };
-            let (before, end) = (&rest[..at], at + length);
-            let open = before.rfind('<').unwrap_or(at);
-            let name = before[open..].rsplit(':').next();
-            let tag = &rest[at..end];
-            let whole = if closed && !tag.ends_with('/') {
-                let found = ends.find(&rest.as_bytes()[end..]);
-                closed = found.is_some();
-                &rest[at..end + found.unwrap_or(0)]
-            } else {
-                tag
-            };
-            rest = &rest[(at + whole.len()).max(end)..];
-            let (mut family, mut own) = (None, None);
-            for (key, value) in attributes(tag) {
-                match key {
-                    "family" => family = Family::of(value),
-                    "name" => own = Some(value),
-                    _ => {}
-                }
-            }
-            match (name, family, own) {
-                (Some(""), Some(family), Some(own)) => {
-                    self.written[family as usize].insert(own, whole);
-                }
-                (Some("default-"), Some(Family::Paragraph), _) => self.base = written(whole).1,
-                _ => {}
-            }
-        }
-    }
-
     /// The parent of a style, what it says itself, and whether the document shares it.
-    fn style(&self, family: Family, name: &'a str) -> Option<(Option<&'a str>, Look, bool)> {
+    fn style(&mut self, family: Family, name: &'a str) -> Option<(Option<&'a str>, Look, bool)> {
         if let Some(style) = self.styles.all.get(&(Family::NAMES[family as usize], name)) {
             let group = style.node.parent();
             let shared = group.is_some_and(|group| tag(group) == "styles");
             return Some((style.parent, look_of(style.node), shared));
         }
-        let (parent, look) = written(self.written[family as usize].get(name)?);
+        let (parent, look) = said(self.written.get(family, name)?);
         Some((parent, look, true))
     }
 
     fn known(&mut self, family: Family, name: &'a str) -> Known {
+        if let Some((_, known)) = self.last[family as usize].filter(|(last, _)| *last == name) {
+            return known;
+        }
+        let known = self.look_up(family, name, 0);
+        self.last[family as usize] = Some((name, known));
+        known
+    }
+
+    /// What is known where no style is named, or one that the file does not have.
+    fn nothing(&self, family: Family) -> Known {
+        let look = match family {
+            Family::Paragraph => self.base,
+            Family::Text => Look::default(),
+        };
+        Known {
+            look,
+            ..Known::default()
+        }
+    }
+
+    /// Each style is read once. A chain of parents can be a circle in a damaged file.
+    fn look_up(&mut self, family: Family, name: &'a str, depth: usize) -> Known {
         if let Some(known) = self.known[family as usize].get(name) {
             return *known;
         }
-        // Each style is read once. A chain of parents can be a circle in a damaged file.
-        let (mut chain, mut next, mut known) = (Vec::new(), Some(name), Known::default());
-        while let Some(own) = next.filter(|_| chain.len() < 32) {
-            if let Some(found) = self.known[family as usize].get(own) {
-                known = *found;
-                break;
-            }
-            let Some(style) = self.style(family, own) else {
-                break;
-            };
-            next = style.0;
-            chain.push((own, style));
-        }
-        for (own, (_, look, shared)) in chain.into_iter().rev() {
-            known = Known {
-                look: look.or(known.look),
-                shared: shared || known.shared,
-                title: match shared {
-                    true => own.eq_ignore_ascii_case("title"),
-                    false => known.title,
-                },
-                caption: known.caption || own.eq_ignore_ascii_case("caption"),
-            };
-            self.known[family as usize].insert(own, known);
-        }
+        let Some((parent, look, shared)) = self.style(family, name) else {
+            return self.nothing(family);
+        };
+        let parent = parent.filter(|_| depth < PARENTS);
+        let above = parent.map(|parent| self.look_up(family, parent, depth + 1));
+        let above = above.unwrap_or_else(|| self.nothing(family));
+        let known = Known {
+            look: look.or(above.look),
+            title: match shared {
+                true => name.eq_ignore_ascii_case("title"),
+                false => above.title,
+            },
+            caption: above.caption || name.eq_ignore_ascii_case("caption"),
+        };
+        self.known[family as usize].insert(name, known);
         known
     }
 }
@@ -270,30 +334,67 @@ fn says_looks(tag: &str) -> bool {
     matches!(tag, "text-properties" | "paragraph-properties")
 }
 
-/// The attributes in the text of a tag, without their prefixes.
-fn attributes(mut tag: &str) -> impl Iterator<Item = (&str, &str)> {
-    std::iter::from_fn(move || {
-        let (name, rest) = tag.split_once('=')?;
-        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-        let (value, rest) = rest[1..].split_once(quote)?;
-        tag = rest;
-        let name = name.rsplit([':', ' ', '\t', '\r', '\n']).next()?;
-        Some((name, value))
-    })
+/// The attributes of the tag in which a text begins, without their prefixes. What is left at last begins
+/// with the end of the tag.
+struct Keys<'a>(&'a str);
+
+impl<'a> Iterator for Keys<'a> {
+    type Item = (&'a str, &'a str);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let signs = self.0.as_bytes();
+        let ends = |sign: &u8| matches!(sign, b'=' | b'>' | b'<');
+        let equals = signs.iter().position(ends)?;
+        if signs[equals] != b'=' {
+            self.0 = &self.0[equals..];
+            return None;
+        }
+        let quote = signs.get(equals + 1);
+        let quote = *quote.filter(|sign| matches!(sign, b'"' | b'\''))?;
+        // No value holds the beginning of a tag. A damaged file is not read to its end for each one.
+        let from = equals + 2;
+        let ends = |sign: &u8| *sign == quote || *sign == b'<';
+        let end = from + signs[from..].iter().position(ends)?;
+        let before = |sign: &u8| matches!(sign, b':' | b' ' | b'\t' | b'\r' | b'\n');
+        let start = signs[..equals].iter().rposition(before);
+        let key = &self.0[start.map_or(0, |start| start + 1)..equals];
+        let (value, rest) = (&self.0[from..end], &self.0[end..]);
+        self.0 = rest.strip_prefix(quote as char).unwrap_or(rest);
+        (self.0.len() < rest.len()).then_some((key, value))
+    }
 }
 
-/// The parent of a style that was not read, and what the style says.
-fn written(style: &str) -> (Option<&str>, Look) {
+/// The name of a tag without its prefix. The text begins behind the sign that opens the tag.
+fn name_of(text: &str) -> &str {
+    let ends = |sign: &u8| matches!(sign, b' ' | b'>' | b'\t' | b'\r' | b'\n' | b'<');
+    let signs = text.as_bytes();
+    let from = signs.iter().position(|sign| *sign == b':' || ends(sign));
+    let from = from.filter(|from| signs[*from] == b':');
+    let name = &text[from.map_or(0, |from| from + 1)..];
+    let end = name.as_bytes().iter().position(ends);
+    name[..end.unwrap_or(name.len())].trim_end_matches('/')
+}
+
+/// The parent of a style that was not read, and what the style says. The text begins in its tag, and
+/// other styles stand behind it.
+fn said(style: &str) -> (Option<&str>, Look) {
     let (mut parent, mut look) = (None, Look::default());
-    for (at, part) in style.split('<').enumerate() {
-        let name = part.split([' ', '\t', '\r', '\n', '>']).next();
-        let name = name.and_then(|name| name.rsplit(':').next());
-        for (key, value) in attributes(part) {
-            match at {
-                0 if key == "parent-style-name" => parent = Some(value),
-                0 => {}
-                _ if name.is_some_and(says_looks) => look.read(key, value),
-                _ => {}
+    let mut keys = Keys(style);
+    for (key, value) in &mut keys {
+        if key == "parent-style-name" {
+            parent = Some(value);
+        }
+    }
+    // `<style:style style:name="Standard"/>` holds nothing.
+    let mut rest = keys.0;
+    let mut open = !style[..style.len() - rest.len()].ends_with('/');
+    while open && let Some(start) = memchr::memchr(b'<', rest.as_bytes()) {
+        rest = &rest[start + 1..];
+        let name = name_of(rest);
+        open = !matches!(name, "style" | "default-style");
+        if says_looks(name) {
+            for (key, value) in Keys(rest) {
+                look.read(key, value);
             }
         }
     }
@@ -336,8 +437,8 @@ pub(super) fn find<'a>(
     let mut reader = Reader {
         styles,
         looks: Looks::new(styles, shared),
-        lines: Vec::new(),
-        nodes: Vec::new(),
+        lines: Vec::with_capacity(32),
+        nodes: Vec::with_capacity(32),
         index: false,
     };
     for node in body.children().filter(|node| node.is_element()) {
@@ -445,9 +546,11 @@ impl<'a> Reader<'a, '_> {
         }
         let label = self.styles.label(node, place);
         let style = attr(node, "style-name");
-        let known = style.map(|name| self.looks.known(Family::Paragraph, name));
-        let known = known.unwrap_or_default();
-        let look = known.look.or(self.looks.base);
+        let known = match style {
+            Some(name) => self.looks.known(Family::Paragraph, name),
+            None => self.looks.nothing(Family::Paragraph),
+        };
+        let look = known.look;
         let mut line = Line::new(match (tag(node), place) {
             ("h", _) => Kind::Heading(level_of(node)),
             _ if known.title => Kind::Heading(1),
@@ -484,17 +587,17 @@ impl<'a> Reader<'a, '_> {
         if depth > NESTING {
             return;
         }
+        let run = look.run(link);
         for child in node.children() {
             if child.is_text() {
-                let text = child.text().unwrap_or_default();
-                write(line, text, look.run(link), read);
+                write(line, child.text().unwrap_or_default(), run, read);
                 continue;
             }
             if !child.is_element() {
                 continue;
             }
             let space = |line: &mut Line<'a>, read: &mut Paragraph, sign| {
-                line.push(sign, look.run(link));
+                line.push(sign, run);
                 read.open = true;
             };
             match tag(child) {
@@ -506,7 +609,7 @@ impl<'a> Reader<'a, '_> {
                 "image" => read.picture = true,
                 "object" => {
                     if let Some(formula) = object_formula(child, self.styles.formulas) {
-                        line.add(&formula, look.run(link));
+                        line.add(&formula, run);
                         read.open = true;
                     }
                 }
@@ -514,7 +617,7 @@ impl<'a> Reader<'a, '_> {
                 "number" => {
                     self.inline(child, look, link, line, read, depth + 1);
                     if std::mem::take(&mut read.open) {
-                        line.push(" ", look.run(link));
+                        line.push(" ", run);
                     }
                 }
                 "p" | "h" | "list" | "table" | "note" | "annotation" | "script" | "object-ole"
@@ -542,6 +645,17 @@ fn is_label(node: Element<'_>) -> bool {
     space.is_some_and(|space| space.contains("svg"))
 }
 
+/// Whether no blank stands beside another one, and all of them are spaces. The compiler makes one step
+/// of sixteen signs.
+fn spaced(signs: &[u8]) -> bool {
+    let other = |sign: u8| (sign == b'\t') | (sign == b'\r') | (sign == b'\n');
+    let pairs = signs.iter().zip(signs.get(1..).unwrap_or_default());
+    let faults = pairs.fold(0, |faults, (own, next)| {
+        faults | u8::from((*own == b' ') & (*next == b' ')) | u8::from(other(*own))
+    });
+    faults == 0 && !signs.last().is_some_and(|sign| other(*sign))
+}
+
 /// Text of the XML. Its blanks and line breaks stand for one space.
 fn write<'a>(line: &mut Line<'a>, text: &'a str, run: Run, read: &mut Paragraph) {
     let blank = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n');
@@ -553,9 +667,7 @@ fn write<'a>(line: &mut Line<'a>, text: &'a str, run: Run, read: &mut Paragraph)
         return;
     }
     read.open = !own.ends_with(blank);
-    let signs = own.as_bytes();
-    let twice = || memmem::find(signs, b"  ").is_some();
-    if memchr::memchr3(b'\t', b'\r', b'\n', signs).is_none() && !twice() {
+    if spaced(own.as_bytes()) {
         line.push(own, run);
         return;
     }
@@ -590,13 +702,59 @@ mod tests {
             ("<a>style ", ">"),
             ("style ", ""),
             ("style >", ""),
+            // A value ends where the next tag has a quote, and another one begins.
+            ("<a:style \" ' x=\"", ""),
+            ("<a:default-style \" ' x=\"", ""),
+            ("<a:style family=\"text\" name=\"a\"", ""),
         ] {
             let growth = crate::effort::growth(5_000, |styles| {
                 let styles = style.repeat(styles);
                 let text = format!("<office:styles>{styles}{end}</office:styles>");
-                Looks::new(&Styles::default(), Shared::Written(&text));
+                let none = Styles::default();
+                let mut looks = Looks::new(&none, Shared::Written(&text));
+                for name in ["a", "b", "c"] {
+                    looks.known(Family::Paragraph, name);
+                }
             });
             assert!(growth < 10.0, "{style}: {growth}");
+        }
+    }
+
+    #[test]
+    fn a_shared_style_is_found_by_its_family_and_its_name() {
+        let style = |family: &str, name: &str, look: &str| {
+            format!(
+                "<s:style s:name=\"{name}\" s:family=\"{family}\"><s:text-properties {look}/></s:style>"
+            )
+        };
+        let (bold, italic) = ("fo:font-weight=\"bold\"", "fo:font-style=\"italic\"");
+        // More of them than are looked for one by one, and as many that are not there in between
+        let names: Vec<_> = (0..3 * ASKED).map(|at| format!("P{at}")).collect();
+        for quote in ['"', '\''] {
+            let mut text = "<o:styles><s:default-style s:family=\"text\"/>".to_owned();
+            text += "<s:default-style s:family=\"paragraph\"><s:text-properties fo:font-style=\"italic\"/>";
+            text += "</s:default-style><s:style s:name=\"P0\"/>";
+            for name in &names {
+                text += &format!("<t:list-style s:name=\"{name}\"/>");
+                text += &style("text", name, italic);
+                text += &style("paragraph", name, bold);
+            }
+            text += "</o:styles><o:automatic-styles>";
+            text += &style("paragraph", "Foot", bold);
+            text += "</o:automatic-styles>";
+            let text = text.replace('"', &quote.to_string());
+            let none = Styles::default();
+            let mut looks = Looks::new(&none, Shared::Written(&text));
+            let mut look = |family: Family, name| {
+                let look = looks.known(family, name).look;
+                (look.bold, look.italic)
+            };
+            for name in &names {
+                assert_eq!(look(Family::Paragraph, name), (Some(true), Some(true)));
+                assert_eq!(look(Family::Text, name), (None, Some(true)), "{name}");
+                assert_eq!(look(Family::Paragraph, "Foot"), (None, Some(true)));
+                assert_eq!(look(Family::Text, "Foot"), (None, None));
+            }
         }
     }
 }
