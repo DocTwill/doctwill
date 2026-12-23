@@ -646,6 +646,19 @@ def test_a_square_drawn_beside_a_word_is_a_box(tmp_path, mark):
 
 
 @pytest.mark.parametrize(
+    "white", ["1 1 1 rg", "1 g", "0 0 0 0 k", "/DeviceGray cs 1 sc", "/DeviceRGB cs 1 1 1 scn"]
+)
+def test_a_colour_that_is_set_in_a_text_is_that_of_the_box_behind_it(tmp_path, white):
+    """The colour for the next box can be set before the text object ends."""
+    draw = "".join(
+        f"0 g BT /F 11 Tf 88 {y} Td (\\(1 g\\) {name}) Tj {white} ET {square(72, y - 1, paint='B')}"
+        for name, y in [("Birds", 720), *PAIR]
+    )
+    drawn(tmp_path / "white.pdf", draw)
+    assert said(tmp_path / "white.pdf") == "Application ☐ (1 g) Birds ☐ (1 g) Cats ☐ (1 g) Dogs"
+
+
+@pytest.mark.parametrize(
     "ground", ["/White cs 1 sc", "/White cs 1 scn", "1 g", "/Ink cs 0 scn", "0 0 0 0 k", "0.9 0.95 1 rg"]
 )
 def test_a_box_with_a_light_ground_is_empty(tmp_path, ground):
