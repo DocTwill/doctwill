@@ -890,6 +890,10 @@ fn spell(out: &mut String, text: &str) {
     };
     space(out);
     for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            continue;
+        }
         let sign = cjk(c);
         if sign || !c.is_alphanumeric() {
             space(out);
