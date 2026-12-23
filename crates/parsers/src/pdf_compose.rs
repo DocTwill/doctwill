@@ -625,8 +625,7 @@ fn begins_item(a: &Line, b: &Line, top: &Line, item: Option<&Line>) -> bool {
     // "b)" stands in no sentence, "v." can.
     let named = !lower(first) || first.ends_with(')');
     let begins = ends_sentence(a.last()) && named || item.is_some() && !lower(first) || next;
-    let clause = clauses(top.first(), first);
-    b.bullet() || b.item || alike || marker(first) && begins || clause
+    b.bullet() || b.item || alike || marker(first) && begins
 }
 
 // Where the lines around it say nothing: a wrapped line ends because the next word does not fit. If
@@ -1802,9 +1801,12 @@ impl Composer<'_> {
                 };
                 close =
                     entry || cut || wide && continues(a, b, right, pitch, item) || !wide && title();
+                // The next clause begins a paragraph. It is the next line to read as well: that shows a
+                // view that goes from one column to the other at each of them.
+                let clause = clauses(lines[at].first(), b.first());
                 let goes_on = match turns[end] {
                     _ if entry || cut => true,
-                    _ if fields_part(a, b) => false,
+                    _ if clause || fields_part(a, b) => false,
                     Turn::Far | Turn::Edge | Turn::Entry | Turn::Next => false,
                     Turn::Sure => true,
                     Turn::On => !in_rows(a, b),
