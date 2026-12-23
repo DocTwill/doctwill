@@ -10,7 +10,7 @@ that the page also shows on the line stay as they are.
 import doctwill
 import pytest
 import test_raised_text as common
-from test_pdf_characters import to_unicode
+from test_pdf_characters import scan, to_unicode
 from test_pdf_paint import canvas
 from test_pdf_scripts import DESCRIPTOR, FONT, stream, w, write
 
@@ -275,6 +275,25 @@ def test_the_star_of_a_note_is_no_sign_of_an_item(tmp_path):
     lines = [runs(60, 160 - 14 * at, (b"*", 6, 3.2), (note, 9, 0, 4.5)) for at, note in enumerate(notes)]
     text = read(tmp_path, page, *lines).replace("\\*", "*")
     assert "<sup>*</sup> (Miller, Ann." in text and "<sup>*</sup> (Keeper, Paul." in text, text
+
+
+@pytest.mark.parametrize("numbers", [[7, 8, 9, 10], [7, 31, 2, 64]])
+def test_the_notes_of_a_scan_count_up(tmp_path, numbers):
+    """The text layer over its picture has small numbers behind the words. Those of notes count up."""
+    text = [
+        b"The harbour was closed",
+        b"The boats lay at the quay",
+        b"The town had no bread",
+        b"The captains met again",
+    ]
+    lines = [
+        runs(72, 700 - 30 * n, body(words + b"."), up(b"%d" % number), body(b" So they say in the town."))
+        for n, (words, number) in enumerate(zip(text, numbers))
+    ]
+    page = scan(612, 792) + b"q 3 Tr\n" + b"\n".join(lines) + b"\nQ"
+    shown = read(tmp_path, page)
+    marks = [f"<sup>{number}</sup> So they" in shown for number in numbers]
+    assert marks == [numbers[0] + 1 == numbers[1]] * 4, shown
 
 
 def ring(x, y, r):
