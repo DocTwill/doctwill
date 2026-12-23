@@ -346,7 +346,8 @@ JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:"
         ),
         # Names stand above the first label, or beside it above numbers.
         (
-            [["Part", "Side", "State"], [("Coast", 1, 3), "West", "Approved"], ["Centre", "Pending"]]
+            [["<b>Part</b>", "<b>Side</b>", "<b>State</b>"], [("Coast", 1, 3), "West", "Approved"]]
+            + [["Centre", "Pending"]]
             + [["East", "Open"]],
             [1],
         ),
@@ -355,8 +356,8 @@ JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:"
         # Most names reach down, also the one without a text.
         (
             [
-                [("Rule", 1, 2), ("", 1, 2), "Limit"],
-                ["in force"],
+                [("<b>Rule</b>", 1, 2), ("", 1, 2), "<b>Limit</b>"],
+                ["<b>in force</b>"],
                 [("Water", 1, 2), "Lead", "open"],
                 ["Zinc", "shut"],
                 [("Air", 1, 2), "Dust", "open"],
@@ -391,5 +392,5 @@ def test_the_answers_in_a_form_name_no_columns(tmp_path):
     rows += [[f"Place {n}", (f"{n}1", 2, 1), (f"{n}2", 3, 1)] for n in range(5)]
     assert of_merged(tmp_path, rows)[1] == [1]
     # One row alone proves nothing.
-    rows = [[("Place", 2, 1), ("Time", 2, 1)], ["Hall", ("open from 8 to 9", 2, 1), "noon"]]
+    rows = [[("<b>Place</b>", 2, 1), ("<b>Time</b>", 2, 1)], ["Hall", ("open from 8 to 9", 2, 1), "noon"]]
     assert of_merged(tmp_path, rows)[1] == [1]
