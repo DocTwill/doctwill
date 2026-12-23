@@ -34,12 +34,16 @@ from ._index import (
     projections,
     shared,
     table,
+    typed,
+    typed_to_fit,
     unlinked,
     unsigned,
 )
 from ._merged import TITLE, wide
 from ._native import (
-    _brief_scripts,
+    _costly_signs,
+    _held_signs,
+    _released_signs,
     _shorter_names,
     _TokenCounter,
     _typed_scripts,
@@ -462,7 +466,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
             else:
                 repeated = [*lead, beside_heading(own)] if names else [heading] if heading else []
                 kept = "\n".join(filter(None, [_names(repeated, tokens), inside]))
-            found = found or _compose(packet, stretch, lead, names, inside, bound)
+            found = found or _compose(packet, stretch, lead, names, inside, bound, size)
             result.append((found, a, b, cited, kept))
         current = []
         used = 0
@@ -654,13 +658,19 @@ def units(packet, primary=None, size=UNIT, measure=None):
 
 
 def _typed(index, size):
-    """An index text with its raised and lowered figures as people type them. `10^2` can take a token more than `10²`, but
-    not more than its tags: a full unit keeps such characters."""
-    typed = _typed_scripts(index)
-    if typed == index or "<su" in index or count_tokens(typed) <= size:
-        return typed
-    typed = _brief_scripts(typed, index)
-    return typed if count_tokens(typed) <= size else index
+    """An index text with its raised and lowered figures as people type them. `10^2` and `m2` can take a token more than
+    `10²` and `㎡`, but not more than their tags: a full unit keeps such characters."""
+
+    def fits(view):
+        return count_tokens(view) <= size
+
+    view = _typed_scripts(index)
+    if view == index or not _costly_signs(index) or fits(view):
+        return view
+    view = typed_to_fit(index, _typed_scripts, fits)
+    if view is None and "<su" in index:
+        view = _released_signs(_typed_scripts(_held_signs(index, 0)))
+    return view or index
 
 
 def _procedure_headers(packet, text, lines, limit, tokens):
@@ -1294,10 +1304,10 @@ def _unruled(text, line, end):
     return text.startswith(line, at) and not _ruled(text[below : _line_end(text, below)])
 
 
-def _compose(packet, stretch, lead, columns, inside, bound):
-    """The index text of a unit: what leads it, then its stretch without layout marks, unless dropping the
-    marks costs more tokens than keeping them, which cost `bound` tokens. `inside` are the rows that name the
-    group of its first row."""
+def _compose(packet, stretch, lead, columns, inside, bound, size):
+    """The index text of a unit of at most `size` tokens: what leads it, then its stretch without layout marks,
+    unless dropping the marks costs more tokens than keeping them, which cost `bound` tokens. `inside` are the
+    rows that name the group of its first row."""
     # The heading that a later unit repeats reads as it does in the first one.
     lead = [unsigned(line, getattr(packet, "_headings", ())) for line in lead]
     if packet.get("kind") not in LITERAL:
@@ -1310,15 +1320,23 @@ def _compose(packet, stretch, lead, columns, inside, bound):
         lead = [_typed_scripts(unlinked(line)) for line in lead]
     if inside:
         stretch = f"{inside}\n{stretch}"
-    if columns:
-        named, rows = table(packet, columns, stretch.split("\n"))
-        body = "\n".join([named, *rows]) if named else "\n".join(rows)
-    else:
-        body = project(packet, stretch)
-    view = "\n".join([*lead, body])
+
+    def read(stretch):
+        if columns:
+            named, rows = table(packet, columns, stretch.split("\n"))
+            body = "\n".join([named, *rows]) if named else "\n".join(rows)
+        else:
+            body = project(packet, stretch)
+        return "\n".join([*lead, body])
+
+    view = read(stretch)
     plain = "\n".join([*lead, *([columns] if columns else []), stretch])
-    if view != plain and count_tokens(view) > bound:
-        # Where `10^2` costs what the marks saved, it stands as `10²` until all units are cut (`_typed`).
-        view = _brief_scripts(view, plain)
-        view = view if count_tokens(view) <= bound else plain
-    return view
+    if view == plain or (cost := count_tokens(view)) <= bound:
+        return view
+    # `10^2` and `m2` can take more than `10²` and `㎡`, and do so with the marks as well.
+    marked = typed(packet, plain)
+    if marked == plain:
+        return plain
+    if cost > size:
+        return typed_to_fit(stretch, read, lambda view: count_tokens(view) <= size) or plain
+    return view if cost <= count_tokens(marked) else plain

@@ -811,21 +811,35 @@ impl Parts {
         max_chars: usize,
         written: Written,
     ) -> String {
-        let mut out = String::new();
-        for part in self.0 {
-            let part = match part {
-                Part::Prose(range) => prose(&text[range], written).into_owned(),
-                Part::Ready(value) => value,
-            };
-            if !out.is_empty() && !part.is_empty() {
-                out.push('\n');
+        // The words of the parts, where only the `first` characters that take more room typed can be so.
+        let read = |mut first: Option<usize>| {
+            let mut out = String::new();
+            for part in &self.0 {
+                let part = match (part, &mut first) {
+                    (Part::Prose(range), None) => prose(&text[range.clone()], written),
+                    (Part::Prose(range), Some(first)) => {
+                        let text = &text[range.clone()];
+                        let here = *first;
+                        *first = here.saturating_sub(scripts::costs(text));
+                        let read = |text: &str| prose(text, written).into_owned();
+                        scripts::partly(text, here, read).into()
+                    }
+                    (Part::Ready(value), _) => value.into(),
+                };
+                if !out.is_empty() && !part.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&part);
             }
-            out.push_str(&part);
+            out
+        };
+        let fits = |text: &str| text.chars().count() <= max_chars;
+        let mut out = read(None);
+        if !fits(&out) {
+            let some = |first| read(Some(first));
+            out = scripts::fitted(scripts::costs(text), some, fits).unwrap_or_default();
         }
-        if out.chars().count() > max_chars {
-            out = scripts::brief(&out, text).into_owned();
-        }
-        if out.trim().is_empty() || out.chars().count() > max_chars {
+        if out.trim().is_empty() {
             return text.into();
         }
         let nearest = headings.len().saturating_sub(1);

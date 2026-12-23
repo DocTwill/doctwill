@@ -6,8 +6,11 @@ import re
 from itertools import groupby
 
 from ._native import (
+    _costly_signs,
+    _held_signs,
     _plain_index_rows,
     _plain_index_text,
+    _released_signs,
     _typed_scripts,
     _typed_signs,
     count_tokens,
@@ -111,12 +114,26 @@ def projections(packet: dict):
     return _plain_index_text, _plain_index_rows
 
 
-def _typed(packet, text):
+def typed(packet, text):
     """The text of a packet with its raised and lowered figures as people type them. All else stays."""
     kind = packet.get("kind")
     if kind in _SAID:
         return _typed_signs(text)
     return text if kind is None or kind in CODED else _typed_scripts(text)
+
+
+def typed_to_fit(text, read, fits):
+    """What `read` makes of a text for a search when not all of that `fits`: as many characters as there is room for are
+    typed, as in `10^2` and `m2`, and the others stay `10²` and `㎡`. None where not even one more fits."""
+    found, low, high = None, 0, _costly_signs(text)
+    while low < high:
+        first = (low + high) // 2
+        view = _released_signs(read(_held_signs(text, first)))
+        if fits(view):
+            found, low = view, first + 1
+        else:
+            high = first
+    return found
 
 
 def project(packet: dict, text: str) -> str:
@@ -127,7 +144,7 @@ def project(packet: dict, text: str) -> str:
     kind = packet.get("kind")
     # Without a kind, a line of code can look exactly like a table row.
     if kind is None or kind in LITERAL:
-        return _typed(packet, text)
+        return typed(packet, text)
     text = unlinked(text)
     place = shared(packet)
     if place is not None:
@@ -166,10 +183,11 @@ def passage(packet: dict) -> str:
         return packet["index_text"]
     text = packet["text"]
     plain = project(packet, text)
-    # Spacing can cost a tokenizer slightly more than the pipe it replaces.
-    if plain == text or count_tokens(plain) <= count_tokens(text):
+    if plain == text:
         return plain
-    return _typed(packet, text)
+    # Spacing can cost a tokenizer slightly more than the pipe it replaces.
+    text = typed(packet, text)
+    return plain if count_tokens(plain) <= count_tokens(text) else text
 
 
 def table(packet: dict, header: str, lines: list[str]) -> tuple[str, list[str]]:

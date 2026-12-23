@@ -6,15 +6,15 @@ import json
 import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from functools import partial
 from pathlib import Path
 
 from ._beside import apart
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
-from ._index import FIGURES, headed, path_line, project, unsigned
+from ._index import FIGURES, headed, path_line, project, typed_to_fit, unsigned
 from ._native import (
     Loader,
-    _brief_scripts,
     _fits_bytes,
     _formula_text,
     _json,
@@ -1011,8 +1011,8 @@ class AgentDocument:
         # Spacing can cost a tokenizer more than the marks it replaces, and `10^2` more than `10²`. The view
         # must fit the same budget, and the packet takes the original text before it gives up any context.
         if plain != index and measure(plain) > text_budget:
-            plain = _brief_scripts(plain, index)
-            plain = plain if measure(plain) <= text_budget else index
+            read = partial(project, packet)
+            plain = typed_to_fit(index, read, lambda view: measure(view) <= text_budget) or index
         views = [plain, index] if plain != index else [index]
         for view in views:
             extra = {"context_nodes": refs, "index_text": view}
