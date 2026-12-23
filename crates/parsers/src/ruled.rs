@@ -316,6 +316,9 @@ pub fn regions(
 const NOTE: f32 = 0.1;
 /// Names over their columns, with a title, make a closed rectangle of two rows.
 const HEAD: usize = 2;
+/// Two lines of text stand below each other if this share of their size is between them. A raised
+/// sign stands closer to its line.
+const BELOW: f32 = 0.8;
 
 /// The tables among rules that meet, but whose outline is no rectangle: two of them side by side
 /// on one frame, of which one is longer. Nothing if one of them is no more than the head of something,
@@ -337,8 +340,35 @@ fn side_by_side(
         return vec![];
     }
     let parts = closed(&Grid::of(h, v, &xs, &ys), nr, nc);
-    let head = |part: &Closed| part.parted && part.rows.len() <= HEAD;
-    if parts.len() < 2 || parts.iter().any(head) {
+    if parts.len() < 2 {
+        return vec![];
+    }
+    let cell = |p: &Point| {
+        let inside = xs[0] <= p.x && p.x <= xs[nc] && ys[nr] <= p.y && p.y <= ys[0];
+        inside.then(|| {
+            let c = xs.partition_point(|x| *x <= p.x).saturating_sub(1);
+            let r = ys.partition_point(|y| *y > p.y).saturating_sub(1);
+            r.min(nr - 1) * nc + c.min(nc - 1)
+        })
+    };
+    // The height of the first line in each cell, and whether another one stands above or below it.
+    let lines = LazyCell::new(|| {
+        let mut lines = vec![(None, false); nr * nc];
+        for (p, span) in texts.all() {
+            if let Some(i) = cell(p).filter(|_| !span.text.trim().is_empty()) {
+                let first = *lines[i].0.get_or_insert(p.y);
+                lines[i].1 |= (first - p.y).abs() > BELOW * span.font_size.abs();
+            }
+        }
+        lines
+    });
+    // Names stand in one line of each row. Several lines in a cell below them are rows of a table.
+    let head = |part: &Closed| {
+        let mut below = part.rows.clone().skip(1);
+        let several = |r: usize| (part.columns.clone()).any(|c| lines[r * nc + c].1);
+        part.parted && part.rows.len() <= HEAD && !below.any(several)
+    };
+    if parts.iter().any(head) {
         return vec![];
     }
     let mut tables = Vec::new();
@@ -365,12 +395,10 @@ fn side_by_side(
     }
     let (mut all, mut loose) = (0, 0);
     for (p, span) in texts.all() {
-        if xs[0] <= p.x && p.x <= xs[nc] && ys[nr] <= p.y && p.y <= ys[0] {
-            let c = xs.partition_point(|x| *x <= p.x).saturating_sub(1);
-            let r = ys.partition_point(|y| *y > p.y).saturating_sub(1);
+        if let Some(i) = cell(p) {
             let letters = span.text.chars().filter(|c| c.is_alphanumeric()).count();
             all += letters;
-            if !held[r.min(nr - 1) * nc + c.min(nc - 1)] {
+            if !held[i] {
                 loose += letters;
             }
         }
