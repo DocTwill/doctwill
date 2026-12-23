@@ -58,7 +58,9 @@ const MAX_EDIT_CHAIN: usize = 4096;
 /// How many masters office_oxide follows from one to the next.
 const MAX_MASTER_CHAIN: usize = 8;
 /// The property tables of a shape: primary, secondary and tertiary.
-pub(crate) const PROPERTIES: [u16; 3] = [0xF00B, 0xF121, 0xF122];
+const PRIMARY: u16 = 0xF00B;
+const SECONDARY: u16 = 0xF121;
+const TERTIARY: u16 = 0xF122;
 /// Crop properties ([MS-ODRAW] §2.3.23.1–4): top, bottom, left, right (16.16 fixed point).
 const CROP_TOP: u16 = 0x0100;
 const CROP_RIGHT: u16 = 0x0103;
@@ -608,6 +610,17 @@ pub(crate) fn records(data: &[u8]) -> impl Iterator<Item = (u16, u16, u16, &[u8]
     })
 }
 
+/// Whether a record holds properties of a shape. Every reader of a shape asks each of its records.
+#[inline]
+pub(crate) fn is_table(kind: u16) -> bool {
+    matches!(kind, PRIMARY | SECONDARY | TERTIARY)
+}
+
+/// The property tables of a shape.
+pub(crate) fn tables(shape: &[u8]) -> impl Iterator<Item = (u16, u16, u16, &[u8])> {
+    records(shape).filter(|record| is_table(record.2))
+}
+
 /// The entries of property tables: the property, whether its value stands elsewhere, the value.
 pub(crate) fn properties<'a>(
     tables: impl Iterator<Item = (u16, u16, u16, &'a [u8])>,
@@ -627,7 +640,7 @@ pub(crate) fn shape(body: &[u8]) -> (Vec<usize>, bool, bool) {
     let kind = (records(body).find(|record| record.2 == FSP))
         .and_then(|record| record.3.get(4).copied())
         .unwrap_or_default();
-    let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    let tables = tables(body);
     let (mut pictures, mut hidden) = (Vec::new(), false);
     for (property, complex, value) in properties(tables) {
         if [PIB, FILL].contains(&property) && !complex && value != 0 {
@@ -643,7 +656,7 @@ pub(crate) fn shape(body: &[u8]) -> (Vec<usize>, bool, bool) {
 /// The picture that office_oxide puts on the slide of a shape: the first `pib` of its first
 /// primary table, counted from one.
 pub(crate) fn pib(body: &[u8]) -> Option<usize> {
-    let table = records(body).find(|record| record.2 == PROPERTIES[0]);
+    let table = records(body).find(|record| record.2 == PRIMARY);
     let (_, _, value) =
         properties(table.into_iter()).find(|&(id, complex, _)| id == PIB && !complex)?;
     (value as usize).checked_sub(1)
@@ -652,7 +665,7 @@ pub(crate) fn pib(body: &[u8]) -> Option<usize> {
 /// What somebody wrote about a shape ([MS-ODRAW] 2.3.4.17, `wzDescription`).
 pub(crate) fn description(body: &[u8]) -> Option<String> {
     const DESCRIPTION: u16 = 0x0381;
-    let mut tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    let mut tables = tables(body);
     tables.find_map(|(version, count, kind, data)| {
         // What a complex property holds stands behind all entries of its table, in their order.
         let mut held = data.get(6 * usize::from(count)..)?;
@@ -677,7 +690,7 @@ pub(crate) fn fill(body: &[u8]) -> Option<(usize, bool)> {
     let flags = (records(body).find(|record| record.2 == FSP))
         .and_then(|record| record.3.get(4..6))
         .unwrap_or(&[0, 0]);
-    let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    let tables = tables(body);
     let (mut picture, mut kind, mut filled) = (0, 0, true);
     for (property, complex, value) in properties(tables) {
         match property {
@@ -695,7 +708,7 @@ pub(crate) fn fill(body: &[u8]) -> Option<(usize, bool)> {
 /// Whether a shape hides what stands wholly behind it, by a picture or by its fill. One that does not say
 /// whether it is filled counts as such, unless it is `held` by a place of the master.
 pub(crate) fn covers(body: &[u8], held: bool) -> bool {
-    let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    let tables = tables(body);
     let (mut filled, mut opaque, mut picture) = (!held, true, false);
     for (property, complex, value) in properties(tables) {
         match property {
@@ -738,7 +751,7 @@ fn group_hidden(body: &[u8]) -> bool {
 /// What a shape cuts off its picture on any edge ([MS-ODRAW] §2.3.23.1–4). `None` inside when
 /// the shape is no plain frame of a picture, which may hide more.
 fn shape_crop(body: &[u8]) -> Option<Option<Crop>> {
-    let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    let tables = tables(body);
     let mut crop = Crop::default();
     for (property, complex, value) in properties(tables) {
         if (CROP_TOP..=CROP_RIGHT).contains(&property) && !complex && (value as i32) > 0 {
@@ -1485,14 +1498,7 @@ mod tests {
             record(kind, &entry, 1, 3)
         };
         let hides = |flags: [u32; 2]| {
-            shape(
-                &[
-                    table(PROPERTIES[0], flags[0]),
-                    table(PROPERTIES[2], flags[1]),
-                ]
-                .concat(),
-            )
-            .1
+            shape(&[table(PRIMARY, flags[0]), table(TERTIARY, flags[1])].concat()).1
         };
         assert!(hides([HIDDEN, 1 << 31]) && hides([1 << 31, HIDDEN]));
         assert!(!hides([2, 1 << 31]) && !hides([HIDDEN - 2, 1 << 31]));

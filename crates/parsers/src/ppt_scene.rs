@@ -11,8 +11,8 @@ use crate::{
     ppt_lists::{Styles, Text},
     ppt_pictures::{
         CHILD_ANCHOR, CLIENT_ANCHOR, DG_CONTAINER, DRAWING, FSP, GROUP, GROUP_SPACE, PATRIARCH,
-        PROPERTIES, SHAPE, covers, description, fill, mark, pib, properties, records, shape,
-        sides_on_slide,
+        SHAPE, covers, description, fill, mark, pib, properties, records, shape, sides_on_slide,
+        tables,
     },
     ppt_tables::{read_i32, read_u32, shape_is_table, shape_wordart, wordart_paragraph},
     slide_heads,
@@ -680,7 +680,7 @@ impl Stage<'_> {
             return Side::Left;
         }
         let flow = |shape: &Shape| {
-            let tables = records(shape.body).filter(|record| PROPERTIES.contains(&record.2));
+            let tables = tables(shape.body);
             let flow = properties(tables).filter(|own| own.0 == TEXT_FLOW && !own.1);
             flow.last().map(|own| own.2)
         };
@@ -761,7 +761,7 @@ fn room([left, _, right, _]: [f64; 4]) -> f64 {
 
 /// Whether the lines of a shape run across the slide.
 fn level(body: &[u8]) -> bool {
-    let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    let tables = tables(body);
     !properties(tables)
         .any(|(id, complex, value)| !complex && value != 0 && matches!(id, ROTATION | TEXT_FLOW))
 }

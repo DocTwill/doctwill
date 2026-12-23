@@ -9,7 +9,7 @@ use super::{
     pictures::escher_complete,
     records::{Props, long, pages, part, sections, word},
 };
-use crate::ppt_pictures::{FSP, PROPERTIES, SHAPE, properties, records};
+use crate::ppt_pictures::{FSP, SHAPE, properties, records, tables};
 use memchr::memmem;
 
 /// The number of white among the colours that have one ([MS-DOC], Ico).
@@ -189,7 +189,7 @@ fn coloured(drawings: &[u8]) -> Option<bool> {
                 continue;
             }
             let (property, counts, on) = FILLED;
-            let tables = records(shape).filter(|record| PROPERTIES.contains(&record.2));
+            let tables = tables(shape);
             let fill = properties(tables).filter(|fill| fill.0 == property).last();
             if fill.is_none_or(|(.., value)| value & (counts | on) != counts) {
                 return Some(true);
