@@ -5,6 +5,7 @@
 //! such as "[math]" for a formula. Read such a page by the places of its text,
 //! from a copy without the tree.
 use super::pdf_update::Update;
+use doctwill_core::letters::Letter;
 use doctwill_pdf::{
     PdfDocument,
     layout::TextSpan,
@@ -26,7 +27,7 @@ impl Balance {
         let mut counts = HashMap::new();
         let spans = spans.flat_map(|span| span.text.chars()).map(|c| (c, 1));
         for (c, n) in spans.chain(text.chars().map(|c| (c, -1))) {
-            if c.is_alphanumeric() {
+            if c.is_letter_or_digit() {
                 *counts.entry(c).or_default() += n;
             }
         }

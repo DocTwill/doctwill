@@ -8,6 +8,7 @@ use super::{
     services::{Scope, Session, reading::Place},
     without_text::{Shows, WithoutText},
 };
+use doctwill_core::letters::Letter;
 use doctwill_core::{Builder, Error, Kind, Limits, Result, Source, invalid, quietly};
 use doctwill_pdf::{
     PdfDocument,
@@ -184,7 +185,7 @@ fn clean_key(text: &str) -> String {
             .collect();
     }
     text.chars()
-        .filter(|c| c.is_alphanumeric())
+        .filter(|c| c.is_letter_or_digit())
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -278,7 +279,7 @@ impl<'a> Positions<'a> {
     /// that has them in its case and, for a heading, in the largest size.
     fn own(&self, first: std::ops::Range<usize>, key: &str, text: &str) -> std::ops::Range<usize> {
         fn letters(text: &str) -> impl Iterator<Item = char> {
-            text.chars().filter(|c| c.is_alphanumeric())
+            text.chars().filter(|c| c.is_letter_or_digit())
         }
         let heading = text.starts_with('#');
         let rank = |row: &std::ops::Range<usize>| {
@@ -2449,7 +2450,7 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
     let mut total = 0usize;
     // The letter "o" alone is the sign of an item, for which the view has a dash.
     for span in spans.iter().filter(|s| s.text.trim() != "o") {
-        for c in span.text.chars().filter(|c| c.is_alphanumeric()) {
+        for c in span.text.chars().filter(|c| c.is_letter_or_digit()) {
             *expected.entry(c).or_insert(0usize) += 1;
             total += 1;
         }

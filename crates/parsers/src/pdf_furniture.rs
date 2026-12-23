@@ -24,6 +24,7 @@ use super::{
     pdf_caption::{label, squeeze},
     pdf_sheet::{Area, Sheet},
 };
+use doctwill_core::letters::Letter;
 use doctwill_core::{Builder, Kind, Result, Source};
 use doctwill_pdf::{
     BandRuns,
@@ -428,7 +429,7 @@ impl<'a> Row<'a> {
         let text = self.text.trim();
         // One or two numbers without a word are a page number too, as "2* 19"
         // where the sheet has its number. A year or three numbers are a date.
-        let letters = text.chars().filter(|c| c.is_alphabetic()).count();
+        let letters = text.chars().filter(|c| c.is_letter()).count();
         let mut numbers = text
             .split(|c: char| !c.is_numeric())
             .filter(|n| !n.is_empty());
@@ -545,7 +546,7 @@ impl<'a> Row<'a> {
             let runs = runs.filter(|t| t.chars().filter(|&c| kind(c)).count() >= MIN_LETTERS);
             runs.map(|t| named(squeeze(t))).collect()
         };
-        let words = runs(char::is_alphabetic);
+        let words = runs(char::is_letter);
         let mut names = vec![vec![named(squeeze(&self.text))]];
         if words.is_empty() {
             names.extend(runs(char::is_numeric).into_iter().map(|run| vec![run]));
@@ -640,7 +641,7 @@ fn grouped<'a, T>(
     let mut lines: Vec<(Rect, usize, Vec<&T>)> = Vec::new();
     for run in runs {
         let (rect, text) = place(run);
-        let letters = text.chars().filter(|c| c.is_alphanumeric()).count();
+        let letters = text.chars().filter(|c| c.is_letter_or_digit()).count();
         if let Some((core, most, line)) = lines.last_mut()
             && same_line(core, &rect)
         {
@@ -857,7 +858,7 @@ fn words(text: &str) -> Vec<String> {
     let mut last: Option<bool> = None;
     for c in text.chars() {
         let digit = c.is_ascii_digit();
-        if !(digit || c.is_alphanumeric()) {
+        if !(digit || c.is_letter_or_digit()) {
             last = None;
             continue;
         }
@@ -871,7 +872,7 @@ fn words(text: &str) -> Vec<String> {
 }
 
 fn letters(text: &str) -> usize {
-    text.chars().filter(|c| c.is_alphabetic()).count()
+    text.chars().filter(|c| c.is_letter()).count()
 }
 
 /// The letters of a key, or its numbers when it has no letter.
@@ -895,10 +896,10 @@ fn spell(out: &mut String, text: &str) {
             continue;
         }
         let sign = cjk(c);
-        if sign || !c.is_alphanumeric() {
+        if sign || !c.is_letter_or_digit() {
             space(out);
         }
-        if c.is_alphanumeric() {
+        if c.is_letter_or_digit() {
             out.extend(c.to_lowercase());
         }
         if sign {
@@ -1230,7 +1231,7 @@ fn within<'a>(key: &str, keys: impl Iterator<Item = &'a str>) -> bool {
 
 /// The letters and digits that a character adds to a key.
 fn width(c: char) -> usize {
-    if c.is_alphanumeric() {
+    if c.is_letter_or_digit() {
         c.to_lowercase().count()
     } else {
         0
@@ -1289,7 +1290,7 @@ impl<'t> Shown<'t> {
                 }
             } else if c.is_whitespace() && !self.within(at).0 {
                 return Some(at);
-            } else if c.is_alphanumeric() {
+            } else if c.is_letter_or_digit() {
                 return None;
             }
         }
@@ -1309,7 +1310,7 @@ impl<'t> Shown<'t> {
                 }
             } else if c.is_whitespace() && !self.within(at).0 {
                 return Some(at + c.len_utf8());
-            } else if c.is_alphanumeric() {
+            } else if c.is_letter_or_digit() {
                 return None;
             }
         }
@@ -1428,7 +1429,7 @@ impl Furniture {
         // The sheet already has a folio at its foot. A changing heading
         // above its own text and a value above that footer are independent
         // of the sheet number. Leave ordinary running lines alone.
-        let read = |r: &&Row| r.text.chars().any(char::is_alphanumeric);
+        let read = |r: &&Row| r.text.chars().any(char::is_letter_or_digit);
         let own = |r: &Row| {
             r.y - visible.y <= BAND * height
                 && FOLIO.is_match(&r.text)
@@ -1794,7 +1795,7 @@ impl Furniture {
         // A line of furniture that opens or closes the paragraph.
         for i in 0..self.lines.len() {
             let line = &self.lines[i];
-            let letters = line.key.chars().filter(|c| c.is_alphabetic()).count();
+            let letters = line.key.chars().filter(|c| c.is_letter()).count();
             let near = rect.is_none_or(|r| r.intersects(&line.rect) || holds(&r, &line.rect));
             if line.used || letters < MIN_LETTERS || line.key.len() >= key.len() || !near {
                 continue;

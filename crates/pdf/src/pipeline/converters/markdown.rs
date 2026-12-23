@@ -10,6 +10,7 @@ use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan}
 use crate::structure::table_extractor::Table;
 use crate::text::ideographs::{line_runs_on, runs_on_below};
 use crate::text::HyphenationHandler;
+use doctwill_core::letters::Letter;
 use doctwill_core::titles::caption;
 use regex::Regex;
 use std::borrow::Cow;
@@ -1685,7 +1686,7 @@ impl MarkdownOutputConverter {
                 let char_count = t.chars().count();
                 if char_count > 0
                     && char_count <= 2
-                    && !t.chars().any(|c| c.is_alphanumeric())
+                    && !t.chars().any(|c| c.is_letter_or_digit())
                     && !(Self::starts_with_bullet(t) && !marks.idle(&sorted, idx))
                     && !marks.leads(&sorted, idx)
                     && mark.is_none()
@@ -1711,7 +1712,7 @@ impl MarkdownOutputConverter {
                         let mut near = near.filter_map(|j| sorted.get(j));
                         near.any(|o| {
                             o.span.rtl_place.is_some_and(|place| place.0 == line)
-                                && o.span.text.chars().any(char::is_alphanumeric)
+                                && o.span.text.chars().any(char::is_letter_or_digit)
                         })
                     });
                     // A separately painted numeric separator (decimal point in a
@@ -2550,7 +2551,7 @@ impl MarkdownOutputConverter {
                 let words = linkified.trim_start().len();
                 linkified.drain(..linkified.len() - words);
             }
-            let has_word_char = linkified.chars().any(char::is_alphanumeric);
+            let has_word_char = linkified.chars().any(char::is_letter_or_digit);
             let styled = |own: bool, active: bool| match blank {
                 true => active,
                 false => own && (has_word_char || active),
@@ -3302,7 +3303,7 @@ fn in_formula(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
                 return true;
             }
             let gap = (from.x - to.right()).max(to.x - from.right());
-            if gap > 0.7 * sign.font_size || text.chars().any(char::is_alphanumeric) {
+            if gap > 0.7 * sign.font_size || text.chars().any(char::is_letter_or_digit) {
                 break;
             }
             at = next;
@@ -3373,7 +3374,7 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         let mut at = idx;
         for _ in 0..MAX_SIGNS_BESIDE_WORD {
             at = beside(sorted, sign, at, step)?;
-            if sorted[at].span.text.chars().any(char::is_alphanumeric) {
+            if sorted[at].span.text.chars().any(char::is_letter_or_digit) {
                 return Some(at);
             }
         }
@@ -3438,7 +3439,7 @@ fn adjacent_body_span(spans: &[&OrderedTextSpan], i: usize) -> Option<usize> {
     let candidates = [i.checked_sub(1), (i + 1 < spans.len()).then_some(i + 1)];
     let mut best: Option<usize> = None;
     for c in candidates.into_iter().flatten() {
-        if !spans[c].span.text.chars().any(|ch| ch.is_alphabetic()) {
+        if !spans[c].span.text.chars().any(|ch| ch.is_letter()) {
             continue;
         }
         best = match best {
@@ -3917,7 +3918,7 @@ impl<'a> Sizes<'a> {
                 before = None;
             }
             let mut own = Letters::default();
-            for c in run.text.chars().filter(|c| c.is_alphabetic()) {
+            for c in run.text.chars().filter(|c| c.is_letter()) {
                 own.all += 1;
                 own.small += usize::from(c.is_lowercase());
                 own.large += usize::from(c.is_uppercase());

@@ -1,6 +1,7 @@
 //! Captions of tables: their number, their title and the words that say that
 //! a table goes on from the page before.
 use super::pdf_sheet::{Area, Cell, Frame, Line};
+use doctwill_core::letters::Letter;
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
 
@@ -130,13 +131,13 @@ fn only_notice(text: &str) -> bool {
 /// Letters and digits without case, for comparisons.
 pub fn squeeze(text: &str) -> String {
     text.chars()
-        .filter(|c| c.is_alphanumeric())
+        .filter(|c| c.is_letter_or_digit())
         .flat_map(char::to_lowercase)
         .collect()
 }
 
 pub fn letters(text: &str) -> usize {
-    text.chars().filter(|c| c.is_alphabetic()).count()
+    text.chars().filter(|c| c.is_letter()).count()
 }
 
 pub fn numeric(text: &str) -> bool {

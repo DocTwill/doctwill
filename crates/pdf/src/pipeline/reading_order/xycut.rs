@@ -30,6 +30,7 @@ use crate::geometry::Rect;
 use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, ReadingOrderInfo};
 use crate::utils::within;
+use doctwill_core::letters::Letter;
 
 /// Maximum density-array length for XY-cut projection profiles.
 ///
@@ -1655,7 +1656,7 @@ impl XYCutStrategy {
             row.sort_by(|a, b| crate::utils::safe_float_cmp(a.bbox.x, b.bbox.x));
             let start = runs.len();
             for s in row {
-                let letters = s.text.chars().filter(|c| c.is_alphabetic()).count();
+                let letters = s.text.chars().filter(|c| c.is_letter()).count();
                 match runs[start..].last_mut() {
                     Some(run) if s.bbox.left() - run.right < (0.6 * s.font_size).max(4.0) => {
                         run.right = run.right.max(right(s));
@@ -2127,7 +2128,7 @@ impl XYCutStrategy {
             if s.text.trim().is_empty() {
                 continue;
             }
-            let letters = s.text.chars().any(|c| c.is_alphabetic());
+            let letters = s.text.chars().any(|c| c.is_letter());
             let ink_right = span_ink_right(s);
             rows.entry(band(s.bbox.y)).or_default().push((
                 s.bbox.left(),

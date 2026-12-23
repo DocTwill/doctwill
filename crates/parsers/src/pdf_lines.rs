@@ -10,6 +10,7 @@
 //! "2a" of a form, into one row where the first view kept them in rows of
 //! their own: a number then stands beside the wrong text. A label stays beside
 //! its words unless the words wrap from the line above.
+use doctwill_core::letters::Letter;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use unicode_normalization::UnicodeNormalization;
@@ -158,7 +159,7 @@ fn apart(window: &[char], split: usize, chars: &[char]) -> usize {
 /// The letters and digits of a text without their accents, which readings
 /// can put on another letter, and with ligatures written out.
 pub(crate) fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.nfkd().filter(|c| c.is_alphanumeric())
+    text.nfkd().filter(|c| c.is_letter_or_digit())
 }
 
 /// What another reading does with the places that the first one keeps, and

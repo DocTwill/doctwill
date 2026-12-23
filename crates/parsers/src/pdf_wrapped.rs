@@ -25,6 +25,7 @@
 //! the file writes the hyphens inside its lines as plain ones.
 use super::pdf_furniture::{Row, rows};
 use doctwill_core::Document;
+use doctwill_core::letters::Letter;
 use doctwill_pdf::layout::TextSpan;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -80,7 +81,7 @@ const FIRST: [&str; 5] = ["cross", "low", "non", "self", "well"];
 const LAST: [&str; 4] = ["based", "making", "related", "term"];
 
 fn letter(c: char) -> bool {
-    c.is_alphabetic() || unicode_mark(c)
+    c.is_letter() || unicode_mark(c)
 }
 
 /// A combining mark, which belongs to the letter before it.

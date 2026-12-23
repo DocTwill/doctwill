@@ -15,6 +15,7 @@
 use crate::geometry::Rect;
 use crate::layout::TextSpan;
 use crate::text::rtl_detector::is_rtl_text;
+use doctwill_core::letters::Letter;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -113,7 +114,7 @@ impl Scripts {
                 continue;
             };
             let (_, line, rise) = signs[at];
-            if span.text_rise == 0.0 && !span.text.contains(char::is_alphanumeric) {
+            if span.text_rise == 0.0 && !span.text.contains(char::is_letter_or_digit) {
                 (span.bbox.y, span.text_rise) = (line, rise);
             }
         }
@@ -194,7 +195,7 @@ pub fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
             _ => "",
         };
         // These two are accents by themselves.
-        let letter = c.is_alphanumeric() && !matches!(c, 'ˆ' | 'ˇ');
+        let letter = c.is_letter_or_digit() && !matches!(c, 'ˆ' | 'ˇ');
         let own = (spelled.is_empty() && letter).then(|| bare(plain(c)));
         spelled.chars().chain(own)
     })
@@ -830,7 +831,7 @@ impl Scripts {
             for run in &runs[group.runs.clone()] {
                 let sign = match before {
                     true => run.text.chars().all(note),
-                    false => !run.text.contains(char::is_alphanumeric),
+                    false => !run.text.contains(char::is_letter_or_digit),
                 };
                 if sign {
                     let rise = (run.y - word.y) / run.size;

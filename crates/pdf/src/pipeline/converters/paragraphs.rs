@@ -9,6 +9,7 @@ use super::is_cjk_char;
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use crate::text::ideographs;
+use doctwill_core::letters::Letter;
 
 /// Lines above and below a line that are asked for the usual step.
 const NEAR: usize = 12;
@@ -124,7 +125,7 @@ fn unnumbered(text: &str) -> &str {
 
 /// A letter of a script that has no small ones.
 pub(super) fn caseless(c: char) -> bool {
-    c.is_alphabetic() && !c.is_lowercase() && !c.is_uppercase()
+    c.is_letter() && !c.is_lowercase() && !c.is_uppercase()
 }
 
 /// A blank where a line can be broken.
@@ -276,13 +277,13 @@ impl Said {
             text.starts_with(han) && unnumbered(text).len() == text.len(),
             text.ends_with(|c| han(c) || matches!(c, '、' | '，')),
         );
-        let last = text.chars().rfind(|c| c.is_alphabetic());
+        let last = text.chars().rfind(|c| c.is_letter());
         Self {
             count: text.chars().count(),
             rtl: crate::text::bidi::looks_rtl(text),
             ended: ends(text),
             hyphen: (text.strip_suffix(['-', '\u{ad}', '\u{2010}']))
-                .is_some_and(|text| text.ends_with(char::is_alphabetic)),
+                .is_some_and(|text| text.ends_with(char::is_letter)),
             lettered: last.is_some(),
             cjk,
             stops: match cjk {
@@ -320,7 +321,7 @@ impl Line {
             rtl: said.rtl,
             small: letter.is_some_and(char::is_lowercase) && !address() && !counted(text),
             ended: said.ended,
-            letter: text.starts_with(char::is_alphabetic),
+            letter: text.starts_with(char::is_letter),
             hyphen: said.hyphen,
             bold: (run.bold, run.bold),
             lettered: said.lettered,

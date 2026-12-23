@@ -7,6 +7,7 @@ use super::{
 };
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
+use doctwill_core::letters::Letter;
 use doctwill_pdf::{
     extractors::forms::{ends_in_box, has_box, is_field, is_labels},
     geometry::Rect,
@@ -140,7 +141,7 @@ impl<'a, 'b> Line<'a, 'b> {
     fn new(pieces: Vec<&'b Piece<'a>>) -> Self {
         let mut count = [0, 0];
         for b in pieces.iter().flat_map(|p| &p.bits) {
-            let n = b.text.chars().filter(|c| c.is_alphanumeric()).count();
+            let n = b.text.chars().filter(|c| c.is_letter_or_digit()).count();
             count[usize::from(b.span.font_weight.is_bold())] += n;
         }
         // The sign of an item can be larger than its text.
@@ -316,7 +317,7 @@ fn follows(a: &str, b: &str) -> bool {
 }
 
 fn lower(word: &str) -> bool {
-    let letter = word.chars().find(|c| c.is_alphanumeric());
+    let letter = word.chars().find(|c| c.is_letter_or_digit());
     letter.is_some_and(char::is_lowercase)
 }
 
@@ -327,7 +328,7 @@ fn begins_item(a: &Line, b: &Line, top: &Line, item: Option<&Line>) -> bool {
     let first = b.first();
     // "- one" and "- two"
     let mut signs = first.chars();
-    let sign = signs.next().is_some_and(|c| !c.is_alphanumeric()) && signs.next().is_none();
+    let sign = signs.next().is_some_and(|c| !c.is_letter_or_digit()) && signs.next().is_none();
     let alike = sign && top.first() == first && (top.x0 - b.x0).abs() < em;
     let next = item.is_some_and(|item| {
         (item.x0 - b.x0).abs() < em && marker(item.first()) && follows(item.first(), first)
@@ -427,7 +428,7 @@ impl Writer<'_> {
     }
 
     fn bit(&mut self, p: &Piece, b: &Bit, text: &str, sep: &str) {
-        let plain = !text.chars().any(char::is_alphanumeric);
+        let plain = !text.chars().any(char::is_letter_or_digit);
         let style = if self.links.is_none() || !self.emphasis {
             (false, false)
         } else if plain {
@@ -529,8 +530,8 @@ fn title(text: &str, large: bool) -> bool {
     let n = text.chars().count();
     // Papers can have long titles. They are no sentences.
     let long = large && words <= 40 && n <= 12 * words && !ends_sentence(text);
-    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
-    let first = text.chars().find(|c| c.is_alphabetic());
+    let letters = text.chars().filter(|c| c.is_letter()).count();
+    let first = text.chars().find(|c| c.is_letter());
     (long || words <= 20 && (2..=200).contains(&n))
         && letters >= 2
         && letters * 10 >= n * 3
@@ -1023,7 +1024,7 @@ impl Composer<'_> {
             let start = b.lines[0].bits[0]
                 .text
                 .chars()
-                .find(|c| c.is_alphanumeric());
+                .find(|c| c.is_letter_or_digit());
             end.is_some_and(|b| {
                 let t = b.text.trim_end().trim_end_matches(['"', '”', '’', ')']);
                 t.ends_with(['.', '!', '?', '。', '！', '？'])
@@ -1202,7 +1203,7 @@ fn runs_on(a: &Piece, b: &Piece, right: f32) -> bool {
     let first = b.bits.first().map_or("", |b| b.text.trim_start());
     let lower = first
         .chars()
-        .find(|c| c.is_alphanumeric())
+        .find(|c| c.is_letter_or_digit())
         .is_some_and(char::is_lowercase);
     let text = b.text();
     let word = text.split_whitespace().next().unwrap_or("");

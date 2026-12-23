@@ -5,6 +5,7 @@ use super::{
     pdf_held::{Prepared, prepare},
     pdf_second::Reader,
 };
+use doctwill_core::letters::Letter;
 use doctwill_pdf::{PdfDocument, layout::TextSpan, optional_content::compute_default_off_ocgs};
 // Only choose complete text views. Never guess at a digit or join values
 // in unrelated cells to make a longer number.
@@ -82,7 +83,7 @@ fn numeric_recovery(md: &str, candidate: &str) -> bool {
         return false;
     }
     let mut letters = HashMap::new();
-    for c in md.chars().filter(|c| c.is_alphabetic()) {
+    for c in md.chars().filter(|c| c.is_letter()) {
         *letters.entry(c).or_insert(0usize) += 1;
     }
     let total: usize = letters.values().sum();
@@ -140,7 +141,7 @@ impl Doubt {
         // and the page not read again for an answer that nobody can take. As
         // each operator shows a letter or more, a page with more than two for
         // each letter that was read may still have lost most of them.
-        let letters = md.chars().filter(|c| c.is_alphanumeric()).count();
+        let letters = md.chars().filter(|c| c.is_letter_or_digit()).count();
         (ops > letters * 2 || !whole(spans, md)).then_some(Self {
             numeric,
             complex,
@@ -185,7 +186,9 @@ fn has_letters_of(text: &str, primary: &str) -> bool {
         super::pdf_ligatures::expand(&mut s);
         s
     };
-    let lacking = surplus(&spelled(primary), &spelled(text), |c| c.is_alphanumeric());
+    let lacking = surplus(&spelled(primary), &spelled(text), |c| {
+        c.is_letter_or_digit()
+    });
     lacking.values().all(|count| *count <= 0)
 }
 
@@ -216,7 +219,7 @@ fn tokens(text: &str) -> Vec<String> {
     let mut open = false;
     for c in text.chars() {
         let alone = paint::cjk(c);
-        if !c.is_alphanumeric() {
+        if !c.is_letter_or_digit() {
             open = false;
             continue;
         }
@@ -301,7 +304,7 @@ fn whole(spans: &[TextSpan], reading: &str) -> bool {
 fn better(spans: &[TextSpan], first: &str, second: &str) -> bool {
     let price = price(first);
     let first = &plain(first);
-    let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+    let count = |s: &str| s.chars().filter(|c| c.is_letter_or_digit()).count();
     if count(first) * 2 < count(second) {
         return true;
     }
@@ -349,7 +352,7 @@ fn credible(primary: &str, extra: &str, fragmented: bool) -> bool {
             .filter(|w| w.len() <= 2 && w.bytes().all(|b| b.is_ascii_alphabetic()))
             .count()
     };
-    let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+    let count = |s: &str| s.chars().filter(|c| c.is_letter_or_digit()).count();
     // Shattering intact words or numbers into short fragments/isolated digits
     // inflates the distinct-token count (`added > lost * 2`) without recovering
     // any new characters (`count(extra) <= count(primary)`). Reject `richer`

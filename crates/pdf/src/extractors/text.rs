@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 use crate::color::cmyk_to_rgb;
+use doctwill_core::letters::Letter;
 
 use super::cells::{spread, Columns, Parted};
 use super::scopes::{Key, Names, Scopes};
@@ -51,7 +52,7 @@ fn simple_utf8<'a>(font: &FontInfo, bytes: &'a [u8]) -> Option<&'a str> {
     // space. Two adjacent CJK letters give a complete sequence in their
     // own right, including a Han letter next to kana.
     let cjk = |c: char| {
-        c.is_alphabetic()
+        c.is_letter()
             && matches!(
                 c.script(),
                 Script::Han
@@ -72,7 +73,7 @@ fn simple_utf8<'a>(font: &FontInfo, bytes: &'a [u8]) -> Option<&'a str> {
     let mut letters = 0;
     let (mut latin, mut other) = (false, false);
     for c in text.chars() {
-        if !c.is_alphabetic() {
+        if !c.is_letter() {
             if !unicode_normalization::char::is_combining_mark(c) {
                 (latin, other) = (false, false);
             }
@@ -1269,7 +1270,7 @@ pub fn form_place(ctm: &Matrix) -> [i64; 6] {
 /// Whether a character says something in a script: a letter, a digit or a sign
 /// of a formula. Accents, stops and quotes are drawn apart for other reasons.
 fn says(c: char) -> bool {
-    c.is_alphanumeric()
+    c.is_letter_or_digit()
         || matches!(c, '+' | '±' | '×' | '<' | '=' | '>')
         || matches!(c as u32, 0x2190..=0x22FF | 0x27C0..=0x27EF | 0x2900..=0x2AFF)
 }
@@ -2824,7 +2825,7 @@ impl TjBuffer {
         }
         self.leftward = self.unicode.chars().any(crate::text::bidi::rtl_letter);
         if !self.leftward {
-            if self.unicode.chars().any(char::is_alphanumeric) {
+            if self.unicode.chars().any(char::is_letter_or_digit) {
                 return;
             }
             self.unicode = self.unicode.chars().rev().collect();
