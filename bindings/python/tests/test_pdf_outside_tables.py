@@ -76,3 +76,25 @@ def test_a_table_parts_the_items_around_it(tmp_path):
         found.rindex(ROW),
     ]
     assert places == sorted(places) and first < places[-1]
+
+
+STATEMENT = {
+    "Supervisor Fees": ("400.00", "533.33"),
+    "Trustee Services": ("3,717.38", "2,480.00"),
+    "Field Management": ("17,600.00", "12,800.00"),
+    "Dissemination Agent": ("5,000.00", "3,333.33"),
+}
+
+
+def test_no_number_stands_beside_the_name_of_another_row(tmp_path):
+    """All names of a table can be painted first, and then one column of its values after the other."""
+    chars = signs(*STATEMENT, *(value for values in STATEMENT.values() for value in values))
+    rows = [(270 - 13 * n, *row) for n, row in enumerate(STATEMENT.items())]
+    draws = [show(chars, name, 40, y) for y, name, _ in rows]
+    for n, end in enumerate((290, 380)):
+        draws += [show(chars, values[n], end - 6 * len(values[n]), y) for y, _, values in rows]
+    found = read(tmp_path, chars, [*draws, *table(chars)])
+    assert ROW in found
+    for name, values in STATEMENT.items():
+        line = next(line for line in found if name in line)
+        assert set(line.partition(name)[2].replace("|", " ").split()) <= {*values}, found
