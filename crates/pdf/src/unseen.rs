@@ -2726,9 +2726,7 @@ impl<'d> Walk<'d> {
             return false;
         }
         // Many marks can have one text, and stand within each other.
-        let runs = &self.runs[mark.runs.clone()];
-        let glyphs = || runs.iter().map(|run| run.count).sum();
-        if !self.may(mark.text.len() + runs.len()) || !self.may(glyphs()) {
+        if !self.may(mark.text.len()) {
             return true;
         }
         let said = letters(&mark.text);
@@ -2737,6 +2735,16 @@ impl<'d> Walk<'d> {
         }
         if said < FEW && mark.shows.len() == 1 && self.goes_on(mark, said, missing) {
             return false;
+        }
+        let glyphs = self.glyphs(&self.runs[mark.runs.clone()]);
+        glyphs.is_none_or(|glyphs| glyphs.say_less_than(&mark.text))
+    }
+
+    /// What some runs show, if that can be told.
+    fn glyphs(&self, runs: &[Run]) -> Option<Glyphs> {
+        let count = || runs.iter().map(|run| run.count).sum();
+        if !self.may(runs.len()) || !self.may(count()) {
+            return None;
         }
         let mut glyphs = Glyphs::default();
         for run in runs {
@@ -2757,7 +2765,7 @@ impl<'d> Walk<'d> {
                     .extend(text.iter().flat_map(|text| text.chars()));
             });
         }
-        glyphs.say_less_than(&mark.text)
+        Some(glyphs)
     }
 
     /// Whether a mark stands at the letter that is drawn right before it, as the
@@ -2814,12 +2822,16 @@ impl<'d> Walk<'d> {
             (gone || self.says_more(mark, &missing)).then_some((mark, gone))
         });
         let marks: Vec<_> = marks.collect();
-        if marks.is_empty() && missing.iter().flatten().count() == 0 {
+        let gone = |note: &Note| missing[note.runs.clone()].iter().any(Option::is_some);
+        let apart = self.notes.iter().filter(|note| note.apart && !gone(note));
+        let apart = apart.count();
+        if marks.is_empty() && apart == 0 && missing.iter().flatten().count() == 0 {
             return None;
         }
         let pairs = self.runs.iter().zip(&missing);
         let withheld = pairs.filter(|(run, gone)| gone.is_some() && !run.copy);
         let withheld = withheld.count() + marks.iter().filter(|(_, gone)| !gone).count();
+        let withheld = withheld + apart;
         // What to write in place of parts of each frame.
         let mut cuts: Vec<Vec<(Range<usize>, Vec<u8>)>> = vec![Vec::new(); self.frames.len()];
         for (run, gone) in self.runs.iter().zip(&missing) {
@@ -2837,8 +2849,8 @@ impl<'d> Walk<'d> {
             });
             cuts[mark.frame].push((mark.bytes.clone(), text));
         }
-        let hidden = |note: &&Note| missing[note.runs.clone()].iter().any(Option::is_some);
-        let notes = Vec::from_iter(self.notes.iter().filter(hidden));
+        let notes = self.notes.iter().filter(|note| note.apart || gone(note));
+        let notes = Vec::from_iter(notes);
         let mut looks: HashMap<usize, ShownForm> = HashMap::new();
         let mut forms: Vec<Vec<ShownForm>> = Vec::new();
         forms.resize_with(self.frames.len(), Vec::new);

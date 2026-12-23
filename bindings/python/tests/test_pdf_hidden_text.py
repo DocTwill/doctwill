@@ -1349,6 +1349,26 @@ NOTES = {
         (FIELD.replace("600 300 620", "480 300 500") % "LEAK" + "/DA(/F1 0.2 Tf 0 g)",),
     ),
     "a white value that the appearance lacks": ("", (FIELD % "LEAK" + "/DA(/F1 10 Tf 1 g)", "")),
+    "a value that the appearance lacks": (
+        "",
+        (FIELD % "LEAK" + "/DA(/F1 10 Tf 0 g)", "0.9 g 0 0 228 20 re f"),
+    ),
+    "a choice that the appearance lacks": (
+        "",
+        (
+            "/Subtype/Widget/FT/Ch/Ff 131072/T(a)/V(a)/Opt[[(a)(LEAK)]]/DA(/F1 10 Tf 0 g)" + RECT,
+            "/Tx BMC EMC",
+        ),
+    ),
+    "a note with another text than its appearance": (
+        "",
+        (FREE % "LEAK for those who only read the entries", _look("SEEN_approved")),
+    ),
+    "a stamp that says more than it shows": (
+        "",
+        (STAMP + "/Contents(LEAK for those who only read the entries)", _look("SEEN_approved")),
+    ),
+    "a note whose appearance is a drawing": ("", (FREE % "LEAK", "1 0 0 RG 2 2 m 200 18 l S")),
     "a note in white and a note in red": (
         "",
         (FREE % "LEAK", "1 g " + _look("LEAK")),
@@ -1377,10 +1397,15 @@ NOTES = {
         LABEL,
         ("/Subtype/Widget/FT/Btn/T(a)/V/Yes/Rect[320 640 340 660]", "0 g 0 0 228 20 re f"),
     ),
-    "a value drawn as lines": (
+    "a note in two lines": (
         "",
-        (FIELD % "SEEN_lines" + "/DA(/F1 10 Tf 0 g)", "0 g 20 4 m 26 4 l 23 14 l h f 112 4 4 12 re f"),
+        (
+            FREE % "SEEN_first line and\nthe SEEN_other one",
+            _look("SEEN_first line and", 11, 8) + _look("the SEEN_other one", 2, 8),
+        ),
     ),
+    "a value of blanks": (LABEL, (FIELD % "  ", "/Tx BMC EMC")),
+    "a note of blanks": (LABEL, (FREE % "  ", "")),
     "a frame": (LABEL, ("/Subtype/Square/C[1 0 0]" + RECT,)),
     "a glass": (LABEL, ("/Subtype/Square/IC[0 0 0]/CA 0.3" + RECT,)),
     "a mark": (LABEL, ("/Subtype/Highlight" + RECT, "1 1 0 rg 0 0 228 20 re f")),
@@ -1406,6 +1431,18 @@ def test_what_lies_over_the_page_counts_as_drawn(tmp_path, name):
     _assert_no_leak(path, [word for word in words if word != "LEAK"])
     counted = doctwill.load(path).metadata.get("hidden_content", {})
     assert ("text" in counted) == ("LEAK" in words), counted
+
+
+@pytest.mark.parametrize("anew, seen", [("true", True), ("false", False)])
+def test_a_form_can_ask_for_new_appearances(tmp_path, anew, seen):
+    # A viewer then shows the value, whatever the old appearance shows.
+    field = "<</Type/Annot/F 4" + FIELD % "the value" + "/DA(/F1 10 Tf 0 g)/AP<</N 21 0 R>>>>"
+    form = f"/AcroForm<</NeedAppearances {anew}/Fields[20 0 R]>>"
+    more = {20: field, 21: _form("/Tx BMC EMC", "0 0 228 20")}
+    path = _page(tmp_path / "anew.pdf", BODY, "", "/Annots[20 0 R]", more, form)
+    loaded = doctwill.load(path)
+    assert ("the value" in loaded.content) == seen
+    assert ("text" in loaded.metadata.get("hidden_content", {})) != seen
 
 
 PAGE = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R/Resources<</Font<</F1 5 0 R>>>>>>"

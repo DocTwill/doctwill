@@ -4,6 +4,7 @@ use super::{entry, matrix, number, parts, Dict, Drawn, Frame, Scope, State, Walk
 use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
 use crate::object::{Object, ObjectRef};
+use crate::optional_content::decode_pdf_text_string;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,6 +32,8 @@ pub(super) struct Note {
     /// Whether it is hidden only if nothing of it shows. A list shows what was
     /// not chosen as well, and often not all of it.
     pub whole: bool,
+    /// Whether it says what its appearance does not show.
+    pub apart: bool,
 }
 
 /// An annotation that a viewer draws.
@@ -92,6 +95,22 @@ impl Drawing {
         let value = |key| doc.resolve_inherited_field_object(&self.note, key);
         let caption = || entry(doc, self.note.get("MK")?, "CA");
         value("V").is_some_and(some) || value("I").is_some_and(some) || caption().is_some_and(some)
+    }
+
+    /// Whether its text says more than the strings of its appearance, which are the
+    /// ones from `first` on. The value of a field is often written in another way
+    /// than it is shown, and not read if the two differ.
+    fn says_more(&self, walk: &Walk, first: usize) -> bool {
+        let runs = &walk.runs[first..];
+        if self.kind == "widget" {
+            return runs.is_empty() && walk.doc.is_filled(&self.note);
+        }
+        let Some(Object::String(text)) = self.note.get("Contents") else {
+            return false;
+        };
+        let text = decode_pdf_text_string(text);
+        let glyphs = || walk.glyphs(runs).filter(|_| walk.may(text.len()));
+        !text.trim().is_empty() && glyphs().is_none_or(|glyphs| glyphs.say_less_than(&text))
     }
 
     /// What a viewer fills for it if it has no appearance.
@@ -183,6 +202,7 @@ impl Walk<'_> {
     /// Draw annotations over the content of the page, the first one first.
     pub(super) fn annotate(&mut self, drawings: &[Drawing]) {
         let doc = self.doc;
+        let mut stale = None;
         for drawing in drawings {
             self.last = None;
             let first = self.runs.len();
@@ -206,7 +226,11 @@ impl Walk<'_> {
             }
             // The mark of a button is a drawing.
             let text = read && (bare || field != Some("Btn"));
-            let lacks = text && self.runs.len() == first && drawing.says(doc);
+            // An appearance is shown as it is, unless a form asks for new ones.
+            let mut made_anew =
+                || drawing.kind == "widget" && *stale.get_or_insert_with(|| doc.looks_are_stale());
+            let apart = text && !bare && drawing.says_more(self, first) && !made_anew();
+            let lacks = text && !apart && self.runs.len() == first && drawing.says(doc);
             if lacks {
                 made.push_str(&drawing.letters(doc));
             }
@@ -214,12 +238,13 @@ impl Walk<'_> {
                 self.make(made, drawing);
             }
             let runs = first..self.runs.len();
-            if read && !runs.is_empty() {
+            if read && (apart || !runs.is_empty()) {
                 self.notes.push(Note {
                     index: drawing.index,
                     frame,
                     runs,
                     whole: lacks || field == Some("Ch"),
+                    apart,
                 });
             } else {
                 // Text that nobody reads needs no answer.
