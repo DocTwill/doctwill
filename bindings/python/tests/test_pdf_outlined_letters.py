@@ -1,0 +1,96 @@
+"""Letters that are bold only by an outline in their own colour. Programs paint them so where a font has no bold face, as
+most Chinese, Japanese and Thai ones: Office with 1/35 of the size, LibreOffice with 1/30."""
+
+import doctwill
+import pytest
+from test_pdf_characters import stream, write
+
+TITLE = "Opening hours of the harbour"
+TEXT = [
+    "The harbour opens at six in the morning and closes when the last",
+    "ferry has left. In winter the office is open on working days only,",
+    "and the crane can be used by boats that have told the master of it.",
+]
+
+
+def page(tmp_path, content, resources=b"", size=0):
+    """A page with Helvetica as F, and at least `size` bytes of paths in the place of %LONG%."""
+    content = content.replace(b"%LONG%", b"0 0 m 5 5 l n\n" * (size // 14))
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R/B 6 0 R>>%s>>>>"
+        % resources,
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        6: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>",
+    }
+    return doctwill.load(write(tmp_path / "page.pdf", objects)).content
+
+
+def show(text, y, before=b"", size=12, font=b"F"):
+    return b"BT /%s %d Tf %s 72 %d Td (%s) Tj ET\n" % (font, size, before, y, text.encode())
+
+
+def body(top, lines=TEXT, **more):
+    return b"".join(show(line, top - 14 * n, **more) for n, line in enumerate(lines))
+
+
+def around(title):
+    return body(720) + title + body(630)
+
+
+@pytest.mark.parametrize("width", [b"0.343", b"0.4", b"1"], ids=["Office", "LibreOffice", "no width given"])
+def test_an_outline_in_the_colour_of_the_letters_makes_them_bold(tmp_path, width):
+    set_width = b"" if width == b"1" else width + b" w"
+    title = b"q " + show(TITLE, 660, b"2 Tr 0 0 1 rg 0 0 1 RG " + set_width) + b"Q "
+    assert f"# {TITLE}\n" in page(tmp_path, around(title))
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        b"2 Tr 0.1 w",
+        b"2 Tr 0.4 w 1 0 0 RG",
+        b"1 Tr 0.4 w",
+        b"2 Tr 0 w",
+        b"/Clear gs 2 Tr 0.4 w",
+        b"0 Tr 0.4 w",
+    ],
+    ids=["thin", "of another colour", "nothing inside", "no width", "clear", "none"],
+)
+def test_other_outlines_do_not(tmp_path, state):
+    title = b"q " + show(TITLE, 660, state) + b"Q "
+    content = page(tmp_path, around(title), b"/ExtGState<</Clear<</CA 0>>>>")
+    assert TITLE in content
+    assert "**" not in content
+    assert "#" not in content
+
+
+@pytest.mark.parametrize("size", [0, 300_000], ids=["short", "long"])
+@pytest.mark.parametrize("width", [0.4, 0.05])
+@pytest.mark.parametrize("saved", [b"", b"q "], ids=["for the page", "saved"])
+def test_the_width_can_be_set_before_the_text(tmp_path, size, width, saved):
+    """In a long stream only the parts with text are read, each in the state that it is in there."""
+    title = (
+        b"%s%f w\n%%LONG%%" % (saved, width)
+        + show(TITLE, 660, b"2 Tr")
+        + b"0 Tr "
+        + (b"Q " if saved else b"")
+    )
+    content = page(tmp_path, around(title), size=size)
+    assert (f"# {TITLE}\n" in content) == (width > 0.2)
+
+
+def test_the_width_is_that_on_the_page(tmp_path):
+    """The outline grows and shrinks with the matrix, as the letters do."""
+    for scale, width, bold in ((0.1, 4, True), (0.1, 0.4, False), (10, 0.04, True)):
+        text = b"BT /F %f Tf 2 Tr %f w %f %f Td (%s) Tj ET" % (
+            12 / scale,
+            width,
+            72 / scale,
+            660 / scale,
+            TITLE.encode(),
+        )
+        title = b"q %f 0 0 %f 0 0 cm " % (scale, scale) + text + b" Q\n"
+        assert (f"# {TITLE}\n" in page(tmp_path, around(title))) == bold
