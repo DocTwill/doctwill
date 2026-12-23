@@ -23,6 +23,7 @@ LETTERS = {
         [box(110, 0, 190, 620), box(110, 620, 290, 700), box(190, 400, 270, 480), box(30, 400, 110, 480)],
     ),
     "i": (240, [STEM, DOT]),
+    "l": (240, [box(80, 0, 160, 700)]),
     "n": (540, [STEM, box(160, 400, 460, 480), box(380, 0, 460, 400)]),
     "o": (
         520,
@@ -71,6 +72,8 @@ OTHERS = {
         ],
     ),
     "◆": (620, [[(310, 0), (40, 350), (310, 700), (580, 350)]]),
+    # Two upright lines with a bar between them. No font joins two l.
+    "H": (500, [box(80, 0, 160, 700), box(340, 0, 420, 700), box(160, 310, 340, 390)]),
 }
 OTHERS["lacking"] = LETTERS["g"]
 PLACES = {c: at for at, c in enumerate([*LETTERS, *OTHERS, "copy"], 3)}
@@ -140,7 +143,7 @@ def test_a_second_copy_of_a_letter(tmp_path):
     assert not warnings
 
 
-@pytest.mark.parametrize("sign", ["É", "ę", "ŧ", "◆", "lacking"])
+@pytest.mark.parametrize("sign", ["É", "ę", "ŧ", "◆", "H", "lacking"])
 def test_a_letter_with_a_mark_and_a_sign_stay_unread(tmp_path, sign):
     """They have nearly all their ink in common with E and t, and the font does not tell that they have a mark. A box
     is shown for any letter that the font lacks."""

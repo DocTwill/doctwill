@@ -156,6 +156,17 @@ fn is_line(c: char) -> bool {
     matches!(c, 'I' | 'l' | '1' | '|' | 'ı' | 'ا')
 }
 
+/// Whether fonts join a letter to the next one. The bar or the hook of an f or a t reaches over to
+/// it, and some draw an arch from c and s to a t. Two others side by side are parts of one letter:
+/// "II" those of a slab-serif H, "ce" those of an œ.
+fn joins(c: char, next: char) -> bool {
+    match c {
+        'f' | 't' | 'T' | 'ſ' | '\u{fb00}' => true,
+        'c' | 's' => next == 't',
+        _ => false,
+    }
+}
+
 /// How many closed lines a glyph has.
 fn lines(path: &Path) -> usize {
     path.iter().filter(|(_, _, begins)| *begins).count()
@@ -262,7 +273,9 @@ impl Pictures {
         let letters = || self.0.iter().filter(|one| stands_beside(one.c));
         let ends = |is_last: bool| {
             let mut ends = Vec::new();
-            for one in letters().filter(|one| one.width < LOOKED_AT * width) {
+            let could_be = |one: &&Known| is_last || joins(one.c, 't');
+            let narrow = letters().filter(|one| one.width < LOOKED_AT * width);
+            for one in narrow.filter(could_be) {
                 let share = if is_last {
                     let mut picture = [0; ROWS];
                     draw(&one.path, width - one.width, &mut picture, steps)?;
@@ -279,8 +292,14 @@ impl Pictures {
             ends.truncate(ENDS);
             Some(ends)
         };
-        let lasts = ends(true)?;
-        for (_, first) in ends(false)?.iter().filter(|_| !lasts.is_empty()) {
+        // Few glyphs begin with a letter that reaches over to the next one.
+        let firsts = ends(false)?;
+        let lasts = if firsts.is_empty() {
+            vec![]
+        } else {
+            ends(true)?
+        };
+        for (_, first) in &firsts {
             // No font joins a small letter to a capital.
             for (_, last) in lasts
                 .iter()
@@ -288,13 +307,14 @@ impl Pictures {
             {
                 let mut both = first.picture;
                 draw(&last.path, width - last.width, &mut both, steps)?;
-                if fits(first.width + last.width, 2) {
+                if joins(first.c, last.c) && fits(first.width + last.width, 2) {
                     let share = alike(&glyph, &both, u128::MAX, steps)?;
                     note(&[(first, 0.), (last, width - last.width)], share);
                 }
                 let rest = width - first.width - last.width;
                 let middles = letters().filter(|one| fits(width - rest + one.width, 3));
-                for middle in middles {
+                let between = |one: &&Known| joins(first.c, one.c) && joins(one.c, last.c);
+                for middle in middles.filter(between) {
                     let mut all = both;
                     let at = first.width + (rest - middle.width) / 2.;
                     draw(&middle.path, at, &mut all, steps)?;
