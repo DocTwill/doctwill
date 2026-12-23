@@ -80,7 +80,7 @@ pub(crate) const PATRIARCH: u8 = 0x04;
 /// `OfficeArtFSP.fBackground`, in its second byte: the shape is the background of its slide.
 const BACKGROUND: u8 = 0x04;
 /// What a slide shows of its master ([MS-PPT] 2.5.10 `slideFlags`): its shapes, its background.
-const MASTER_OBJECTS: u16 = 0x0001;
+pub(crate) const MASTER_OBJECTS: u16 = 0x0001;
 const MASTER_BACKGROUND: u16 = 0x0004;
 /// The type of a shape that shows a picture in a rectangle ([MS-ODRAW] `msosptPictureFrame`).
 const PICTURE_FRAME: u16 = 75;
@@ -800,7 +800,7 @@ fn group_zero_size(body: &[u8]) -> bool {
 
 /// `masterIdRef` that a slide or title master follows for `what`: its shapes or its background.
 /// `[MS-PPT] §2.5.2`: `geom`(4)@0, `rgPlaceholderTypes`(8)@4, `masterIdRef`(4)@12, `notesIdRef`(4)@16, `slideFlags`(2)@20.
-fn slide_master_ref(body: &[u8], what: u16) -> Option<u32> {
+pub(crate) fn slide_master_ref(body: &[u8], what: u16) -> Option<u32> {
     let (_, _, _, data) = records(body).find(|r| r.2 == SLIDE_ATOM)?;
     if data.len() < 22 {
         return None;

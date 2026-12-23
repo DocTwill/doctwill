@@ -119,10 +119,22 @@ impl<'a> Parts<'a> {
 }
 
 impl<'a> Shape<'a> {
+    /// What kind of placeholder it is.
+    fn role(&self) -> Option<u8> {
+        self.parts.added(PLACEHOLDER)?.get(4).copied()
+    }
+
     /// Whether it is the date, the number, the foot or the head of its slide.
     fn margin(&self) -> bool {
-        let role = self.parts.added(PLACEHOLDER).and_then(|own| own.get(4));
-        role.is_some_and(|role| MARGINS.contains(role))
+        self.role().is_some_and(|role| MARGINS.contains(&role))
+    }
+
+    /// Whether a master shows a margin of its slides here: in the placeholder for it, or where one of the
+    /// `signs` for its words stands in a text.
+    pub(crate) fn shows(&self, holder: u8, signs: &[u16]) -> bool {
+        let mut text = records(self.parts.text.unwrap_or_default());
+        !self.hidden
+            && (self.role() == Some(holder) || text.any(|record| signs.contains(&record.2)))
     }
 
     /// The records of its text box, and what PowerPoint adds to the shape.
@@ -161,7 +173,7 @@ impl Space {
     }
 }
 
-fn child(holder: &[u8], kind: u16) -> Option<&[u8]> {
+pub(crate) fn child(holder: &[u8], kind: u16) -> Option<&[u8]> {
     records(holder)
         .find(|record| record.2 == kind)
         .map(|record| record.3)

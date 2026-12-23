@@ -725,7 +725,8 @@ fn read(
         None => Vec::new(),
     };
     if let Some(streams) = streams {
-        pages = crate::ppt_tables::apply(&streams, document.one().as_ppt(), &mut ir, &mut spoken);
+        let deck = document.one().as_ppt();
+        pages = crate::ppt_tables::apply(out, &streams, deck, &mut ir, &mut spoken);
         // The cells of tables are told by their text, so its signs are drawn after them.
         for section in &mut ir.sections {
             crate::symbol_fonts::draw(&mut section.elements);
