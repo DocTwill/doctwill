@@ -1665,6 +1665,7 @@ fn write<'p>(
     let mut raised = super::pdf_raised::Raised::default();
     let mut signs = super::pdf_marks::Signs::default();
     let mut titles = super::pdf_titles::Titles::default();
+    titles.look_for(&pdf.bookmarks(super::pdf_titles::MAX_TITLES));
     let mut recovered = Vec::new();
     let mut restored = Vec::new();
     let mut review = Vec::new();
