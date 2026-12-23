@@ -16,7 +16,8 @@ when it was chosen, and what else changed.
 | Shared text | what two passages of one request share stands there once: a window shares its last 32 words with the next one of its file, and excerpts of `ingest()` in one packet can overlap |
 | The model gets | the first passages until 8,000 characters are full, counted without the shared text; the last one is cut there |
 
-Nothing is tuned: each number is common practice or the default on a model's page.
+No number was chosen by a score. Each is common practice or the default on a model's page, but for the 30 passages and the
+8,000 characters: those keep the run short.
 
 ## With another reader
 
@@ -30,8 +31,9 @@ hf download Qwen/Qwen3-Reranker-4B --revision 22e683669bc0f0bd69640a1354a6d0aebc
 python benchmarks/questions/ask.py data/b texts out --search new --encoder harrier --reranker reranker
 ```
 
-`out/work` keeps the vectors and the reranker's scores under the hash of their text, so a run that stopped goes on, and a
-second reader with the same passages costs nothing for them.
+`out/work` keeps the vectors and the reranker's scores under the hash of their text, so a run that stopped goes on.
+`--plain` is for a reader that gives plain text and no Markdown. `out` then holds the requests in the form that
+[questions/README.md](../questions/README.md) goes on with.
 
 ## Files
 
