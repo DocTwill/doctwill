@@ -1793,9 +1793,22 @@ def test_a_sentence_can_end_with_a_number_in_brackets(tmp_path):
     assert doctwill.load(tmp_path / "a.pdf").content.strip() == " ".join(lines)
 
 
-def test_the_items_of_a_list_can_be_amounts(tmp_path):
-    """No word stands behind their numbers."""
-    items = ["(1) Less than $5,000", "(2) $5,000 - $10,000", "(3) $11,000 - $20,000", "(4) $21,000"]
+@pytest.mark.parametrize(
+    "items",
+    [
+        [
+            "(7) broker or dealer in securities",
+            "(8) banking or thrift institution",
+            "(9) trust company",
+            "(10) accountant or accounting firm",
+            "(11) lawyer or law firm",
+        ],
+        ["(1) Less than $5,000", "(2) $5,000 - $10,000", "(3) $11,000 - $20,000", "(4) $21,000"],
+    ],
+    ids=["words", "amounts"],
+)
+def test_items_with_their_numbers_in_brackets_are_apart(tmp_path, items):
+    """None is the value of the one above it, also if no word stands behind its number."""
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     canvas.setFont(FONT, 10)
     for i, item in enumerate(items):
