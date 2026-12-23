@@ -1401,6 +1401,8 @@ impl<'d> Walk<'d> {
                     path.get_or_insert(operands.start);
                 }
                 b"q" if saved.is_full() => {
+                    // What is painted behind it may cover any text of the page.
+                    self.unclear = self.page;
                     self.ends.push((frame, operands.start));
                     break;
                 }
