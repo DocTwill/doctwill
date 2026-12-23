@@ -643,7 +643,8 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     };
     if gap <= threshold && !steps_backward {
         // Modified by DocTwill: a box to tick is a word of its own, however near its label is.
-        return crate::extractors::forms::parted_by_box(&prev.text, &current.text);
+        let (last, next) = (prev.text.chars().next_back(), current.text.chars().next());
+        return crate::extractors::forms::parted_by_box(last, next);
     }
 
     // Hangul syllables form words separated by spaces. Keep the measured

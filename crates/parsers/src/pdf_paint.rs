@@ -9,6 +9,7 @@ use crate::pdf_sheet::Blank;
 use doctwill_core::letters::Letter;
 use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
+    extractors::forms::parted_by_box,
     geometry::{Point, Rect},
     layout::{TextChar, TextSpan, begins, had_room, line_runs_on, runs_on},
     pipeline::converters::{Run, list_sign},
@@ -1382,6 +1383,9 @@ pub(crate) fn space(a: &Bit, b: &Bit) -> &'static str {
     let (left, right) = (a.text.chars().next_back(), b.text.chars().next());
     let gap = (b.x0 - a.x1) / a.em.max(b.em);
     let ideographs = left.is_some_and(cjk) && right.is_some_and(cjk);
+    if parted_by_box(left, right) {
+        return " ";
+    }
     if let Some(on) = goes_on(a, b) {
         return if on { "" } else { " " };
     }

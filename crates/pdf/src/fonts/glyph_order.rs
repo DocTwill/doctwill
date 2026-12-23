@@ -294,18 +294,23 @@ fn are_unicode(glyphs: &[Shown]) -> bool {
 }
 
 impl FontInfo {
+    /// The CID or the byte that a code stands for.
+    pub(super) fn key_of(&self, code: u32, width: usize) -> Option<u16> {
+        let key = u16::try_from(code).ok()?;
+        match (&self.code_to_cid, self.subtype == "Type0") {
+            (Some(encoding), true) => encoding.cid_for_width(key, width),
+            (None, true) if !matches!(self.encoding, Encoding::Identity) => None,
+            _ => Some(key),
+        }
+    }
+
     /// The text of a glyph by its place in a proven order. For use only after
     /// the usual ways and the proof of a blank have failed.
     pub(super) fn text_by_order(&self, code: u32, width: usize) -> Option<String> {
         if self.tex_slots.is_some() {
             return None;
         }
-        let key = u16::try_from(code).ok()?;
-        let key = match (&self.code_to_cid, self.subtype == "Type0") {
-            (Some(encoding), true) => encoding.cid_for_width(key, width)?,
-            (None, true) if !matches!(self.encoding, Encoding::Identity) => return None,
-            _ => key,
-        };
+        let key = self.key_of(code, width)?;
         let order = self.glyph_order.get_or_init(|| GlyphOrder::new(self));
         let order = order.as_ref()?;
         if order.blank == Some(key) {

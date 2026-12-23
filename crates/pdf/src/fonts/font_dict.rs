@@ -517,6 +517,8 @@ pub struct FontInfo {
     signs_by_name: std::sync::OnceLock<HashMap<u8, String>>,
     /// The letters that the font tells, by their pictures.
     pub(super) pictures: std::sync::OnceLock<Option<super::letter_pictures::Pictures>>,
+    /// Whether the name is that of a font of signs.
+    pub(super) is_pictures: bool,
     /// The steps that the document has left to look at the forms of glyphs.
     pub(super) glyph_steps: super::Allowance,
     pub(super) type1_low_slots: u32,
@@ -2202,6 +2204,7 @@ impl FontInfo {
             glyph_order: std::sync::OnceLock::new(),
             signs_by_name: std::sync::OnceLock::new(),
             pictures: std::sync::OnceLock::new(),
+            is_pictures: super::glyph_order::is_pictures(&base_font),
             glyph_steps: doc.glyph_steps.clone(),
             tex_slots,
             standard_tt_gids: StandardTrueTypeGids::None,
@@ -5073,6 +5076,7 @@ impl FontInfo {
             .map(|s| normalize_cjk_radical_forms(&s))
             .map(one_hyphen)
             .map(|s| self.sign_drawn(char_code, s));
+        let result = self.box_drawn(char_code, width, result);
         if let Ok(mut memo) = self.type0_unicode_memo.lock() {
             memo.insert(key, result.clone());
         }

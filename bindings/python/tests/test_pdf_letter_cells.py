@@ -27,8 +27,9 @@ CODE = [
 TEXT = "In the text a b c d e stay letters, and i j k l too."
 
 
-def pdf(path, content):
-    widths = " ".join(str(WIDTHS.get(chr(code), 556)) for code in range(32, 127))
+def pdf(path, content, damaged=None):
+    told = WIDTHS | (damaged or {})
+    widths = " ".join(str(told.get(chr(code), 556)) for code in range(32, 127))
     font = f"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 32/LastChar 126/Widths[{widths}]"
     objects = [
         "<</Type/Catalog/Pages 2 0 R>>",
@@ -101,6 +102,17 @@ def test_words_spread_over_cells_are_read_as_words(tmp_path, room, cell):
         assert line in text, text
     passages = " ".join(" ".join(p["text"] for p in next(iter(doctwill.ingest(path))).chunks).split())
     assert "struct { width, height int }" in passages
+
+
+@pytest.mark.parametrize("far", ["-" + "9" * 44 + " " + "9" * 44, "-100"], ids=["endless", "narrow"])
+def test_a_damaged_move_or_width_does_not_stop_the_reading(tmp_path, far):
+    """Moves without an end, and letters that are narrower than nothing."""
+    head = "BT /F1 10 Tf 12 TL 72 700 Td " + " T* ".join(cells(line, 600, "around") for line in CODE)
+    content = f"{head} T* T* /F1 9 Tf [(z){far}(x)-100(z)-100(x)-100(z)]TJ ET"
+    path = pdf(tmp_path / "damaged.pdf", content, {"x": -500, "z": -500})
+    text = lines(path)
+    for line in CODE:
+        assert line in text, text
 
 
 def test_words_in_another_font_touch_what_follows_them(tmp_path):

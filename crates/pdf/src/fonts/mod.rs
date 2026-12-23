@@ -5,6 +5,7 @@
 //! and ToUnicode CMap parsing for accurate text extraction.
 mod adobe_glyph_list;
 mod blank;
+mod box_glyphs;
 mod cff_glyph;
 
 pub mod cff_ascii;
