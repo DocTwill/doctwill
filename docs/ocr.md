@@ -214,7 +214,7 @@ A format is told by the content of a file, never by its name, so a picture count
 - **JPEG:** baseline, progressive, arithmetic, lossless, 8 to 16 bits a sample, and JPEG-LS. Not read: hierarchical files and JPEG-LS that mixes the samples of its colors.
 - **TIFF:** samples of 1 to 64 bits, whole or floating point, in strips, tiles or planes, as gray, palette, RGB, CMYK, YCbCr or Lab. Packed as PackBits, LZW, Deflate, fax (groups 3 and 4), JPEG (both kinds), JPEG 2000, WebP, Zstandard or LZMA. Not read: LERC, JBIG, SGI log colors and the raw data of cameras.
 - **PSD and PSB:** the merged picture. Not read: several inks without a color mode.
-- **HDR, EXR and PFM** hold light, not steps between black and white. Up to white they look as in other programs. If more than one pixel in a hundred is brighter, the whole range is brought together so that both ends stay visible. Of an EXR file the first layer with colors is read. FITS files and TIFF files with measurements show the lowest value as black and the highest as white.
+- **HDR, EXR and PFM** hold light, not steps between black and white. Up to white they look as in other programs. If more than one pixel in a hundred is brighter, the whole range is brought together so that both ends stay visible. Of an EXR file the first layer with colors is read, in every packing but DWA and HTJ2K. FITS files and TIFF files with measurements show the lowest value as black and the highest as white.
 - **DPX and Cineon:** codes of film density are turned into light.
 - **DICOM:** the first frame, with the window that the file names. Names and dates of patients never reach the output.
 - **DDS:** the largest level of a texture, plain or packed as BC1 to BC7.

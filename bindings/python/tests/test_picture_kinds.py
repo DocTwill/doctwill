@@ -12,9 +12,9 @@ from picture_kinds import files
 from PIL import Image
 
 FILES = files()
-KINDS = [name for name in FILES if not name.endswith(".png")]
+KINDS = [name for name in FILES if not name.endswith(".png") and not name.startswith("not-")]
 #: How far a color may be from the drawing, on average, where the format itself changes it
-FAR = {"half.phm": 1, "hold": 3, "lab": 1, "plain.pfm": 1, "steps": 2, "ten-bits": 1, "webp": 6}
+FAR = {"half.phm": 1, "hold": 3, "lab": 1, "plain.pfm": 1, "steps": 2, "ten-bits": 1, "webp": 6, "whole": 6}
 
 
 class Reader:
@@ -178,6 +178,8 @@ def test_what_is_not_read_is_named_with_its_place():
     for data, name in [
         (b"AT&TFORM\0\0\0\x20DJVUINFO" + bytes(40), "a DjVu document"),
         (b"gimp xcf file\0" + bytes(60), "an XCF picture of GIMP"),
+        (FILES["not-dwa.exr"], "an OpenEXR picture with dwaa compression"),
+        (b"\xff\xd8\xff\xe8\0\x07mrfx\x01" + FILES["near.jls"][2:], "JPEG-LS with mixed colours"),
         (b"II\x1a\0\0\0HEAPCCDR" + bytes(60), "the raw data of a camera"),
         (
             FILES["zstd.tif"].replace(
@@ -206,6 +208,7 @@ def test_a_program_that_holds_an_icon_stays_a_text():
     for text in [
         b"PF 3 open faults\n",
         b"SIMPLE  =  yes\n",
+        b"#?RADIANCE of the lamps\n\nNorth: 12\n",
         b"PG MLK 1968\n",
         b"qoif 12\n",
         b"FORM 7 ILBM\n",
@@ -221,6 +224,28 @@ def test_a_medical_picture_tells_nothing_about_the_patient():
     assert (
         "Muster" not in str(doc.to_dict()) and distance(pixels(doctwill.to_png(named)[0]), drawing("")) < 0.6
     )
+
+
+def test_a_picture_without_any_cover_is_no_empty_page():
+    """Some programs leave zeros in the fourth part of each pixel."""
+    color = pixels(FILES["drawing.png"])[1]
+    codes = b"".join(b"\xff" + color[i : i + 3] + b"\0" for i in range(0, len(color), 3))
+    empty = b"qoif" + struct.pack(">IIBB", 32, 20, 4, 0) + codes + bytes(7) + b"\x01"
+    assert pixels(doctwill.to_png(empty)[0]) == drawing("")
+    # One white pixel with a cover says that the others mean theirs.
+    (png,) = doctwill.to_png(empty[:18] + b"\xff" + empty[19:])
+    assert set(pixels(png)[1]) == {255}
+
+
+def test_a_medical_picture_that_ends_early_says_so():
+    data = FILES["lossless.dcm"]
+    # The packed frame is cut in its middle. The size of its item still says how long it was.
+    start = data.index(b"\xff\xd8\xff")
+    cut = data[: start + (len(data) - start) * 2 // 3]
+    with pytest.raises(doctwill.DocumentError, match="ends early"):
+        doctwill.to_png(cut)
+    doc = doctwill.load_bytes("scan.dcm", cut, ocr=Reader())
+    assert any("ends early" in warning for warning in doc.warnings)
 
 
 @pytest.mark.parametrize("signed", [False, True])

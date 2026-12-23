@@ -84,6 +84,15 @@ fn measured(w: u32, h: u32, channels: usize, data: &[f32]) -> Result<DynamicImag
     workstation::from_bytes(w, h, channels, data.iter().map(step).collect())
 }
 
+/// Whether a header of lines ends with an empty one, and the size of a picture stands behind it.
+pub(super) fn is_hdr(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(64 << 10)];
+    let known = head.starts_with(b"#?RADIANCE") || head.starts_with(b"#?RGBE");
+    known
+        && memchr::memmem::find(head, b"\n\n")
+            .is_some_and(|at| matches!(head.get(at + 2..at + 4), Some([b'+' | b'-', b'X' | b'Y'])))
+}
+
 /// Radiance: a header in text, then rows of three fractions and an exponent, mostly in runs.
 pub(super) fn hdr(bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
     let bad = || invalid("bad Radiance header");
@@ -253,6 +262,18 @@ pub(super) fn exr(bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
         ));
     }
     for header in &meta.headers {
+        use exr::compression::Compression::*;
+        // The library reads DWA with paler colours than the reference does, and what it makes of the
+        // newer kinds is not proven.
+        if !matches!(
+            header.compression,
+            Uncompressed | RLE | ZIP1 | ZIP16 | PIZ | PXR24 | B44 | B44A
+        ) {
+            let name = header.compression.to_string();
+            return Err(Error::Unsupported(format!(
+                "an OpenEXR picture with {name}"
+            )));
+        }
         let size = header.layer_size;
         let side = |n: usize| u32::try_from(n).map_err(invalid);
         check(limits, side(size.width())?, side(size.height())?)?;

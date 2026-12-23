@@ -20,6 +20,9 @@ enum Way {
 }
 
 pub(super) fn dds(bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
+    if bytes.len() < 128 {
+        return Err(invalid("short DDS header"));
+    }
     let field = |at: usize| le32(bytes, at).ok_or_else(|| invalid("short DDS header"));
     let (h, w) = (field(12)?, field(16)?);
     check(limits, w, h)?;
@@ -162,13 +165,6 @@ pub(super) fn dds(bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
                 *v = (u32::from(*v) * 255 / cover).min(255) as u8;
             }
         }
-    }
-    // A texture without any cover is one whose fourth part means something else.
-    if out.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
-        out.as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .for_each(|p| p[3] = 255);
     }
     from_bytes(w, h, 4, out)
 }
