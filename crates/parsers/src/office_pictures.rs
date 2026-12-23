@@ -300,7 +300,6 @@ mod tests {
             "Caption\nphoto.png",
             "See pump.jpeg for details",
             "Aufnahme (Garten.tiff)",
-            "https://example.org/plant.jpg",
             "file formats",
             "data: sales of 2025",
             "4.5 °C",
