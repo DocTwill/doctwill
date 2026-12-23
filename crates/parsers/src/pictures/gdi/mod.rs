@@ -244,8 +244,13 @@ struct Drawing<'a> {
     unread: usize,
     /// The size of the drawing in its pixels.
     frame: Point,
-    /// A clip does not simply hold the whole drawing.
+    /// Something may not show, and nobody can tell what: a crop, or a clip that cannot be read.
     doubt: bool,
+    /// A clip does not simply hold the whole drawing, and whether one cuts off a part of what a brush fills.
+    clipped: bool,
+    cuts: bool,
+    /// The shapes that a brush fills.
+    filled: usize,
     /// The width of the widest line, in pixels, while the words are gathered.
     widest: f32,
     /// Lines from this width on are followed too, because they can hide letters.
@@ -283,6 +288,9 @@ impl<'a> Drawing<'a> {
             unread: 0,
             frame: Point::zero(),
             doubt: false,
+            clipped: false,
+            cuts: false,
+            filled: 0,
             widest: 0.,
             broad: None,
         }
@@ -809,7 +817,9 @@ impl Drawing<'_> {
             unread: self.unread,
             cut,
             hidden,
-            doubt: self.doubt,
+            doubt: self.doubt || self.cuts,
+            clipped: self.clipped,
+            filled: self.filled,
         })
     }
     /// A run of text and where it stands, when the words are gathered. It counts only when it

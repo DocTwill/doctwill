@@ -321,6 +321,21 @@ def test_the_pdf_that_office_for_mac_keeps_in_a_metafile_is_its_text():
     assert reading["model"] == "EMF text records"
 
 
+TITLED = (
+    "BT /F 24 Tf 20 75 Td (Rainfall) Tj ET "
+    "BT /F 9 Tf 20 50 Td (It rains on the hills for nine months of the year.) Tj "
+    "0 -11 Td (Most farms keep the water in ponds for the dry months.) Tj ET"
+)
+
+
+def test_the_title_of_a_drawing_is_no_heading_of_the_document():
+    pdf = one_page_pdf(content=TITLED)
+    assert "# Rainfall" in doctwill.load_bytes("a.pdf", pdf).content
+    doc = doctwill.load_bytes("plan.docx", word(("emf", emf(multiformats(pdf), box(10, 10, 300, 60)))))
+    assert "Before the drawing\n\n**Rainfall**\n\nIt rains on the hills" in doc.content
+    assert not [block for block in doc.blocks if block["kind"] == "heading"]
+
+
 HIDDEN = "The text of a picture is not read: parts of it may be hidden."
 
 

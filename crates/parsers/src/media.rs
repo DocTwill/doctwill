@@ -476,8 +476,9 @@ pub(crate) fn drawn(
         said = &part;
     }
     // Each run of text gives its words only where the drawing surely shows them. A PDF does
-    // not say where its words stand in the drawing, so a clip or a hidden run beside it
-    // leaves only the records' own words.
+    // not say where its words stand in the drawing, so a clip that cuts something off or a hidden
+    // run beside it leaves only the records' own words. Any other clip does so unless the records
+    // fill a shape for each letter of the PDF.
     let (pdf, words) = match said {
         pictures::Said::Pdf(data, words) => (Some(data), words),
         pictures::Said::Lines(words) => (None, words),
@@ -491,11 +492,13 @@ pub(crate) fn drawn(
     let index = out.doc.readings.len();
     let start = out.doc.blocks.len();
     out.reading = Some(index);
+    let shapes = words.clipped.then_some(words.filled);
     let written = match pdf {
-        Some(data) => pdf_text(out, session.options, data, &source),
-        None => Ok(()),
+        Some(data) => pdf_text(out, session.options, data, &source, shapes),
+        None => Ok(true),
     };
-    let written = written.and_then(|()| {
+    let shows = *written.as_ref().unwrap_or(&true);
+    let written = written.and_then(|_| {
         if out.doc.blocks.len() == start && !words.lines.is_empty() {
             out.prose(&words.lines.join("\n"), Kind::Text, source.clone(), None)?;
             return Ok(true);
@@ -519,6 +522,9 @@ pub(crate) fn drawn(
         }
     }
     if out.doc.blocks.len() == start {
+        if !shows {
+            session.drawn_hidden.insert(key);
+        }
         return Ok(());
     }
     // Where it stood before, it did not surely show its words.
@@ -604,13 +610,15 @@ pub(crate) fn drawn_report(out: &mut Builder, session: &mut Session) {
 }
 
 /// The text of the one page of a PDF inside a picture, as the PDF reader writes it,
-/// block by block at the place of the picture. The rows of a table stay together.
+/// block by block at the place of the picture. The rows of a table stay together. Nothing, and `false`, if
+/// the PDF says much more than the `shapes` that the drawing fills beside it can be letters.
 fn pdf_text(
     out: &mut Builder,
     options: doctwill_core::Options,
     data: &[u8],
     source: &Source,
-) -> Result<()> {
+    shapes: Option<usize>,
+) -> Result<bool> {
     let services = crate::Services::default();
     let options = doctwill_core::Options {
         location_markers: false,
@@ -630,13 +638,18 @@ fn pdf_text(
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
             return Err(Error::Io(error));
         }
-        Err(_) => return Ok(()),
+        Err(_) => return Ok(true),
     }
     if inner.doc.metadata.fields.get("page_count") != Some(&serde_json::Value::from(1u64)) {
-        return Ok(());
+        return Ok(true);
     }
     let mut tables = std::mem::take(&mut inner.doc.tables).into_iter().peekable();
     let doc = &inner.doc;
+    // Two letters can be one shape, and a drawing fills others too.
+    let letters = || doc.content.chars().filter(|c| c.is_alphanumeric()).count();
+    if shapes.is_some_and(|shapes| 10 * shapes < 9 * letters()) {
+        return Ok(false);
+    }
     let mut next = 0;
     while let Some(block) = doc.blocks.get(next) {
         if let Some(table) = tables.next_if(|table| table.start_block == next) {
@@ -650,14 +663,21 @@ fn pdf_text(
             // A page keeps such a table as text. Every other document has a record of each.
             doctwill_renderers::grid(out, &crate::pdf::rows(text), Vec::new(), source.clone())?;
         } else if !text.is_empty() {
-            out.block(text, block.kind, source.clone(), block.level)?;
+            if block.kind == Kind::Heading {
+                // The title of a drawing is none of the document around it.
+                let title = text.trim_start_matches('#').replace("**", "");
+                let title = format!("**{}**", title.trim());
+                out.block(&title, Kind::Text, source.clone(), None)?;
+            } else {
+                out.block(text, block.kind, source.clone(), block.level)?;
+            }
             if doc.unescaped.contains_key(&next) {
                 out.escaped();
             }
         }
         next += 1;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// A table of the document inside a picture, with its record.

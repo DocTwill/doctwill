@@ -231,7 +231,9 @@ pub(crate) fn title(texts: &[Text], height: f64) -> Option<(usize, usize)> {
     let largest = others.iter().map(|text| text.largest()).max().unwrap_or(0);
     let above = |text: &&Text| text.seen[3] <= own.seen[1] + SLACK * height;
     let below = |text: &&Text| text.seen[1] < own.seen[1] && share(own.seen, text.seen) > LAID;
-    if others.iter().any(above) && !larger(size, largest, FAR) || others.iter().any(below) {
+    // Two lines in a placeholder for text are what somebody says below that other text.
+    let far = larger(size, largest, FAR) && !(own.body && head.len() > 1);
+    if others.iter().any(above) && !far || others.iter().any(below) {
         return None;
     }
     let alone = others.iter().all(|text| text.lines.is_empty()) && head.len() == own.lines.len();
@@ -390,6 +392,18 @@ mod tests {
             )
         };
         assert_eq!((of(290), of(300)), (None, Some((1, 1))));
+        // Two lines in a placeholder for text are none, however large.
+        let two = |body: bool, many: usize| {
+            let lines = [line("Thank you", 400, false), line("Ask us", 400, false)];
+            let mut head = text([5.0, 30.0, 95.0, 45.0], &lines[..many]);
+            head.body = body;
+            title(
+                &[text(above, &[line("Yearly meeting", 200, false)]), head],
+                HEIGHT,
+            )
+        };
+        assert_eq!(two(true, 2), None);
+        assert_eq!((two(false, 2), two(true, 1)), (Some((1, 2)), Some((1, 1))));
     }
 
     #[test]
