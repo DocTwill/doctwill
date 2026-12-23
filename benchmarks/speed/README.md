@@ -64,7 +64,7 @@ The page that timed 100 files on 15 December 2026 is kept as a [record](../engin
 
 | Engine | Call | Settings and why |
 |---|---|---|
-| DocTwill | `Loader().load(path).content` | Native reader only. `ingest()` is timed as a separate line, `doctwill-ingest`, which gives every passage text. PDFs of four or more pages are read on up to four threads, the caller's among them and never more than the cores (`crates/parsers/src/pdf_ahead.rs`); every other file on one thread. |
+| DocTwill | `Loader().load(path).content` | Native reader only. `ingest()` is timed as a separate line, `doctwill-ingest`, which gives every passage text. PDFs of two or more pages and larger Office files are read on up to four threads, the caller's among them and never more than the cores (`pdf_ahead.rs`, `threads.rs` and `digest.rs` in `crates/parsers/src`); every other file on one thread. |
 | Tika 3.3.1 | `AutoDetectParser`, `BodyContentHandler(-1)`, in one JVM through JPype | OCR off (`NO_OCR`, `skipOcr`). JVM defaults. The pinned jar runs on a complete Temurin 25.0.5.1 runtime, because the runtime that ships with jdk4py lacks `jdk.charsets` and cannot open Word files in Big5 and other extended character sets. Parsing runs on the calling thread; the JVM adds its own threads (garbage collector, compiler), as by default. |
 | Xberg 1.5.5 | `extract(uri)`, Markdown output | OCR off, cache off. Default thread budget, `min(cores, 8)`. |
 | Docling 2.159.0 | `DocumentConverter.convert(path)`, `export_to_markdown()` | Standard PDF pipeline, Heron layout model, accurate TableFormer, OCR off. Threads = physical cores (4 on the AWS `m7i.2xlarge` machines, which have 4 physical cores / 8 SMT vCPUs; the Macs and the Grace machine have no SMT, matching Docling's recommendation and default of 4). Device: CPU or GPU, whichever `run.py device` found faster on 50 development PDFs. With `odfdo` for OpenDocument and LibreOffice on the PATH for DOC, PPT, PPS, XLS and RTF, both of which it needs and does not install. |
@@ -104,13 +104,13 @@ files timed earlier on 22 December were read that way. What is new here:
   so 104,022 were read here. The limit is 300 seconds a file.
 - **Machines.** 100 rented AWS `m7i.2xlarge` (8 vCPU on 4 cores, 32 GiB, no graphics card) in Tokyo, one file at a
   time. A block that was interrupted was read again whole on another machine.
-- **Threads.** Every reader runs in one process with its own default. DocTwill reads PDFs of four or more pages on up to
-  4 threads and every other file on one. Docling gets 4, which is its own default and, as one for each physical core,
-  its own recommendation; it starts LibreOffice for DOC, PPT and XLS. Xberg takes up to 8. Tika parses on one thread,
-  beside the threads of its Java runtime. MarkItDown and PyMuPDF4LLM run models in ONNX Runtime, which by itself takes
-  one thread for each physical core and model. On the 25,350 PDFs from which all got text, this many of the 8 hardware
-  threads were busy on average: `load()` 1.4, `ingest()` 1.4, Tika 1.6, Xberg 1.3, MarkItDown 2.1, Docling 2.8,
-  PyMuPDF4LLM 6.5.
+- **Threads.** Every reader runs in one process with its own default. DocTwill 0.3.2 reads PDFs of four or more pages
+  on up to 4 threads and every other file on one; 0.4.0 does so with PDFs of two or more pages and with larger Office
+  files. Docling gets 4, which is its own default and, as one for each physical core, its own recommendation; it starts
+  LibreOffice for DOC, PPT and XLS. Xberg takes up to 8. Tika parses on one thread, beside the threads of its Java
+  runtime. MarkItDown and PyMuPDF4LLM run models in ONNX Runtime, which by itself takes one thread for each physical
+  core and model. On the 25,350 PDFs from which all got text, this many of the 8 hardware threads were busy on average:
+  `load()` 1.4, `ingest()` 1.4, Tika 1.6, Xberg 1.3, MarkItDown 2.1, Docling 2.8, PyMuPDF4LLM 6.5.
 - **Numbers.** [evaluate.py](evaluate.py) compares two readers over the files from which both got text, and draws the
   blocks again 10,000 times for the interval that holds the middle 95 % of the ratios.
 

@@ -1638,7 +1638,7 @@ def test_the_page_gives_the_threads_that_the_timing_run_recorded_and_no_processo
     (speed / "files").mkdir(parents=True)
     (speed / "plan.json").write_text(json.dumps({"timeout_s": 300}))
     threads = {
-        "doctwill": "PDFs of 4 or more pages on up to 4 threads",
+        "doctwill": "PDFs of 2 or more pages on up to 4 threads",
         "tika": "the JVM's own",
         "markitdown": "library default, no setting",  # as an earlier run recorded it
     }
@@ -1666,7 +1666,7 @@ def test_the_page_gives_the_threads_that_the_timing_run_recorded_and_no_processo
     # a killed call counts the deadline and no processor time: the row would rank nothing true (review, 17 December)
     assert "speed_cpu" not in {x.key for x in build.speed_measures(timed)}
     assert build.threads_line(timed) == (
-        "Threads, as the timing run set them: DocTwill: PDFs of 4 or more pages on up to 4 threads; "
+        "Threads, as the timing run set them: DocTwill: PDFs of 2 or more pages on up to 4 threads; "
         "MarkItDown 0.1.10: library default, no setting, so as installed: its own pool of threads sets its affinity "
         "to all cores, and its processor time is as installed too; Tika 3.3.1: the JVM's own."
     )
