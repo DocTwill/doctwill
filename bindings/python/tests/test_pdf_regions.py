@@ -82,6 +82,27 @@ def test_a_word_painted_apart_leaves_the_columns_above_a_grid(tmp_path, line):
     assert fields(doc.content) == CATCH
 
 
+HARBOUR = ["Quai du Nord", "Mole des Anglais", "Porte du Large", "Bassin a flot"]
+
+
+@pytest.mark.parametrize("figures", [False, True])
+def test_two_columns_of_short_lines_leave_the_sentence_above_them_whole(tmp_path, figures):
+    """The page with a grid was then read from the top, each line a paragraph. The figures of a table that is painted
+    column by column stay beside their names so."""
+    beside = ["1 204", "987", "2 310", "655"] if figures else ["Phare Ouest", "Cale seche", "Pont levant", "Capitainerie"]
+    content = b"".join(t(44, 100 + 13 * i, text) for i, text in enumerate(WEST[:2]))
+    content += b"".join(t(44, 160 + 13 * i, text) for i, text in enumerate(HARBOUR))
+    content += b"".join(t(240, 160 + 13 * i, text) for i, text in enumerate(beside))
+    content += grid(44, 260, [210, 136, 136], CATCH, 18)
+    doc = doctwill.load(page(tmp_path / f"stacks-{figures}.pdf", content))
+    lines = [line for line in doc.content.split("\n") if line and not line.startswith("|")]
+    if figures:
+        assert lines[2:] == [text for row in zip(HARBOUR, beside, strict=True) for text in row]
+    else:
+        assert lines == [" ".join(WEST[:2]), *HARBOUR, *beside]
+    assert fields(doc.content) == CATCH
+
+
 def test_the_cells_of_a_row_that_a_page_cuts_are_no_titles(tmp_path):
     """The end of a table on the next page has no line around it, and larger type than the notes in it."""
     cells = ["Secteur Affaires", "Service commun", "Bureau central", "Proces verbal", "Risque moyen"]

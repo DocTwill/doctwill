@@ -1441,7 +1441,10 @@ fn compose<'a>(
             continue;
         }
         let groups = columns::headed(weave::rows(paint::groups(pieces)));
-        if paint::layered(&groups) || columns::stacked(&groups) {
+        // Beside a ruled table nothing but the reading from the top is left then, which tears every
+        // sentence of two lines. It is better only for the columns of a table, whose rows it keeps.
+        let ruled = !ctx.regions.is_empty();
+        if !ruled && paint::layered(&groups) || columns::stacked(&groups, ruled) {
             return None;
         }
         let groups = heads::topped(groups, ctx.boxes);
