@@ -649,8 +649,9 @@ impl<'a> Reader<'a, '_> {
                 |m: &&Dimensions| rows.contains(&m.start.0) && m.end.0 - m.start.0 < NAMES as u32;
             let names = table.merges.iter().filter(tall);
             let reach = names.map(|m| m.end.0).max().unwrap_or(0);
-            let below = lines[last + 1..].iter();
-            let more = below.take_while(|line| line.row <= reach && header_like(line));
+            let more = (last + 1..lines.len()).take_while(|&at| {
+                lines[at].row <= reach && header_like(&lines[at]) && !only_named(table, at)
+            });
             end = last + 1 + more.count();
             if end == lines.len() {
                 end = last + 1;
@@ -1056,7 +1057,7 @@ impl<'a> Reader<'a, '_> {
         if numbers(at) || header_like(line) && numbers(at - 1) {
             return true;
         }
-        if !header_like(line) || values || self.is_parted(table, at) {
+        if !header_like(line) || values || self.is_parted(table, at) || only_named(table, at) {
             return false;
         }
         if self.tied(table, first, at - 1, at) {
@@ -1484,6 +1485,19 @@ fn parted(table: &Table<'_>, at: usize) -> bool {
 fn merged<'a>(table: &Table<'a>, row: u32, column: u32) -> Option<&'a Cell> {
     let (row, column) = table.spans.over(row, column)?;
     table.sheet.at(row, column)
+}
+
+/// Whether this line and the next one stand beside a label that is merged down and have nothing but a name
+/// each, in the same column, as rows without values do.
+fn only_named(table: &Table<'_>, at: usize) -> bool {
+    let name = |at: usize| {
+        let line = table.lines.get(at)?;
+        let [only] = line.cells else { return None };
+        let mut over = (table.columns.iter()).map(|&column| merged(table, line.row, column));
+        let label = over.next().flatten().is_some();
+        (label && !over.any(|cell| cell.is_some())).then_some(only.column)
+    };
+    name(at).is_some() && name(at) == name(at + 1)
 }
 
 /// The header cell of a column, its own or a merged one.

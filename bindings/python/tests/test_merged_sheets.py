@@ -8,11 +8,12 @@ import pytest
 writer = pytest.importorskip("xlsxwriter")
 
 
-def book(path, rows, merges=(), sheet="Yard", heads=2):
+def book(path, rows, merges=(), sheet="Yard", heads=2, frozen=0):
     """Rows as texts and numbers, None for an empty cell, the first ones in bold. A merged range shows the
     value of its first cell."""
     with writer.Workbook(path) as wb:
         page = wb.add_worksheet(sheet)
+        page.freeze_panes(frozen, 0)
         bold = wb.add_format({"bold": True})
         for r, row in enumerate(rows):
             page.write_row(r, 0, row, bold if r < heads else None)
@@ -715,3 +716,18 @@ def test_a_name_that_comes_again_behind_each_group_belongs_to_it(tmp_path):
     path = book(tmp_path / "c.xlsx", [groups, names, *below(6)], ["A1:A2", "B1:C1", "C2:D2", "E1:F1"])
     ((_, names, *_),) = blocks(path)
     assert names == "Yard | Boats Sign | Boats Price | Boats Price | Ropes Length | Ropes Price"
+
+
+@pytest.mark.parametrize("frozen", [0, 1])
+def test_a_label_over_rows_without_values_makes_no_names_of_them(tmp_path, frozen):
+    rows = [["Goals 1 and 2", "Metric", "Overall", "Small yards", "New yards"]]
+    rows += [[None, metric, None, None, None] for metric in ("Bidders", "Winners", "Visitors")]
+    rows += [["Goal 3", "Spend", 900, 300, 80], ["Goal 3", "Loans", 70, 40, 20]]
+    (block,) = blocks(book(tmp_path / "a.xlsx", rows, ["A1:A4"], heads=1, frozen=frozen))
+    assert block[1] == "Goals 1 and 2 | Metric | Overall | Small yards | New yards"
+    assert [line.split(" | ")[1] for line in block[2:5]] == ["Bidders", "Winners", "Visitors"]
+    # One name over three lines, beside others that are merged down as far.
+    rows = [["Yard", "Loss at a", "Price"], [None, "distance of", None], [None, "10 km", None]]
+    path = book(tmp_path / "b.xlsx", rows + below(3), ["A1:A3", "C1:C3"], heads=3, frozen=3 * frozen)
+    ((_, names, *_),) = blocks(path)
+    assert names == "Yard | Loss at a distance of 10 km | Price"
