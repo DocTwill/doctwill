@@ -889,7 +889,9 @@ impl<'a> Filler<'a> {
             let mut cells = rows.read(text);
             if i < head.start {
                 let (title, all) = title(&cells);
-                own.extend(Some(title).filter(|title| !title.is_empty()));
+                // A text that reaches down is said once.
+                let begins = cells.iter().any(|cell| cell.filled() && cell.row == i);
+                own.extend(Some(title).filter(|title| begins && !title.is_empty()));
                 let mut filled = cells.iter().filter(|cell| cell.filled());
                 whole &= all && !filled.any(|cell| grid.told(cell));
             }
