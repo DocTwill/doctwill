@@ -1,0 +1,145 @@
+"""Letters of DOCX files in the colour of what lies under them: nobody who looks at the page sees them."""
+
+import doctwill
+import pytest
+from test_office_text import listed, paragraph, read, reference, run, table, word
+from test_word_margins import docx, sect
+
+WHITE = '<w:color w:val="FFFFFF"/>'
+BLUE = '<w:color w:val="203864"/>'
+TITLE = '<w:outlineLvl w:val="0"/>'
+
+
+def fill(colour, pattern="clear"):
+    return f'<w:shd w:val="{pattern}" w:color="auto" w:fill="{colour}"/>'
+
+
+def cell(colour, content):
+    return f"<w:tcPr>{fill(colour)}</w:tcPr>{content}"
+
+
+def style(kind, name, more):
+    return f'<w:style w:type="{kind}" w:styleId="{name}"><w:name w:val="{name}"/>{more}</w:style>'
+
+
+STYLES = style("character", "Pale", f"<w:rPr>{WHITE}</w:rPr>") + style(
+    "paragraph", "White", f"<w:rPr>{WHITE}</w:rPr>"
+)
+STYLES += style("paragraph", "Bar", f"<w:pPr>{fill('203864')}</w:pPr><w:rPr>{WHITE}</w:rPr>")
+SEEN = paragraph("SEEN")
+
+
+def test_white_letters_between_words_are_read_as_a_blank():
+    small = run(" i", WHITE + '<w:sz w:val="6"/>')
+    doc = read(word(paragraph(small.join(map(run, ("The", "bridge ", "was", "closed", "."))))))
+    assert doc.content == "The bridge was closed ."
+    assert doc.metadata["hidden_content"] == {"text": 4}
+
+
+NOTE = f'<w:footnote w:id="2">{paragraph(run("SEEN ") + run("LEAK", WHITE))}</w:footnote>'
+
+
+@pytest.mark.parametrize(
+    ("body", "notes"),
+    [
+        (paragraph(run("SEEN") + run(" LEAK one", WHITE) + run(" LEAK two", f"<w:b/>{WHITE}")), ""),
+        (SEEN + paragraph(run("LEAK", WHITE)), ""),
+        (SEEN + paragraph(run("LEAK", '<w:color w:val="FDFDFD"/>')), ""),
+        (SEEN + paragraph(run("LEAK", '<w:rStyle w:val="Pale"/>')), ""),
+        (SEEN + paragraph("LEAK", '<w:pStyle w:val="White"/>'), ""),
+        (SEEN + paragraph(run("LEAK", WHITE), TITLE), ""),
+        (SEEN + listed(run("LEAK", WHITE)), ""),
+        (paragraph(run("SEEN") + reference("footnote", 2)), NOTE),
+        # What lies under the letters is stated.
+        (SEEN + paragraph(run("LEAK", WHITE + '<w:highlight w:val="white"/>')), ""),
+        (SEEN + paragraph(run("LEAK", BLUE), fill("203864")), ""),
+        (
+            table([SEEN, cell("FFFFFF", paragraph(run("LEAK", WHITE)))], [paragraph("Hall"), paragraph("4")]),
+            "",
+        ),
+    ],
+)
+def test_letters_in_the_colour_of_their_ground_stay_out(tmp_path, body, notes):
+    path = tmp_path / "a.docx"
+    path.write_bytes(word(body, styles=STYLES, footnotes=notes))
+    doc = doctwill.load(path)
+    assert "SEEN" in doc.content and "LEAK" not in doc.content and "#" not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 1}
+    [result] = doctwill.ingest(path)
+    records = str(list(result.records()))
+    assert result.hidden_content == {"text": 1} and "SEEN" in records and "LEAK" not in records
+
+
+def test_white_letters_in_heads_and_feet_stay_out(tmp_path):
+    path = tmp_path / "a.docx"
+    parts = {
+        name: (kind, paragraph(run(f"SEEN {kind} ") + run("LEAK", WHITE)))
+        for name, kind in (("h1", "header"), ("f1", "footer"))
+    }
+    refs = (("header", "default", "h1"), ("footer", "default", "f1"))
+    docx(path, paragraph("Body") + sect(*refs, last=True), parts)
+    doc = doctwill.load(path)
+    assert doc.content.count("SEEN") == 2 and "LEAK" not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 2}
+
+
+DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+ANCHOR = f'<w:r><w:drawing><wp:anchor xmlns:wp="{DRAWING}" behindDoc="{{}}"/></w:drawing></w:r>'
+SHAPE = '<w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="position:absolute;{}"/></w:pict></w:r>'
+BOX = '<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" fillcolor="#203864"><v:textbox><w:txbxContent>{}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>'
+FRAME = '<w:framePr w:wrap="around" w:vAnchor="text" w:hAnchor="margin" w:xAlign="right" w:y="1"/>'
+PALE = paragraph(run("SEEN", WHITE))
+BAR = paragraph("Hall", '<w:pStyle w:val="Bar"/>')
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        paragraph(ANCHOR.format(0)),
+        paragraph(SHAPE.format("width:90pt;z-index:251658240")),
+        paragraph("4", FRAME),
+    ],
+)
+def test_what_lies_before_or_beside_the_text_shows_no_white_letters(body):
+    doc = read(word(paragraph("SEEN") + paragraph(run("LEAK", WHITE)) + body))
+    assert "SEEN" in doc.content and "LEAK" not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 1}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A ground of another colour
+        paragraph(run("SEEN", WHITE + fill("203864"))),
+        paragraph(run("SEEN", WHITE + fill("auto", "solid"))),
+        paragraph(run("SEEN", WHITE + fill("FFFFFF", "solid"))),
+        paragraph(run("SEEN", WHITE + '<w:highlight w:val="black"/>')),
+        paragraph(run("SEEN", WHITE + '<w:highlight w:val="black"/>' + fill("FFFFFF"))),
+        paragraph(run("SEEN", WHITE), fill("203864")),
+        paragraph("SEEN", '<w:pStyle w:val="Bar"/>'),
+        table([cell("203864", PALE), cell("FFFFFF", SEEN)], [paragraph("Mainz"), paragraph("4")]),
+        # Something may lie under them, or nobody knows what does.
+        PALE + paragraph(ANCHOR.format(1)),
+        PALE + paragraph(SHAPE.format("width:90pt;z-index:-1")),
+        PALE + paragraph(SHAPE.format("width:90pt")),
+        paragraph(BOX.format(PALE)),
+        table([PALE, paragraph("Hall")], [paragraph("Mainz"), paragraph("4")]),
+        BAR + paragraph(run("SEEN", WHITE), FRAME),
+        # Their edges are drawn, or they are not white.
+        paragraph(run("SEEN", WHITE + "<w:outline/>")),
+        paragraph(run("SEEN", WHITE + "<w:outline/>"), fill("FFFFFF")),
+        paragraph(run("SEEN", '<w:color w:val="F2F2F2"/>')),
+        paragraph(run("SEEN", '<w:color w:val="auto"/>')),
+    ],
+)
+def test_pale_letters_that_may_show_are_read(body):
+    doc = read(word(paragraph("Yards") + body, styles=STYLES))
+    assert doc.content.count("SEEN") == body.count("SEEN")
+    assert "hidden_content" not in doc.metadata
+
+
+def test_white_letters_over_a_picture_of_the_head_are_read(tmp_path):
+    path = tmp_path / "a.docx"
+    head = {"h1": ("header", paragraph(ANCHOR.format(0)))}
+    docx(path, PALE + sect(("header", "default", "h1"), last=True), head)
+    assert "SEEN" in doctwill.load(path).content
