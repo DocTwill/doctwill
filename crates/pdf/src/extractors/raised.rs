@@ -27,6 +27,11 @@ use std::ops::Range;
 /// A raised run stands at least and at most this share of the em of its word
 /// above the base line. A line of text above another is farther off.
 const RAISED: [f32; 2] = [0.1, 0.62];
+/// A number that nothing else explains can stand this high: 1970¹ in files that lift
+/// their notes by a third of a line. It has this much room on its own height at both
+/// sides, in em of its word, for it is no piece of another line.
+const HIGH: f32 = 0.8;
+const ROOM: f32 = 2.0;
 /// The same for a lowered run, below the line.
 const LOWERED: [f32; 2] = [0.06, 0.5];
 /// Its size as a share of that of its word: larger than the words beside an
@@ -44,6 +49,10 @@ const BEHIND: [f32; 2] = [-0.3, 0.16];
 const TOUCH: [f32; 2] = [-0.06, 0.06];
 /// The mark of a note, a word space behind its word.
 const APART: f32 = 0.45;
+/// The number of an address behind the icon that a journal draws at the name.
+const ICON: f32 = 1.5;
+/// Other numbers of such a line of names stand so many em above or below it.
+const LINES: f32 = 3.0;
 /// Where its word begins behind it: "¹ Department" has a space.
 const BEFORE: [f32; 2] = [-0.1, 0.4];
 /// The same where the number opens its line: a tab stands between it and its note.
@@ -56,11 +65,19 @@ const CLEAR: f32 = 0.2;
 /// It is smaller than its text by this much. The number of an equation is not, nor is
 /// that of a pin in a circuit, and both can stand half a line higher than other text.
 const SMALLER: f32 = 0.85;
+/// The number of an item with a bracket is as small as this.
+const ITEM: f32 = 0.8;
 /// And it stands at least this far behind what has its own height, or it is the last
 /// number of a row, such as the price or the page behind a name.
 const ALONE: f32 = 8.0;
-/// The most signs of such a run.
+/// Two lines that stand closer, in em of the smaller one, are one label: "STEP" above
+/// its number, a day above its year, the scale of a chart.
+const STACK: f32 = 1.3;
+const STACKED: [f32; 2] = [0.7, 1.15];
+/// The most signs of such a run, and of one that lists the numbers of references:
+/// 6,8–10,12,15,16,18,27.
 const SIGNS: usize = 16;
+const LISTED: usize = 96;
 /// The most letters of an index. A longer word stands beside an initial or in
 /// another line of a heading.
 const LETTERS: usize = 6;
@@ -88,9 +105,9 @@ const DIGITS: usize = 4;
 /// neighbours within reach; a page that puts more there is no text.
 const TRIES: usize = 48;
 /// Two rows farther apart than this share of the em of their largest letters
-/// have no word and script of each other: [`RAISED`] and [`LOWERED`], and
+/// have no word and script of each other: [`HIGH`] and [`LOWERED`], and
 /// [`LEVEL`] for each of the two runs.
-const CLOSE: f32 = 0.7;
+const CLOSE: f32 = 0.85;
 /// Larger pages are drawings.
 const MAX_RUNS: usize = 60_000;
 
@@ -127,8 +144,9 @@ pub struct Scripts {
     pub parts: Vec<usize>,
     /// In the order of the text.
     pub runs: Vec<Script>,
-    /// The spans of the runs that are signs only: the number of each, the line
-    /// of its word, and its height above that line in em of its own.
+    /// The spans of the runs that are signs only, and those of the numbers that go to the
+    /// line of their note: the number of each, the line of its word, and its height above
+    /// that line in em of its own.
     signs: Vec<(usize, f32, f32)>,
     /// The place of the span of each run behind a word in the page's list, and of
     /// that of the word.
@@ -147,7 +165,8 @@ impl Scripts {
 
     /// Put the signs on the line of their word and note their rise there, as a
     /// file can do it itself (`Ts`). A sign alone on a height of its own is an
-    /// ornament to the readers of the page, and they leave it out.
+    /// ornament to the readers of the page, and they leave it out. The number of a
+    /// note stands on its line already, but only its rise tells that it is one.
     pub(crate) fn settle(&mut self, spans: &mut [TextSpan]) {
         let mut signs = std::mem::take(&mut self.signs);
         if signs.is_empty() {
@@ -159,7 +178,9 @@ impl Scripts {
                 continue;
             };
             let (_, line, rise) = signs[at];
-            if span.text_rise == 0.0 && !span.text.contains(char::is_letter_or_digit) {
+            let moved = (span.bbox.y - line).abs() <= span.font_size * LEVEL;
+            let sign = !span.text.contains(char::is_letter_or_digit);
+            if span.text_rise == 0.0 && (sign || moved) {
                 (span.bbox.y, span.text_rise) = (line, rise);
             }
         }
@@ -601,10 +622,10 @@ fn between(value: f32, [least, most]: [f32; 2]) -> bool {
 }
 
 /// Where a group of this size and height can begin behind a word, if it can
-/// belong to one like this.
-fn fits(group: &Group, first: &Run, word: &Run) -> Option<[f32; 2]> {
+/// belong to one like this. Raised it stands at most `high` em above the line.
+fn fits(group: &Group, first: &Run, word: &Run, high: f32) -> Option<[f32; 2]> {
     let (off, share) = ((first.y - word.y) / word.size, group.size / word.size);
-    let height = between(off, RAISED) || between(-off, LOWERED);
+    let height = between(off, [RAISED[0], high]) || between(-off, LOWERED);
     if !height || share < SIZE[0] {
         return None;
     }
@@ -654,6 +675,53 @@ fn numbers(signs: impl Iterator<Item = char>) -> bool {
     }
 }
 
+/// Whether a number is a piece of a label or of a scale: a line of its size stands close
+/// above or below it.
+fn stacked(runs: &[Run], rows: &Rows, group: &Group) -> bool {
+    let reach = group.size * STACK;
+    let mut near = rows.near(runs[group.runs.start].row, reach, reach);
+    near.any(|row| {
+        let line = &runs[row.clone()];
+        let at = line.partition_point(|run| run.left < group.right);
+        let last = at.checked_sub(1).map(|i| &line[i]);
+        last.is_some_and(|run| run.right > group.left && between(run.size / group.size, STACKED))
+    })
+}
+
+/// Whether one of two runs is white and the other is not: it has a ground of its own, as a
+/// label has.
+fn on_ground(a: &Run, b: &Run) -> bool {
+    let white = |color: Color| color.r.min(color.g).min(color.b) > 1.0 - SHADE;
+    white(a.color) != white(b.color)
+}
+
+/// Whether a run shows the numbers or signs behind the name of an author: 1,2 or a,c or 3*.
+fn affiliation(signs: impl Iterator<Item = char>) -> bool {
+    let text: String = signs.take(SIGNS + 1).collect();
+    let part = |part: &str| {
+        let part = part.trim_matches(|c| "*∗†‡§¶#✉".contains(c));
+        let digits = part.len() <= 2 && part.bytes().all(|c| c.is_ascii_digit());
+        digits || part.len() == 1 && part.bytes().all(|c| c.is_ascii_lowercase())
+    };
+    !text.is_empty() && text.trim_end_matches(',').split(',').all(part)
+}
+
+/// Whether a text goes on from one name to the next: "and John Poe". The number before
+/// it belongs to the name before that.
+fn joins_names(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    matches!(
+        first,
+        "and" | "&" | "und" | "et" | "y" | "e" | "en" | "og" | "och" | "и"
+    )
+}
+
+/// The icon of a register of authors, where the file draws it with letters. "Id." is a
+/// word of notes.
+fn icon(text: &str) -> bool {
+    matches!(text, "ID" | "iD")
+}
+
 /// Whether a run is a phrase: two words, or more, of two letters or more. Each letter
 /// of them can be a run of its own.
 fn phrase(runs: &[Run]) -> bool {
@@ -675,11 +743,52 @@ fn phrase(runs: &[Run]) -> bool {
 }
 
 /// The word that a group belongs to: the one that it touches behind, or else
-/// the one that it stands before.
+/// the one that it stands before. A number that has none can stand higher above the
+/// word before it.
 fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
+    // A height of a plan and a price have more digits, or a fraction.
+    let number = || {
+        let mut long = 0;
+        let sign = |c: char| {
+            long = if c.is_ascii_digit() { long + 1 } else { 0 };
+            long <= 3 && (long > 0 || ",-−–+()[]".contains(c))
+        };
+        signs(runs, group).any(|c| c.is_ascii_digit()) && signs(runs, group).all(sign)
+    };
+    // The letters of an ordinal behind its number: XVIᵉ.
+    let ordinal = |word: &Run| {
+        let letters: String = signs(runs, group).take(3).collect();
+        let last = word.text.split_whitespace().next_back().unwrap_or_default();
+        matches!(
+            &*letters,
+            "e" | "er" | "re" | "o" | "a" | "st" | "nd" | "rd" | "th"
+        ) && !last.is_empty()
+            && (last.bytes().all(|c| c.is_ascii_digit())
+                || last.bytes().all(|c| b"IVXLC".contains(&c)))
+    };
+    let high = || {
+        seek(runs, rows, group, HIGH).filter(|(word, before)| {
+            let own = &rows.rows[runs[group.runs.start].row].1;
+            let (word, room) = (&runs[*word], runs[*word].size * ROOM);
+            let left = runs[own.start..group.runs.start].last();
+            let right = runs[group.runs.end..own.end].first();
+            !before
+                && (number() || ordinal(word))
+                && group.left - word.right <= word.size * BEHIND[1]
+                && left.is_none_or(|run| group.left - run.right > room)
+                && right.is_none_or(|run| run.left - group.right > room)
+        })
+    };
+    let short = || signs(runs, group).take(4).count() < 4;
+    let usual = seek(runs, rows, group, RAISED[1]);
+    usual.or_else(|| (number() || short()).then(high).flatten())
+}
+
+/// The same, for a group that stands at most `high` em above the line of its word.
+fn seek(runs: &[Run], rows: &Rows, group: &Group, high: f32) -> Option<(usize, bool)> {
     let first = &runs[group.runs.start];
     let em = group.size / SIZE[0];
-    let near = || rows.near(first.row, em * LOWERED[1], em * RAISED[1]);
+    let near = || rows.near(first.row, em * LOWERED[1], em * high);
     // An index and an exponent can follow each other: the second one touches
     // the first, and that one the word.
     let link = near().find_map(|row| {
@@ -716,13 +825,18 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
         };
         // The space up to what follows on this line.
         let next = |em: f32| line.get(at).map(|next| (next.left - group.right) / em);
-        // A stop has no mark before it.
-        let rival = line
-            .get(at)
-            .filter(|next| next.text.starts_with(char::is_alphanumeric));
+        // A stop has no mark before it, and neither has the "and" behind a name.
+        let other = |next: &Run| {
+            let named = |(i, _): (usize, bool)| {
+                group.left - line[i].right <= line[i].size * ICON && name(runs, row.start + i)
+            };
+            joins_names(next.text) && last.is_some_and(named)
+        };
+        let bears = |next: &Run| next.text.starts_with(char::is_alphanumeric) && !other(next);
+        let rival = line.get(at).filter(|next| bears(next));
         for (i, before) in sides.into_iter().flatten() {
             let word = &line[i];
-            let Some(behind) = fits(group, first, word) else {
+            let Some(behind) = fits(group, first, word, high) else {
                 continue;
             };
             let (gap, reach) = match before {
@@ -733,8 +847,12 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
                     let clear = first.y - word.y >= word.size * CLEAR;
                     // The next cell of a table has often no letters.
                     let note = word.text.contains(char::is_alphabetic);
-                    let far = gap > BEFORE[1] && small && clear && note;
-                    match far && numbers(signs(runs, group)) && opens(last, word) {
+                    let item = group.size > word.size * ITEM
+                        && signs(runs, group).last().is_some_and(|c| c == ')');
+                    let far = gap > BEFORE[1] && small && clear && note && !item;
+                    let number = || numbers(signs(runs, group));
+                    let piece = || !on_ground(first, word) && stacked(runs, rows, group);
+                    match far && number() && opens(last, word) && !piece() {
                         true => (gap, [BEFORE[0], tab()]),
                         false => (gap, BEFORE),
                     }
@@ -786,10 +904,10 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
                 true => {
                     let opens = |c: char| gap > BEFORE[1] && "“”\"„«»‘([<".contains(c);
                     let begins = |c: char| c.is_alphanumeric() || opens(c);
-                    word.text.starts_with(begins) && mark()
+                    word.text.starts_with(begins) && mark() && !other(word)
                 }
             };
-            let bears = bears && !music(word.text);
+            let bears = bears && !music(word.text) && !icon(word.text);
             let nearer = best.is_none_or(|b| (before, gap.abs()) < (b.0, b.1));
             if (between(gap, reach) || apart) && bears && nearer {
                 best = Some((before, gap.abs(), row.start + i));
@@ -797,6 +915,87 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
         }
     }
     best.map(|(before, _, word)| (word, before))
+}
+
+/// The name of an author before the numbers of a line of names, if an icon stands between:
+/// nothing but a comma or "and" follows them there.
+fn far(runs: &[Run], rows: &Rows, group: &Group, named: &[Option<f32>]) -> Option<usize> {
+    let own = &runs[group.runs.start];
+    if !affiliation(signs(runs, group)) {
+        return None;
+    }
+    let em = group.size / SIZE[0];
+    let mut lines = rows.near(own.row, 0.0, em * RAISED[1]);
+    lines.find_map(|row| {
+        let line = &runs[row.clone()];
+        let next = line.partition_point(|run| run.left < group.left);
+        let mut last = (0..next).rev().take(2);
+        let at = last.find(|i| !icon(line[*i].text))?;
+        let word = &line[at];
+        let gap = (group.left - word.right) / word.size;
+        let ends = |c: char| matches!(c, ',' | ';' | '*');
+        let near = |next: &&Run| next.left - group.right < word.size * PART;
+        let next = line.get(next).filter(near).map(|next| next.text);
+        let and = next.is_some_and(joins_names);
+        let goes_on = next.is_some_and(|text| !text.starts_with(ends)) && !and;
+        let height = (own.y - word.y) / word.size;
+        let fits = between(height, [CLEAR, RAISED[1]])
+            && between(group.size / word.size, SIZE)
+            && between(gap, [APART, ICON]);
+        let word = row.start + at;
+        let others = || and || names(rows, group, own.row, named);
+        (fits && !goes_on && name(runs, word) && others()).then_some(word)
+    })
+}
+
+/// The sign of a letter behind the number of an author, on a height and in a size of its own.
+fn letter(runs: &[Run], rows: &Rows, group: &Group) -> Option<usize> {
+    let row = runs[group.runs.start].row;
+    let reach = group.size * CLEAR;
+    let own = std::iter::once(&rows.rows[row].1);
+    own.chain(rows.near(row, reach, reach)).find_map(|row| {
+        let line = &runs[row.clone()];
+        let next = line.partition_point(|run| run.left < group.right - reach);
+        let gap = (line.get(next)?.left - group.right) / group.size;
+        (line[next].text == "✉" && gap < WITHIN[1]).then_some(row.start + next)
+    })
+}
+
+/// Whether a run ends with a name: a capital or a letter of a script without them begins its
+/// last word, of which the file can write each piece by itself.
+fn name(runs: &[Run], at: usize) -> bool {
+    let mut left = runs[at].left;
+    let before = (0..at).rev().take(TRIES).map_while(|i| {
+        let touches =
+            runs[i].row == runs[at].row && (left - runs[i].right).abs() < runs[at].size * TOUCH[1];
+        left = runs[i].left;
+        touches.then_some(runs[i].text)
+    });
+    let text = runs[at].text.trim_end_matches([',', '.', ' ']);
+    let mut word = String::new();
+    for text in std::iter::once(text).chain(before) {
+        let last = text.rsplit(char::is_whitespace).next().unwrap_or(text);
+        word.insert_str(0, last);
+        if last.len() < text.len() {
+            break;
+        }
+    }
+    let first = word
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() && !c.is_lowercase());
+    first && word.chars().filter(|c| c.is_alphabetic()).nth(1).is_some()
+}
+
+/// Whether this line or one of the next has numbers of this size behind names.
+fn names(rows: &Rows, group: &Group, row: usize, named: &[Option<f32>]) -> bool {
+    let like =
+        |row: usize| named[row].is_some_and(|size| (size - group.size).abs() <= group.size * ALIKE);
+    let (y, reach) = (rows.rows[row].0, group.size / SIZE[1] * LINES);
+    let near = |row: &usize| (rows.rows[*row].0 - y).abs() <= reach;
+    let above = (0..=row).rev().take(TRIES).take_while(near);
+    let below = (row + 1..rows.rows.len()).take(TRIES).take_while(near);
+    above.chain(below).any(like)
 }
 
 /// Whether text of the same size goes on beside a group on its own height. The
@@ -902,7 +1101,13 @@ fn search(
         let signs = || own.iter().flat_map(|run| run.text.chars());
         let ink = signs().filter(|c| !unseen(*c));
         let foreign = |c: char| wide(c) || is_rtl_text(c as u32) || c.is_control();
-        if ink.take(SIGNS + 1).count() > SIGNS
+        let listed = |c: char| c.is_ascii_digit() || ",;-‐–—−()[]".contains(c);
+        let most = if ink.clone().take(LISTED).all(listed) {
+            LISTED
+        } else {
+            SIGNS
+        };
+        if ink.take(most + 1).count() > most
             || !signs().any(|c| c.is_alphanumeric() || sign(c))
             || signs().any(foreign)
             || own.iter().any(|run| music(run.text))
@@ -918,6 +1123,28 @@ fn search(
         }
         for i in group.runs.clone() {
             all[i].base = Some((base, before));
+        }
+        found = true;
+    }
+    // The rows with numbers of the names before them, and the size of these.
+    let mut named: Vec<Option<f32>> = vec![None; rows.rows.len()];
+    for group in &groups {
+        let own = &all[group.runs.start];
+        if let Some((word, false)) = own.base.filter(|(word, _)| own.y > all[*word].y) {
+            if affiliation(signs(&all, group)) && name(&all, word) {
+                named[own.row] = Some(group.size);
+            }
+        }
+    }
+    for group in &groups {
+        if all[group.runs.start].base.is_some() || !close[all[group.runs.start].row] {
+            continue;
+        }
+        let base = far(&all, &rows, group, &named);
+        let base = base.filter(|word| !goes_on(&all, &rows, group, *word));
+        let Some(word) = base else { continue };
+        for i in group.runs.clone().chain(letter(&all, &rows, group)) {
+            all[i].base = Some((word, false));
         }
         found = true;
     }
@@ -1146,14 +1373,32 @@ impl Scripts {
         });
         let rtl = |group: &&Group| signs(runs, group).any(|c| is_rtl_text(c as u32));
         let skip = !(bears || drawn) || items.iter().any(rtl);
+        // Whether a group is the word before another one.
+        let word_of = |group: &Group, script: &Group| {
+            let base = runs[script.runs.start].base;
+            base.is_some_and(|(word, before)| !before && group.runs.contains(&word))
+        };
         for (at, group) in items.iter().enumerate() {
             let own = &runs[group.runs.start];
-            // The number of a note belongs to it across the tab.
-            let last = at
-                .checked_sub(1)
-                .and_then(|i| runs[items[i].runs.start].base);
-            let note = last.is_some_and(|(word, before)| before && group.runs.contains(&word));
-            if group.left - end > own.size * PART && !note {
+            // The number of a note belongs to it across the tab, and that of an author to the
+            // name across the icon, which is no text.
+            let (last, last_but_one) = (at.checked_sub(1), at.checked_sub(2));
+            let note = last
+                .and_then(|i| runs[items[i].runs.start].base)
+                .is_some_and(|(word, before)| before && group.runs.contains(&word));
+            let named = [last, last_but_one]
+                .into_iter()
+                .flatten()
+                .any(|i| word_of(items[i], group));
+            let next = items.get(at + 1);
+            if icon(own.text)
+                && last
+                    .zip(next)
+                    .is_some_and(|(i, next)| word_of(items[i], next))
+            {
+                continue;
+            }
+            if group.left - end > own.size * PART && !note && !named {
                 part = self.close(part);
             }
             end = end.max(group.right);
@@ -1192,7 +1437,15 @@ impl Scripts {
             };
             if goes {
                 let own = runs[group.runs.clone()].iter();
-                self.bases.extend(own.map(|run| (run.span, word.span)));
+                self.bases
+                    .extend(own.clone().map(|run| (run.span, word.span)));
+                if before {
+                    let height = |run: &Run| (run.sequence, word.y, (run.y - word.y) / run.size);
+                    self.signs.extend(own.map(height));
+                }
+            }
+            if before && goes && on_ground(own, word) {
+                continue;
             }
             if word.base.is_some() {
                 // A sign on a sign is part of it.
@@ -1427,7 +1680,7 @@ mod tests {
                 let text = ["word", "2", "−", "a", "(3)", "H", "and so on", "*"][next(8)];
                 let size = [5., 7., 7., 8., 10., 10., 10., 24.][next(8)];
                 let line = [0., 0., 0., 9., 12., 14., 30., 60.][next(8)];
-                let rise = [0., 0., 0.1, 3.6, -1.5, 5., 6.2, 6.8, -5.][next(9)];
+                let rise = [0., 0., 0.1, 3.6, -1.5, 5., 6.2, 6.8, 7.9, -5.][next(10)];
                 let gap = [0., 0., 0.1, 1., 4., -60.][next(6)];
                 parts.push((text, size, rise - line, gap));
             }
@@ -1566,6 +1819,177 @@ mod tests {
         assert_eq!(line(10.8, 5.0), wanted);
         assert_eq!(line(10.8, 3.2), wanted);
         assert_eq!(line(10.8, 2.0), []);
+    }
+
+    #[test]
+    fn a_number_that_nothing_else_explains_can_stand_higher() {
+        let line = |mark, rise, gap| {
+            shown(&page(&[
+                ("mars 1970", 12., 0., 0.),
+                (mark, 7.6, rise, gap),
+                ("; et", 12., 0., 0.),
+            ]))
+        };
+        let wanted = [(true, "1".to_owned(), "mars1970[1]et".to_owned())];
+        assert_eq!(line("1", 7.6, 0.), wanted);
+        let century = page(&[
+            ("aux XVI", 11., 0., 0.),
+            ("e", 9., 7., 0.),
+            ("et", 11., 0., 3.),
+        ]);
+        assert_eq!(shown(&century)[0].2, "auxXVI[e]et");
+        // A letter, a height, a number of the line above and one apart from the word.
+        assert_eq!(line("k", 7.6, 0.), []);
+        assert_eq!(line("62.6", 7.6, 0.), []);
+        assert_eq!(line("1", 10.5, 0.), []);
+        assert_eq!(line("1", 7.6, 4.), []);
+        // Text goes on beside it on its own height.
+        let beside = page(&[
+            ("mars 1970", 12., 0., 0.),
+            ("1", 7.6, 7.6, 0.),
+            ("of 2019", 7.6, 7.6, 10.),
+        ]);
+        assert_eq!(shown(&beside), []);
+        // The index of a letter of the line above.
+        let above = page(&[
+            ("x", 12., 10.6, 0.),
+            ("0", 7., 8.2, 0.),
+            ("or", 12., 0., -15.5),
+        ]);
+        assert_eq!(shown(&above), [(false, "0".into(), "x[0]".into())]);
+    }
+
+    #[test]
+    fn a_list_of_references_can_be_long() {
+        let line = |text| {
+            shown(&page(&[
+                ("in the trials", 10., 0., 0.),
+                (text, 7., 3.6, 0.),
+                (" of", 10., 0., 0.),
+            ]))
+        };
+        let long = "6,8–10,12,15,16,18,27,30,31,33–37,40,42";
+        assert_eq!(line(long)[0].1, long);
+        assert_eq!(line("held in the long summer"), []);
+        assert_eq!(line(&"1,".repeat(60)), []);
+    }
+
+    #[test]
+    fn the_number_of_an_author_can_stand_behind_an_icon() {
+        // Two names, the second with a gap before its number and something behind it.
+        let line = |mark, gap, behind| {
+            let found = shown(&page(&[
+                ("Ann Lee", 10., 0., 0.),
+                ("2,3", 7., 4.4, 0.),
+                (", Tom Roe", 10., 0., 0.),
+                (mark, 7., 4.4, gap),
+                (behind, 10., 0., 0.),
+            ]));
+            found.last().map(|run| (run.1.clone(), run.2.clone()))
+        };
+        let wanted = |mark: &str, line: &str| Some((mark.to_owned(), line.to_owned()));
+        assert_eq!(line("1", 10., ", May"), wanted("1", "AnnLee23TomRoe[1]May"));
+        // Blanks of every kind part the words of a name.
+        for blank in ['\u{a0}', '\u{2009}', '\u{3000}'] {
+            let own = page(&[
+                (&*format!("Ann{blank}Lee"), 10., 0., 0.),
+                ("2", 7., 4.4, 0.),
+                (&*format!(", Tom{blank}Roe"), 10., 0., 0.),
+                ("1", 7., 4.4, 10.),
+            ]);
+            assert_eq!(shown(&own).len(), 2);
+        }
+        assert_eq!(line("1*", 10., " "), wanted("1*", "AnnLee23TomRoe[1]"));
+        assert_eq!(line("1", 10., " and"), wanted("1", "AnnLee23TomRoe[1]and"));
+        // A blank behind a name and nearer to the next word, that word can be no "and".
+        let near = |next| {
+            let spans = page(&[
+                ("Ann Lee", 10., 0., 0.),
+                ("1", 7., 4.4, 3.2),
+                (next, 10., 0., 2.8),
+            ]);
+            shown(&spans)[0].2.clone()
+        };
+        assert_eq!(near("and May"), "AnnLee[1]andMay");
+        // The last line of the column beside it, over a narrow gap.
+        let beside = page(&[
+            ("held by the court", 10., 0., 0.),
+            ("25", 7., 4.4, 9.),
+            ("and adopted", 10., 0., 0.),
+        ]);
+        assert_eq!(shown(&beside)[0].2, "[25]andadopted");
+        let first = page(&[("2", 7., 4.4, 0.), ("and May", 10., 0., 2.8)]);
+        assert_eq!(shown(&first).len(), 1);
+        // It touches a word behind it, it stands too far off, or it is no such number.
+        assert_eq!(line("1", 10., "Harbour"), wanted("1", "[1]Harbour"));
+        assert_eq!(line("1", 18., ", May").unwrap().0, "2,3");
+        assert_eq!(line("1.5", 10., ", May").unwrap().0, "2,3");
+        // No name stands before it, and no other name has a number.
+        let word = page(&[
+            ("Ann Lee", 10., 0., 0.),
+            ("2,3", 7., 4.4, 0.),
+            (", with a margin of", 10., 0., 0.),
+            ("1", 7., 4.4, 10.),
+        ]);
+        assert_eq!(shown(&word).len(), 1);
+        let alone = page(&[("Tom Roe", 10., 0., 0.), ("1", 7., 4.4, 10.)]);
+        assert_eq!(shown(&alone), []);
+        // The file can draw the icon with letters.
+        let drawn = page(&[
+            ("Ann Lee", 10., 0., 0.),
+            ("2,3", 7., 4.4, 0.),
+            (", Tom Roe", 10., 0., 0.),
+            ("ID", 5., 1., 1.),
+            ("1,2", 7., 4.4, 2.),
+            (", May", 10., 0., 0.),
+        ]);
+        let last = shown(&drawn).pop().unwrap();
+        assert_eq!((&*last.1, &*last.2), ("1,2", "AnnLee23TomRoe[12]May"));
+        // The last letter of the name is a run of its own, and the sign of a letter follows.
+        let pieces = page(&[
+            ("Ann Lee", 10., 0., 0.),
+            ("2", 7., 4.4, 0.),
+            (", Tom Puzovi", 10., 0., 0.),
+            ("ć", 10., 0., 0.),
+            ("1", 7., 4.4, 10.),
+            ("✉", 9., 5., 1.),
+            (", May", 10., 0., 0.),
+        ]);
+        let last = shown(&pieces);
+        let last = last[1..].iter().map(|run| (&*run.1, &*run.2));
+        let wanted = [
+            ("1", "AnnLee2TomPuzovic[1]May"),
+            ("✉", "AnnLee2TomPuzovic1[]May"),
+        ];
+        assert_eq!(last.collect::<Vec<_>>(), wanted);
+    }
+
+    #[test]
+    fn the_piece_of_a_label_is_no_number_of_a_note() {
+        let line = |number, size, rise, gap| {
+            page(&[(number, size, rise, 0.), ("Fill the bottle", 10., 0., gap)])
+        };
+        let marked = |spans: &[TextSpan]| shown(spans).len();
+        assert_eq!(marked(&line("3", 7., 3.6, 8.)), 1);
+        // "STEP" above it, and a year below it.
+        for (text, y, size) in [("STEP", 710.6, 6.), ("2021", 700.3, 5.)] {
+            let mut spans = line("3", 7., 3.6, 8.);
+            spans.push(TextSpan {
+                text: text.to_owned(),
+                bbox: Rect::new(70., y, 12., size),
+                font_size: size,
+                sequence: 2,
+                ..Default::default()
+            });
+            assert_eq!(marked(&spans), 0, "{text}");
+        }
+        // White on a ground of its own. It stays on the line of the text.
+        let mut white = line("3", 7., 3.6, 8.);
+        white[0].color = Color::new(1., 1., 1.);
+        assert_eq!(marked(&white), 0);
+        // The number of an item, nearly as large as its text.
+        assert_eq!(marked(&line("3)", 8.3, 3.6, 8.)), 0);
+        assert_eq!(marked(&line("3)", 7., 3.6, 8.)), 1);
     }
 
     #[test]

@@ -74,6 +74,10 @@ def read(tmp_path, *content, **options):
     [
         ([body(b"about 10"), up(b"3"), body(b" cells")], "about 10<sup>3</sup> cells"),
         ([body(b"a field of 25 m"), up(b"2"), body(b" of sand")], "25 m<sup>2</sup> of sand"),
+        (
+            [body(b"in many trials."), up(b"6,8-10,12,15,16,18,27,30,31"), body(b" They say")],
+            "in many trials.<sup>6,8-10,12,15,16,18,27,30,31</sup> They say",
+        ),
         ([body(b"at 1650 cm"), up(b"-1"), body(b" there")], "1650 cm<sup>-1</sup> there"),
         (
             [body(b"with CO"), down(b"2"), body(b" and H"), down(b"2"), body(b"O")],
@@ -101,6 +105,7 @@ def read(tmp_path, *content, **options):
     ids=[
         "power",
         "unit",
+        "references",
         "negative",
         "formula",
         "note",
@@ -250,12 +255,87 @@ def test_a_note_is_no_part_of_the_text_above_it(tmp_path, tab):
     assert begins == [f"<sup>{at}</sup>" for at in (49, 50, 51)], found
 
 
+@pytest.mark.parametrize("gap", [1.5, 5, 14])
+def test_a_short_note_alone_begins_a_paragraph(tmp_path, gap):
+    """Behind a wide space its number goes to the line of the text, but the rise still tells what it is."""
+    lines = [
+        (700, b"the council heard the miller in the winter"),
+        (688, b"and once more the keeper of the bridge"),
+        (500, b"This is another text that stands far below and has two lines"),
+        (488, b"in the letters of all others and it ends here."),
+    ]
+    page = [runs(60, y, (line, 9, 0)) for y, line in lines]
+    text = load(tmp_path, *page, runs(60, 664, (b"12", 6, 3.1), (b"Ibid p. 155", 9, 0, gap))).content
+    assert "of the bridge\n\n<sup>12</sup> Ibid p. 155\n" in text, text
+
+
 def test_the_star_of_a_note_is_no_sign_of_an_item(tmp_path):
     page = runs(60, 700, body(b"The rule says so and the notes below give the source."))
     notes = [b"\\(Miller, Ann. The river.\\)", b"\\(Keeper, Paul. The bridge.\\)"]
     lines = [runs(60, 160 - 14 * at, (b"*", 6, 3.2), (note, 9, 0, 4.5)) for at, note in enumerate(notes)]
     text = read(tmp_path, page, *lines).replace("\\*", "*")
     assert "<sup>*</sup> (Miller, Ann." in text and "<sup>*</sup> (Keeper, Paul." in text, text
+
+
+def ring(x, y, r):
+    """A circle of four curves."""
+    k = 0.5523 * r
+    curves = [(x + r, y + k, x + k, y + r, x, y + r), (x - k, y + r, x - r, y + k, x - r, y)]
+    curves += [(x - r, y - k, x - k, y - r, x, y - r), (x + k, y - r, x + r, y - k, x + r, y)]
+    return b"0.5 w %g %g m %s s" % (x + r, y, b" ".join(b"%g %g %g %g %g %g c" % c for c in curves))
+
+
+@pytest.mark.parametrize("drawn", [True, False])
+def test_the_number_of_a_step_in_a_circle_is_no_note(tmp_path, drawn):
+    step = runs(90, 650, up(b"3"), (b"Fill the bottle with warm water.", BODY, 0, 12))
+    text = read(
+        tmp_path,
+        runs(72, 700, body(b"Take the bottle out of its box and open it.")),
+        *([ring(92, 656.5, 7)] if drawn else []),
+        step,
+    )
+    assert ("3 Fill the" if drawn else "<sup>3</sup> Fill the") in text, text
+
+
+def test_the_number_of_an_author_behind_an_icon_stays_at_the_name(tmp_path):
+    """Journals draw the icon of a register between a name and the number of its address."""
+    names = [body(b"Ann Lee"), up(b"1"), body(b", Tom Roe"), up(b"2", gap=12), body(b", Eva May")]
+    abstract = body(b"The boats of the town lie in the harbour all winter, and all of them are old.")
+    text = read(
+        tmp_path,
+        runs(72, 700, *names, up(b"1,3", gap=12), body(b" and John Poe"), up(b"3", gap=12)),
+        runs(72, 660, up(b"1"), (b"Harbour Hospital, Leeds, UK", BODY, 0)),
+        runs(72, 646, up(b"2"), (b"School of Boats, Hull, UK", BODY, 0)),
+        runs(72, 632, up(b"3"), (b"Pilots of the Town, Hull, UK", BODY, 0)),
+        *(runs(72, 600 - 14 * n, abstract) for n in range(4)),
+    )
+    names = "Ann Lee<sup>1</sup>, Tom Roe<sup>2</sup>, Eva May<sup>1,3</sup> and John Poe<sup>3</sup>"
+    assert names in text, text
+
+
+def test_the_address_behind_an_icon_goes_to_no_other_author(tmp_path):
+    """The area of the link covers the icon and the number."""
+    names = [body(b"Ann Lee"), up(b"1"), body(b", Tom Roe"), up(b"2"), body(b", Eva May")]
+    right = 72 + sum(w(part[0], part[1]) for part in names)
+    text = read(
+        tmp_path,
+        runs(72, 700, *names, up(b"2", gap=12), body(b" and John Poe"), up(b"2")),
+        links=[(right + 1, 698, right + 16, 712, b"https://example.org/eva")],
+    )
+    wanted = "Eva May[<sup>2</sup>](https://example.org/eva) and John Poe<sup>2</sup>"
+    assert "Tom Roe<sup>2</sup>, " + wanted in text, text
+
+
+def test_the_number_of_a_note_can_stand_as_high_as_its_word(tmp_path):
+    """Word processors raise it by six points or by a third of a line: "1970" with note 1 is no year 19701."""
+    lines = [
+        [body(b"Recommande que le Groupe d'experts continue de remplir")],
+        [body(b"son mandat selon les fonctions de mars 1970"), up(b"1", 7.6, 7.6), body(b"; le")],
+        [body(b"cours a eu lieu en juin 1982"), up(b"10", 7.6, 7.6), body(b", et le Groupe en prend note")],
+    ]
+    text = read(tmp_path, *(runs(72, 700 - 13.8 * n, *line) for n, line in enumerate(lines)))
+    assert "de mars 1970<sup>1</sup>; le cours" in text, text
+    assert "en juin 1982<sup>10</sup>, et le Groupe" in text, text
 
 
 @pytest.mark.parametrize(

@@ -13,7 +13,10 @@
 //! It takes no mark, but a space before it: 33 1/3 is no 331/3.
 use crate::pdf_stars::Stars;
 use doctwill_core::{Block, Document, Kind, Source, scripts};
+use doctwill_pdf::PdfDocument;
+use doctwill_pdf::elements::{PathContent, PathOperation};
 use doctwill_pdf::extractors::raised::{Script, Scripts, accent, letters, plain, unseen};
+use doctwill_pdf::geometry::Rect;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -43,6 +46,9 @@ const MAX_LINE: usize = 4096;
 /// or paragraphs with stars they can have.
 const MAX_GAP: usize = 512;
 const MAX_UNITS: usize = 4;
+/// A larger ring in points is no frame of a number. How often a run is held against a ring on one page.
+const FRAME: f32 = 100.0;
+const MAX_FRAMES: usize = 1 << 22;
 
 /// The raised and lowered runs of the pages of a file.
 #[derive(Default)]
@@ -187,6 +193,51 @@ impl Letters {
         at.and_then(|at| self.text.as_bytes().get(at))
             .is_some_and(|byte| *byte != b'\n')
     }
+}
+
+/// Leave out the numbers that stand before a text in a circle or a round box of their own: those of steps
+/// and of parts are no notes.
+pub(super) fn leave_framed(pdf: &PdfDocument, page: usize, runs: &mut Arc<Scripts>) {
+    if !runs.runs.iter().any(|run| run.before) {
+        return;
+    }
+    let framed = pdf.with_paths(page, |paths| {
+        let mut left = MAX_FRAMES;
+        let round = |path: &&PathContent| path.operations.iter().any(curved);
+        let small = |path: &&PathContent| path.bbox.width < FRAME && path.bbox.height < FRAME;
+        let rings: Vec<Rect> = (paths.iter().filter(small).filter(round))
+            .map(|path| path.bbox)
+            .collect();
+        let mut framed = |run: &Script| {
+            left = left.saturating_sub(rings.len());
+            run.before && left > 0 && rings.iter().any(|ring| encloses(ring, &run.bbox))
+        };
+        runs.runs.iter().map(&mut framed).collect::<Vec<_>>()
+    });
+    if let Some(framed) = framed.filter(|framed| framed.contains(&true)) {
+        let mut framed = framed.into_iter();
+        Arc::make_mut(runs)
+            .runs
+            .retain(|_| framed.next() == Some(false));
+    }
+}
+
+fn curved(operation: &PathOperation) -> bool {
+    matches!(operation, PathOperation::CurveTo(..))
+}
+
+/// Whether a drawn ring lies close around a run: `y` is its base line, and its height that of its type.
+fn encloses(ring: &Rect, run: &Rect) -> bool {
+    let size = run.height;
+    let (right, top) = (ring.x + ring.width, ring.y + ring.height);
+    let middle = (ring.x + ring.width * 0.5) - (run.x + run.width * 0.5);
+    ring.x < run.x
+        && right > run.x + run.width
+        && ring.y < run.y
+        && top > run.y + size * 0.7
+        && ring.width < run.width + size * 2.2
+        && ring.height < size * 2.6
+        && middle.abs() < size * 0.5
 }
 
 impl Raised {
@@ -396,13 +447,27 @@ fn twin(page: &Scripts, run: &Script, at: usize) -> bool {
     here.any(|other| kind(other) == kind(run) && other.shown == run.shown)
 }
 
-/// Whether these letters are all that a cell or a line of the content holds.
+/// Whether these letters are all that a cell or a line of the content holds. A mark around them is no edge
+/// of a cell.
 pub(crate) fn whole(content: &str, found: &Letters, range: Range<usize>) -> bool {
     let before = &content[..found.places[range.start]];
-    let before = before.trim_end_matches(|c: char| !c.is_alphanumeric() && !"|\n>".contains(c));
+    let bare = |text: &'_ str| {
+        text.trim_end_matches(|c: char| !c.is_alphanumeric() && !"|\n>".contains(c))
+            .len()
+    };
+    let before = &before[..bare(before)];
+    let inner = ["<sup>", "<sub>"]
+        .iter()
+        .find_map(|mark| before.strip_suffix(mark));
+    let before = inner.map_or(before, |inner| &inner[..bare(inner)]);
     let last = found.places[range.end - 1];
     let after = &content[end_of(content, last)..];
-    let after = after.trim_start_matches(|c: char| !c.is_alphanumeric() && !"|\n<".contains(c));
+    let sign = |c: char| !c.is_alphanumeric() && !"|\n<".contains(c);
+    let after = after.trim_start_matches(sign);
+    let inner = ["</sup>", "</sub>"]
+        .iter()
+        .find_map(|mark| after.strip_prefix(mark));
+    let after = inner.map_or(after, |inner| inner.trim_start_matches(sign));
     (before.is_empty() || before.ends_with(['|', '\n', '>']))
         && (after.is_empty() || after.starts_with(['|', '\n', '<']))
 }

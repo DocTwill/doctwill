@@ -17615,7 +17615,7 @@ impl PdfDocument {
 
     /// Modified by DocTwill: look at the paths of a page, which are kept for the next one who asks
     /// for them.
-    pub(crate) fn with_paths<T>(
+    pub fn with_paths<T>(
         &self,
         page_index: usize,
         look: impl FnOnce(&[crate::elements::PathContent]) -> T,
