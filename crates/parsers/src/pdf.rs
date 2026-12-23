@@ -2201,9 +2201,8 @@ fn write<'p>(
                     reflowed.push(page);
                 }
                 let view = grown.as_deref().unwrap_or(view);
-                let beside = (!pdf.follows_tags(i))
-                    .then(|| gutters::recover(pdf, i, &spans, view, painted.as_deref()))
-                    .flatten();
+                let tags = pdf.follows_tags(i);
+                let beside = gutters::recover(pdf, i, &spans, (view, tags), painted.as_deref());
                 // The accents of its letters are put back again.
                 let beside = beside.filter(|(text, _)| {
                     let new = super::pdf_accents::attach(pdf, i, text);
