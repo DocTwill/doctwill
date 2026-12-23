@@ -127,6 +127,7 @@ NOT_SHOWN = {
     "rims that nobody can tell from the paper": _white(HIDDEN) + "0.98 G 0.3 w\n" + draw(HIDDEN, "S"),
     "rims under a box": _white(HIDDEN) + RED + draw(HIDDEN, "S") + "1 g 60 590 300 24 re f 0 g\n",
     "rims under a picture": _white(HIDDEN) + RED + draw(HIDDEN, "S") + PICTURE,
+    "rims of other words that end alike": _white("STAKE THE SLEAK") + RED + draw("NTAKE OHE NLEAK", "S"),
     "rims that a clip cuts away": f"{_white(HIDDEN)}q 72 500 200 20 re W n\n{RED}{draw(HIDDEN, 'S')}Q\n",
     "no rims": _white(HIDDEN),
 }

@@ -127,10 +127,12 @@ impl Traced {
             };
             let points = run.points.as_deref().unwrap_or_default();
             let mut read = Vec::with_capacity(run.count);
+            let mut fine = Vec::with_capacity(run.count);
             run.kind.write(walk.operands(run), |glyph| {
                 let shows = points.get(read.len()).copied().unwrap_or_default();
-                if shows.count_ones() >= ENOUGH {
+                if shows.count_ones() >= ENOUGH || run.kind.blank(&glyph) {
                     read.push(false);
+                    fine.push(true);
                     return;
                 }
                 let key = (std::ptr::from_ref(font), glyph.value, glyph.code.len());
@@ -147,7 +149,14 @@ impl Traced {
                     drawn(outlines, &lines, along, walk)
                 });
                 read.push(drawn);
+                fine.push(drawn);
             });
+            // The outlines of a part of a word are those of another one.
+            for word in run.words(walk.operands(run)) {
+                if fine[word.clone()].contains(&false) {
+                    read[word].fill(false);
+                }
+            }
             found.insert(index, read);
         }
         found
