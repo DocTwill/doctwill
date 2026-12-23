@@ -19,6 +19,7 @@ mod raised;
 mod records;
 mod rows;
 mod scripts;
+mod styled;
 mod symbols;
 mod turns;
 
@@ -60,6 +61,10 @@ pub(super) struct Labels {
     marks: old_lists::Marks,
     /// Walk the text even if the file needs nothing else from it.
     thorough: bool,
+    /// Leave out what the styles say about bold and italic letters.
+    plain: bool,
+    /// How many bytes the labels may take.
+    available: usize,
     /// What left the text because the shared reader would take too long with it, or why it must not see
     /// the file at all.
     calmed: Vec<String>,
@@ -69,6 +74,8 @@ pub(super) struct Labels {
 /// The stream with the text as the shared reader gets it.
 struct Private {
     text: Vec<u8>,
+    /// The stream with the tables that belongs to it, if that is another one.
+    tables: Option<styled::Tables>,
     withheld: records::Withheld,
     /// Its changed pages, if they are only lighter. The finished document is the same without them.
     lighter: Option<Vec<lighter::Change>>,
@@ -88,8 +95,16 @@ struct Story {
 }
 
 impl Labels {
-    pub(super) fn read(bytes: &[u8], mut available: usize) -> Self {
-        let mut labels = Self::default();
+    pub(super) fn read(bytes: &[u8], available: usize) -> Self {
+        Self::of(bytes, available, false)
+    }
+
+    fn of(bytes: &[u8], mut available: usize, plain: bool) -> Self {
+        let mut labels = Self {
+            plain,
+            available,
+            ..Self::default()
+        };
         if labels.collect(bytes, &mut available).is_none() {
             return Self {
                 pages: labels.pages,
@@ -146,16 +161,28 @@ impl Labels {
         let boxed = [0x64, 0x68].map(|at| long(&doc, at).unwrap_or(0)) != [0, 0];
         // Until the walk below has seen all of the text.
         self.boxes.unchecked = boxed;
-        let Ok(table) = file.open_stream(name) else {
+        let Ok(mut table) = file.open_stream(name) else {
             self.conflict = records::may_hide(&doc, &[]);
             return None;
         };
         let looks = heads::Looks::read(&mut doc, &table);
         let settled = looks.as_ref().is_some_and(|looks| looks.settled);
         self.thorough |= looks.as_ref().is_some_and(heads::Looks::differ);
-        self.looks = looks;
         let settled = scripts::settle(&mut doc, &table).unwrap_or(false) | settled;
+        // Of the file as it is. The private copy can have others.
         self.pages = dense::Pages::read(&doc, &table, name).unwrap_or_default();
+        // A stream that breaks off takes no more pages at its end, and hidden words would stay.
+        let (whole, length) = (file.truncated_streams().is_empty(), table.len());
+        self.looks = looks;
+        let weights = self
+            .looks
+            .as_mut()
+            .map(|looks| std::mem::take(&mut looks.weights));
+        let styled = weights
+            .filter(|_| whole && !self.plain)
+            .and_then(|weights| styled::Pages::read(&doc, &table, weights))
+            .and_then(|pages| pages.apply(&mut doc, &mut table));
+        let settled = settled || styled.is_some();
         (self.even, self.title_pages) = records::margins(&doc, &table);
         let may_hide = records::may_hide(&doc, &table);
         let expanded = records::expand_visible_fields(&mut doc, &table) | settled;
@@ -170,7 +197,7 @@ impl Labels {
             && notes.references.is_empty()
             && !self.thorough
         {
-            self.keep(doc, &table, Default::default(), expanded);
+            self.keep(doc, (&table, length), Default::default(), expanded);
             return Some(());
         }
         let mut lists = levels::Lists::from_table(&doc, &table);
@@ -244,7 +271,7 @@ impl Labels {
             self.conflict = withheld.conflict;
             notes.stand_in(&mut doc, &table);
             self.notes = notes;
-            self.keep(doc, &table, withheld, expanded);
+            self.keep(doc, (&table, length), withheld, expanded);
         } else {
             // One unreadable record stops the whole walk. Nothing was
             // withheld then, so do not stay silent about hidden words.
@@ -255,7 +282,7 @@ impl Labels {
                     self.limit = Some(turns::limit());
                 }
             } else {
-                self.keep(doc, &table, Default::default(), expanded);
+                self.keep(doc, (&table, length), Default::default(), expanded);
             }
             if numbered {
                 return None;
@@ -286,6 +313,7 @@ impl Labels {
         if language.is_some() || expanded || withheld.any || calmer {
             self.text = Some(Private {
                 text: doc,
+                tables: None,
                 withheld,
                 lighter: None,
                 pages: None,
@@ -302,17 +330,19 @@ impl Labels {
         !self.calmed.is_empty()
     }
 
-    /// Keep the changed stream for `conceal`.
+    /// Keep the changed stream for `conceal`. The other one had `length` bytes before.
     fn keep(
         &mut self,
         mut doc: Vec<u8>,
-        table: &[u8],
+        (table, length): (&[u8], usize),
         withheld: records::Withheld,
         expanded: bool,
     ) {
-        let left = |doc: &[u8]| dense::Pages::read(doc, table, records::table_name(doc)?);
+        let name = records::table_name(&doc).unwrap_or_default();
+        let left = |doc: &[u8]| dense::Pages::read(doc, table, name);
+        let tables = styled::Tables::of(name, length, table);
         let calmer = self.settle(turns::calm(&mut doc, table));
-        if calmer && !self.pages.empty() {
+        if (calmer || tables.is_some()) && !self.pages.empty() {
             self.pages = left(&doc).unwrap_or_default();
         }
         let symbols = symbols::Symbols::mark(&mut doc, table);
@@ -327,6 +357,7 @@ impl Labels {
             let pages = pages.then(|| left(&doc).unwrap_or_default());
             self.text = Some(Private {
                 text: doc,
+                tables,
                 withheld,
                 lighter: (!needed).then_some(lighter),
                 pages,
@@ -340,16 +371,31 @@ impl Labels {
             return Err(limit);
         }
         if let Some(private) = self.text.take() {
-            let Private { text, withheld, .. } = private;
+            let Private {
+                text,
+                tables,
+                withheld,
+                ..
+            } = private;
             let mut replace = || {
                 let mut copy = bytes.clone();
                 if old::flat(&text) {
                     copy.as_mut_slice().write_all(&text)?;
                 } else {
                     let mut file = cfb::CompoundFile::open(Cursor::new(&mut copy))?;
+                    if let Some(tables) = &tables {
+                        tables.put(&mut file)?;
+                    }
                     let mut stream = file.open_stream("/WordDocument")?;
                     stream.write_all(&text)?;
                     stream.flush()?;
+                    drop(stream);
+                    drop(file);
+                    if let Some(tables) = &tables
+                        && !tables.stand(&copy, &text)
+                    {
+                        return Err(std::io::Error::other("a damaged table of sectors"));
+                    }
                 }
                 *bytes = copy;
                 std::io::Result::Ok(())
@@ -362,6 +408,12 @@ impl Labels {
                     crate::visibility::left_out(out, "text", withheld.count);
                     self.calmed.drain(..).for_each(|said| out.warn(said));
                     true
+                }
+                // The container is damaged and has no room for more. Without the looks of the styles, it
+                // needs none.
+                None if tables.is_some() => {
+                    *self = Self::of(bytes, self.available, true);
+                    return self.conceal(bytes, out);
                 }
                 None if !self.calmed.is_empty() => return Err(turns::limit()),
                 None => {
