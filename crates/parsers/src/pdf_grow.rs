@@ -983,7 +983,7 @@ mod tests {
             format!("{above}{fields} {below}"),
             format!("{above}{fields}\n\n{below}"),
         ] {
-            let (text, _) = place(&view, &[table(&ships)]).unwrap();
+            let (text, _) = place(&view, &[table(&ships)], false).unwrap();
             assert_eq!(
                 text.replace("\n\n\n", "\n\n"),
                 format!("{above}{rows}{below}\n").replace("\n\n\n", "\n\n")
@@ -991,9 +991,9 @@ mod tests {
         }
         // Not within bold words, nor in a page that is read from the left.
         let bold = format!("{above}{} {below}**", fields.replace("5,275", "**5,275"));
-        assert!(place(&bold, &[table(&ships)]).is_none());
+        assert!(place(&bold, &[table(&ships)], false).is_none());
         let latin = "2019 2018\nBoats ........ 1,204 988\nCrews ........ 77 — All boats are blue.";
-        assert!(place(latin, &[table(&FLEET)]).is_none());
+        assert!(place(latin, &[table(&FLEET)], false).is_none());
     }
 
     #[test]
