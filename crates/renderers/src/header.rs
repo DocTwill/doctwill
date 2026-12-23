@@ -879,7 +879,19 @@ impl<'a> Lines<'a> {
             body = values(names + 1);
         }
         let last = body.unwrap_or(lines.len());
-        let rows = || (first..last).filter(|&row| lines[row].len() > 1 && self.can_name(row));
+        // Names stand above values, or groups of them beside names that reach down.
+        let names = |row: usize| {
+            let line = self.own(row);
+            let groups =
+                line.iter().any(|cell| cell.spans()) && line.iter().any(|cell| cell.bottom > row);
+            groups || self.stands_out(row)
+        };
+        let fields =
+            |row: usize| row + 1 < lines.len() && self.fields(row, row + 1) && names(row + 1);
+        let rows = || {
+            let rows = (first..last).filter(|&row| lines[row].len() > 1 && self.can_name(row));
+            rows.filter(|&row| !fields(row))
+        };
         let score = |row: usize| {
             let above: Vec<_> = self.above(row, last).map(|(_, what)| what).collect();
             let count = |kind| above.iter().filter(|&&what| what == kind).count();
@@ -1818,6 +1830,7 @@ impl<'a> Lines<'a> {
         while let Some(row) = above(top)
             && head - row < DEPTH
             && (self.groups(row, top) || self.heads(row, top) || self.numbers(row, top))
+            && !self.fields(row, top)
         {
             top = row;
         }
@@ -1891,7 +1904,12 @@ impl<'a> Lines<'a> {
             .filter(|&(column, what)| column > 0 && what == Above::Name);
         let apart = match line[..] {
             [] => return false,
-            [only] => only.column > 0 && (only.spans() || self.repeats(below)),
+            [only] => {
+                // One over all that stands below it is the title, also where the first columns are empty.
+                let inside = |cell: &Cell| only.column <= cell.column && cell.right <= only.right;
+                let title = || self.cells[below..].iter().flatten().all(inside);
+                only.column > 0 && (only.spans() || self.repeats(below)) && !title()
+            }
             _ => {
                 !starts(row)
                     || !starts(below)
@@ -1900,6 +1918,33 @@ impl<'a> Lines<'a> {
             }
         };
         apart && !self.notes(row) && self.can_name(row)
+    }
+
+    /// Whether a row above the names has nothing but fields of a form, as `as of | 31.12.2025` is one: right before
+    /// each date or number stands its label, above a name, and it is no group of names. One over all names behind the
+    /// label is none either if the row above has a label and its value in the same places. Groups can have a field
+    /// beside them.
+    fn fields(&self, row: usize, below: usize) -> bool {
+        let line = self.own(row);
+        let places = |line: &[&Cell]| -> Vec<_> {
+            line.iter().map(|cell| (cell.column, cell.right)).collect()
+        };
+        let mut above = (0..row).rev().map(|row| self.own(row));
+        let above = above.find(|line| !line.is_empty());
+        let again = line.len() == 2 && above.is_some_and(|above| places(&above) == places(&line));
+        let field = |at: usize| {
+            let label = at.checked_sub(1).map(|at| line[at]).filter(|label| {
+                label.kind == Shown::Text
+                    && label.bottom == row
+                    && label.right + 1 == line[at].column
+            });
+            label.is_some_and(|label| over(&self.cells[below], label.column).is_some())
+                && (again || self.under(line[at], below).count() < 2)
+        };
+        let value = |&at: &usize| matches!(line[at].kind, Shown::Date | Shown::Number);
+        let group = |cell: &&Cell| cell.kind == Shown::Text && self.under(cell, below).count() > 1;
+        let mut values = (0..line.len()).filter(value).peekable();
+        values.peek().is_some() && !line.iter().any(group) && values.all(field)
     }
 
     /// A cell above the row `next`, or a name.

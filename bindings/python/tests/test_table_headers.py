@@ -875,6 +875,41 @@ def test_names_can_be_said_again_in_a_second_row(tmp_path):
     assert of_merged(tmp_path, [bold(*names[0]), names[1], *words])[1] == [1]
 
 
+def test_fields_of_a_form_above_the_names_are_no_groups_of_them(tmp_path):
+    def rows(first, *numbers):
+        return [[f"{first} {n}", *(f"{n}{k}" for k in numbers)] for n in range(1, 6)]
+
+    names = ["Assets", "Line", "Opening", "Closing"]
+    dated = [["", "as of", "2025-12-31", "(day)"], names, *rows("Ship", 1, 134, 569)]
+    assert of_merged(tmp_path, dated)[1] == [2]
+    between = [["For", "2025-01-01", "to", "2025-12-31"], names, *rows("Ship", 1, 134, 569)]
+    assert of_merged(tmp_path, between)[1] == [2]
+    plan = [["Version", ("23", 3, 1)], ["Published", ("30.12.2024", 3, 1)], names, *rows("Ship", 1, 134, 569)]
+    assert of_merged(tmp_path, plan)[1] == [3]
+    groups = [["", "Period from", "2025-01-01", "to", "2025-03-31", ""]]
+    groups += [[("Way", 1, 2), ("Letters", 5, 1)], [str(n) for n in range(1, 6)]]
+    assert of_merged(tmp_path, [*groups, *rows("Post", 1, 3, 5, 6, 8)])[1] == [2, 3]
+    # Dates over the names of their columns are groups.
+    years = [["Assets", ("31.12.2025", 2, 1), ("31.12.2024", 2, 1)], ["", "EUR", "%", "EUR", "%"]]
+    assert of_merged(tmp_path, [*years, *rows("Ship", 134, 5, 569, 6)])[1] == [1, 2]
+    whole = [[("District", 1, 2), ("2023-04-30", 3, 1)], ["New", "Longer", "Total"], *rows("Hook", 1, 2, 3)]
+    assert of_merged(tmp_path, whole)[1] == [1, 2]
+
+
+def test_a_date_among_the_names_makes_no_field_of_them(tmp_path):
+    rows = [["Ship", "sold", "in May"], ["Boat", "kept", "in June"], ["Raft", "sold", "in July"]]
+    assert of_merged(tmp_path, [bold("Name", "31.12.2025", "Note"), *rows])[1] == [1]
+
+
+def test_a_text_over_all_that_a_table_holds_is_its_title(tmp_path):
+    names = ["", "Bank", "Code", "Kind"]
+    banks = [["", f"Bank of {name}", f"HR-{n}", "savings"] for n, name in enumerate(MEMBERS, 1)]
+    assert of_merged(tmp_path, [["", ("Register of banks", 3, 1)], bold(*names), *banks])[1] == [2]
+    # Labels stand at the left of the values that a group names.
+    years = [["", ("Price in crowns", 3, 1)], ["", "2020", "2021", "2022"]]
+    assert of_merged(tmp_path, [*years, *([name, "7.1", "7.4", "8.2"] for name in MEMBERS)])[1] == [1, 2]
+
+
 JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:", "Ruler, pencil"]]
 
 
