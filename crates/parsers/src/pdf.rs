@@ -87,6 +87,8 @@ mod several;
 mod side_by_side;
 #[path = "pdf_titled.rs"]
 mod titled;
+#[path = "pdf_turned.rs"]
+mod turned;
 #[path = "pdf_values.rs"]
 mod values;
 #[path = "pdf_weave.rs"]

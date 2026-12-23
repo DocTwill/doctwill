@@ -225,6 +225,108 @@ def test_a_block_apart_below_the_columns_follows_them(tmp_path, count):
     assert order([TITLE], *texts, notes) in key(text), text
 
 
+def test_two_authors_beside_each_other_are_read_before_the_columns(tmp_path):
+    """White across the whole page parts them from the text, so nobody reads a column between the two."""
+    left, right = prose(2, 18, 40)
+    authors = [
+        ["Anna Berger", "School of rivers and bridges", "Town college, Graz"],
+        ["Boris Adler", "Office of the old harbour", "Town council, Linz"],
+    ]
+    content = t(60, 60, TITLE, 18) + beside([left, right], 18, top=150)
+    for x, author in zip((100, 360), authors, strict=True):
+        content += b"".join(t(x, 84 + 11 * n, line) for n, line in enumerate(author))
+    text = doctwill.load(page(tmp_path / "a.pdf", content)).content
+    assert order([TITLE], *authors, left, right) in key(text), text
+
+
+@pytest.mark.parametrize("count", [5, 7])
+@pytest.mark.parametrize("size", [9, 12])
+def test_the_text_beside_the_first_point_of_an_agenda_is_read_before_the_other_points(tmp_path, size, count):
+    """The view goes down all of the points and back up to the text, which was painted in its place."""
+    names = [
+        "THE AIM",
+        "THE STAFF",
+        "WHO CAME TO THE OLD BRIDGE",
+        "THE MAYOR",
+        "THE HARBOUR",
+        "THE TOWN",
+        "THE PLAN",
+    ]
+    points = [f"{n}. {name}" for n, name in enumerate(names[:count], 1)]
+    text, last = prose(2, 18, 9)[0], ["HOW THE YEAR WAS FOR YOU", "SCHOOL", "WHAT YOU DO WELL"]
+    content = t(60, 60, "THE TALK OF THE YEAR", 11, b"F2") + t(470, 60, "Paper 7", 11, b"F2")
+    content += t(60, 90, points[0], size, b"F2")
+    content += b"".join(t(200, 90 + 14 * n + 14 * (n > 6), line, size) for n, line in enumerate(text))
+    content += b"".join(t(60, 243 + 28 * n, line, size, b"F2") for n, line in enumerate(points[1:]))
+    content += b"".join(t(125, 212 + 28 * count + 25 * n, line, 10) for n, line in enumerate(last))
+    found = key(doctwill.load(page(tmp_path / "a.pdf", content)).content).replace(key("Paper 7"), "")
+    assert order(points[:1], text, points[1:], last) in found, found
+
+
+@pytest.mark.parametrize("high", [0, 7])
+@pytest.mark.parametrize("step", [80, 130])
+@pytest.mark.parametrize("count", [3, 4])
+def test_cards_are_read_row_by_row_and_each_of_them_whole(tmp_path, count, step, high):
+    """White from side to side parts the rows, also where every second card stands a little higher."""
+    names = ["The red bridge", "The old harbour", "The quiet road", "The north gate", "The small tower"]
+    content, cards = t(60, 60, TITLE, 18), []
+    for n in range(3 * count):
+        lines = [f"{names[n % 5]} {n + 1}", f"built in {1801 + 7 * n}", "stone and wood"]
+        top = 120 + n // count * step + high * (n % count % 2)
+        for m, line in enumerate(lines):
+            content += t(60 + n % count * 492 / count, top + 11 * m, line)
+        cards.append(lines)
+    text = doctwill.load(page(tmp_path / "a.pdf", content)).content
+    assert order([TITLE], *cards) in key(text), text
+
+
+@pytest.mark.parametrize("turns", [False, True], ids=["in-turn", "by-paragraph"])
+@pytest.mark.parametrize("gap", [12, 30])
+def test_a_law_in_two_languages_is_read_one_after_the_other(tmp_path, gap, turns):
+    """Its paragraphs and its titles begin at the same heights, but no sentence goes on in the other column."""
+    texts, at, top, painted, columns = prose(2, 18, 60), 0, 90, [[], []], [[], []]
+    for n, lines in enumerate([(5, 4), (6, 7), (4, 4), (7, 5), (5, 6)]):
+        if n == 3:
+            for c, title in enumerate(["II. The view of the town", "II. The view of the river"]):
+                painted[c].append(t(60 + 255 * c, top, title, 9, b"F2"))
+                columns[c].append(title)
+            top += 21
+        for c, count in enumerate(lines):
+            part = texts[c][at : at + count]
+            part = [part[0].capitalize(), *part[1:-1], part[-1] + "."]
+            painted[c].append(beside([part if c == n else [] for n in range(2)], 18, top=top))
+            columns[c] += part
+        at += max(lines)
+        top += 11 * max(lines) + gap
+    parts = [part for pair in zip(*painted, strict=True) for part in pair] if turns else sum(painted, [])
+    text = doctwill.load(page(tmp_path / "a.pdf", b"".join(parts))).content
+    assert order(*columns) in key(text), text
+
+
+@pytest.mark.parametrize("pen", ["thin", "wide"])
+def test_a_line_between_two_columns_holds_each_of_them_together(tmp_path, pen):
+    """Two leaflets beside each other have the same titles at the same heights, and are painted row by row."""
+    texts, columns, content = prose(2, 30, 24), [[], []], b"305.5 100 1 610 re f\n"
+    if pen == "wide":
+        # Short strokes of a pen that is as wide as each piece of the line is high.
+        pieces = [(100, 57), (157, 120), (277, 20), (297, 413)]
+        content = b"".join(
+            b"%d w 305.8 %.1f m 306.2 %.1f l S\n" % (h, y + h / 2, y + h / 2) for y, h in pieces
+        )
+    heads = [["The red bridge", "Model A 7"], ["The old harbour", "Model B 12"]]
+    for c, head in enumerate(heads):
+        content += b"".join(t(60 + 261 * c, 110 + 18 * n, line, 12, b"F2") for n, line in enumerate(head))
+        columns[c] += head
+    for n, (top, title) in enumerate([(180, "What it does"), (330, "What it costs")]):
+        for c, text in enumerate(texts):
+            part = [title, *text[8 * n : 8 * n + 5 + n], "a year"]
+            content += t(60 + 261 * c, top, title, 12, b"F2")
+            content += b"".join(t(60 + 261 * c, top + 16 + 11 * m, line) for m, line in enumerate(part[1:]))
+            columns[c] += part
+    text = doctwill.load(page(tmp_path / "a.pdf", content)).content
+    assert order(*columns) in key(text), text
+
+
 def test_a_line_that_ends_with_a_space_gets_no_second_one(tmp_path):
     texts = [[line + " " for line in text] for text in prose(3, 18, 40)]
     content = t(60, 60, TITLE, 18) + beside(texts, 18)
