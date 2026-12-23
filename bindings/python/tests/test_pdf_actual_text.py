@@ -102,9 +102,6 @@ LINES = [
     ),
     # a span that begins inside a word and ends in the next
     (b"(One of) Tj " + actual("fice th") + b"(\xaece th) Tj EMC (en closed) Tj", "One office then closed"),
-    # signs of InDesign for the layout, which no page shows
-    (b"(Pumps: ) Tj " + actual("\x07") + b"() Tj EMC (three new ones) Tj", "Pumps: three new ones"),
-    (b"(Three pumps) Tj " + actual("\x08 ") + b"( ) Tj EMC (4 of them) Tj", "Three pumps 4 of them"),
     # an empty replacement over a glyph that shows
     (b"(Its tow) Tj " + actual("") + b"(n) Tj EMC ( was open) Tj", "Its town was open"),
 ]

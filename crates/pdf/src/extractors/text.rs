@@ -4171,14 +4171,12 @@ struct DrawingState {
 
 /// Added by DocTwill: InDesign names each place where a word may be divided by a soft
 /// hyphen, also two and three of them behind each other. The last one is printed at most.
-/// It names its own signs for the layout too, such as U+0007 where a paragraph is set in
-/// and U+0008 for a tab from the right. No page shows a control character.
 fn one_soft_hyphen(mut text: String) -> String {
     let mut last = ' ';
     text.retain(|c| {
         let again = c == '\u{ad}' && last == c;
         last = c;
-        !again && (!c.is_control() || c.is_whitespace())
+        !again
     });
     text
 }
