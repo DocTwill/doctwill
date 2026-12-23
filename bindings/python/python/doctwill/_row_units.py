@@ -20,6 +20,8 @@ def separate_tables(packets):
     The passage index stays compact. Search a row with its values only when the usual
     projection would make the entire table indistinguishable from another one.
     """
+    if sum(packet.get("kind") == "table" for packet in packets) < 2:
+        return
     groups = {}
     for table in _small(packets):
         groups.setdefault(table.index, []).append(table)
