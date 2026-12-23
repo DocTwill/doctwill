@@ -224,12 +224,24 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
         .map(|(r, _)| r.cells[0].x0)
         .fold(f32::MAX, f32::min);
     // A text that begins in a column of values goes on with one of them, and so does a text behind a
-    // colon that stands right before this column. Dots stand between a label and its values.
+    // colon that stands right before this column. Dots stand between a label and its values. The first
+    // words of a paragraph can stand apart from the others, which then go on over the values.
     let long = |c: &Cell| c.length() > PROSE && !leads(c);
     let before = |c: &Cell| c.x0 - left < edge - c.x0;
+    let words = |l: &Piece| {
+        let count = |kind: fn(char) -> bool| {
+            let letters = l.bits.iter().flat_map(|b| b.text.chars());
+            letters.filter(|c| kind(*c)).count()
+        };
+        count(|_| true) > PROSE && count(char::is_alphabetic) > count(char::is_numeric)
+    };
     let prose = |r: &Row| match &r.cells[..] {
         [text] => long(text) && text.x0 < edge,
-        [sign, text] => long(text) && before(sign) && enumerator(&cell_text(sign)),
+        [first, text] if long(text) => {
+            let sign = before(first) && enumerator(&cell_text(first));
+            let near = text.x0 - first.x1 < 2. * em(r);
+            sign || near && text.lines.iter().any(words) && text.x0 < edge && text.x1 > edge
+        }
         _ => false,
     };
     let over = |r: &Row| r.cells.last().is_some_and(|c| c.x1 > edge);
@@ -248,15 +260,27 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
     if rows[first..=last].iter().filter(told).count() * 3 >= values().count() {
         return 0..rows.len();
     }
+    // The last line of a paragraph can be short. It stands nearer to the others than to the names.
+    let rest = |n: usize| {
+        let far = |n: usize| rows[n].low() - rows[n + 1].low();
+        n > 0 && rows[n].cells.len() == 1 && far(n - 1) < 0.8 * far(n)
+    };
     let (mut from, mut head) = (0, false);
     for (n, row) in rows[..first].iter().enumerate() {
-        if !head && (title(row) || tail(row)) || prose(row) && (!head || over(row)) {
+        if !head && (title(row) || tail(row) || from == n && rest(n))
+            || prose(row) && (!head || over(row))
+        {
             (from, head) = (n + 1, false);
         } else {
             head |= row.cells.len() > 1 && over(row);
         }
     }
-    let end = rows[last + 1..].iter().position(prose);
+    // A note below the values can be short. Its sign stands in the column of the labels, which has no
+    // signs like it.
+    let signs = |r: &Row| enumerator(&cell_text(&r.cells[0]));
+    let listed = || values().filter(|(r, _)| signs(r)).count() * 2 > values().count();
+    let note = |r: &Row| r.cells.len() == 2 && r.cells[1].x0 < edge && signs(r) && !listed();
+    let end = (rows[last + 1..].iter()).position(|r| prose(r) || note(r));
     from..end.map_or(rows.len(), |n| last + 1 + n)
 }
 
