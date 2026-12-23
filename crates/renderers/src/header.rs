@@ -1981,12 +1981,52 @@ impl<'a> Lines<'a> {
             };
             let tall = !left && over(&self.cells[row], 0).is_some();
             let divides = above.last().is_some_and(|line| line.iter().any(split));
-            return tall && divides && !self.notes(row);
+            return tall && divides && !self.notes(row) || self.says_again(row);
         }
         let numbered = self.values[row + 1].first().is_some_and(Option::is_some);
         apart
             || names.iter().any(|&name| name != names[0])
             || numbered && line.len() > 2 && !self.repeats(row)
+    }
+
+    /// Whether a row says something about each of the names right above it but the first ones, as `High | Low`
+    /// below `Najviša | Najniža` does: it has nothing at the left, where the rows below have their labels, and
+    /// no other words stand in its columns.
+    fn says_again(&self, row: usize) -> bool {
+        let Some(above) = row.checked_sub(1).map(|row| self.own(row)) else {
+            return false;
+        };
+        let line = self.own(row);
+        let Some(first) = line.first().filter(|cell| cell.column > 0) else {
+            return false;
+        };
+        let names = &above[above.partition_point(|name| name.column < first.column)..];
+        let same =
+            |(name, cell): (&&Cell, &&Cell)| (name.column, name.right) == (cell.column, cell.right);
+        let word = |cell: &&Cell| {
+            let text = self.text(cell);
+            cell.kind == Shown::Text && !longer(text, LONG) && text.contains(char::is_alphabetic)
+        };
+        let below = &self.cells[row + 1..];
+        let labels = below
+            .iter()
+            .filter(|line| line.first().is_some_and(|cell| cell.column == 0));
+        let words = below
+            .iter()
+            .flatten()
+            .any(|cell| cell.column >= first.column && cell.kind == Shown::Text);
+        // Beside names of the labels, a few texts can be a record without a label.
+        let (least, records) = if names.len() == above.len() {
+            (2, 1)
+        } else {
+            (3, 3)
+        };
+        line.len() >= least
+            && names.len() == line.len()
+            && names.iter().zip(&line).all(same)
+            && line.iter().all(word)
+            && labels.count() >= records
+            && !words
     }
 
     /// The names of a header with several rows, from the outside in: `2024 / Net`. A group without

@@ -860,6 +860,21 @@ def test_words_in_brackets_below_a_name_belong_to_it(tmp_path, names):
     assert of_merged(tmp_path, [*(bold(*row) for row in names), *rows])[1] == [*range(1, len(names) + 1)]
 
 
+def test_names_can_be_said_again_in_a_second_row(tmp_path):
+    names = [["", "Najviša", "Najniža", "Volumen"], ["", "High", "Low", "Volume"]]
+    empty = [["", "-", "-", "-"], ["Total", "", "", ""], ["Bonds", "-", "-", "-"]]
+    assert of_merged(tmp_path, [*(bold(*row) for row in names), *empty])[1] == [1, 2]
+    days = [["No.", "Name", *"12345"], ["", "", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]]
+    people = [[str(n), name, *[""] * 5] for n, name in enumerate(MEMBERS, 1)]
+    assert of_merged(tmp_path, [*(bold(*row) for row in days), *people])[1] == [1, 2]
+    # One record without its first field, above a note
+    record = [["Path", "Page", "Level", "Sheet"], ["", "Base", "L", "QR"], ["No other codes are read.", "", "", ""]]
+    assert of_merged(tmp_path, [bold(*record[0]), *record[1:]])[1] == [1]
+    # Other words stand below: the row can be one of them.
+    words = [["Monday", "calm", "rough", "none"], ["Tuesday", "rough", "calm", "some"]]
+    assert of_merged(tmp_path, [bold(*names[0]), names[1], *words])[1] == [1]
+
+
 JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:", "Ruler, pencil"]]
 
 
