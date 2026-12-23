@@ -110,6 +110,30 @@ def test_joiners_stay_in_the_words_they_spell():
     assert doc.content == words
 
 
+def test_bold_words_and_line_ends_in_the_cells_of_an_answer_are_no_signs_of_the_text():
+    # So a hosted model wrote a table that it read in a picture.
+    answer = (
+        "| Variables | 0 months | *p* value |\n| --- | ---: | ---: |\n"
+        "| **Asthma score** (mean±SD) | 17.36 ± 5.16 | $p=0.002$ |\n"
+        "| **Lung function**<br>PEFR (l/min),<br>(mean±SD) | 297 ± 107 | 0.031** |"
+    )
+    reader = Reader(lambda n: {"text": answer}, markdown=True)
+    doc = doctwill.load_bytes("scan.png", png(page("TABLE")), ocr=reader, include_table_cells=True)
+    assert "| Asthma score (mean±SD) | 17.36 ± 5.16 | $p=0.002$ |" in doc.content
+    assert "| Lung function<br>PEFR (l/min),<br>(mean±SD) | 297 ± 107 |" in doc.content
+    (table,) = doc.to_dict()["tables"]
+    assert table["headers"] == ["Variables", "0 months", "p value"]
+    texts = [cell["text"] for cell in table["cells"] if cell["row"] > 1]
+    assert texts == [
+        "Asthma score (mean±SD)",
+        "17.36 ± 5.16",
+        "$p=0.002$",
+        "Lung function\nPEFR (l/min),\n(mean±SD)",
+        "297 ± 107",
+        "0.031**",
+    ]
+
+
 # When a reading stops
 
 
