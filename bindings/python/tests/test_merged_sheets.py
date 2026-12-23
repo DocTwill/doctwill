@@ -212,6 +212,15 @@ def test_a_block_without_names_repeats_only_headings_and_keeps_places_below_them
     assert "Quay | Hall\nRopes | 31 | Buoys | 41\nNets | 42" in text
 
 
+def test_labels_that_reach_down_fill_the_places_of_a_block_without_names(tmp_path):
+    rows = [["Coast", None, "Harbour", None, "West", "open"], [None] * 5 + ["shut"], [None] * 4 + ["East", None]]
+    rows += [[None] * 5 + ["sold"]]
+    path = book(tmp_path / "a.xlsx", rows, ["A1:B4", "C1:D4"])
+    ((_, *lines),) = blocks(path)
+    left = "Coast | Harbour"
+    assert lines == [f"{left} | West | open", f"{left} | | shut", f"{left} | East", f"{left} | | sold"]
+
+
 def test_a_sign_says_how_far_a_text_reaches_that_is_not_repeated(tmp_path):
     long = "closed because the river has been over its banks since the first days of the month of May"
     rows = [
