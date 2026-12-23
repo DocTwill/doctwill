@@ -20,7 +20,7 @@ mod symbols;
 
 use super::notes::Marks;
 use super::numbering::{CLOSE, OPEN};
-use crate::looks::Run;
+use super::unstyled::Old;
 use doctwill_core::Builder;
 use office_oxide::{
     DocumentIR,
@@ -28,10 +28,7 @@ use office_oxide::{
     ir::{Element, HeaderFooter, InlineContent, List, Paragraph, Section, TextSpan},
 };
 use records::{Part, long, word};
-use std::{
-    collections::HashMap,
-    io::{Cursor, Write},
-};
+use std::io::{Cursor, Write};
 
 const CONFLICT: &str = "Hidden DOC text could not be fully removed. The text may contain words that Word does not show.";
 
@@ -52,8 +49,7 @@ pub(super) struct Labels {
     boxes: boxes::Boxes,
     /// What the file says about each paragraph of the body with text, if that is known.
     said: Option<Vec<guesses::Said>>,
-    /// How the styles for each level of headings look.
-    heads: HashMap<u8, Run>,
+    looks: Option<heads::Looks>,
     /// The shared reader does not read the styles of the file.
     unread: bool,
     /// Walk the text even if the file needs nothing else from it.
@@ -81,7 +77,7 @@ impl Labels {
                 boxes: labels.boxes,
                 even: labels.even,
                 title_pages: labels.title_pages,
-                heads: labels.heads,
+                looks: labels.looks,
                 skipped: true,
                 ..Self::default()
             };
@@ -89,8 +85,11 @@ impl Labels {
         labels
     }
 
-    pub(super) fn heads(&mut self) -> HashMap<u8, Run> {
-        std::mem::take(&mut self.heads)
+    /// How the styles look, if they could be read.
+    pub(super) fn styles(&mut self) -> Option<Old> {
+        self.looks
+            .as_mut()
+            .map(|looks| std::mem::take(&mut looks.styles))
     }
 
     pub(super) fn even(&self) -> bool {
@@ -130,8 +129,11 @@ impl Labels {
             self.conflict = records::may_hide(&doc, &[]);
             return None;
         };
-        self.heads = heads::looks(&doc, &table).unwrap_or_default();
-        let settled = scripts::settle(&mut doc, &table).unwrap_or(false);
+        let looks = heads::Looks::read(&mut doc, &table);
+        let settled = looks.as_ref().is_some_and(|looks| looks.settled);
+        self.thorough |= looks.as_ref().is_some_and(heads::Looks::differ);
+        self.looks = looks;
+        let settled = scripts::settle(&mut doc, &table).unwrap_or(false) | settled;
         self.pages = dense::Pages::read(&doc, &table, name).unwrap_or_default();
         (self.even, self.title_pages) = records::margins(&doc, &table);
         let may_hide = records::may_hide(&doc, &table);
@@ -320,7 +322,8 @@ impl Labels {
         self.pictures.strip(ir, out);
         let marks = self.notes.place(ir);
         self.raised.show(ir);
-        guesses::correct(ir, self.unread, || {
+        let looks = self.looks.take().unwrap_or_default();
+        guesses::correct(ir, self.unread, &looks, || {
             self.said.take().or_else(|| {
                 let mut again = Self {
                     thorough: true,
@@ -480,6 +483,8 @@ impl Story {
 
 struct Slot<'a> {
     content: &'a mut Vec<InlineContent>,
+    /// The style of a paragraph. A heading has none.
+    style: Option<&'a mut Option<String>>,
     list: bool,
     label: Option<String>,
 }
@@ -491,12 +496,22 @@ struct Slots<'a> {
 }
 
 impl<'a> Slots<'a> {
-    fn paragraph(&mut self, content: &'a mut Vec<InlineContent>, list: bool) {
+    fn paragraph(&mut self, p: &'a mut Paragraph, list: bool) {
+        self.line(&mut p.content, Some(&mut p.style), list);
+    }
+
+    fn line(
+        &mut self,
+        content: &'a mut Vec<InlineContent>,
+        style: Option<&'a mut Option<String>>,
+        list: bool,
+    ) {
         let shown = content
             .iter()
             .any(|item| matches!(item, InlineContent::Text(span) if !span.text.trim().is_empty()));
         let slot = Slot {
             content,
+            style,
             list,
             label: None,
         };
@@ -511,8 +526,8 @@ impl<'a> Slots<'a> {
         for element in elements {
             match element {
                 Element::List(list) => self.list(list),
-                Element::Paragraph(p) => self.paragraph(&mut p.content, false),
-                Element::Heading(h) => self.paragraph(&mut h.content, false),
+                Element::Paragraph(p) => self.paragraph(p, false),
+                Element::Heading(h) => self.line(&mut h.content, None, false),
                 Element::Table(table) => {
                     for row in &mut table.rows {
                         for cell in &mut row.cells {
@@ -533,7 +548,7 @@ impl<'a> Slots<'a> {
                 item.content.push(Element::Paragraph(Paragraph::default()));
             }
             if let Some(Element::Paragraph(p)) = item.content.first_mut() {
-                self.paragraph(&mut p.content, true);
+                self.paragraph(p, true);
             }
             if let Some(nested) = &mut item.nested {
                 self.list(nested);

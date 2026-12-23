@@ -65,6 +65,8 @@ pub(super) struct Props {
     pub place: Option<u8>,
     pub removed: bool,
     pub title_page: bool,
+    /// Where the mark of the paragraph stands in the stream.
+    pub mark: u32,
 }
 
 impl Props {
@@ -495,10 +497,15 @@ pub(super) struct Runs(pub Vec<(u32, u32, Props)>);
 
 /// The pages of properties that a PlcfBte names, `None` for one that the stream does not hold.
 pub(super) fn pages<'a>(doc: &'a [u8], index: &[u8]) -> impl Iterator<Item = Option<&'a [u8]>> {
+    page_places(index).map(|at| doc.get(at?..)?.get(..512))
+}
+
+/// Where these pages stand in the stream.
+pub(super) fn page_places(index: &[u8]) -> impl Iterator<Item = Option<usize>> {
     let count = index.len().saturating_sub(4) / 8;
     (0..count).map(move |i| {
         let page = (long(index, (count + 1 + i) * 4)? & 0x3fffff) as usize;
-        doc.get(page.checked_mul(512)?..)?.get(..512)
+        page.checked_mul(512)
     })
 }
 
@@ -511,9 +518,14 @@ fn place(runs: usize, i: usize, para: bool) -> usize {
 /// What a page says about its run `i`, the properties of a paragraph behind the number of its style.
 /// Empty where it says nothing.
 pub(super) fn record(page: &[u8], i: usize, para: bool) -> Option<&[u8]> {
+    page.get(record_place(page, i, para)?)
+}
+
+/// Where that stands on the page.
+pub(super) fn record_place(page: &[u8], i: usize, para: bool) -> Option<Range<usize>> {
     let offset = *page.get(place(page[511].into(), i, para))? as usize * 2;
     if offset == 0 {
-        return Some(&[]);
+        return Some(0..0);
     }
     let mut record = page.get(offset..511)?;
     let mut len = take(&mut record, 1)?[0] as usize;
@@ -526,7 +538,8 @@ pub(super) fn record(page: &[u8], i: usize, para: bool) -> Option<&[u8]> {
             len * 2 - 1
         };
     }
-    take(&mut record, len)
+    let start = 511 - record.len();
+    (len <= record.len()).then_some(start..start + len)
 }
 
 impl Runs {
@@ -908,6 +921,8 @@ pub(super) fn paragraphs(
                 props.inherit(direct);
                 props.table = direct.table;
                 let style = extra.style.or(direct.style).unwrap_or_default();
+                props.style = Some(style);
+                props.mark = fc;
                 if let Some(base) = styles.get(style as usize) {
                     props.inherit(*base);
                 }

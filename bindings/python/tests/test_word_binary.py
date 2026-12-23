@@ -44,14 +44,14 @@ def paragraph_page(ends, records):
 def style_sheet(styles):
     """Paragraph styles, each with the number that Word gives a style of its own and with its stored name. One with
     properties of characters behind these two is a character style, unless the style that it is based on stands
-    between them."""
+    between them. Then properties of paragraphs can stand last."""
     sheet = struct.pack("<10H", 18, len(styles), 10, 1, 91, 15, 0, 0, 0, 0)
     for i, (built_in, name, *more) in enumerate(styles):
-        *base, look = more or [0xFFF, b""]
-        kind = (base[0] << 4 | 1, 2) if base else (0xFFF2, 1)
+        base, look, place = (*(more or [0xFFF, b""]), b"")[:3] if len(more) != 1 else (None, *more, b"")
+        kind = (0xFFF2, 1) if base is None else (base << 4 | 1, 2)
         entry = struct.pack("<6H", built_in, *kind, 0, 0, len(name)) + name.encode("utf-16-le") + bytes(2)
-        entry += struct.pack("<HH", 2, i) if base else b""
-        entry += struct.pack("<H", len(look)) + look + bytes(len(look) % 2)
+        for part in [look] if base is None else [struct.pack("<H", i) + place, look]:
+            entry += struct.pack("<H", len(part)) + part + bytes(len(part) % 2)
         sheet += struct.pack("<H", len(entry)) + entry
     return sheet
 
@@ -532,11 +532,15 @@ def test_the_title_of_a_word_97_file_is_a_heading(tmp_path, wide):
     ]
 
 
+BOLD, NOT_AS_BOLD = (struct.pack("<HB", 0x0835, value) for value in (1, 0x81))
+
+
 @pytest.mark.parametrize("data", [b"", bytes(16)])
 def test_lines_that_only_look_like_headings_of_a_word_97_file(tmp_path, data):
     """A line without a style for headings can be a title, or a heading in capitals, if text follows that it can name.
     The numbers of years, sums and equations and the lines of a table of contents are none."""
-    styles = [(0, "Normal"), (1, "heading 1"), (2, "heading 2"), (4094, "Heading 1,h1"), (62, "Title")]
+    names = [(1, "heading 1"), (2, "heading 2"), (4094, "Heading 1,h1"), (62, "Title")]
+    styles = [(0, "Normal"), *((*name, 0, BOLD) for name in names)]
     measured = "The quay was measured in spring, and two piles were found broken."
     lines = [
         ("Annual report\r", 0, "# Annual report"),
@@ -572,10 +576,9 @@ def test_lines_that_only_look_like_headings_of_a_word_97_file(tmp_path, data):
     assert [line for line in doctwill.load(path).content.split("\n") if line] == [line for *_, line in lines]
 
 
-BOLD, NOT_AS_BOLD = (struct.pack("<HB", 0x0835, value) for value in (1, 0x81))
 UNDERLINED, RED = struct.pack("<HB", 0x2A3E, 1), struct.pack("<HB", 0x2A42, 6)
 GREEN = struct.pack("<H4B", 0x6870, 0, 90, 0, 0)
-USUAL, LARGE = (struct.pack("<HH", 0x4A43, points) for points in (24, 32))
+SMALL, USUAL, LARGE = (struct.pack("<HH", 0x4A43, points) for points in (20, 24, 32))
 
 
 @pytest.mark.parametrize(
@@ -597,8 +600,8 @@ USUAL, LARGE = (struct.pack("<HH", 0x4A43, points) for points in (24, 32))
             [(1, 0, BOLD + LARGE), (2, 0, UNDERLINED), (2, 0, BOLD), (2, 0, BOLD)],
             [(2, BOLD), (1, BOLD + LARGE)],
         ),
-        # Two styles that are based on each other
-        ([(1, 2, BOLD), (2, 1, UNDERLINED)], [(1, BOLD + UNDERLINED)]),
+        # Two styles that are based on each other have the size of letters without one.
+        ([(1, 2, BOLD), (2, 1, UNDERLINED)], [(1, BOLD + UNDERLINED + SMALL)]),
     ],
 )
 def test_a_line_that_looks_like_the_headings_of_a_word_97_file_has_their_level(tmp_path, styles, looks):
@@ -618,6 +621,138 @@ def test_a_line_that_looks_like_the_headings_of_a_word_97_file_has_their_level(t
     path.write_bytes(word_97({BODY: runs}, styles=sheet, marks=marks))
     lines = re.sub(r"[*_]|</?u>", "", doctwill.load(path).content).split("\n")
     assert [line for line in lines if line.startswith("#")] == shown
+
+
+PLAIN, NOT_AS_SLANTED, CAPITALS = (
+    struct.pack("<HB", code, value) for code, value in [(0x0835, 0), (0x0836, 0x81), (0x083B, 1)]
+)
+IN_THE_MIDDLE = struct.pack("<HB", 0x2461, 1)
+MEASURED = "The quay was measured in spring, and two piles were found broken."
+
+
+def headings(path, rows, styles):
+    """The headings of a file whose rows are the runs of a paragraph, or its text, and the number of its style."""
+    runs, marks = [], []
+    for text, style in rows:
+        text = [(text, b"")] if isinstance(text, str) else text
+        runs += [*text[:-1], (text[-1][0] + "\r", text[-1][1])]
+        marks.append((style, b""))
+    path.write_bytes(word_97({BODY: runs}, styles=[(0, "Normal", 0xFFF, USUAL), *styles], marks=marks))
+    lines = re.sub(r"[*_]|</?u>", "", doctwill.load(path).content).split("\n")
+    return [line.lstrip("# ") for line in lines if line.startswith("#")]
+
+
+@pytest.mark.parametrize(
+    "look", [(BOLD,), (CAPITALS,), (LARGE,), (UNDERLINED,), (RED, IN_THE_MIDDLE), (b"", IN_THE_MIDDLE)]
+)
+def test_the_look_of_a_style_of_ones_own_in_a_word_97_file(tmp_path, look):
+    """Lines in a style of the author's own are headings if the style sets them apart, as in a new file."""
+    names = ["Piles", "Cranes", "Roads"]
+    rows = [(MEASURED, 0)] + [row for name in names for row in ((name, 1), (MEASURED, 0))]
+    path = tmp_path / "quay.doc"
+    assert headings(path, rows, [(4094, "Mine", 0, *look)]) == names
+    assert headings(path, rows, [(4094, "Mine", 0, b"")]) == []
+    # The style of all text says the same of every line.
+    usual = [(text, 0) for text, _ in rows]
+    assert headings(path, usual, [(4094, "Mine", 0, *look)]) == []
+
+
+@pytest.mark.parametrize("off", [PLAIN, NOT_AS_BOLD])
+def test_lines_of_a_word_97_file_that_are_not_as_their_style_says(tmp_path, off):
+    """Whole paragraphs switch off what their style says, and some letters do."""
+    rows = [
+        (MEASURED, 0),
+        ("Piles", 1),
+        (MEASURED, 0),
+        ([("Both of them are made of wood", off)], 1),
+        (MEASURED, 0),
+        ([("Cranes and the roads to the", b""), (" ", off), ("quay", b"")], 1),
+        (MEASURED, 0),
+        ([("Gates", off), (" of the quay", b"")], 1),
+        (MEASURED, 0),
+    ]
+    path, mine = tmp_path / "quay.doc", (4094, "Mine", 0, BOLD)
+    assert headings(path, rows, [mine]) == ["Piles", "Cranes and the roads to the quay"]
+    # The other way round: the style is plain, and some of its paragraphs are bold.
+    bold = [([(text, BOLD)], 1) if text == "Piles" else (MEASURED, 1) for text, _ in rows[:3]]
+    assert headings(path, bold, [(4094, "Mine", 0, b"")]) == ["Piles"]
+
+
+def test_letters_of_a_word_97_file_in_a_style_for_letters(tmp_path):
+    def within(style):
+        return struct.pack("<HH", 0x4A30, style)
+
+    strong, weak = (4094, "Strong", BOLD), (4094, "Weak", PLAIN)
+    rows = [
+        (MEASURED, 0),
+        ([("Piles", within(2))], 0),
+        (MEASURED, 0),
+        ([("Both of them are made of wood", within(3))], 1),
+        (MEASURED, 0),
+        ([("Cranes", within(3) + BOLD)], 1),
+        (MEASURED, 0),
+    ]
+    styles = [(4094, "Mine", 0, BOLD), strong, weak]
+    assert headings(tmp_path / "quay.doc", rows, styles) == ["Piles", "Cranes"]
+
+
+def test_two_styles_of_a_word_97_file_with_one_name(tmp_path):
+    """Nobody can tell which of the two a paragraph has, so that it is not set apart."""
+    rows = [(MEASURED, 0), ("Piles", 1), (MEASURED, 0), ("Two of the gates", 2), (MEASURED, 0)]
+    path, mine = tmp_path / "quay.doc", (4094, "Mine", 0, BOLD)
+    assert headings(path, rows, [mine, (4094, "Mine", 0, b"")]) == []
+    assert headings(path, rows, [mine, mine]) == ["Piles", "Two of the gates"]
+
+
+@pytest.mark.parametrize("off", [PLAIN, NOT_AS_BOLD])
+def test_a_caption_of_a_word_97_file_that_does_not_look_as_its_style_says(tmp_path, off):
+    rows = [
+        ("Table 1: Piles of the northern quay\r", b"", 1),
+        ("Oak\x07", b"", 0),
+        ("12\x07", b"", 0),
+        ("\x07", b"", 0),
+        (f"{MEASURED}\r", b"", 0),
+        ("Table 2: Piles of the southern quay\r", off, 1),
+        ("Ash\x07", b"", 0),
+        ("14\x07", b"", 0),
+        ("\x07", b"", 0),
+        (f"{MEASURED}\r", b"", 0),
+    ]
+    cell = struct.pack("<HB", 0x2416, 1)
+    row = cell + struct.pack("<HBHHB3h", 0x2417, 1, 0xD608, 8, 2, 0, 1440, 2880)
+    looks = {"\r": b"", "\x07": cell}
+    marks = [(style, row if text == "\x07" else looks[text[-1]]) for text, _, style in rows]
+    styles = [(0, "Normal", 0xFFF, USUAL), (34, "caption", 0, BOLD)]
+    path = tmp_path / "quay.doc"
+    path.write_bytes(word_97({BODY: [(text, look) for text, look, _ in rows]}, styles=styles, marks=marks))
+    doc = doctwill.load(path)
+    raw = doc.content.encode()
+    captions = [raw[b["start"] : b["end"]].decode() for b in doc.blocks if b["kind"] == "caption"]
+    assert [re.sub(r"[*]", "", caption) for caption in captions] == [rows[0][0][:-1], rows[5][0][:-1]]
+
+
+def test_letters_of_a_word_97_file_that_are_the_opposite_of_their_style(tmp_path):
+    """In a style that is bold or slanted they are plain, and in any other they are bold or slanted."""
+    slanted = struct.pack("<HB", 0x0836, 1)
+    lines = [
+        ("Two piles were found broken, and the road is closed.", 1, NOT_AS_BOLD, ""),
+        ("Both of them are made of wood, as the others are.", 2, NOT_AS_SLANTED, ""),
+        ("The harbour master closes the road to the quay.", 0, NOT_AS_BOLD, "**"),
+        ("New piles come in the spring of the next year.", 0, NOT_AS_SLANTED, "*"),
+        ("The gates stay open for those who work there.", 1, NOT_AS_SLANTED, "*"),
+    ]
+    runs = [(f"{text}\r", look) for text, _, look, _ in lines]
+    styles = [(0, "Normal", 0xFFF, USUAL), (4094, "Mine", 0, BOLD), (4094, "Other", 0, slanted)]
+    path = tmp_path / "quay.doc"
+    marks = [(style, b"") for _, style, *_ in lines]
+    path.write_bytes(word_97({BODY: runs}, styles=styles, marks=marks))
+    shown = [f"{mark}{text}{mark}" for text, *_, mark in lines]
+    assert doctwill.load(path).content.split("\n\n") == shown
+    # One statement about letters in both styles stays what it is.
+    both = "".join(f"{text}\r" for text, *_ in lines[:3])
+    marks = [(style, b"") for style in (1, 0, 0)]
+    path.write_bytes(word_97({BODY: [(both, NOT_AS_BOLD)]}, styles=styles, marks=marks))
+    assert doctwill.load(path).content.split("\n\n")[1:] == [f"**{text}**" for text, *_ in lines[1:3]]
 
 
 def test_an_ellipsis_alone_in_a_paragraph_of_a_word_97_file(tmp_path):
