@@ -9,7 +9,7 @@ use super::{
     },
     Frame, REPEAT, Row, Under, clip, flat,
 };
-use doctwill_core::is_amount;
+use doctwill_core::{SAME, is_amount};
 use std::ops::Range;
 
 /// Bytes of a column name that stands with a word.
@@ -73,6 +73,29 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// What a unit that begins with this row stands under: also the labels that are merged down to it
+    /// and that its words leave out.
+    pub(super) fn about(&self, row: &Row<'a>, under: &[Under]) -> String {
+        let mut about = self.above(row.at, under);
+        let labels = row.places.iter();
+        let labels = labels.take_while(|place| place.column < self.table.labels);
+        let mut last = "";
+        for place in labels {
+            let label = &row.text[place.value.clone()];
+            let label = label.strip_prefix(SAME).unwrap_or(label);
+            // One that begins in this row is the cell itself or the next one to the left.
+            let upto = row.cells.partition_point(|&(i, _)| i <= place.column);
+            let own = upto.checked_sub(1).map(|at| row.cells[at].1);
+            let own = own.is_some_and(|cell| flat(self.table.sheet.shown(cell)) == label);
+            if !own && label != last {
+                about.push_str(" › ");
+                about.push_str(label);
+            }
+            last = label;
+        }
+        about
+    }
+
     /// The text to search for, as a whole and in units. Each unit starts with the titles and the
     /// column names, which are shortened to half of it. Where that is not possible, each word has its
     /// own name instead.
@@ -96,7 +119,8 @@ impl<'a> Frame<'a> {
         let most = most.clamp(maker.unit / 3, maker.unit / 2);
         let brief = (!self.paired).then(|| maker.shorter(names, most)).flatten();
         let whole = brief.as_deref() == Some(names);
-        let mut index = below(above, names);
+        let first_row = rows.first().map(|row| self.about(row, under));
+        let mut index = below(first_row.as_deref().unwrap_or(above), names);
         let top = &text[..starts.first().map_or(text.len(), |start| start - 1)];
         // The first unit with rows shows what stands above them. Long names are units of their own
         // instead, once for all passages of the table.
@@ -137,13 +161,13 @@ impl<'a> Frame<'a> {
             }
             let lead = lead.take();
             let (unit, _) = open.get_or_insert_with(|| {
-                let above = self.above(row.at, under);
                 let brief = brief.as_deref().unwrap_or("");
-                let head = below(&above, brief);
+                let head = below(&self.about(row, under), brief);
                 let head = maker.top(&head).map_or(brief, |_| &*head);
                 let mut open = maker.open(head);
                 // Where each value has its name beside it, the line of names says nothing new.
-                open.names = below(&above, if self.paired { "" } else { names });
+                let names = if self.paired { "" } else { names };
+                open.names = below(&self.above(row.at, under), names);
                 if let Some(lead) = lead {
                     open.show_top(lead);
                 }
@@ -153,7 +177,7 @@ impl<'a> Frame<'a> {
                 unit.add(&words, cost, start..start + row.text.len());
             } else {
                 open = None;
-                let above = self.above(row.at, under);
+                let above = self.about(row, under);
                 units.extend(self.slices(maker, row, &above, start, lead));
             }
         }

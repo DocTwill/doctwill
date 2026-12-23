@@ -95,10 +95,20 @@ pub(crate) struct Hidden {
     /// The first of the rows that this copy of the sheet lacks, because the whole one is too long.
     /// Nothing tells whether they show.
     pub end: Option<u32>,
-    /// Where the cells stand in the part, and the prefix of all names. Only if all of them have the
-    /// [`usual`] form.
-    pub cells: Option<(std::ops::Range<usize>, String)>,
+    /// Only if all cells have the [`usual`] form.
+    pub cells: Option<Usual>,
 }
+
+/// The cells of a sheet that all have the usual form.
+pub(crate) struct Usual {
+    /// Where they stand in the part.
+    pub span: std::ops::Range<usize>,
+    /// The prefix of all names.
+    pub prefix: String,
+    /// Whether each cell says where it stands.
+    pub placed: bool,
+}
+
 impl Hidden {
     /// Takes in what a cell of the usual form says. `row` is the number of the row that it stands in,
     /// `closed` says whether that is hidden, and `before` are the letters of the cell before it.
@@ -819,6 +829,7 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
     let mut cells: Option<(usize, String)> = None;
     // Whether everything behind that has the usual form, which is so up to `known`.
     let (mut usual, mut known) = (true, 0);
+    let mut placed = true;
     let mut behind_tag = false;
     loop {
         // Between two tags stands no cell that has begun.
@@ -831,6 +842,7 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
             let mut next = |seen: &[u8]| -> std::result::Result<usize, Miss> {
                 let cell = usual::cell(seen, prefix)?;
                 hidden.cell(&cell, row, inside, &mut before);
+                placed &= cell.place.is_some();
                 value = Value::behind(&cell);
                 Ok(cell.size)
             };
@@ -1030,7 +1042,11 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
         }
     }
     let end = xml.buffer_position() as usize + mark;
-    hidden.cells = cells.map(|(begin, prefix)| (begin..end, prefix));
+    hidden.cells = cells.map(|(begin, prefix)| Usual {
+        span: begin..end,
+        prefix,
+        placed,
+    });
     hidden.cells.take_if(|_| !(usual && sheet_data));
     hidden.odd |= hidden.vague;
     hidden.rich_text = rich.found;

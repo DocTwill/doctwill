@@ -1,10 +1,14 @@
 """Which table or picture a title belongs to. Between two tables only the habit of the author says it, so all titles of
 tables in a document go the same way: to the table below or to the one above. Titles of pictures go their own way."""
 
+import io
 import struct
+import zipfile
+from email.message import EmailMessage
 
 import doctwill
 import pytest
+from test_header_look import ODF
 from test_hidden_pictures import drawing, shown
 from test_hidden_pictures import word as pictured
 from test_office_text import deck, paragraph, run, shape, table, word
@@ -64,6 +68,67 @@ def html(*parts):
     return "a.html", f"<html><body>{body}</body></html>".encode()
 
 
+def grid(rows, row, cell):
+    return "".join(row.format("".join(cell.format(text) for text in texts)) for texts in rows)
+
+
+def web(*parts):
+    """A list is a table, and a text a paragraph, here and in the formats below."""
+    body = (
+        f"<p>{part}</p>"
+        if isinstance(part, str)
+        else f"<table>{grid(part, '<tr>{}</tr>', '<td>{}</td>')}</table>"
+        for part in parts
+    )
+    return "a.html", f"<html><body>{''.join(body)}</body></html>".encode()
+
+
+def mail(*parts):
+    message = EmailMessage()
+    message["Subject"] = "The boats"
+    message.set_content(web(*parts)[1].decode(), subtype="html")
+    return "a.eml", message.as_bytes()
+
+
+def md(*parts):
+    texts = (
+        part
+        if isinstance(part, str)
+        else grid(part[:1], "|{}\n| --- | --- |\n", " {} |") + grid(part[1:], "|{}\n", " {} |").strip()
+        for part in parts
+    )
+    return "a.md", "\n\n".join(texts).encode()
+
+
+def rtf(*parts):
+    body = (
+        rf"\pard {part}\par" + "\n"
+        if isinstance(part, str)
+        else grid(part, r"\trowd\cellx3000\cellx9000\pard\intbl {}\row" + "\n", r"{}\cell ")
+        for part in parts
+    )
+    return "a.rtf", rf"{{\rtf1\ansi {''.join(body)}}}".encode()
+
+
+def odt(*parts):
+    cell = "<table:table-cell><text:p>{}</text:p></table:table-cell>"
+    body = (
+        f"<text:p>{part}</text:p>"
+        if isinstance(part, str)
+        else f"<table:table>{grid(part, '<table:table-row>{}</table:table-row>', cell)}</table:table>"
+        for part in parts
+    )
+    file = io.BytesIO()
+    with zipfile.ZipFile(file, "w") as package:
+        package.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+        package.writestr(
+            "content.xml",
+            f"<office:document-content {ODF}><office:body><office:text>{''.join(body)}</office:text>"
+            "</office:body></office:document-content>",
+        )
+    return "a.odt", file.getvalue()
+
+
 def titles(tmp_path, file):
     """The title of each table, by the town in it."""
     path = tmp_path / file[0]
@@ -76,15 +141,16 @@ def titles(tmp_path, file):
     return {town: dict(given).get(b.id) for b in tables for town in TOWNS if town in b.text}
 
 
-@pytest.mark.parametrize("write", [docx, doc])
+@pytest.mark.parametrize("write", [docx, doc, odt, rtf, web, mail, md])
 def test_titles_of_tables_that_follow_each_other(tmp_path, write):
     each = {"Alba": NORTH, "Brest": SOUTH, "Corfu": WEST}
     assert titles(tmp_path, write(TEXT, NORTH, ALBA, SOUTH, BREST, WEST, CORFU, TEXT)) == each
     assert titles(tmp_path, write(TEXT, ALBA, NORTH, BREST, SOUTH, CORFU, WEST, TEXT)) == each
 
 
+@pytest.mark.parametrize("write", [docx, odt, rtf, web, mail, md])
 @pytest.mark.parametrize("above", [True, False])
-def test_every_passage_of_a_table_shows_its_own_title(tmp_path, above):
+def test_every_passage_of_a_table_shows_its_own_title(tmp_path, write, above):
     def long(side):
         return [
             ["Town", "Boats"],
@@ -93,13 +159,77 @@ def test_every_passage_of_a_table_shows_its_own_title(tmp_path, above):
 
     parts = [(NORTH, long("Alba")), (SOUTH, long("Brest"))]
     parts = [part if above else part[::-1] for part in parts]
-    name, data = docx(TEXT, *parts[0], *parts[1], TEXT)
+    name, data = write(TEXT, *parts[0], *parts[1], TEXT)
     path = tmp_path / name
     path.write_bytes(data)
     [result] = doctwill.ingest(path, chunk_size=2048)
     for town, own, other in (("Alba", NORTH, SOUTH), ("Brest", SOUTH, NORTH)):
         texts = [chunk["text"] for chunk in result.chunks if f"| {town} " in chunk["text"]]
         assert len(texts) > 1 and all(text.count(own) == 1 and other not in text for text in texts)
+
+
+@pytest.mark.parametrize("write", [docx, odt, rtf, web, mail, md])
+@pytest.mark.parametrize("size", [1024, 4096])
+def test_every_passage_of_a_table_shows_the_line_above_it(tmp_path, write, size):
+    """The names of the columns can be the same in many tables, and only this line tells the tables apart."""
+    line = "Boats of the friends of the harbour"
+    rows = ([f"Alba {i}", f"{i} boats with {i + 2} sails for the way home"] for i in range(100))
+    name, data = write(TEXT, line, [["Town", "Boats"], *rows], TEXT)
+    path = tmp_path / name
+    path.write_bytes(data)
+    [result] = doctwill.ingest(path, chunk_size=size)
+    parts = [chunk for chunk in result.chunks if "| Alba " in chunk["text"]]
+    assert (len(parts) > 1) == (size == 1024)
+    assert all(f"\n{line}\n|" in "\n" + part["text"] and line in part["index_text"] for part in parts)
+    assert sum(chunk["text"].count(line) for chunk in result.chunks) == len(parts)
+    # The first part cites the line and the table, and the text around them where all share a passage.
+    assert len(parts[0]["evidence"]) == (2 if size == 1024 else 4)
+
+
+@pytest.mark.parametrize("write", [docx, web])
+def test_the_context_of_a_passage_has_only_the_start_of_an_endless_title(tmp_path, write):
+    """Each passage would else cost as much as the whole title."""
+    rows = ([f"Alba {i}", f"{i} boats with {i + 2} sails for the way home"] for i in range(100))
+    name, data = write(TEXT, "Table 1: " + "boats " * 5000, [["Town", "Boats"], *rows], TEXT)
+    path = tmp_path / name
+    path.write_bytes(data)
+    [result] = doctwill.ingest(path, chunk_size=1024)
+    parts = [chunk for chunk in result.chunks if "| Alba " in chunk["text"]]
+    given = [n["title"] for part in parts for n in part["context_nodes"] if n["signal"] == "caption"]
+    assert len(parts) > 1 and all("Table 1: boats" in part["text"] for part in parts)
+    assert given and max(map(len, given)) == 4000
+
+
+@pytest.mark.parametrize("write", [odt, rtf, web, mail, md])
+def test_the_words_of_a_line_make_it_a_title(tmp_path, write):
+    """Only beside a table or a picture. A list of tables and a sentence have no titles."""
+    kinds = {}
+    for parts in ([NORTH, ALBA, "Table 2 shows the south.", "Table 3: The west ..... 12"], [NORTH, TEXT]):
+        name, data = write(*parts)
+        doc = doctwill.load_bytes(name, data)
+        kinds |= {
+            (len(parts), doc.content[b["start"] : b["end"]].split(":")[0]): b["kind"]
+            for b in doc.blocks
+            if doc.content[b["start"] :].startswith("Table")
+        }
+    assert kinds == {
+        (4, "Table 1"): "caption",
+        (4, "Table 2 shows the south."): "text",
+        (4, "Table 3"): "text",
+        (2, "Table 1"): "text",
+    }
+
+
+def test_the_text_of_a_note_is_no_title(tmp_path):
+    note = (
+        '<text:note text:id="n1" text:note-class="footnote"><text:note-citation>1</text:note-citation>'
+        "<text:note-body><text:p>Without the ferries.</text:p></text:note-body></text:note>"
+    )
+    rows = ([f"Alba {i}", f"{i} boats with {i + 2} sails for the way home"] for i in range(60))
+    name, data = odt(TEXT + note, [["Town", "Boats"], *rows])
+    (tmp_path / name).write_bytes(data)
+    [result] = doctwill.ingest(tmp_path / name, chunk_size=1024)
+    assert sum("Without the ferries." in chunk["text"] for chunk in result.chunks) == 1
 
 
 @pytest.mark.parametrize("write", [docx, doc])
