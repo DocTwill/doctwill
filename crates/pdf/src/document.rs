@@ -19903,10 +19903,9 @@ impl PdfDocument {
             }
         }
 
+        let words = crate::structure::spatial_table_detector::PageWords::new(input_spans, &config);
         let raw_tables = crate::structure::spatial_table_detector::detect_tables_with_lines(
-            input_spans,
-            &paths,
-            &config,
+            &words, &paths, &config,
         );
 
         // Issue 484/486/487: when a logical multi-row table is drawn with a
@@ -20021,7 +20020,6 @@ impl PdfDocument {
         }
 
         if config.text_fallback && tables.is_empty() {
-            use crate::structure::spatial_table_detector::detect_tables_from_spans_column_aware;
             // Build a relaxed config derived from the caller's config.
             // We only raise the limits known to block wide data tables (e.g. sailing
             // score grids with 16-18 columns that exceed the default max_table_columns=15).
@@ -20048,7 +20046,8 @@ impl PdfDocument {
             // H-lines in these PDFs often span the full page height (outer frame),
             // while V-lines are confined to the interior table region.
             let candidate_spans: Vec<crate::layout::TextSpan>;
-            let fallback_spans: &[crate::layout::TextSpan] = {
+            let inside_words;
+            let fallback_words = {
                 let v_lines: Vec<_> = paths.iter().filter(|p| p.is_vertical_line(2.0)).collect();
                 if !v_lines.is_empty() {
                     // Rendered extents: a stroke-width-encoded column rule's
@@ -20077,6 +20076,10 @@ impl PdfDocument {
                         })
                         .cloned()
                         .collect();
+                    inside_words = crate::structure::spatial_table_detector::PageWords::new(
+                        &candidate_spans,
+                        &relaxed_config,
+                    );
                     log::debug!(
                         "Text fallback (page {}): V-lines Y=[{:.1},{:.1}] — filtered {} spans to {}",
                         page_index,
@@ -20085,14 +20088,13 @@ impl PdfDocument {
                         input_spans.len(),
                         candidate_spans.len()
                     );
-                    &candidate_spans
+                    &inside_words
                 } else {
-                    input_spans
+                    &words
                 }
             };
 
-            let text_candidates =
-                detect_tables_from_spans_column_aware(fallback_spans, &relaxed_config);
+            let text_candidates = fallback_words.tables(&relaxed_config);
             let pre_filter = text_candidates.len();
             let text_tables: Vec<_> = text_candidates
                 .into_iter()

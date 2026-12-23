@@ -782,6 +782,8 @@ struct TextState {
     leading: Option<f32>,
     rise: Option<f32>,
     render: Option<f32>,
+    /// The width of the lines, also of those around letters.
+    line: Option<f32>,
 }
 
 impl TextState {
@@ -794,6 +796,7 @@ impl TextState {
             (b"TL", &[.., n]) => self.leading = Some(n),
             (b"Ts", &[.., n]) => self.rise = Some(n),
             (b"Tr", &[.., n]) => self.render = Some(n),
+            (b"w", &[.., n]) => self.line = Some(n),
             (b"TD", &[.., _, y]) => self.leading = Some(-y),
             (b"\"", &[.., word, char]) => {
                 (self.word_space, self.char_space) = (Some(word), Some(char));
@@ -813,6 +816,7 @@ impl TextState {
             self.leading.map(|leading| Operator::TL { leading }),
             self.rise.map(|rise| Operator::Ts { rise }),
             self.render.map(|n| Operator::Tr { render: n as u8 }),
+            self.line.map(|width| Operator::SetLineWidth { width }),
         ]
         .into_iter()
         .flatten()
@@ -1017,7 +1021,7 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
                     }
                     last_name = None;
                 }
-                b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"TD" => {
+                b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"TD" | b"w" => {
                     let (numbers, count) = prescan_numbers(operands);
                     text.set(op, &numbers[..count]);
                 }
@@ -4412,6 +4416,16 @@ fn scan_graphics_region<'a>(
                 // colour state that must reach a later BT/Tj when found outside
                 // a q/Q scope (see is_color_op_bytes below); they fall through to
                 // the slow alpha-scan path so that check can see them.
+                // Modified by DocTwill: outside q/Q the width of the lines holds for the
+                // outlines of the letters behind it.
+                if first_byte == b'w' && second_is_non_alpha && deferred_depth == 0 {
+                    if let Some([width]) = parse_floats::<1>(&data[operand_start..i]) {
+                        return ScanResult::SimpleOp {
+                            op: Operator::SetLineWidth { width },
+                            rest: &data[i + 1..],
+                        };
+                    }
+                }
                 // Outside q/Q a clipping rectangle is not replayed by the
                 // deferred graphics pass. Keep its clip operator for text
                 // visibility checks just as that pass does inside a save.

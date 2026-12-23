@@ -1,6 +1,6 @@
 //! Contents without leaders: only a gap stands between the title of an entry and the number of its
 //! page. Their rows look like those of a table, and are lines all the same.
-use super::{apart::goes_on, clean_key, contents, paint};
+use super::{apart::goes_on, clean_key, contents, index, paint};
 use crate::pdf_sheet::Area;
 use doctwill_pdf::{
     layout::TextSpan,
@@ -50,9 +50,12 @@ pub(super) struct Page<'a> {
     spans: Option<&'a [TextSpan]>,
     lines: OnceCell<Lines<'a>>,
     named: OnceCell<bool>,
+    indexed: OnceCell<bool>,
     ruled: OnceCell<bool>,
     looks: Known<usize>,
     doubt: Known<bool>,
+    /// Whether some rows were the index of a book, and others were none only for want of a name.
+    index: Known<(bool, bool)>,
 }
 
 impl<'a> Page<'a> {
@@ -64,9 +67,11 @@ impl<'a> Page<'a> {
             spans: None,
             lines: OnceCell::new(),
             named: OnceCell::new(),
+            indexed: OnceCell::new(),
             ruled: OnceCell::new(),
             looks: Known::new(LOOKS),
             doubt: Known::new(false),
+            index: Known::new((false, false)),
         }
     }
 
@@ -87,15 +92,32 @@ impl<'a> Page<'a> {
         lines.lead(&clean_key(title), number, led)
     }
 
-    /// A page that is known to have contents.
-    pub fn known(self) -> Self {
+    /// A page that is known to have contents, and the index of a book if that is `index`.
+    pub fn known(self, index: bool) -> Self {
         let named = OnceCell::from(true);
-        Self { named, ..self }
+        Self {
+            named,
+            ..self.with(index)
+        }
+    }
+
+    /// A page that is known to have the index of a book if that is `index`.
+    pub fn with(self, index: bool) -> Self {
+        let indexed = match index {
+            true => OnceCell::from(true),
+            false => self.indexed,
+        };
+        Self { indexed, ..self }
     }
 
     /// Whether the page names contents.
     pub fn named(&self) -> bool {
         *(self.named).get_or_init(|| named(self.view))
+    }
+
+    /// Whether the page names the index of a book.
+    fn indexed(&self) -> bool {
+        *(self.indexed).get_or_init(|| self.view.lines().any(index::name))
     }
 
     /// Whether the numbers of some entries can be those of pages. A cover can have no number, and
@@ -118,6 +140,23 @@ impl<'a> Page<'a> {
     /// Whether rows were no contents only for want of a name.
     pub fn doubt(&self) -> bool {
         self.doubt.get()
+    }
+
+    /// Whether rows were the index of a book: all that can be some, or only those that need no name.
+    pub fn index(&self) -> Option<bool> {
+        let (some, doubt) = self.index.get();
+        some.then_some(!doubt)
+    }
+
+    /// Whether rows are the index of a book.
+    fn indexes(&self, rows: &[Vec<&str>]) -> bool {
+        let Some(sure) = index::shown(rows, |number| self.holds(number)) else {
+            return false;
+        };
+        let (some, doubt) = self.index.get();
+        let own = sure || some || self.indexed();
+        self.index.set((some || own, doubt || !own));
+        own
     }
 
     /// Whether an upright line is as high as some rows of a table.
@@ -671,6 +710,8 @@ pub(super) fn ahead<'a>(mut groups: Vec<Group<'a>>, page: &Page) -> Vec<Group<'a
 pub(super) struct Entry<'r, 'a> {
     pub title: Vec<Vec<&'r Piece<'a>>>,
     pub number: Option<&'r Piece<'a>>,
+    /// The fields with more pages, in an index.
+    pub more: Vec<&'r Piece<'a>>,
     /// Its first and its last row.
     rows: (usize, usize),
 }
@@ -708,7 +749,9 @@ pub(super) fn entries<'r, 'a>(
     let low = rows.iter().map(Row::low).fold(f32::MAX, f32::min);
     // An upright line between the titles and the numbers, or the end of boxes around the titles.
     let ruled = |end: f32, start: f32| level && page.crossed((end - 1., start + 1.), (low, high));
-    let mut lists = lists(&slots, page, ruled)?;
+    let Some(mut lists) = lists(&slots, page, ruled) else {
+        return in_index(all, own, &slots, page);
+    };
     for place in lists.iter_mut().flatten() {
         place.row += own.start;
     }
@@ -738,6 +781,52 @@ pub(super) fn entries<'r, 'a>(
     let first = entries.first()?.rows.0.min(own.start);
     let last = entries.last()?.rows.1 + 1;
     Some(within(all, first..last.max(own.end), entries))
+}
+
+/// The entries of an index, whose pages stand in fields of their own.
+fn in_index<'r, 'a>(
+    all: &'r [Row<'a>],
+    own: Range<usize>,
+    slots: &[Vec<Slot>],
+    page: &Page,
+) -> Option<(Range<usize>, Vec<Entry<'r, 'a>>)> {
+    let texts: Vec<Vec<&str>> = (slots.iter())
+        .map(|row| row.iter().map(|slot| slot.text.as_str()).collect())
+        .collect();
+    if !page.indexes(&texts) {
+        return None;
+    }
+    let mut out: Vec<Entry> = Vec::with_capacity(texts.len());
+    for ((at, row), texts) in all[own.clone()].iter().enumerate().zip(&texts) {
+        let rows = (own.start + at, own.start + at);
+        let fields = |cells: &'r [Cell<'a>]| cells.iter().flat_map(|c| &c.lines);
+        let (title, mut numbers) = match (index::kind(texts), out.last_mut()) {
+            (
+                index::Kind::Entry {
+                    words, apart: true, ..
+                },
+                _,
+            ) => (lines(&row.cells[..words]), fields(&row.cells[words..])),
+            (index::Kind::More, Some(last)) => {
+                last.rows.1 = rows.1;
+                match last.number {
+                    Some(_) => last.more.extend(fields(&row.cells)),
+                    None => last.title.extend(lines(&row.cells)),
+                }
+                continue;
+            }
+            _ => (lines(&row.cells), fields(&[])),
+        };
+        let number = numbers.next();
+        let more = numbers.collect();
+        out.push(Entry {
+            title,
+            number,
+            more,
+            rows,
+        });
+    }
+    Some((own, out))
 }
 
 /// The entries from the first number to the last one, if columns of text stand so close above or below
@@ -787,9 +876,17 @@ pub(super) fn settle(view: &str, page: &Page) -> String {
         true => table(&super::merged::fields(text.trim()), page).map(|lines| lines.join("\n\n")),
         false => None,
     };
-    let texts = view.split("\n\n");
-    let texts = texts.map(|text| lines(text).map_or(Cow::Borrowed(text), Cow::Owned));
-    texts.collect::<Vec<_>>().join("\n\n")
+    let whole = || {
+        let texts = view.split("\n\n");
+        let texts = texts.map(|text| lines(text).map_or(Cow::Borrowed(text), Cow::Owned));
+        texts.collect::<Vec<_>>().join("\n\n")
+    };
+    let settled = whole();
+    // A long index speaks for the short ones above it.
+    match page.index() {
+        Some(false) => whole(),
+        _ => settled,
+    }
 }
 
 /// The lines of a table that is written with bars, if it is contents.
@@ -815,7 +912,9 @@ pub(super) fn table(rows: &[Vec<String>], page: &Page) -> Option<Vec<String>> {
         })
         .filter(|r: &Vec<&str>| !r.is_empty())
         .collect();
-    let lists = lists(&slots, page, |_, _| page.ruled())?;
+    let Some(lists) = lists(&slots, page, |_, _| page.ruled()) else {
+        return page.indexes(&texts).then(|| index::lines(rows));
+    };
     // The letters of a printed line without its leaders.
     let length = |text: &str| {
         let line = text.trim_end_matches(|c: char| !c.is_alphanumeric());
@@ -1153,6 +1252,7 @@ impl<'r, 'a> Listing<'r, 'a> {
             let entry = |words, number| Entry {
                 title: vec![words],
                 number,
+                more: Vec::new(),
                 rows,
             };
             let name = || line.head && name(&said(&line.words));

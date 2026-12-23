@@ -32,7 +32,7 @@ doctwill.Loader(ocr=endpoint).load("scan.pdf")
 
 Pass the same `ocr` setting to `Loader`, `load`, `load_bytes`, `convert`, `convert_all` or `ingest`. The settings object is `doctwill.OCR(provider="tesseract", *, model=None, language=None, scope="auto", config=None, **settings)`. You can also pass an [OCRAgent](#one-ocr-task-six-provider-routes) directly. Hosted settings include `base_url`, `api_key`, `project`, `location`, `timeout`, `max_tokens` and `reasoning_effort`. Passing an `OCRConfig` alone selects local Tesseract with that language.
 
-A custom reader implements `recognize(picture, neighbors)` and returns a string or a dictionary with `text`. Optional fields include `refused`, `cut`, `confidence`, `model`, `input_tokens` and `output_tokens`. Supply confidence on a **0 to 100** scale. The reader withholds answers below 55. The output reading reports confidence on a **0 to 1** scale. A recognizer can identify itself with `provider`, `model` and `picture_profile`. Set `markdown = False` for a plain transcript.
+A custom reader implements `recognize(picture, neighbors)` and returns a string or a dictionary with `text`. Optional fields include `refused`, `cut`, `confidence`, `model`, `input_tokens` and `output_tokens`. Supply confidence on a **0 to 100** scale. The reader withholds answers below 55. The output reading reports confidence on a **0 to 1** scale. A recognizer can identify itself with `provider`, `model` and `picture_profile`. Set `markdown = False` for a plain transcript. Set `max_concurrency` if it may be called again while a call is under way, see [Many pictures at the same time](#many-pictures-at-the-same-time).
 
 `scope="auto"` selects PDF pages without usable text and pictures likely to contain text. Use `"pages"` for those pages alone, `"pictures"` for separate pictures or `"all"` to broaden both. Standalone picture files are eligible in every scope. Local checks can still withhold blank images. On the command line, use `--ocr` and `--ocr-scope`.
 
@@ -51,6 +51,29 @@ An unknown provider or scope, a missing extra or required key, or a missing Tess
 Vertex Anthropic uses `CLOUD_ML_REGION` when `location` is omitted, with `global` as the fallback.
 
 With `workers=None`, `convert_all` and `ingest` use one worker for a supplied recognizer object or video callback and four otherwise. An explicit worker count takes precedence. [OCR read-ahead](loaders.md#reading-many-files) may incur charges even if you stop early.
+
+## Many pictures at the same time
+
+A file is first gone through for all of its pictures. Then they are asked for together, one request for each picture, and as soon as one answer is back the next picture goes out. The answers stand where their pictures stand, in the same order and with the same `readings` as if each picture had been asked for at its place.
+
+`max_concurrency` is the number of requests under way at the same time. All calls of an agent share it, inside a file and over all files of a batch. An agent for a named provider uses 16. With 1, each picture is asked for when the reader comes to it, and the next one waits for its answer.
+
+~~~python
+import doctwill
+
+agent = doctwill.OCR("openai", config=doctwill.OCRConfig(max_concurrency=8))
+doctwill.Loader(ocr=agent).load("report.pdf")
+~~~
+
+- **Too many requests.** When a server answers 429 (or 529), the agent halves the number by itself, waits as long as the server says and asks for the same picture again. No picture is lost by it. After a minute without such an answer it tries more again. A wait of more than two minutes, or an account without quota, ends as a failed reading.
+- **Failures.** A picture that fails or is refused does not stop the others. A wrong key or an unknown model stops the rest: at most the calls that were under way are made.
+- **Nothing is sent before the file is through.** A damaged file or one that passes a limit fails before any request is made. If the pictures of a file reach 256 MiB, they are sent and the reading goes on.
+- **All pieces of a picture go out together.** A large picture is cut into pieces. If one of them is refused or cut short, the others were asked for as well, and `metadata["ocr"]["calls"]` and `token_usage` count them.
+- **Your own recognizer** is called for one picture after the other, because it can keep mutable state. With an attribute `max_concurrency = 8` it is called from up to eight threads. With a method `recognize_many(pictures, neighbors)` it gets all pictures of a file as a list and returns one entry for each, in the same order: what `recognize()` would return, or an exception. The same holds for a chat model that you pass to `OCRAgent`: it is called from one thread unless `OCRConfig(max_concurrency=...)` says more. Local Tesseract reads one picture after the other.
+
+In Rust, `Recognizer::at_once` gives the number and `Recognizer::recognize_many` takes the list.
+
+A file with pictures is read twice for this: once to collect them and once to write the document. Pages that were drawn for OCR are not drawn again.
 
 ## Every picture-like object
 
@@ -235,7 +258,7 @@ For separate PDF figures, DocTwill can trim an aligned picture to the visible pa
 
 The loader can scale a page or picture or divide it into up to 16 pieces. Each piece counts as one recognizer call in `metadata["ocr"]["calls"]`. The hosted agent can try again without structured output if the first answer was empty, cut short or could not be decoded. This gives at most two requests per piece and 32 per tiled picture before transport retries (`max_retries` or the SDK default). Set `OCRConfig(structured=False)` for a single attempt. Neighboring pages travel in the same request and add input tokens. Embedded pictures can add separate calls.
 
-A refusal, truncation or low confidence stops further pieces of that picture. A provider settings error after prior responses can stop later calls and leave the earlier results available. In-document repeats, cache hits and locally rejected images avoid new calls. `metadata["token_usage"]`, when present, sums usage reported by the recognizers, including answered attempts that yielded no usable text.
+A refusal, truncation or low confidence stops further pieces of that picture. A provider settings error after prior responses can stop later calls and leave the earlier results available. In-document repeats, cache hits and locally rejected images avoid new calls. `metadata["token_usage"]`, when present, sums usage reported by the recognizers, including answered attempts that yielded no usable text. With several requests at the same time, the other pieces of a picture are under way when one of them is refused, and they count.
 
 ### Accounting and cache lifetime
 
