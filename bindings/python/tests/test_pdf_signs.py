@@ -343,6 +343,25 @@ def test_a_full_stop_of_a_word_that_is_read_from_the_right(tmp_path: Path):
     assert text.count(".") <= 1
 
 
+def test_signs_of_money_below_a_ruled_table_stay(tmp_path: Path):
+    """The accounting format of a spreadsheet: many blanks between the sign, in a run of its own, and the amount."""
+    lines = [b"60 %d m 520 %d l S" % (y, y) for y in range(640, 720, 20)]
+    lines += [b"%d 640 m %d 700 l S" % (x, x) for x in (60, 220, 380, 520)]
+    shown = [
+        (x, 686 - 20 * n, text)
+        for n, row in enumerate(
+            [["Name", "Value", "Notes"], ["Hours", "11,111", "all"], ["Buses", "14", "two"]]
+        )
+        for x, text in zip((66, 226, 386), row, strict=True)
+    ]
+    for y, name in ((600, "Subtotal of the service"), (591, "Total of all costs")):
+        shown += [(222 + 62 * n, y, f"{646 + n},328.00") for n in range(3)]
+        shown += [(210 + 62 * n, y, "$" + " " * 11) for n in range(3)] + [(76, y, name)]
+    content = lines + [b"BT /F 7 Tf %d %d Td (%s) Tj ET" % (x, y, text.encode()) for x, y, text in shown]
+    out = doctwill.load(page(tmp_path / "costs.pdf", b"\n".join(content), SIGNS)).content
+    assert out.count("$") == 6, out
+
+
 def test_a_page_full_of_signs_does_not_stop_the_reader(tmp_path: Path):
     lines = [" ".join(f"{n * 40 + i} ±" for i in range(40)) for n in range(250)]
     start = time.monotonic()

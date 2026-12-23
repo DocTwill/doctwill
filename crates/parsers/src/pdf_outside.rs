@@ -24,6 +24,8 @@ pub(super) enum Piece {
 
 /// So many headings are the labels of a drawing where hardly any running text stands among them.
 const LABELS: usize = 10;
+/// So many signs of money that are lost stood in a table. One or two stand alone in a form as well.
+const AMOUNTS: usize = 5;
 /// How often tables are compared with the runs and paragraphs of one page.
 const MAX_PAIRS: usize = 1 << 22;
 
@@ -193,20 +195,32 @@ fn unlabelled(view: &str) -> Option<String> {
     )
 }
 
-/// Whether what is shown has all letters and digits of the texts. The letter "o" alone is the sign of an item,
-/// for which it has a dash.
+/// Whether what is shown has all letters and digits of the texts. The letter "o" alone is the sign of an
+/// item, for which it has a dash. The view leaves out the signs of money in the columns of a table that it
+/// does not see, and such a table needs the other reading.
 fn complete<'a>(texts: &[String], shown: impl Iterator<Item = &'a str>) -> bool {
+    let is_money = |c: &char| matches!(c, '$' | '€' | '£' | '¥');
+    let money = |text: &str| text.chars().filter(is_money).collect::<Vec<_>>();
     let mut left: HashMap<char, usize> = HashMap::new();
     for text in shown {
-        for c in crate::pdf_lines::letters(&displayed(text)) {
+        for c in crate::pdf_lines::letters(&displayed(text)).chain(money(text)) {
             *left.entry(c).or_default() += 1;
         }
     }
     let texts = texts.iter().filter(|t| t.trim() != "o");
-    texts.flat_map(|t| crate::pdf_lines::letters(t)).all(|c| {
-        let n = left.get_mut(&c).filter(|n| **n > 0);
-        n.map(|n| *n -= 1).is_some()
-    })
+    let mut lost = 0;
+    texts
+        .flat_map(|t| crate::pdf_lines::letters(t).chain(money(t)))
+        .all(|c| match left.get_mut(&c).filter(|n| **n > 0) {
+            Some(n) => {
+                *n -= 1;
+                true
+            }
+            None => {
+                lost += 1;
+                is_money(&c) && lost < AMOUNTS
+            }
+        })
 }
 
 /// The order of paragraphs and tables on a page: the paragraphs by their number, the tables behind them.
@@ -340,6 +354,10 @@ mod tests {
         ));
         assert!(!complete(&texts, ["1. Flour from the mil"].into_iter()));
         assert!(!complete(&texts, ["Flour from the mill"].into_iter()));
+        let amounts = |n: usize| vec!["$ 1,066".to_owned(); n];
+        assert!(complete(&amounts(5), ["$ 1,066 "; 5].into_iter()));
+        assert!(complete(&amounts(4), ["1,066 "; 4].into_iter()));
+        assert!(!complete(&amounts(5), ["1,066 "; 5].into_iter()));
     }
 
     #[test]
