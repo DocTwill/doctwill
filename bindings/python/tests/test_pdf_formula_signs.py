@@ -69,6 +69,15 @@ def test_a_slash_over_a_sign_says_not(tmp_path, sign, struck):
     assert f"for all j {struck} i in the set" in text
 
 
+def test_a_slash_that_is_drawn_after_its_sign(tmp_path):
+    line = t(72, 200, "so that this holds for all j ") + t(217, 200, "=") + t(217, 200, "\u0338")
+    assert "for all j ≠ i in" in read(tmp_path, line + t(230, 200, "i in the set"))
+    # An edited file has the two apart, and a slash elsewhere on the line strikes nothing.
+    line = t(217, 200, "=") + t(72, 200, "so that this holds for all j ") + t(230, 200, "i in the set")
+    assert "for all j ≠ i in" in read(tmp_path, line + t(217, 200, "\u0338"))
+    assert "≠" not in read(tmp_path, line + t(224, 200, "\u0338"))
+
+
 def test_a_slash_and_its_sign_in_one_run(tmp_path):
     text = read(
         tmp_path, t(72, 200, "where the value of x ") + t(177, 200, "\u0338∈") + t(188, 200, "D is zero")
