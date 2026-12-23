@@ -140,7 +140,7 @@ fn mcid_order_zigzags_columns(
     page: u32,
 ) -> bool {
     // Build ordered list of (span_index, x_center) in MCID order
-    let mcid_to_idx: std::collections::HashMap<McidKey, usize> = spans
+    let mcid_to_idx: crate::QuickMap<McidKey, usize> = spans
         .iter()
         .enumerate()
         .filter_map(|(i, s)| s.mcid.map(|m| (span_mcid_key(s, m, page), i)))
@@ -311,7 +311,7 @@ impl ReadingOrderStrategy for StructureTreeStrategy {
         // XObject may each number theirs from 0. Keyed on the bare id, a
         // form's MCID 0 collided with the page's and the form's text was
         // ordered into the page's structural slot.
-        let mcid_to_order: std::collections::HashMap<McidKey, usize> = mcid_order
+        let mcid_to_order: crate::QuickMap<McidKey, usize> = mcid_order
             .iter()
             .enumerate()
             .map(|(order, key)| (key.clone(), order))

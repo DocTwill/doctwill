@@ -35,7 +35,7 @@
 use super::pdf_furniture::{Row, rows};
 use doctwill_core::letters::Letter;
 use doctwill_core::{Document, Kind, Source};
-use doctwill_pdf::layout::TextSpan;
+use doctwill_pdf::{QuickMap, layout::TextSpan};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -473,11 +473,11 @@ impl Likely {
 #[derive(Default)]
 struct Alone {
     /// In lower case.
-    words: HashMap<String, u32>,
+    words: QuickMap<String, u32>,
     /// Those with a capital letter inside, which name a class or a product.
-    names: HashMap<String, u32>,
+    names: QuickMap<String, u32>,
     /// As they are written.
-    exact: HashMap<String, u32>,
+    exact: QuickMap<String, u32>,
     /// Those of these words that are in ASCII.
     likely: Likely,
     /// First parts of divided words, and last ones.
