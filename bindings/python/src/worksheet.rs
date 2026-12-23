@@ -232,6 +232,8 @@ fn caps([sheets, cells, merges, annotations, bytes]: [usize; 5]) -> doctwill::xl
         merges,
         annotations,
         bytes,
+        // The reader of typed tables keeps so many, of new workbooks too.
+        points: 5_000,
     }
 }
 

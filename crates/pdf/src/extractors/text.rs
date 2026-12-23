@@ -2628,7 +2628,7 @@ impl TjBuffer {
             _ => FontWeight::Normal,
         };
         let is_italic = cached_font.as_ref().map(|f| f.is_italic()).unwrap_or(false);
-        // Invisible text (Tr 3/7, ISO 32000-1 §9.3.6) is never real visible
+        // Invisible text (Tr 3, ISO 32000-1 §9.3.6) is never real visible
         // monospace content — it's an OCR text-sandwich layer sitting under
         // a scanned page image, or deliberately hidden text. Such layers
         // commonly use a synthetic font (conventionally named
@@ -2639,9 +2639,8 @@ impl TjBuffer {
         // uses `is_monospace` to fence a line/paragraph as a code block; an
         // OCR'd scanned novel's dialogue tripping this on FixedPitch alone
         // fences narrative prose as code (#1024).
-        let is_invisible_or_glyphless = state.render_mode == 3
-            || state.render_mode == 7
-            || cached_font.as_ref().is_some_and(|f| f.named_glyphs().none);
+        let is_invisible_or_glyphless =
+            state.render_mode == 3 || cached_font.as_ref().is_some_and(|f| f.named_glyphs().none);
         let is_monospace = !is_invisible_or_glyphless
             && cached_font.as_ref().is_some_and(|f| {
                 f.flags.is_some_and(|flags| flags & 1 != 0) || f.named_glyphs().monospace
@@ -2746,7 +2745,7 @@ impl TjBuffer {
             || self.wmode != 0
             || self.mirrored
             || self.replacement
-            || matches!(self.render_mode, 3 | 7)
+            || self.render_mode == 3
             || self.user_h_scale <= 0.
             || !self.clusters.is_empty()
             || self.char_widths.len() != self.unicode.chars().count()
@@ -2818,7 +2817,7 @@ impl TjBuffer {
             if numeric_or_mark
                 && !text.contains(other)
                 && self.accumulated_width > 0.0
-                && !matches!(self.render_mode, 3 | 7)
+                && self.render_mode != 3
             {
                 return (
                     crate::text::bidi::reverse_rtl_keep_numbers(&text),
@@ -2843,7 +2842,7 @@ impl TjBuffer {
         let plain = self.clusters.is_empty() && crate::text::bidi::plain_hebrew(&text);
         // One joined form and blanks show their order by their places alone.
         if (!resolved && !plain && !self.shaped)
-            || matches!(self.render_mode, 3 | 7)
+            || self.render_mode == 3
             || self.wmode != 0
             || self.mirrored
             || self.replacement
@@ -2855,7 +2854,7 @@ impl TjBuffer {
             // without setting `keep_order = true`, which would lock the entire
             // enclosing `/ReversedChars` line backwards.
             if in_reversed_chars
-                && !matches!(self.render_mode, 3 | 7)
+                && self.render_mode != 3
                 && self.wmode == 0
                 && !self.mirrored
                 && (!resolved || self.replacement)
@@ -2863,7 +2862,7 @@ impl TjBuffer {
                 self.keep_order = false;
                 return (text, resolved, true);
             }
-            if !self.mirrored && self.wmode == 0 && !matches!(self.render_mode, 3 | 7) {
+            if !self.mirrored && self.wmode == 0 && self.render_mode != 3 {
                 if self.replacement {
                     // The file says what these glyphs mean, often a lam-alef alone. That
                     // is in reading order, and stands as one word at the place of the glyphs.
@@ -3662,6 +3661,18 @@ struct DrawingState {
     clear_fill: bool,
     clear_stroke: bool,
     excluded_ink: bool,
+}
+
+/// Added by DocTwill: InDesign names each place where a word may be divided by a soft
+/// hyphen, also two and three of them behind each other. The last one is printed at most.
+fn one_soft_hyphen(mut text: String) -> String {
+    let mut last = ' ';
+    text.retain(|c| {
+        let again = c == '\u{ad}' && last == c;
+        last = c;
+        !again
+    });
+    text
 }
 
 /// Modified by DocTwill: what else a form takes from the page that shows it
@@ -4568,6 +4579,26 @@ impl<'doc> TextExtractor<'doc> {
             word.insert(0, ' ');
         }
         Some(word)
+    }
+
+    /// Added by DocTwill: whether a soft hyphen stands for blanks alone. InDesign names
+    /// one at each place where a word may be divided, and writes a blank: nothing is
+    /// printed, and the pen goes back for the next letter. A hyphen that shows is drawn.
+    fn unprinted_hyphen<'a>(
+        &self,
+        replacement: &str,
+        mut strings: impl Iterator<Item = &'a [u8]>,
+    ) -> bool {
+        let font = self.state_stack.current().font.as_deref();
+        replacement.trim() == "\u{ad}"
+            && font.is_some_and(|font| {
+                strings.all(|bytes| {
+                    TextCharIter::new(bytes, Some(font)).all(|(code, width)| {
+                        let text = font.glyph_text(u32::from(code), width);
+                        text.is_some_and(|text| text.trim().is_empty())
+                    })
+                })
+            })
     }
 
     /// Mark the innermost scope's `/ActualText` as emitted. See
@@ -8392,6 +8423,12 @@ impl<'doc> TextExtractor<'doc> {
                         if !self.extract_spans {
                             self.stretch_replacement();
                         }
+                    } else if self.unprinted_hyphen(&actual_text, std::iter::once(&text[..])) {
+                        self.flush_tj_span_buffer()?;
+                        self.capture_glyphs(|this| {
+                            this.advance_position_for_string(&text).map(drop)
+                        });
+                        self.advance_position_for_string(&text)?;
                     } else if !self.extract_spans {
                         self.mark_actual_text_emitted();
                         self.show_replacement(&actual_text, |this| {
@@ -8541,6 +8578,10 @@ impl<'doc> TextExtractor<'doc> {
                         }
                         Ok(())
                     };
+                    let shown = array.iter().filter_map(|part| match part {
+                        TextElement::String(bytes) => Some(bytes.as_slice()),
+                        TextElement::Offset(_) => None,
+                    });
                     if already_emitted {
                         self.capture_glyphs(|this| {
                             glyphs(this)?;
@@ -8551,6 +8592,10 @@ impl<'doc> TextExtractor<'doc> {
                         if !self.extract_spans {
                             self.stretch_replacement();
                         }
+                    } else if self.unprinted_hyphen(&actual_text, shown) {
+                        self.flush_tj_span_buffer()?;
+                        self.capture_glyphs(glyphs);
+                        draw(self)?;
                     } else {
                         log::debug!(
                             "TJ operator: emitting MC-scope ActualText '{}' (replacing {} elements)",
@@ -9447,7 +9492,8 @@ impl<'doc> TextExtractor<'doc> {
 
                     if let Some(actual_text_obj) = props_dict.get("ActualText") {
                         if let Some(text_bytes) = actual_text_obj.as_string() {
-                            actual_text = Some(Self::decode_pdf_text_string(text_bytes));
+                            let text = Self::decode_pdf_text_string(text_bytes);
+                            actual_text = Some(one_soft_hyphen(text));
                             log::debug!("Marked content has ActualText: {:?}", actual_text);
                             // Record that this MCID's in-stream
                             // /ActualText is the authoritative
@@ -10688,7 +10734,7 @@ impl<'doc> TextExtractor<'doc> {
                 && buffer.wmode == 0
                 && !buffer.replacement
                 && !buffer.mirrored
-                && !matches!(buffer.render_mode, 3 | 7)
+                && buffer.render_mode != 3
                 && immediate_rtl
                 && buffer.unicode.chars().any(crate::text::bidi::rtl_letter);
             if defer_rtl {
@@ -10951,7 +10997,7 @@ impl<'doc> TextExtractor<'doc> {
             .nth(1)
             .is_some();
         if rtl_draw_logical
-            && !matches!(state.render_mode, 3 | 7)
+            && state.render_mode != 3
             && unicode_text.chars().any(|c| {
                 crate::text::rtl_detector::is_hebrew_letter(c as u32)
                     || crate::text::bidi::presentation(c)
@@ -11026,14 +11072,14 @@ impl<'doc> TextExtractor<'doc> {
                 0.0
             },
             rtl_draw_logical,
-            rtl_keep_order: rtl_draw_logical && matches!(state.render_mode, 3 | 7),
+            rtl_keep_order: rtl_draw_logical && state.render_mode == 3,
             rtl_painted: None,
             rtl_place: None,
             rtl_glyphs: None,
             blank_before: None,
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
-            is_invisible: matches!(state.render_mode, 3 | 7)
+            is_invisible: state.render_mode == 3
                 || state
                     .font
                     .as_ref()
@@ -11289,7 +11335,10 @@ impl<'doc> TextExtractor<'doc> {
     fn can_paint(&self, bounds: Rect) -> bool {
         let state = self.state_stack.current();
         let paints = match state.render_mode {
-            3 | 7 => false,
+            3 => false,
+            // Letters that only clip are a window for the picture behind them.
+            // [`crate::unseen`] has taken out those with nothing behind them.
+            7 => true,
             1 | 5 => state.stroke_alpha != 0.,
             2 | 6 => state.fill_alpha != 0. || state.stroke_alpha != 0.,
             _ => state.fill_alpha != 0.,
@@ -11704,7 +11753,7 @@ impl<'doc> TextExtractor<'doc> {
             blank_before: None,
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
-            is_invisible: matches!(state.render_mode, 3 | 7),
+            is_invisible: state.render_mode == 3,
         };
         log::trace!(
             "PUSH space span with offset_semantic={}",
