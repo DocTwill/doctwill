@@ -12,7 +12,7 @@ use crate::text::emphasis;
 use crate::text::ideographs::{line_runs_on, runs_on_below};
 use crate::text::HyphenationHandler;
 use doctwill_core::letters::Letter;
-use doctwill_core::titles::caption;
+use doctwill_core::titles::{caption, caption_number};
 use regex::Regex;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -2249,7 +2249,7 @@ impl MarkdownOutputConverter {
                     && !span_starts_list
                     && (current_heading_level.is_none() || !alike)
                     && !(below_item && levels.goes_on(&sorted, idx))
-                    && !(second && caption(&current_line))
+                    && !(second && caption_goes_on(&current_line))
                     && !vertical_neighbors(prev, span);
                 // The order of reading and the tags of a file can part each line from the next.
                 let block_changed = block_changed && turn != Turn::Sure;
@@ -4143,6 +4143,12 @@ fn letters(text: &str) -> String {
         .flat_map(str::chars)
         .filter(|c| c.is_alphanumeric())
         .collect()
+}
+
+/// Whether the first line of a caption goes on although there is room behind it: its title can stand
+/// below its number, but no sentence is open behind a full stop.
+fn caption_goes_on(line: &str) -> bool {
+    caption(line) && (caption_number(line) || !paragraphs::ends(line.trim_end_matches('*')))
 }
 
 /// In a vertical caption a producer can position each upright glyph

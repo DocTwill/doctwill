@@ -240,11 +240,14 @@ fn close(c: char) -> bool {
 
 /// Whether a text ends a sentence, also with a quotation mark, a bracket or the number of a note
 /// behind its last sign.
-fn ends(text: &str) -> bool {
+pub(super) fn ends(text: &str) -> bool {
     let full = |c: char| ".!?。！？؟۔।".contains(c);
     let text = text.trim_end_matches(close);
+    let noted = text.trim_end_matches(|c: char| close(c) || c.is_numeric());
+    // The stop within "4.2" is none.
+    let decimal = |text: &str| text.ends_with(|c: char| c.is_ascii_digit());
     text.ends_with(|c| full(c) || ":;…：；".contains(c))
-        || (text.trim_end_matches(|c: char| close(c) || c.is_numeric())).ends_with(full)
+        || (noted.strip_suffix(full)).is_some_and(|rest| !decimal(rest))
 }
 
 fn ring(c: char) -> bool {

@@ -227,6 +227,29 @@ def test_a_number_that_does_not_count_on_stays_in_its_text(tmp_path):
     assert blocks(tmp_path) == [" ".join(texts)]
 
 
+@pytest.mark.parametrize(
+    "first, second, apart",
+    [
+        ("Figure 3. The wheel of the upper mill.", WORDS, True),
+        ("Figure 3.", "The wheel of the upper mill and the pond behind it", False),
+        ("Table 4.2", "The boats of the lower harbour and what each of them carried", False),
+    ],
+    ids=["sentence", "number", "number with a stop within"],
+)
+def test_a_caption_goes_on_behind_its_number_but_behind_no_sentence(tmp_path, first, second, apart):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    y = 760.0
+    for lines in (wrap(canvas, MORE), [first, *wrap(canvas, second)], wrap(canvas, LAST)):
+        for line in lines:
+            canvas.drawString(LEFT, y, line)
+            y -= 13.2
+        y -= 13.2
+    canvas.save()
+    caption = [first, second] if apart else [f"{first} {second}"]
+    assert blocks(tmp_path) == [MORE, *caption, LAST]
+
+
 @pytest.mark.parametrize("below", [False, True], ids=["alone", "below a table"])
 @pytest.mark.parametrize("runs", [1, 3])
 def test_leaders_between_words_part_the_signs_of_a_list(tmp_path, runs, below):
