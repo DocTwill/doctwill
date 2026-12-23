@@ -644,7 +644,7 @@ fn read(
         (kind == Office::Doc).then(|| doc_lists::Labels::read(bytes, out.limits.max_output_bytes));
     if let Some(labels) = &mut labels {
         let mut original = Vec::<u8>::from(std::mem::take(bytes));
-        labels.conceal(&mut original, out);
+        labels.conceal(&mut original, out)?;
         *bytes = original.into();
     }
     if let Some(old) = &streams

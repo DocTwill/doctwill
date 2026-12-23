@@ -333,6 +333,22 @@ def test_tables_and_titles_in_turn_say_the_side_themselves(tmp_path):
     assert unsure == {"Alba": None, "Brest": NORTH, "Corfu": None}
 
 
+@pytest.mark.parametrize("write", [docx, doc, odt, rtf, web, mail, md])
+def test_a_title_that_touches_the_table_above_it_and_not_the_one_below(tmp_path, write):
+    # The last table has no title, so each of the others stands between two tables.
+    parts = [TEXT, ALBA, NORTH, TEXT, BREST, SOUTH, TEXT, CORFU]
+    assert titles(tmp_path, write(*parts)) == {"Alba": NORTH, "Brest": SOUTH, "Corfu": None}
+    # A unit or the words of a title below its number go to the table below them.
+    for line in ("in thousands, without the ferries", "(in thousands, without the ferries that lay there.)"):
+        parts = [TEXT, ALBA, NORTH, line, BREST, SOUTH, line, CORFU]
+        assert titles(tmp_path, write(*parts)) == {"Alba": None, "Brest": NORTH, "Corfu": SOUTH}
+    parts = [TEXT, ALBA, "Table 1", TEXT, BREST, "Table 2", TEXT, CORFU]
+    assert titles(tmp_path, write(*parts)) == {"Alba": None, "Brest": "Table 1", "Corfu": "Table 2"}
+    # What another title says counts more.
+    parts = [NORTH, ALBA, SOUTH, TEXT, BREST, WEST, TEXT, CORFU]
+    assert titles(tmp_path, write(*parts)) == {"Alba": NORTH, "Brest": SOUTH, "Corfu": WEST}
+
+
 def test_a_line_in_the_style_of_a_caption_takes_no_title_away(tmp_path):
     found = titles(tmp_path, docx(NORTH, ALBA, ("Conclusion", CAPTION), TEXT, SOUTH, BREST))
     assert found == {"Alba": NORTH, "Brest": SOUTH}

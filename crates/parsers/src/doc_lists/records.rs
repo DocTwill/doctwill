@@ -586,6 +586,16 @@ impl Runs {
         Some(Self(runs))
     }
 
+    /// The properties at a place of the stream, and where they end.
+    fn from(&self, at: usize) -> (Props, usize) {
+        let i = self.0.partition_point(|run| run.1 as usize <= at);
+        match self.0.get(i) {
+            Some(&(start, _, _)) if at < start as usize => (Props::default(), start as usize),
+            Some(&(_, end, run)) => (run, end as usize),
+            None => (Props::default(), usize::MAX),
+        }
+    }
+
     /// How many bytes from `fc` on have the same properties.
     pub fn rest(&self, fc: u32) -> usize {
         let i = self.0.partition_point(|&(_, end, _)| end <= fc);
@@ -718,6 +728,28 @@ pub(super) struct Withheld {
     pub any: bool,
     /// Some could not leave it, because the same bytes show elsewhere.
     pub conflict: bool,
+}
+
+/// How many of the next characters of this size stand before the first control character, `most` of
+/// them at most.
+pub(super) fn letters(text: &[u8], size: usize, most: usize) -> usize {
+    /// So many bytes are looked at together.
+    const STEP: usize = 32;
+    let text = &text[..text.len().min(most * size)];
+    let control = |unit: &[u8]| unit[0] < 32 && unit[1..].iter().all(|&byte| byte == 0);
+    let steps = text.as_chunks::<STEP>().0.iter();
+    let clear = steps.take_while(|step| match size {
+        1 => step.iter().fold(true, |clear, &byte| clear & (byte >= 32)),
+        _ => {
+            let units = step.as_chunks::<2>().0.iter();
+            units.fold(true, |clear, &unit| {
+                clear & (u16::from_le_bytes(unit) >= 32)
+            })
+        }
+    });
+    let clear = clear.count() * STEP;
+    let rest = text[clear..].chunks_exact(size);
+    clear / size + rest.take_while(|unit| !control(unit)).count()
 }
 
 /// Whether characters of this size hold more than white space.
@@ -854,7 +886,41 @@ pub(super) fn paragraphs(
         } else {
             from
         };
-        for j in 0..end.checked_sub(cp)? {
+        let count = end.checked_sub(cp)?;
+        let mut next_one = 0;
+        while next_one < count {
+            let j = next_one;
+            // Most characters are letters with which the text only goes on.
+            let pos = base as usize + j * width;
+            let kept = cp >= from && instructions == 0;
+            let mut until = doc.len();
+            let goes_on = if kept {
+                j > 0 && spans.last().is_some_and(|(range, ..)| range.end == pos)
+            } else if visible || instructions == 0 {
+                visible
+            } else {
+                // In a field's instruction, it counts only whether some of it is hidden.
+                hidden_text || {
+                    let (mut run, direct) = (extra, chars.from(pos));
+                    run.inherit(direct.0);
+                    until = until.min(direct.1);
+                    !run.excluded()
+                }
+            };
+            if goes_on {
+                let stop = if cp < from { due.min(from) } else { due };
+                let most = (count - j).min(stop.saturating_sub(cp));
+                let more = letters(doc.get(pos..until).unwrap_or_default(), width, most);
+                if more > 0 {
+                    if kept && let Some((range, ..)) = spans.last_mut() {
+                        range.end += more * width;
+                    }
+                    cp += more;
+                    next_one += more;
+                    continue;
+                }
+            }
+            next_one += 1;
             cp += 1;
             let fc = base.checked_add((j * width) as u32)?;
             let ch = doc.get(fc as usize..)?.get(..width)?;
@@ -956,12 +1022,7 @@ pub(super) fn paragraphs(
                 for (range, size, piece) in spans.drain(..) {
                     let mut pos = range.start;
                     while pos < range.end {
-                        let i = chars.0.partition_point(|r| r.1 as usize <= pos);
-                        let (end, direct) = match chars.0.get(i) {
-                            Some(&(a, _, _)) if pos < a as usize => (a as usize, Props::default()),
-                            Some(&(_, b, run)) => (b as usize, run),
-                            None => (range.end, Props::default()),
-                        };
+                        let (direct, end) = chars.from(pos);
                         let end = end.min(range.end);
                         let run = direct.resolve(piece, props, &styles);
                         let special = run.special == Some(true);
@@ -1083,6 +1144,18 @@ pub(super) struct Piece {
     prm: u16,
 }
 
+impl Piece {
+    /// Where its characters stand in the stream.
+    pub fn bytes(&self) -> Range<usize> {
+        self.at..self.at + self.len * self.width
+    }
+
+    /// Whether it says nothing about the look of its characters itself.
+    pub fn plain(&self) -> bool {
+        self.prm == 0
+    }
+}
+
 fn pieces(plc: &[u8], count: usize, text_len: usize) -> Option<Vec<Piece>> {
     let mut pieces = Vec::new();
     for i in 0..count {
@@ -1139,7 +1212,8 @@ impl Text {
         })
     }
 
-    fn find(&self, cp: usize) -> Option<(Piece, Range<usize>)> {
+    /// The piece with the character at a position of the text, and where that stands in the stream.
+    pub fn find(&self, cp: usize) -> Option<(Piece, Range<usize>)> {
         let i = self.pieces.partition_point(|p| p.cp + p.len <= cp);
         let piece = *self.pieces.get(i).filter(|p| p.cp <= cp)?;
         let at = piece.at + (cp - piece.cp) * piece.width;
@@ -1160,6 +1234,11 @@ impl Text {
         doc.get(place.clone())?;
         let shared = !self.uses.is_empty() && self.uses.get(place.clone())?.contains(&2);
         (!shared).then_some(place)
+    }
+
+    /// Whether some bytes of the stream stand for several characters.
+    pub fn shares(&self) -> bool {
+        !self.uses.is_empty()
     }
 
     /// The characters at some positions of the text.
@@ -1304,6 +1383,8 @@ struct OpenField {
 /// vanished-text blanking, and tracked deletions stay exact.
 pub(super) struct Fields<F> {
     stack: Vec<OpenField>,
+    /// How many of them have not come to their result.
+    codes: usize,
     /// How often the text uses each byte of the stream, up to 2 times, or nothing if none is used twice.
     count: F,
     uses: Option<Vec<u8>>,
@@ -1314,6 +1395,7 @@ impl<F: FnMut() -> Option<Vec<u8>>> Fields<F> {
     pub fn new(count: F) -> Self {
         Self {
             stack: Vec::new(),
+            codes: 0,
             count,
             uses: None,
             modified: false,
@@ -1323,6 +1405,7 @@ impl<F: FnMut() -> Option<Vec<u8>>> Fields<F> {
     /// No field goes on into the next text.
     pub fn end_story(&mut self) {
         self.stack.clear();
+        self.codes = 0;
     }
 
     /// Whether the next character stands in no field.
@@ -1349,30 +1432,33 @@ impl<F: FnMut() -> Option<Vec<u8>>> Fields<F> {
                     units: Vec::new(),
                     nested: None,
                 });
+                self.codes += 1;
             }
             0x14 => {
-                if let Some(top) = stack.last_mut() {
+                if let Some(top) = stack.last_mut().filter(|top| !top.in_result) {
                     top.in_result = true;
+                    self.codes -= 1;
                 }
             }
             0x15 => {
                 if let Some(field) = stack.pop()
                     && !field.in_result
-                    && stack.iter().all(|f| f.in_result)
-                    && field.slots.len() >= 2
                 {
-                    self.show(doc, &field)?;
+                    self.codes -= 1;
+                    if self.codes == 0 && field.slots.len() >= 2 {
+                        self.show(doc, &field)?;
+                    }
                 }
             }
             _ => {
-                let enclosing_visible =
-                    stack.len() <= 1 || stack[..stack.len() - 1].iter().all(|f| f.in_result);
-                if enclosing_visible
+                // The fields around the innermost one show what stands in it.
+                if self.codes == 1
                     && let Some(top) = stack.last_mut()
                     && !top.in_result
                 {
                     if top.slots.len() >= 65_536 {
                         top.in_result = true;
+                        self.codes = 0;
                     } else {
                         top.all_wide &= width == 2;
                         top.slots.push((at, width as u8));
@@ -1457,4 +1543,27 @@ pub(super) fn uses(mut places: Vec<Range<usize>>, len: usize) -> Option<Vec<u8>>
         uses[b] = (uses[b] + 1).min(2);
     }
     Some(uses)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::letters;
+
+    #[test]
+    fn letters_end_before_the_first_control_character_wherever_it_stands() {
+        for (size, letter) in [(1, &b"\x80"[..]), (2, b"\x07\x01")] {
+            for count in 0..80 {
+                for place in 0..=count {
+                    let mut text = letter.repeat(count);
+                    // At the last place there is none.
+                    if let Some(unit) = text.chunks_exact_mut(size).nth(place) {
+                        unit.fill(0);
+                        unit[0] = 31;
+                    }
+                    assert_eq!(letters(&text, size, count), place);
+                    assert_eq!(letters(&text, size, count / 2), place.min(count / 2));
+                }
+            }
+        }
+    }
 }

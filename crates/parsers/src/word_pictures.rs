@@ -6,8 +6,12 @@
 //! it, so that nothing reads, extracts or describes them. Deleted and
 //! moved-away runs are left to the shared reader, which never reads them, and
 //! are not hidden content.
-use crate::tree::Node;
-use crate::{media_files::MEDIA, office::xml::Tags};
+use crate::{
+    media_files::{MEDIA, names},
+    office::xml::Tags,
+    tree::Node,
+};
+use memchr::memmem;
 use quick_xml::events::{BytesStart, Event};
 use std::{
     cell::OnceCell,
@@ -38,7 +42,7 @@ impl Styles {
         // Without readable styles no style hides a run, and every picture stays.
         let sheet = crate::tree::text(package, "word/styles.xml").unwrap_or_default();
         Self {
-            sheet: match sheet.contains("vanish") {
+            sheet: match names(&sheet, &["vanish"]) {
                 true => sheet,
                 false => String::new(),
             },
@@ -87,7 +91,7 @@ impl Styles {
                 tag.is_some_and(|(_, tag)| tag.contains("basedOn"))
             })
         };
-        let look = self.sheet.match_indices("vanish").any(|(at, _)| {
+        let look = memmem::find_iter(self.sheet.as_bytes(), "vanish").any(|at| {
             let id = self.sheet[..at].rsplit_once("styleId=");
             let id = id.and_then(|(_, id)| id.get(1..)?.split(['"', '\'']).next());
             // The defaults of the document stand before the first style.
@@ -104,9 +108,10 @@ impl Styles {
 
 /// Where a part has `value` between quotation marks.
 fn places<'a>(part: &'a str, value: &'a str) -> impl Iterator<Item = usize> + 'a {
-    part.match_indices(value).map(|(at, _)| at).filter(|&at| {
-        part[..at].ends_with(['"', '\'']) && part[at + value.len()..].starts_with(['"', '\''])
-    })
+    let quote = |byte: Option<&u8>| matches!(byte, Some(b'"' | b'\''));
+    let bytes = part.as_bytes();
+    memmem::find_iter(bytes, value)
+        .filter(move |&at| at > 0 && quote(bytes.get(at - 1)) && quote(bytes.get(at + value.len())))
 }
 
 impl Known {
@@ -279,7 +284,7 @@ pub(crate) fn hidden_media<R: Read + Seek>(package: &mut ZipArchive<R>, xml: &st
 
 /// Whether a part has a picture, media, or a shape with words. Nothing else is taken out.
 fn holds(xml: &str, media: bool) -> bool {
-    let any = |words: &[&str]| crate::media_files::names(xml, words);
+    let any = |words: &[&str]| names(xml, words);
     let more: &[&str] = match media {
         true => &MEDIA,
         false => &["relIds", "txbxContent", "textbox", "txBody"],
@@ -294,7 +299,7 @@ fn hidden_objects(
     shape_count: &mut usize,
     media: bool,
 ) -> Cuts {
-    let own = crate::media_files::names(xml, &["vanish", "hidden", "visibility"]);
+    let own = names(xml, &["vanish", "hidden", "visibility"]);
     if !own && !styles.hide_in(xml) {
         return Vec::new();
     }

@@ -1,9 +1,13 @@
 //! Text that Word 2, 6 and 95 do not show, and the styles of its paragraphs. The shared reader hands
 //! on the words of such files without a look at the formatting that hides or deletes them, or that
 //! makes them headings.
-use super::records::{
-    Fields, Props, Runs, State, Withheld, blank, long, piece_props, styles, take, uses, word,
+use super::{
+    records::{
+        Fields, Props, Runs, State, Withheld, blank, long, piece_props, styles, take, uses, word,
+    },
+    turns::{Place, calm_places},
 };
+use doctwill_core::Result;
 
 /// Files of Word 6 and 95 for Windows, and of the same versions for the Macintosh.
 pub(super) fn wrote(magic: u16) -> bool {
@@ -209,6 +213,24 @@ pub(super) fn expand(doc: &mut [u8]) -> bool {
         }
     }
     fields.modified
+}
+
+/// Takes the fields out of a text that has too many of them for the shared reader, which knows no
+/// looks of letters here. Gives what there is to say then.
+pub(super) fn calm(doc: &mut [u8]) -> Result<Vec<String>> {
+    let Some((pieces, width)) = pieces(doc, |_| Props::default()).zip(width(doc)) else {
+        return Ok(Vec::new());
+    };
+    let places = pieces.into_iter().map(|(start, len, _)| Place {
+        at: start..start.saturating_add(len.saturating_mul(width)),
+        width,
+        plain: true,
+    });
+    let places: Vec<_> = places.collect();
+    // No character of a sound file is read twice.
+    let sum = places.iter().map(|place| place.at.len());
+    let shared = sum.fold(0, usize::saturating_add) > doc.len();
+    calm_places(doc, &[], places, shared, false)
 }
 
 /// How many bytes a character takes.

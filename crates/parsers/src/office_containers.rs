@@ -10,6 +10,8 @@ use doctwill_core::{Error, Result};
 use memchr::memmem;
 use office_oxide::docx::{RunProperties, StyleSheet};
 use quick_xml::{escape::escape, events::Event};
+use regex::Regex;
+use std::sync::LazyLock;
 
 const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
@@ -46,6 +48,51 @@ pub(super) fn blank_description_attrs(node: Node<'_, '_>, edits: &mut Edits) {
         if matches!(attr.name(), "descr" | "title") && !attr.value().is_empty() {
             edits.push((attr.range_value(), String::new()));
         }
+    }
+}
+
+/// Which of the names that ask for a tree stand in a part, all looked for in one pass if it is long. None
+/// of them holds the sign that stands before the name of an element, so none can hide behind another one.
+struct Named(u16);
+
+impl Named {
+    const ALL: [&str; 12] = [
+        "ruby",
+        "oMath",
+        "ptab",
+        "lockedCanvas",
+        "wpc",
+        "hMerge",
+        "trPr",
+        "decorative",
+        "dataBinding",
+        "fldSimple",
+        "instrText",
+        "AlternateContent",
+    ];
+
+    /// To make the one search takes a process longer than twelve in a part that is shorter than this.
+    const LONG: usize = 1 << 16;
+
+    fn read(xml: &str) -> Self {
+        static ANY: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(&Named::ALL.join("|")).expect("a list of names"));
+        if xml.len() < Self::LONG {
+            let stands = |name: &&str| memmem::find(xml.as_bytes(), name.as_bytes()).is_some();
+            let found = Self::ALL.into_iter().filter(stands).map(Self::bit);
+            return Self(found.fold(0, |all, one| all | one));
+        }
+        let found = ANY.find_iter(xml).map(|name| Self::bit(name.as_str()));
+        Self(found.fold(0, |all, one| all | one))
+    }
+
+    fn bit(name: &str) -> u16 {
+        let place = Self::ALL.iter().position(|one| *one == name);
+        place.map_or(0, |place| 1 << place)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.0 & Self::bit(name) != 0
     }
 }
 
@@ -93,16 +140,16 @@ impl Content {
         xml: &str,
         misplaced: bool,
     ) -> Result<Option<String>> {
-        let ruby = memmem::find(xml.as_bytes(), b"ruby").is_some();
-        let math = memmem::find(xml.as_bytes(), b"oMath").is_some();
-        let ptab = memmem::find(xml.as_bytes(), b"ptab").is_some();
-        let canvas = has_canvas(xml);
-        let hmerge = memmem::find(xml.as_bytes(), b"hMerge").is_some();
-        let del_row = has_deleted_row(xml);
-        let decorative = has_element_tag(xml, b"decorative");
-        let binding = memmem::find(xml.as_bytes(), b"dataBinding").is_some();
-        let fields = (memmem::find(xml.as_bytes(), b"fldSimple").is_some()
-            || memmem::find(xml.as_bytes(), b"instrText").is_some())
+        let named = Named::read(xml);
+        let ruby = named.has("ruby");
+        let math = named.has("oMath");
+        let ptab = named.has("ptab");
+        let canvas = (named.has("lockedCanvas") || named.has("wpc")) && has_canvas(xml);
+        let hmerge = named.has("hMerge");
+        let del_row = named.has("trPr") && has_deleted_row(xml);
+        let decorative = named.has("decorative") && has_element_tag(xml, b"decorative");
+        let binding = named.has("dataBinding");
+        let fields = (named.has("fldSimple") || named.has("instrText"))
             && super::fields::has_utf8_keyword(xml);
         if !ruby
             && !math
@@ -114,7 +161,7 @@ impl Content {
             && !binding
             && !fields
             && !misplaced
-            && !needs_alternate_resolution(xml)
+            && !(named.has("AlternateContent") && needs_alternate_resolution(xml))
             && !loose_break(xml)
         {
             return Ok(None);
@@ -1925,4 +1972,24 @@ fn table_has_misplaced_content(tbl: Node<'_, '_>) -> bool {
                 | "commentRangeEnd"
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Named;
+
+    #[test]
+    fn each_name_that_asks_for_a_tree_is_found_wherever_it_stands() {
+        let all = Named::ALL;
+        for more in ["", &"words ".repeat(Named::LONG / 6)] {
+            for (name, next) in all.iter().zip(all.iter().cycle().skip(1)) {
+                let found = Named::read(&format!("<w:p><w:fld{name}/>{more}<w:{next}></w:p>"));
+                for one in all {
+                    assert_eq!(found.has(one), one == *name || one == *next, "{one}");
+                }
+            }
+            let none = Named::read(&format!("<w:p><w:r><w:t>{more}</w:t></w:r></w:p>"));
+            assert!(!all.iter().any(|name| none.has(name)));
+        }
+    }
 }
