@@ -164,6 +164,8 @@ struct Line {
     /// with its height on the page.
     number: Option<(char, u32)>,
     lone: Option<(u32, f32)>,
+    /// Whether it has nothing but a number and the signs around it.
+    only: bool,
     /// Whether that number has a stop, as the one of a day has, and a word behind it.
     day: bool,
     /// Whether it begins as only the middle of a sentence does, and whether it ends so.
@@ -550,6 +552,8 @@ impl Line {
                 Some((field(title), lone(number).filter(|_| own)?))
             }),
             lone: lone(text).map(|number| (number, run.y + run.rise)),
+            only: (text.trim_matches(|c: char| !c.is_alphanumeric()).bytes())
+                .all(|c| c.is_ascii_digit()),
             day: day(text),
             inner: (within(text), unfinished(text, false)),
             small_words: small_words(text),
@@ -616,6 +620,7 @@ impl Line {
         self.x0 = self.x0.min(run.x0);
         self.x1 = self.x1.max(run.x1);
         self.rtl |= next.rtl;
+        self.only &= !run.text.contains(char::is_alphanumeric);
         let letters = next.lettered;
         // The number of a note or a bracket behind the last sign of a sentence.
         if letters || !self.ended {
@@ -824,6 +829,11 @@ impl<'a> Column<'a> {
         };
         if matches!(sign, '\t' | '\u{b}') {
             return self.paged(i);
+        }
+        // A sentence can end with a number in brackets, as "seen in Relation (3):".
+        let open = || i.checked_sub(1).is_some_and(|i| !self.lines[i].ended);
+        if matches!(sign, '(' | '[') && line.only && open() {
+            return false;
         }
         let other = |l: &Line| {
             let near = (l.x0 - line.x0).abs() < 1.2 * line.em;
