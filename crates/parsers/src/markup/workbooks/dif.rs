@@ -58,10 +58,11 @@ impl<'t> Lines<'t> {
             return Some(plain(&whole[..whole.len() - 1]));
         }
         if !self.open {
+            // Only the last one of a row of quotes looks back at all of them.
             let ends = |at: usize| {
-                let before = start[1..at].bytes().rev().take_while(|&b| b == b'"');
-                let behind = start.as_bytes().get(at + 1);
-                before.count() % 2 == 0 && matches!(behind, None | Some(b'\n' | b'\r'))
+                let mut before = start[1..at].bytes().rev();
+                matches!(start.as_bytes().get(at + 1), None | Some(b'\n' | b'\r'))
+                    && before.position(|b| b != b'"').unwrap_or(at - 1) % 2 == 0
             };
             let mut quotes = memchr::memchr_iter(b'"', &start.as_bytes()[1..]).map(|at| at + 1);
             if let Some(end) = quotes.find(|&at| ends(at)) {
@@ -195,6 +196,16 @@ mod tests {
         assert_eq!(texts("\"\"\n\"\n"), ["", ""]);
         // Nothing closes this one.
         assert_eq!(texts("\"a\nb\nc\n"), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_row_of_quotes_takes_no_longer_than_its_length() {
+        let start = std::time::Instant::now();
+        let text = format!("\"{}x\ny", "\"".repeat(2_000_000));
+        let mut lines = Lines::new(&text);
+        assert_eq!(lines.text().map(|text| text.len()), Some(1_000_001));
+        assert_eq!(lines.text().as_deref(), Some("y"));
+        assert!(start.elapsed().as_secs() < 20);
     }
 
     #[test]

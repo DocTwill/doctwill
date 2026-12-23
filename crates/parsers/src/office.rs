@@ -15,7 +15,7 @@ mod doc_lists;
 #[path = "office_encoding.rs"]
 pub(crate) mod encoding;
 #[path = "office_fields.rs"]
-mod fields;
+pub(crate) mod fields;
 #[path = "office_frames.rs"]
 pub(crate) mod frames;
 #[path = "office_heads.rs"]
@@ -54,7 +54,7 @@ mod origins;
 mod package;
 #[path = "office_paper.rs"]
 mod paper;
-pub(crate) use package::ampersands;
+pub(crate) use package::{aligned, ampersands};
 #[path = "office_pictures.rs"]
 pub(crate) mod pictures;
 #[path = "office_reports.rs"]
@@ -488,8 +488,7 @@ fn read(
             {
                 recover!();
             }
-            let mut xml = xml?;
-            crate::odf::usual_prefixes_first(&mut xml);
+            let xml = xml?;
             let mut styles = String::new();
             let mut styles_untrusted = session.settled;
             if package.index_for_name("styles.xml").is_some() {
@@ -507,10 +506,7 @@ fn read(
                     {
                         return Err(invalid(mend::UNSTYLED));
                     }
-                    Ok(mut text) => {
-                        crate::odf::usual_prefixes_first(&mut text);
-                        styles = text;
-                    }
+                    Ok(text) => styles = text,
                     Err(error @ Error::Limit(..)) => {
                         out.warn(format!("styles.xml skipped: {error}"));
                         styles_untrusted = true;
@@ -800,6 +796,7 @@ fn read(
         titles::raise(slide, section);
         bullets::apply(slide, section);
         bullets::diagrams(section, &mut ids);
+        crate::slide_heads::raise(&mut section.elements);
         origins.push(ids);
     }
     let mut shape_ids = Vec::new();

@@ -8,6 +8,7 @@ import re
 import struct
 import time
 import zipfile
+from email.message import EmailMessage
 
 import doctwill
 import pytest
@@ -88,6 +89,26 @@ def html(rows, before=""):
     table = "<table>" + "".join(f"<tr>{line}</tr>" for line in lines) + "</table>"
     page = f"<html><body>{before}{table if rows else ''}</body></html>"
     return "a.html", page.encode("ascii", "xmlcharrefreplace")
+
+
+def exported(rows, before=""):
+    """The same page as Google Docs exports it: a rule for a class raises an exponent."""
+    looks = {b"c1": b"baseline", b"c4": b"super", b"c7": b"sub"}
+    rules = b"".join(b".%s{color:#000;vertical-align:%s}" % look for look in looks.items())
+    name, page = html(rows, before)
+    page = page.replace(b"<sup>", b'<span class="c4">').replace(b"<sub>", b'<span class="c7">')
+    head = b'<html><head><style type="text/css">ol{margin:0}%s</style></head>' % rules
+    return name, re.sub(b"</su[bp]>", b"</span>", page).replace(b"<html>", head)
+
+
+def pasted(rows, before=""):
+    """The same page with what a person copied from there: the element of an exponent says so itself."""
+    name, page = html(rows, before)
+    for tag, look in ((b"sup", b"super"), (b"sub", b"sub")):
+        line = b'<span style="font-size:11pt;vertical-align:baseline;white-space:pre-wrap;">'
+        page = page.replace(b"<%s>" % tag, line + b'<span style="font-size:0.6em;vertical-align:%s;">' % look)
+        page = page.replace(b"</%s>" % tag, b"</span></span>")
+    return name, page
 
 
 def controls(text):
@@ -233,7 +254,8 @@ def excel_2003(rows):
     return f'<?xml version="1.0"?><Workbook xmlns="{space}" xmlns:ss="{space}">{sheet}</Workbook>'.encode()
 
 
-FORMATS = [docx, xml_2003, html, rtf, pptx, odt, odp]
+PAGES = [html, exported, pasted]
+FORMATS = [docx, xml_2003, *PAGES, rtf, pptx, odt, odp]
 
 
 @pytest.mark.parametrize("make", FORMATS)
@@ -341,16 +363,15 @@ def test_a_long_name_of_a_column_is_not_cut_in_an_exponent(columns, tmp_path):
     assert shortened
 
 
-@pytest.mark.parametrize("make", [docx, xml_2003, html, rtf, odt])
+@pytest.mark.parametrize("make", [docx, xml_2003, *PAGES, rtf, odt])
 def test_raised_text_in_running_text(make):
     line = "Dose of 10^3^ kg per m^2^ and H~2~O, 1,234^2^ on the 7^th^ day"
     before = {
         docx: lambda text: office.paragraph(runs(text)),
         xml_2003: lambda text: word_2003.paragraph(runs(text)),
-        html: lambda text: f"<p>{tagged(text)}</p>",
         rtf: lambda text: rf"\pard {controls(text)}\par ",
         odt: lambda text: opendocument.p(spans(text)),
-    }[make]
+    }.get(make, lambda text: f"<p>{tagged(text)}</p>")
     # A line that is raised as a whole is small print. A note begins with its mark.
     small, note = "^This offer ends on 5 May.^", "^1^ Without tax"
     content = doctwill.load_bytes(
@@ -368,9 +389,120 @@ def test_a_cell_in_small_print_is_not_raised(make):
     rows = [["~Company Name~", "~Phone~ ^1^"], ["^Acme^", "555 0100"], ["^3^", "^a^"]]
     doc = doctwill.load_bytes(*make(rows), include_table_cells=True)
     lines = [line for line in doc.content.split("\n") if line.startswith("|") and "--" not in line]
-    assert lines == ["| Company Name | Phone 1 |", "| Acme | 555 0100 |", "| <sup>3</sup> | <sup>a</sup> |"]
+    # The style of a page can move a word to where it looks well, and the mark behind it is a mark.
+    mark = ("<sup>1</sup>", "¹") if make in (exported, pasted) else ("1", "1")
+    assert lines == [
+        f"| Company Name | Phone {mark[0]} |",
+        "| Acme | 555 0100 |",
+        "| <sup>3</sup> | <sup>a</sup> |",
+    ]
     texts = [cell["text"] for cell in doc.tables[0]["cells"]]
-    assert texts == ["Company Name", "Phone 1", "Acme", "555 0100", "³", "^(a)"]
+    assert texts == ["Company Name", f"Phone {mark[1]}", "Acme", "555 0100", "³", "^(a)"]
+
+
+@pytest.mark.parametrize(
+    ("rules", "body", "expected"),
+    [
+        # Labels, icons and whole lines, which a page moves to where they look well
+        (
+            ".i{vertical-align:sub}",
+            "<a href='/a'>Home</a> <span class=i>Read more</span> <i class=i>▾</i>",
+            "[Home](/a) Read more *▾*",
+        ),
+        (
+            "nav a{vertical-align:sub}",
+            "<nav><a href='/a'>Home</a><a href='/b'>News</a></nav>",
+            "[Home](/a)[News](/b)",
+        ),
+        (".s{vertical-align:super}", "Total <span class=s>(in thousands)</span>", "Total (in thousands)"),
+        (".s{vertical-align:super}", "one<span class=s>two<br>three</span>", "onetwo  \nthree"),
+        # Text that is moved by a length or to an edge, or for a printer or a pointer
+        (
+            ".m{vertical-align:middle}.t{vertical-align:3px}",
+            "x<span class=m>2</span><span class=t>3</span>",
+            "x23",
+        ),
+        (
+            "@media print{.p{vertical-align:super}}.p:hover{vertical-align:super}",
+            "x<span class=p>2</span>",
+            "x2",
+        ),
+        # The strongest rule counts, and before most of them the style of an element.
+        (
+            "span{vertical-align:sub}.a{vertical-align:super}",
+            "x<span>1</span> y<span class=a>2</span>",
+            "x<sub>1</sub> y<sup>2</sup>",
+        ),
+        (".a{vertical-align:super}#b{vertical-align:baseline}", "x<span class=a id=b>1</span>", "x1"),
+        (".a{vertical-align:super}", "x<span class=a style='vertical-align:baseline'>1</span>", "x1"),
+        (
+            "p .a{vertical-align:sub !important}",
+            "x<b class=a style='vertical-align:super'>1</b>",
+            "x<sub>**1**</sub>",
+        ),
+        # What stands in raised text is raised with it.
+        (
+            ".s{vertical-align:super}",
+            "10<sup><span class=s>3</span></sup> or 10<span class=s><b class=s>4</b></span>",
+            "10<sup>3</sup> or 10<sup>**4**</sup>",
+        ),
+        # Marks of notes, side by side and in front of a note
+        (
+            ".s{vertical-align:super}",
+            "Lee<span class=s>1</span><span class=s>,</span><span class=s>2</span> <a class=s href='#n'>*</a>",
+            "Lee<sup>1,2</sup> <sup>[*](#n)</sup>",
+        ),
+    ],
+)
+def test_a_style_raises_an_exponent_and_no_label(rules, body, expected):
+    page = f"<html><head><style>{rules}</style></head><body><p>{body}</p></body></html>"
+    assert doctwill.load_bytes("a.html", page.encode()).content == expected
+
+
+@pytest.mark.parametrize(
+    ("plain", "rich"),
+    [
+        # What programs write for those who cannot read the other version
+        ("Load: 103 kg for 5 m2.\nCosts: 1,2342 (10-6 lost)", True),
+        ("Load: kg for 5 m2.\nCosts: *1,2342*.", True),
+        # The plain text says it right, or no number is wrong in it.
+        ("Load: 10^3 kg for 5 m2.\nCosts: 1,234 (2), 10^-6 lost", False),
+        ("Load: 10³ kg for 5 m².\nCosts: 1,234² (10⁻⁶ lost)", False),
+        ("Load: see below, for 5 m2.\nCosts: 1,234", False),
+        # It says much that the other version leaves out.
+        (
+            "Load: 103 kg\nThe meeting moves to Tuesday. Bring your notes and a drawing of the old bridge.",
+            False,
+        ),
+    ],
+)
+@pytest.mark.parametrize("make", PAGES)
+def test_a_mail_is_read_from_the_version_with_the_right_numbers(make, plain, rich):
+    _, page = make(
+        [],
+        f"<p>Load: {tagged('10^3^')} kg for 5 {tagged('m^2^')}.</p><p>Costs: <b>{tagged('1,234^2^')}</b> ({tagged('10^-6^')} lost)</p>",
+    )
+    message = EmailMessage()
+    message["Subject"], message["From"] = "Bridge", "mia@example.com"
+    message.set_content(plain)
+    message.add_alternative(page.decode(), subtype="html")
+    doc = doctwill.load_bytes("a.eml", message.as_bytes())
+    right = (
+        "Load: 10<sup>3</sup> kg for 5 m<sup>2</sup>.\n\nCosts: **1,234<sup>2</sup>** (10<sup>-6</sup> lost)"
+    )
+    assert (right in doc.content) == rich, doc.content
+    assert (plain.split("\n")[0] in doc.content) != rich
+    # A number that the plain text has wrong is no word that is missing.
+    assert "hidden_content" not in doc.metadata
+
+
+def test_a_mail_with_units_and_ordinals_stays_plain():
+    message = EmailMessage()
+    message.set_content("The hall has 500 m2. We meet on the 7th.")
+    message.add_alternative(
+        "<p>The <b>hall</b> has 500 m<sup>2</sup>. We meet on the 7<sup>th</sup>.</p>", subtype="html"
+    )
+    assert "The hall has 500 m2" in doctwill.load_bytes("a.eml", message.as_bytes()).content
 
 
 def test_a_power_in_a_power():
@@ -475,6 +607,39 @@ def test_where_the_text_of_an_opendocument_file_stands(position, tag):
     ]:
         content = opendocument.load("odt", body, styles, common).content
         assert content == ("Dose of 103 kg" if tag is None else f"Dose of 10<{tag}>3</{tag}> kg")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # An exponent in smaller letters, as LaTeX converters and LibreOffice write it
+        (r"E = 10{\up6\fs16 -3} J of CO{\dn6\fs16 2}", "E = 10<sup>-3</sup> J of CO<sub>2</sub>"),
+        (r"1,234{\*\updnprop5801}\up8 2\up0  and {\up8 1} Source", "1,234<sup>2</sup> and 1 Source"),
+        # Six half points unless the word says how many, which is half of these letters
+        (r"m{\up 2}, x{\dn 1}", "m<sup>2</sup>, x<sub>1</sub>"),
+        # A sixth of the size, and a little less
+        (r"\fs36 a{\up6 2} b{\up5 2} c{\dn6 2} d{\dn5 2}", "a<sup>2</sup> b2 c<sub>2</sub> d2"),
+        # Several runs are one mark, whatever they look like.
+        (r"Lee{\up8 1{\b ,}2} of Bonn", "Lee<sup>1,2</sup> of Bonn"),
+        (r"x{\up8 2\plain  and 3}", "x<sup>2</sup> and 3"),
+        # Words that are moved to their place, a gap, an ornament, and a line that is moved as a whole
+        (r"Name:{\dn8 Mia Example}", "Name:Mia Example"),
+        (r"Total {\up8 a}{\up8  b}", "Total a b"),
+        (r"W{\up8 a}v{\dn8 e}s", "Waves"),
+        (r"{\up8 Offer}", "Offer"),
+        # The file says itself what it is.
+        (
+            r"x{\up8\super 2} y{\up8\sub 2} z{\super\nosupersub\up8 2}",
+            "x<sup>2</sup> y<sub>2</sub> z<sup>2</sup>",
+        ),
+    ],
+)
+def test_text_that_an_rtf_file_moves_off_its_line(text, expected):
+    data = rf"{{\rtf1\ansi\deff0{{\fonttbl{{\f0 Arial;}}}}\pard {text}\par}}"
+    assert doctwill.load_bytes("a.rtf", data.encode()).content == expected
+    row = rf"{{\rtf1\ansi \trowd\cellx3000\cellx6000 \intbl {text}\cell B\cell \row}}"
+    doc = doctwill.load_bytes("a.rtf", row.encode(), include_table_cells=True)
+    assert doc.content.split("\n")[0] == f"| {expected.replace('**', '')} | B |"
 
 
 def test_raised_text_in_the_spans_and_links_of_an_opendocument_file():

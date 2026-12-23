@@ -415,7 +415,8 @@ impl<'a> Reader<'a> {
                     bits.block(*codes, mean, &mut found.values)?;
                 }
             }
-            if found.values.len() > most {
+            // Nothing that follows would count if more was read than there is.
+            if found.values.len() > most || bits.end().is_none() {
                 return None;
             }
         }

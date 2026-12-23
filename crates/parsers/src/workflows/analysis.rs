@@ -277,6 +277,15 @@ fn declaration<'a>(mut t: &'a Words) -> (&'a Words<'a>, bool) {
     (t, private)
 }
 
+/// Where the name stands in the first line of a procedure. A variable can be called `Property`.
+fn title(t: &Words) -> Option<usize> {
+    match (t.key(0), t.key(1)) {
+        ("sub" | "function", _) => Some(1),
+        ("property", "get" | "let" | "set") if identifier(t.raw(2)) => Some(2),
+        _ => None,
+    }
+}
+
 /// What a type can hold, read from `As`.
 fn kind(t: &Words) -> Held {
     let Some(at) = t.position("as") else {
@@ -558,12 +567,11 @@ pub(super) fn procedures(
                     hidden = true
                 }
                 let (t, private) = declaration(t);
-                if !matches!(t.key(0), "sub" | "function" | "property") {
+                let Some(i) = title(t) else {
                     header = false;
                     continue;
-                }
+                };
                 header = true;
-                let i = if t.key(0) == "property" { 2 } else { 1 };
                 let name = t.raw(i);
                 if !identifier(name) {
                     symbols.incomplete = true;
@@ -728,11 +736,11 @@ fn trace(
                         }
                         _ => state.join(),
                     }
-                    state.unreachable = false;
+                    state.unreachable &= state.skipped > 0;
                     continue;
                 }
                 let (words, _) = declaration(t);
-                if matches!(words.key(0), "sub" | "function" | "property") {
+                if let Some(i) = title(words) {
                     if conditional > 0 && iter.peek().is_some_and(|p| p.start_line > start) {
                         continue;
                     }
@@ -743,7 +751,6 @@ fn trace(
                             symbols.incomplete = true;
                         }
                     }
-                    let i = if words.key(0) == "property" { 2 } else { 1 };
                     if !identifier(words.raw(i)) {
                         continue;
                     }
@@ -872,7 +879,8 @@ fn trace(
                 let whole = t.len();
                 let numbered = part == 0 && number(t.raw(0));
                 let (place, t) = t.split_at(usize::from(numbered));
-                if t.key(0) == "end" && t.key(1) == proc.kind {
+                // Excel takes the end of a function for that of a property too.
+                if t.key(0) == "end" && matches!(t.key(1), "sub" | "function" | "property") {
                     state.finish(proc);
                     current = None;
                     continue;
@@ -881,7 +889,19 @@ fn trace(
                     continue;
                 }
                 state.compiled = conditional > 0;
-                if numbered && state.targets.contains(place.key(0)) {
+                let label = part == 0
+                    && t.len() == 1
+                    && tokens.key(whole) == ":"
+                    && identifier(t.raw(0))
+                    && !matches!(t.key(0), "next" | "else" | "do" | "loop" | "wend" | "end");
+                let numbered = numbered && state.targets.contains(place.key(0));
+                // Nobody can tell what holds at a mark inside of a block that begins out of reach.
+                if state.skipped > 0 && (label || numbered) {
+                    proc.stopped_at = Some(start);
+                    symbols.incomplete = true;
+                    continue;
+                }
+                if numbered {
                     state.arrives();
                     let depth = state.depth();
                     let text = format!("{}:", place.raw(0));
@@ -890,12 +910,7 @@ fn trace(
                 if t.is_empty() {
                     continue;
                 }
-                if part == 0
-                    && t.len() == 1
-                    && tokens.key(whole) == ":"
-                    && identifier(t.raw(0))
-                    && !matches!(t.key(0), "next" | "else" | "do" | "loop" | "wend" | "end")
-                {
+                if label {
                     state.arrives();
                     let depth = state.depth();
                     let text = format!("{}:", t.raw(0));
@@ -903,10 +918,12 @@ fn trace(
                     continue;
                 }
                 if state.unreachable {
-                    if !matches!(
-                        t.key(0),
-                        "else" | "elseif" | "end" | "case" | "loop" | "next" | "wend"
-                    ) {
+                    let behind = state.behind(t, part == 0 && whole < tokens.len());
+                    if behind.is_none() {
+                        proc.stopped_at = Some(start);
+                        symbols.incomplete = true;
+                    }
+                    if behind != Some(false) {
                         continue;
                     }
                     state.unreachable = false;
@@ -1058,6 +1075,8 @@ struct State {
     nested: bool,
     compiled: bool,
     unreachable: bool,
+    /// The blocks that begin in code that nothing reaches.
+    skipped: usize,
     branches: usize,
     collect: bool,
     changes_active: bool,
@@ -1242,6 +1261,29 @@ impl State {
             self.places.active = sheet;
             self.places.each = each;
         }
+    }
+    /// Whether a statement behind an exit or a jump is out of reach too. A block that begins there
+    /// ends there as well. Nothing if the statement ends a block that begins there and one around it.
+    fn behind(&mut self, t: &Words, colon: bool) -> Option<bool> {
+        let ends = match (t.key(0), t.key(1)) {
+            ("with" | "for" | "do" | "while", _) | ("select", "case") => {
+                self.skipped += 1;
+                return Some(true);
+            }
+            ("if", _) => {
+                let block = t.position("then").is_some_and(|at| at + 1 == t.len());
+                self.skipped += usize::from(block && !colon);
+                return Some(true);
+            }
+            ("else" | "elseif" | "case", _) => return Some(self.skipped > 0),
+            ("end", "if" | "select" | "with") => 1,
+            _ => ends(t),
+        };
+        if ends > 0 && self.skipped == 0 {
+            return Some(false);
+        }
+        self.skipped = self.skipped.checked_sub(ends)?;
+        Some(true)
     }
     fn apply(&mut self, e: Effects, changes: &[bool]) {
         if e.all {

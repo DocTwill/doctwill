@@ -35,9 +35,9 @@ pub struct Pair {
     /// The first block of a table, or a picture.
     pub shown: usize,
     pub title: usize,
-    /// A short line between the title and its table: the words of a title that says "Table 3" alone,
-    /// or the unit of the values.
-    pub line: Option<usize>,
+    /// Short lines between the title and its table: the words of a title that says "Table 3" alone, and
+    /// the unit of the values.
+    pub lines: [Option<usize>; LINES],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +85,8 @@ impl Place<'_> {
     }
 }
 
+/// How many short lines can stand between a title and its table.
+const LINES: usize = 3;
 /// How far from a title a table of its own can stand, in paragraphs.
 const FAR: usize = 3;
 /// The most bytes of a table that holds nothing but letters.
@@ -126,7 +128,7 @@ impl Titles {
         // A chart says itself what it shows.
         for (&table, &line) in &charts.lines {
             if titles.tables[table].is_empty() {
-                titles.add(doc, table, line, None);
+                titles.add(doc, table, line, [None; LINES]);
             }
         }
         titles.pairs.sort_unstable();
@@ -140,30 +142,34 @@ impl Titles {
         };
         // The next text of a slide can be any other text box.
         let slide = matches!(place.source, Source::Slide { .. });
-        let between = places.get(from + 1).filter(|_| from + 2 == at && !slide);
-        let line = between.filter(|between| between.short());
-        let line = line.and_then(|line| line.block);
+        let between = places.get(from + 1..at).filter(|_| !slide);
+        let short = between.filter(|between| between.iter().all(Place::short));
+        let mut lines = [None; LINES];
+        for (line, place) in lines.iter_mut().zip(short.unwrap_or_default()) {
+            *line = place.block;
+        }
         match place.part {
-            Part::Table(table) | Part::Frame(table) => self.add(doc, table, title, line),
+            Part::Table(table) | Part::Frame(table) => self.add(doc, table, title, lines),
             Part::Picture(Some(first)) => {
                 for &table in &charts.tables[&first] {
-                    self.add(doc, table, title, line);
+                    self.add(doc, table, title, lines);
                 }
             }
             _ => self.pairs.extend(place.block.map(|shown| Pair {
                 shown,
                 title,
-                line: None,
+                lines: [None; LINES],
             })),
         }
     }
 
-    fn add(&mut self, doc: &Document, table: usize, title: usize, line: Option<usize>) {
-        self.tables[table] = [title].into_iter().chain(line).collect();
+    fn add(&mut self, doc: &Document, table: usize, title: usize, lines: [Option<usize>; LINES]) {
+        let between = lines.into_iter().flatten();
+        self.tables[table] = [title].into_iter().chain(between).collect();
         self.pairs.push(Pair {
             shown: doc.tables[table].start_block,
             title,
-            line,
+            lines,
         });
     }
 
@@ -315,11 +321,17 @@ impl Row<'_> {
         same_area(place.source, self.places[at].source).then_some(next)
     }
 
-    /// The table or picture right below or above a title. A short line can stand below the title.
+    /// The table or picture right above a title, or the one below it. There a short line can stand between
+    /// them, or a few where none of them reads like a sentence.
     fn beside(&self, at: usize, named: Named, up: bool) -> Option<usize> {
         let mut next = self.next(at, up)?;
         if !up && self.places[next].short() {
+            let first = next;
+            let line = |at: usize| self.places[at].part == Part::Line;
             next = self.next(next, up)?;
+            while line(first) && line(next) && next - first < LINES {
+                next = self.next(next, up)?;
+            }
         }
         self.places[next].holds(named).then_some(next)
     }

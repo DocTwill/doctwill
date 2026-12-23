@@ -1,5 +1,5 @@
-//! Text in fonts that are older than Unicode: Kruti Dev for Hindi, SutonnyMJ for
-//! Bengali, CirTimes for Serbian, LitNusx for Georgian.
+//! Text in fonts that are older than Unicode: Kruti Dev and AARitu for Hindi, SutonnyMJ
+//! for Bengali, CirTimes for Serbian, LitNusx for Georgian, Arial Armenian.
 //!
 //! A file says the codes of such a font, and these are Latin letters and signs:
 //! `fgUnh` where the page shows `हिन्दी`. The name of the font tells the code that it
@@ -14,7 +14,7 @@
 use super::vowel_signs::{read as characters, write};
 use crate::{
     fonts::{
-        old_codes::{Code, Letters, HOOK, TAIL},
+        old_codes::{family, Code, Letters, HOOK, TAIL},
         PageFont,
     },
     layout::TextSpan,
@@ -63,15 +63,21 @@ impl Words {
         let sign = |c: char| match code {
             // A note stands in brackets and an address has "@" inside in any font.
             Code::Cyrillic => "{}|~^`".contains(c),
+            // Figures, fractions and signs, which are the commonest letters of the script.
+            Code::Armenian => matches!(c, '²'..='¿' | '×' | '÷'),
             _ => !c.is_alphanumeric() && !".,:!?()-'\"*%/‘’“”…–—".contains(c),
+        };
+        let letter = |c: char| match code {
+            Code::Armenian => c.is_ascii_alphabetic() || matches!(c, '²'..='ý'),
+            _ => c.is_ascii_alphabetic(),
         };
         let (mut alike, mut letters) = (false, false);
         let (mut earlier, mut before) = (' ', ' ');
         for c in word.chars() {
             let capital = before.is_ascii_lowercase() && c.is_ascii_uppercase();
             let capital = capital && code != Code::Cyrillic;
-            alike |= c.is_ascii_alphabetic() && (capital || before != ' ' && sign(before));
-            letters |= before != ' ' && (c.is_ascii_alphabetic() || before.is_ascii_alphabetic());
+            alike |= letter(c) && (capital || before != ' ' && sign(before));
+            letters |= before != ' ' && (letter(c) || letter(before));
             self.bengali |= match (before, c) {
                 ('†' | '‡', c) => c.is_ascii_alphabetic() || c == '`',
                 (before, '©' | '¨') => before.is_ascii_alphabetic(),
@@ -128,7 +134,7 @@ impl Words {
         Some(Letters::Other(match (code, c) {
             (Code::KrutiDev, '‘' | '’' | '“' | '”') => self.quoted(c)?,
             // The same two dots are the last sound of a syllable and a colon.
-            (Code::KrutiDev | Code::Walkman, '%')
+            (Code::KrutiDev | Code::Walkman | Code::Ritu, '%')
                 if next == Some('&') || before.is_none_or(|c| c.is_ascii_digit()) =>
             {
                 ":"
@@ -232,6 +238,13 @@ fn syllable(chars: &[Char]) -> Option<usize> {
     begin
 }
 
+/// The "इ" at the end of a text, or before a sound through the nose. With a hook above it is an "ई".
+fn hooked(chars: &[Char]) -> Option<usize> {
+    let mut last = chars.iter().enumerate().rev().take(2);
+    let at = last.find(|(_, c)| rank(c.0) != Some(2))?.0;
+    (chars[at].0 == 'इ').then_some(at)
+}
+
 /// Puts what a glyph shows behind the glyphs before it.
 fn put(out: &mut Vec<Char>, c: char, width: f32) -> Option<()> {
     let last = out.last_mut();
@@ -298,8 +311,8 @@ fn spoken(drawn: &[Char]) -> Option<Vec<Char>> {
             let place = chars.len() - signs;
             chars.splice(place..place, drawn[at - 1..end].iter().copied());
             at = end;
-        } else if let Some(last) = chars.last_mut().filter(|last| last.0 == 'इ') {
-            *last = ('ई', last.1 + width);
+        } else if let Some(at) = hooked(&chars) {
+            chars[at] = ('ई', chars[at].1 + width);
         } else {
             let begin = syllable(&chars)?;
             let bengali = chars[begin].0 >= '\u{980}';
@@ -346,15 +359,62 @@ fn shown(code: Code, word: &[Char], words: &Words) -> Option<Vec<Char>> {
     }
 }
 
+/// Fonts of a page whose code is not known here. It is a rare page that has two of them.
+const MAX_OTHERS: usize = 16;
+
+/// The words of a page in one such font whose code is not known here.
+#[derive(Default)]
+struct Coded<'a> {
+    font: &'a str,
+    count: usize,
+    alike: usize,
+    named: usize,
+}
+
+impl Coded<'_> {
+    fn see(&mut self, word: &str) {
+        let letter = |c: char| c.is_alphabetic() && c < '\u{250}';
+        let sign = |c: char| !c.is_alphanumeric() && !".,:!?()-'\"*%/‘’“”…–—".contains(c);
+        let mut pairs = word.chars().zip(word.chars().skip(1));
+        let alike = pairs.any(|(a, b)| {
+            letter(a) && sign(b) || sign(a) && letter(b) || a.is_lowercase() && b.is_uppercase()
+        });
+        self.count += usize::from(word.contains(letter));
+        self.alike += usize::from(alike);
+        self.named += usize::from(word.contains(|c: char| c.is_alphabetic() && !letter(c)));
+    }
+
+    /// Whether the words look like codes: one of five, and in other fonts it is hardly one of thirty.
+    fn are_codes(&self) -> bool {
+        self.alike >= 3 && self.alike * 5 >= self.count && self.alike > self.named
+    }
+}
+
 /// Writes the letters that the page shows into the runs of a page that are set in
-/// such a font.
-pub(super) fn read<'a>(runs: impl Iterator<Item = &'a mut TextSpan>, fonts: &[Option<PageFont>]) {
+/// such a font. Returns the names of the fonts whose words stay as they are, in codes.
+pub(super) fn read<'a>(
+    runs: impl Iterator<Item = &'a mut TextSpan>,
+    fonts: &[Option<PageFont>],
+) -> Vec<String> {
+    let mut others: Vec<Coded> = Vec::new();
     let old = |run: &'a mut TextSpan| {
         let font = fonts.get(run.sequence)?.as_ref()?;
+        if font.named_glyphs().other {
+            let name = family(&font.base_font).split(',').next()?;
+            if others.len() < MAX_OTHERS && others.iter().all(|other| other.font != name) {
+                others.push(Coded {
+                    font: name,
+                    ..Coded::default()
+                });
+            }
+            if let Some(font) = others.iter_mut().find(|other| other.font == name) {
+                run.text.split_whitespace().for_each(|word| font.see(word));
+            }
+        }
         Some((font.named_glyphs().old?, run))
     };
     let mut runs: Vec<(Code, &mut TextSpan)> = runs.filter_map(old).collect();
-    let mut words = [Words::default(); 5];
+    let mut words = [Words::default(); Code::COUNT];
     for (code, run) in &runs {
         let words = &mut words[*code as usize];
         run.text
@@ -377,4 +437,6 @@ pub(super) fn read<'a>(runs: impl Iterator<Item = &'a mut TextSpan>, fonts: &[Op
         }
         write(run, &out);
     }
+    let codes = others.iter().filter(|font| font.are_codes());
+    codes.map(|font| font.font.to_owned()).collect()
 }

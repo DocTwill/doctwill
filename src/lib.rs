@@ -5,7 +5,7 @@ pub use batch::{Batch, BatchItem, BatchOptions, InputFile, InputFiles, Timeout};
 #[doc(hidden)]
 pub use batch::{BatchInput, Inputs, before_ocr, start_ocr, stop_batch};
 pub use doctwill_chunking::{
-    Chunk, Passage, Piece, Room, Style, Titles, chunks, index_rows, index_text, passages,
+    Chunk, Pair, Passage, Piece, Room, Style, Titles, chunks, index_rows, index_text, passages,
     table_pieces, titled_pieces,
 };
 #[doc(hidden)]

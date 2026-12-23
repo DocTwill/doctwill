@@ -53,6 +53,11 @@ impl SheetReader {
     fn across(&mut self) -> Vec<Across> {
         std::mem::take(&mut self.0.across)
     }
+    /// How many cells of the rows read so far the file states again further on, where they count.
+    #[getter]
+    fn again(&self) -> usize {
+        self.0.again
+    }
     fn scan(
         &mut self,
         py: Python<'_>,

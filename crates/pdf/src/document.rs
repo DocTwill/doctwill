@@ -692,11 +692,17 @@ struct Baselines<'a> {
     /// Letters in `lines`. Those of one height stand in one line only, but lines
     /// of several heights can share letters.
     kept: usize,
+    /// The long lines that a piece has asked for.
+    asked: HashSet<(usize, usize)>,
+    /// The letters behind the start of the last one of these pieces.
+    part: Vec<&'a TextChar>,
 }
 
 impl<'a> Baselines<'a> {
     /// How many times the letters of a page can stand in the lines that stay.
     const TIMES: usize = 8;
+    /// No line of a text has so many letters.
+    const LONG: usize = 512;
 
     fn new(letters: &'a [TextChar], slanted: bool) -> Self {
         let mut by_y: Vec<u32> = (0..letters.len() as u32).collect();
@@ -712,18 +718,74 @@ impl<'a> Baselines<'a> {
             ys,
             lines: HashMap::new(),
             kept: 0,
+            asked: HashSet::new(),
+            part: Vec::new(),
         }
     }
 
-    /// The letters at most `off` above or below `y`, from the left, those of one
-    /// place in the order of the page. Nothing stands at a height without end.
-    fn line(&mut self, y: f32, off: f32) -> &[&'a TextChar] {
+    /// The places of the letters at most `off` above or below `y` in `by_y`.
+    /// Nothing stands at a height without end.
+    fn range(&self, y: f32, off: f32) -> Option<(usize, usize)> {
         // A difference grows with the height, also when it is rounded.
         let from = self.ys.partition_point(|&at| at - y < -off);
         let to = self.ys.partition_point(|&at| at - y <= off);
-        if from >= to || !y.is_finite() {
-            return &[];
+        (from < to && y.is_finite()).then_some((from, to))
+    }
+
+    /// The letters of a line, and the first one of them that does not stand left
+    /// of `left`, or 0 if all do. From there on, only `most` of them are certain.
+    ///
+    /// The names all over a drawing stand each on a line of their own, which goes
+    /// across the whole page. Such a line is put in order when a second piece
+    /// asks for it.
+    fn from(
+        &mut self,
+        y: f32,
+        off: f32,
+        left: f32,
+        most: impl FnOnce() -> usize,
+    ) -> (&[&'a TextChar], usize) {
+        let Some((from, to)) = self.range(y, off) else {
+            return (&[], 0);
+        };
+        let is_long = to - from > Self::LONG;
+        if !is_long || self.lines.contains_key(&(from, to)) || !self.asked.insert((from, to)) {
+            let line = self.ordered(from, to);
+            let at = line.partition_point(|c| c.origin_x < left);
+            let is_there = line.get(at).is_some_and(|c| c.origin_x >= left);
+            return (line, if is_there { at } else { 0 });
         }
+        let letters = self.letters;
+        let x = |i: u32| letters[i as usize].origin_x;
+        let place = |a: &u32, b: &u32| crate::utils::safe_float_cmp(x(*a), x(*b)).then(a.cmp(b));
+        let line = &self.by_y[from..to];
+        let is_left = |i: &u32| x(*i) < left;
+        let mut order: Vec<u32> = line.iter().copied().filter(|i| !is_left(i)).collect();
+        if !order.iter().any(|&i| x(i) >= left) {
+            order = line.to_vec();
+        }
+        let most = most();
+        if order.len() > most {
+            order.select_nth_unstable_by(most, place);
+            order.truncate(most);
+        }
+        order.sort_unstable_by(place);
+        self.part.clear();
+        self.part
+            .extend(order.iter().map(|&i| &letters[i as usize]));
+        (&self.part, 0)
+    }
+
+    /// The letters at most `off` above or below `y`, from the left, those of one
+    /// place in the order of the page.
+    fn line(&mut self, y: f32, off: f32) -> &[&'a TextChar] {
+        match self.range(y, off) {
+            Some((from, to)) => self.ordered(from, to),
+            None => &[],
+        }
+    }
+
+    fn ordered(&mut self, from: usize, to: usize) -> &[&'a TextChar] {
         if !self.lines.contains_key(&(from, to)) {
             if self.kept > Self::TIMES * self.ys.len() {
                 self.lines.clear();
@@ -893,6 +955,8 @@ pub struct PdfDocument {
     /// How many pages there are, once they are counted. Modified by DocTwill.
     pages_counted: std::sync::OnceLock<usize>,
     substitute_fonts: Mutex<HashMap<usize, Vec<String>>>,
+    /// Fonts of a page whose text is given in the codes of the font.
+    coded_fonts: Mutex<HashMap<usize, Vec<String>>>,
     /// Borrow tables from the structure tree using a single index.
     table_elements_cache: std::sync::OnceLock<crate::structure::table_extractor::TableIndex>,
     /// Tagged tables with merged cells by page, from top to bottom.
@@ -928,6 +992,9 @@ pub struct PdfDocument {
     /// Whether the bulk page tree walk has been attempted (successful or not).
     /// Prevents re-walking the tree on every cache miss for malformed PDFs.
     page_cache_populated: AtomicBool,
+    /// The pages that a look at all objects finds, in the order of their numbers.
+    /// See `pages_by_scanning`.
+    scanned_pages: std::sync::OnceLock<Vec<ObjectRef>>,
     /// Cached object offsets from full file scan (built on first xref miss).
     /// Maps object number to byte offset in file.
     scanned_object_offsets: Mutex<Option<HashMap<u32, u64>>>,
@@ -1723,6 +1790,7 @@ impl PdfDocument {
             default_off: std::sync::OnceLock::new(),
             pages_counted: std::sync::OnceLock::new(),
             substitute_fonts: Mutex::default(),
+            coded_fonts: Mutex::default(),
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
             tag_ordered: Mutex::default(),
@@ -1737,6 +1805,7 @@ impl PdfDocument {
             page_cache: Mutex::new(HashMap::new()),
             annotation_pages: std::sync::OnceLock::new(),
             page_cache_populated: AtomicBool::new(false),
+            scanned_pages: std::sync::OnceLock::new(),
             scanned_object_offsets: Mutex::new(prepopulated_scan),
             objstm_recovery_done: Mutex::new(false),
             packed_objects: Mutex::new(None),
@@ -4704,20 +4773,20 @@ impl PdfDocument {
         Ok(())
     }
 
-    /// Get a page by scanning all objects in the PDF (fallback for broken page trees)
-    /// This method is used when the standard page tree traversal fails due to malformed structure.
-    fn get_page_by_scanning(&self, target_index: usize) -> Result<Object> {
-        let mut current_index = 0;
-
+    /// The objects that are pages or look like one, whatever the page tree says.
+    ///
+    /// Modified by DocTwill: all of them at once. Each page of a file without a
+    /// sound page tree took a look at all objects, so the time grew with the
+    /// square of its length.
+    fn pages_by_scanning(&self) -> Vec<ObjectRef> {
         // Prime the ObjStm recovery cache up front when the xref looks
-        // unreliable. Without this, the first pass below iterates only
+        // unreliable. Without this, the look below goes only through
         // `xref.all_object_numbers()` — which misses compressed objects
         // whose xref slots have been mis-flagged free. The sweep is a
         // one-shot, guarded by `objstm_recovery_done`, so this is cheap
         // if recovery already happened.
         self.recover_from_object_streams();
 
-        // Collect all object numbers first to avoid borrow checker issues.
         // Sort for deterministic iteration order (HashMap iteration is
         // non-deterministic). We union the xref-listed ids with the object
         // ids recovered from the ObjStm sweep so that pages compressed in
@@ -4729,65 +4798,45 @@ impl PdfDocument {
         obj_nums.sort_unstable();
         obj_nums.dedup();
 
-        // First pass: look for objects with /Type /Page
-        for &obj_num in &obj_nums {
-            if let Ok(obj) = self.load_object(ObjectRef {
-                id: obj_num,
-                gen: 0,
-            }) {
-                if let Some(dict) = obj.as_dict() {
-                    if let Some(type_obj) = dict.get("Type") {
-                        if let Some(type_name) = type_obj.as_name() {
-                            if type_name == "Page" {
-                                if current_index == target_index {
-                                    return Ok(obj);
-                                }
-                                current_index += 1;
-                            }
-                        }
-                    }
+        // Those with /Type /Page come first. Page-like dicts that lack a /Type
+        // entry follow, so that PDFs whose corruption stripped /Type from some
+        // page dicts still reach the full page count.
+        let (mut pages, mut others) = (Vec::new(), Vec::new());
+        for id in obj_nums {
+            let page = ObjectRef { id, gen: 0 };
+            let Ok(object) = self.load_object(page) else {
+                continue;
+            };
+            let Some(dict) = object.as_dict() else {
+                continue;
+            };
+            match dict.get("Type") {
+                Some(kind) if kind.as_name() == Some("Page") => pages.push(page),
+                // Also /Type that is an unresolvable reference (Null)
+                None | Some(Object::Null)
+                    if dict.contains_key("MediaBox")
+                        || dict.contains_key("Contents")
+                        || (dict.contains_key("Resources") && dict.contains_key("Parent")) =>
+                {
+                    others.push(page);
                 }
+                _ => {}
             }
         }
+        pages.append(&mut others);
+        pages
+    }
 
-        // Second pass: heuristic detection for pages without /Type entry.
-        // Runs as a complement to pass 1 — counts page-like dicts that lack
-        // a /Type entry alongside the /Type /Page matches, so that PDFs
-        // whose corruption stripped /Type from some page dicts still reach
-        // the full page count. Previously this pass only ran when pass 1
-        // found zero pages, which meant any partial pass-1 match (e.g. 200
-        // of 253 pages) would silently short pass 2 and fail.
-        let mut heuristic_index = current_index;
-        for &obj_num in &obj_nums {
-            if let Ok(obj) = self.load_object(ObjectRef {
-                id: obj_num,
-                gen: 0,
-            }) {
-                if let Some(dict) = obj.as_dict() {
-                    let has_no_type = dict.get("Type").is_none();
-                    // Also handle /Type that is an unresolvable reference (Null)
-                    let type_is_null = dict.get("Type").is_some_and(|t| matches!(t, Object::Null));
-                    if (has_no_type || type_is_null)
-                        && (dict.contains_key("MediaBox")
-                            || dict.contains_key("Contents")
-                            || (dict.contains_key("Resources") && dict.contains_key("Parent")))
-                    {
-                        log::debug!(
-                            "Heuristic page candidate: object {} (page-like keys without valid /Type)",
-                            obj_num
-                        );
-                        if heuristic_index == target_index {
-                            return Ok(obj);
-                        }
-                        heuristic_index += 1;
-                    }
-                }
-            }
+    /// Get a page by scanning all objects in the PDF (fallback for broken page trees)
+    /// This method is used when the standard page tree traversal fails due to malformed structure.
+    fn get_page_by_scanning(&self, target_index: usize) -> Result<Object> {
+        let pages = self.scanned_pages.get_or_init(|| self.pages_by_scanning());
+        if let Some(page) = pages.get(target_index) {
+            return self.load_object(*page);
         }
-        current_index = heuristic_index;
 
         // Third pass: try resolving /Kids from catalog's /Pages root directly
-        if current_index == 0 {
+        if pages.is_empty() {
             if let Ok(catalog) = self.catalog() {
                 if let Some(catalog_dict) = catalog.as_dict() {
                     if let Some(pages_ref) =
@@ -11525,6 +11574,27 @@ impl PdfDocument {
             .unwrap_or_default()
     }
 
+    /// Modified by DocTwill: the fonts of a page that are older than Unicode and whose text is
+    /// given in the codes of the font.
+    pub fn coded_fonts(&self, page: usize) -> Vec<String> {
+        let pages = self.coded_fonts.lock_or_recover();
+        pages.get(&page).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn note_coded(&self, page: usize, fonts: &[String]) {
+        if fonts.is_empty() {
+            return;
+        }
+        let mut pages = self.coded_fonts.lock_or_recover();
+        let names = pages.entry(page).or_default();
+        for font in fonts {
+            let name: String = font.chars().filter(|c| !c.is_control()).take(127).collect();
+            if names.len() < 16 && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+
     pub(crate) fn note_substitute(&self, page: usize, font: &str, encoding: &str) {
         let mut pages = self.substitute_fonts.lock_or_recover();
         let names = pages.entry(page).or_default();
@@ -12036,13 +12106,15 @@ impl PdfDocument {
 
             // Accurate chars sharing this span's baseline, left-to-right.
             let baseline_tol = 0.6 * span.font_size.max(1.0);
-            let line = baselines.line(span.bbox.y, baseline_tol);
-            if line.is_empty() {
-                continue;
-            }
-
-            if Self::compose_spacing_accent(span, after.first_mut(), line) || half_turn {
-                continue;
+            let first = span.text.chars().next();
+            if half_turn || first.and_then(Self::combining_for).is_some() {
+                let line = baselines.line(span.bbox.y, baseline_tol);
+                if line.is_empty()
+                    || Self::compose_spacing_accent(span, after.first_mut(), line)
+                    || half_turn
+                {
+                    continue;
+                }
             }
             let glyphs: Vec<char> = span.text.chars().collect();
             let n = glyphs.len();
@@ -12055,12 +12127,16 @@ impl PdfDocument {
             // a combining mark) no longer discards the whole span — such glyphs
             // are interpolated below so `char_x_offsets` still fills every index.
             let left = span.bbox.x - 0.5;
-            let at = line.partition_point(|c| c.origin_x < left);
-            let start = if line.get(at).is_some_and(|c| c.origin_x >= left) {
-                at
-            } else {
-                0
+            let is_hebrew = |c: &char| crate::text::rtl_detector::is_hebrew_letter(*c as u32);
+            // No glyph goes further than six letters.
+            let most = || match glyphs.iter().any(is_hebrew) {
+                true => usize::MAX,
+                false => 6 * (n + 1),
             };
+            let (line, start) = baselines.from(span.bbox.y, baseline_tol, left, most);
+            if line.is_empty() {
+                continue;
+            }
             if !span.rtl_keep_order && Self::stamp_hebrew_origins(span, &glyphs, line, start) {
                 continue;
             }
@@ -13531,6 +13607,19 @@ impl PdfDocument {
         (gutter.left.is_some() || gutter.right.is_some()).then_some(gutter)
     }
 
+    /// Gutters beside each other, each with the number of lines that cross it, as one that
+    /// parts the page, with those that part its halves. The one with the fewest is first.
+    fn gutter_tree(gutters: &[(f32, usize)]) -> Option<Box<Gutter>> {
+        let middle = gutters.len() / 2;
+        let first = |&at: &usize| (gutters[at].1, at.abs_diff(middle));
+        let at = (0..gutters.len()).min_by_key(first)?;
+        Some(Box::new(Gutter {
+            x: gutters[at].0,
+            left: Self::gutter_tree(&gutters[..at]),
+            right: Self::gutter_tree(&gutters[at + 1..]),
+        }))
+    }
+
     /// The gutter that parts a half of a page into more columns, found and
     /// proved like the one beside the half.
     fn gutter_within(
@@ -14076,7 +14165,7 @@ impl PdfDocument {
                 return;
             }
             // Added by DocTwill: a table or verses between the columns.
-            if from_right && !rtl_columns::in_columns(buf, gutter_x) {
+            if from_right && gutter.is_none() && !rtl_columns::in_columns(buf, gutter_x) {
                 out.append(buf);
                 return;
             }
@@ -19965,6 +20054,10 @@ impl PdfDocument {
             from_right = rtl_columns::starts_right_of(&spans, gutter.x);
             Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter), from_right);
             true
+        } else if let Some(gutter) = Self::gutter_tree(&rtl_columns::gutters(&spans)) {
+            from_right = true;
+            Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter), true);
+            true
         } else if let Some(gutter_x) = rtl_columns::gutter(&spans, Self::gutter_of_two_columns)
             .or_else(|| rtl_columns::hidden_gutter(&spans))
         {
@@ -23141,6 +23234,43 @@ mod header_pass_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_long_line_is_put_in_order_when_it_is_asked_for_again() {
+        let mut seed = 7u32;
+        let mut next = |most: u32| {
+            seed = seed.wrapping_mul(48_271) % 0x7fff_ffff;
+            seed % most
+        };
+        let of = |_| (next(900) as f32 * 2.5, 700.0 - next(40) as f32 * 0.7);
+        let mut page = letters((0..3000).map(of));
+        page[7].origin_x = f32::NAN;
+        page[8].origin_x = f32::INFINITY;
+        let mut parts = 0;
+        for (i, letter) in page.iter().enumerate().step_by(7) {
+            let mut found = Baselines::new(&page, false);
+            let mut whole = Baselines::new(&page, false);
+            let off = [1.4, 7.2, 30.0][i % 3];
+            let left = letter.origin_x + [0.0, 0.3, -90.0, 9000.0][i % 4];
+            let line = whole.line(letter.origin_y, off);
+            let at = line.partition_point(|c| c.origin_x < left);
+            let at = if at < line.len() && !line[at].origin_x.is_nan() {
+                at
+            } else {
+                0
+            };
+            for most in [1, 40, usize::MAX] {
+                for _ in 0..2 {
+                    let (own, start) = found.from(letter.origin_y, off, left, || most);
+                    let count = most.min(line.len() - at);
+                    let same = own[start..][..count].iter().zip(&line[at..]);
+                    assert!(same.clone().all(|(a, b)| std::ptr::eq(*a, *b)));
+                    parts += usize::from(own.len() < line.len());
+                }
+            }
+        }
+        assert!(parts > 100, "{parts}");
     }
 
     #[test]

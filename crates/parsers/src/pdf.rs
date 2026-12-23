@@ -60,6 +60,8 @@ mod gutters;
 pub(super) mod heads;
 #[path = "pdf_inner.rs"]
 pub(super) mod inner;
+#[path = "pdf_labels.rs"]
+mod labels;
 #[path = "pdf_level.rs"]
 mod level;
 #[path = "pdf_links.rs"]
@@ -86,6 +88,8 @@ pub(super) mod several;
 mod side_by_side;
 #[path = "pdf_titled.rs"]
 mod titled;
+#[path = "pdf_turned.rs"]
+mod turned;
 #[path = "pdf_values.rs"]
 mod values;
 #[path = "pdf_weave.rs"]
@@ -241,8 +245,8 @@ struct Positions<'a> {
 /// Occurrences of one span that are compared with each other.
 const MAX_PLACES: usize = 64;
 impl<'a> Positions<'a> {
-    fn new(spans: &'a [TextSpan], key: fn(&str) -> String) -> Self {
-        let (spans, keys): (Vec<_>, Vec<_>) = (spans.iter())
+    fn new(spans: impl IntoIterator<Item = &'a TextSpan>, key: fn(&str) -> String) -> Self {
+        let (spans, keys): (Vec<_>, Vec<_>) = (spans.into_iter())
             .map(|s| (s, key(&s.text)))
             .filter(|(_, key)| !key.is_empty())
             .unzip();
@@ -376,6 +380,16 @@ impl<'a> Positions<'a> {
     fn extent(&self) -> Option<Rect> {
         let boxes = self.matched.iter().map(|&i| self.spans[i].bbox);
         boxes.reduce(|a, b| a.union(&b))
+    }
+
+    /// Where each of the lines stands that the last paragraph becomes, among its own runs.
+    fn lines(&self, lines: &[String]) -> Vec<Option<Rect>> {
+        let runs = self.matched.iter().map(|&i| self.spans[i]);
+        let mut own = Self::new(runs, self.key);
+        lines
+            .iter()
+            .map(|line| own.locate(line, |_| false))
+            .collect()
     }
 
     /// Where a text starts: its first run that is half as long as the longest one. A short run, as the
@@ -687,8 +701,10 @@ fn paragraphs(
         let contents = (kind == Kind::Table)
             .then(|| gaps::table(&merged::fields(paragraph), known))
             .flatten();
+        let mut places = Vec::new();
         if let Some(lines) = contents {
             merged.pass(paragraph);
+            places = positions.lines(&lines);
             for line in lines {
                 out.block(&line, Kind::Text, Source::Page { page }, None)?;
             }
@@ -707,8 +723,10 @@ fn paragraphs(
                 _ => out.block(text, kind, Source::Page { page }, level)?,
             }
         }
-        if let Some(rect) = location {
-            for block in first..out.doc.blocks.len() {
+        // Each entry of contents has a place of its own.
+        let mut places = places.into_iter();
+        for block in first..out.doc.blocks.len() {
+            if let Some(rect) = places.next().flatten().or(location) {
                 bbox(boxes, block, rect, height);
             }
         }
@@ -1664,6 +1682,7 @@ fn write<'p>(
     let mut boxes = Map::new();
     let mut routes = Vec::new();
     let mut unread = Vec::new();
+    let mut coded = Vec::new();
     let mut silent = WithoutText::default();
     let mut tracker = continuation::Tracker::default();
     let mut parts = super::pdf_parts::Parts::default();
@@ -2344,7 +2363,8 @@ fn write<'p>(
             }
         }
         let blocks = first_block..out.doc.blocks.len();
-        titles.leave(entries::settle(&mut out.doc, blocks.clone(), &|| pages));
+        let contents = entries::settle(&mut out.doc, blocks.clone(), &|| pages);
+        titles.leave(contents.lines, contents.entries);
         if let Some(current) = sheet.as_ref().filter(|_| !read) {
             titles.read(&out.doc, &boxes, (current, height, &desk), blocks);
         }
@@ -2395,6 +2415,13 @@ fn write<'p>(
         if let Some(sheet) = sheet.filter(|_| !read) {
             parts.add(pdf, sheet);
         }
+        if !read {
+            for font in pdf.coded_fonts(i) {
+                if coded.len() < 16 && !coded.contains(&font) {
+                    coded.push(font);
+                }
+            }
+        }
         routes.push(if read {
             "ocr"
         } else if blank {
@@ -2415,6 +2442,12 @@ fn write<'p>(
         out.warn(format!(
             "Page {} has more text commands than the limit allows. Any text behind the limit was left out.",
             page + 1
+        ));
+    }
+    if !coded.is_empty() {
+        out.warn(format!(
+            "The text in font(s) {} is given in the codes of the font, not in Unicode letters. OCR may be required.",
+            coded.join(", ")
         ));
     }
     if pdf.flattened_tags() {

@@ -268,6 +268,38 @@ def test_a_title_can_have_a_second_line(tmp_path, write):
     assert [texts.index(part) for part in order] == sorted(texts.index(part) for part in order)
 
 
+@pytest.mark.parametrize("write", [docx, doc, odt, rtf, web, mail, md])
+@pytest.mark.parametrize(
+    "lines", [["Boats in the north"], ["and their nets", "in thousands"], ["a", "b", "c"]]
+)
+def test_a_few_lines_can_stand_between_a_title_and_its_table(tmp_path, write, lines):
+    # A table without a title of its own does not take that of the next one.
+    parts = [NORTH, *lines, ALBA, SOUTH, *lines, BREST, WEST, *lines, CORFU]
+    for before in ([TEXT], [TEXT, [["Nets", "Ropes"], ["7", "9"]]]):
+        found = titles(tmp_path, write(*before, *parts, TEXT))
+        assert found == {"Alba": NORTH, "Brest": SOUTH, "Corfu": WEST}
+
+
+@pytest.mark.parametrize("lines", [["a", "b", "c", "d"], ["a", TEXT], [TEXT, "b"], ["a", "b", TEXT]])
+def test_a_sentence_or_many_lines_part_a_title_from_a_table(tmp_path, lines):
+    assert titles(tmp_path, docx(TEXT, NORTH, *lines, ALBA, TEXT)) == {"Alba": None}
+
+
+def test_the_passages_of_a_table_show_the_few_lines_below_its_title(tmp_path):
+    lines = ["Boats in the north", "and their nets", "in thousands"]
+    rows = ([f"Alba {i}", f"{i} boats with {i + 2} sails for the way home"] for i in range(200))
+    name, data = docx(TEXT, "Table 1", *lines, [["Town", "Boats"], *rows], TEXT)
+    path = tmp_path / name
+    path.write_bytes(data)
+    [result] = doctwill.ingest(path, chunk_size=2048)
+    parts = [chunk for chunk in result.chunks if "| Alba " in chunk["text"]]
+    title = " ".join(["Table 1", *lines])
+    assert len(parts) > 1 and all(part["text"].count(f"{title}\n") == 1 for part in parts)
+    assert sum(chunk["text"].count("and their nets") for chunk in result.chunks) == len(parts)
+    # The evidence of the first part names the title, the lines and the table.
+    assert len(parts[0]["evidence"]) == 5
+
+
 def test_a_rule_below_a_title_is_no_part_of_it(tmp_path):
     name, data = docx(TEXT, NORTH, "_____", ALBA, TEXT)
     path = tmp_path / name

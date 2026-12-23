@@ -180,10 +180,18 @@ def read_workbook(
                     raw, warning = result
                     notices = (warning,)
                     clock.check()
+                    state.notices.clear()
                     book, sheets = scan(io.BytesIO(raw))
                 unseen = book.unseen
         closers.append(state.close)
-        return Workbook(fmt, tuple(sheets), _on_close=closers, _unseen=unseen, warnings=notices)
+        return Workbook(
+            fmt,
+            tuple(sheets),
+            _on_close=closers,
+            _unseen=unseen,
+            warnings=(*notices, *state.notices),
+            _salvaged=bool(notices),
+        )
     except BaseException:
         for close in reversed(closers):
             with suppress(Exception):  # preserve the original read failure
@@ -193,6 +201,9 @@ def read_workbook(
 
 class _State:
     closed = False
+
+    def __init__(self) -> None:
+        self.notices: list[str] = []  # what a sheet states and nobody shows
 
     def close(self) -> None:
         self.closed = True
@@ -1035,6 +1046,12 @@ class _XlsxBook:
                     budget.add("cells", len(codes), "max_cells")
                     if len(grid) > limits.max_rows:
                         raise WorkbookLimitError("max_rows", limits.max_rows, f"sheet {name!r}")
+        # The name of a hidden sheet is hidden too.
+        if xml.again and state == "visible":
+            what = "a cell" if xml.again == 1 else f"{xml.again} cells"
+            self.state.notices.append(
+                f"Ignored {what} of sheet {name} that the file states again further on."
+            )
         used = grid.columns() if len(grid) else set()
         if len(used) > limits.max_columns:
             raise WorkbookLimitError("max_columns", limits.max_columns, f"sheet {name!r}")

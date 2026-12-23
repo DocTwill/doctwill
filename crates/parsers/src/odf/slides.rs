@@ -223,7 +223,14 @@ impl<'a> Scene<'a> {
             .map(|(at, part)| self.thing(styles, part, title == Some(at)))
             .collect();
         let side = self.side(styles);
-        slide_order::order(&self.nodes(), self.size, side, |at| things[at], |_| None)
+        slide_order::order(
+            &self.nodes(),
+            self.size,
+            side,
+            &[],
+            |at| things[at],
+            |_| None,
+        )
     }
 
     /// What a part is for the order of reading, if it says or shows something on the slide.
