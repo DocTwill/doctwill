@@ -3183,7 +3183,7 @@ fn of_formula(c: char) -> bool {
     );
     let formula = matches!(
         c,
-        '±' | '∀'..='⋿' | '⌈'..='⌋' | '⟦'..='⟯' | '⨀'..='⫿'
+        '±' | '←'..='↔' | '↦' | '⇐'..='⇔' | '∀'..='⋿' | '⌈'..='⌋' | '⟦'..='⟯' | '⨀'..='⫿'
     );
     formula && !adorns
 }
@@ -3197,11 +3197,34 @@ fn around(sorted: &[&OrderedTextSpan], idx: usize) -> std::ops::Range<usize> {
     idx.saturating_sub(MAX_RUNS_OF_FORMULA)..(idx + MAX_RUNS_OF_FORMULA + 1).min(sorted.len())
 }
 
+/// The nearest run on one side of a sign, on its line. The columns of a page are read
+/// one after the other, and a column can begin or end at the "=" of formulas that
+/// stand below each other: the next run on the line is not the next one then.
+fn level(sorted: &[&OrderedTextSpan], idx: usize, step: isize) -> Option<usize> {
+    let sign = &sorted[idx].span;
+    let gap = |at: usize| {
+        let (run, em) = (&sorted[at].span, small_em(sign, &sorted[at].span));
+        let gap = match step < 0 {
+            true => sign.bbox.x - run.bbox.right(),
+            false => run.bbox.x - sign.bbox.right(),
+        };
+        let on_line = run.rotation_degrees == 0.0 && (run.bbox.y - sign.bbox.y).abs() <= em * 0.1;
+        (on_line && (-0.25..=SIGN_REACH).contains(&(gap / em))).then_some(gap)
+    };
+    let runs =
+        around(sorted, idx).filter(|&at| at != idx && !sorted[at].span.text.trim().is_empty());
+    let near = runs.filter_map(|at| Some((gap(at)?, at)));
+    near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, at)| at)
+}
+
 /// Whether a sign of formulas that is alone on its line, as the limit of a sum is,
-/// has another one near it. An ornament stands among words.
+/// has another one near it. An ornament stands among words, and the arrows of a
+/// drawing stand among arrows.
 fn in_company(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     around(sorted, idx).any(|at| {
-        let sign = |c: char| of_formula(c) || matches!(c, '=' | '+' | '−' | '×');
+        let sign = |c: char| {
+            matches!(c, '=' | '+' | '−' | '×') || of_formula(c) && !matches!(c, '←'..='⇿')
+        };
         at != idx && sorted[at].span.text.chars().take(256).any(sign)
     })
 }
@@ -3242,6 +3265,9 @@ fn beside_fraction(sorted: &[&OrderedTextSpan], idx: usize, step: isize) -> bool
 fn in_formula(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     let sign = &sorted[idx].span;
     [-1, 1].into_iter().any(|step| {
+        if level(sorted, idx, step).is_some_and(|at| sorted[at].span.text.chars().any(of_formula)) {
+            return true;
+        }
         // Signs that follow each other, as in "= −", have the fraction in common.
         let mut at = idx;
         for _ in 0..MAX_SIGNS_BESIDE_WORD {
@@ -3309,15 +3335,21 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     if text.chars().all(|c| "$€£¥%".contains(c)) {
         return false;
     }
+    let of_word = |at: &usize| sorted[*at].span.text.chars().any(char::is_alphanumeric);
+    let sums = text.chars().all(|c| "=+−×÷<>≤≥".contains(c));
     let word = |step: isize| {
         let mut at = idx;
         for _ in 0..MAX_SIGNS_BESIDE_WORD {
-            at = beside(sorted, sign, at, step)?;
-            if sorted[at].span.text.chars().any(char::is_alphanumeric) {
+            let Some(next) = beside(sorted, sign, at, step) else {
+                break;
+            };
+            at = next;
+            if of_word(&at) {
                 return Some(at);
             }
         }
-        None
+        let near = sums.then(|| level(sorted, idx, step)).flatten();
+        near.filter(of_word)
     };
     let (left, right) = (word(-1), word(1));
     if !text
