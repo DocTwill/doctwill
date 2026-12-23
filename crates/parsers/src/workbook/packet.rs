@@ -1062,18 +1062,19 @@ impl<'m> Maker<'m> {
             let Cow::Owned(typed) = scripts::typed_of(text) else {
                 return None;
             };
-            // `^2` can take more room than the character `²`, but never more than a tag.
-            let brief = match self.within(&typed, limit) {
-                true => typed,
-                false => scripts::brief(&typed, text).into_owned(),
-            };
-            if self.within(&brief, limit) {
-                return Some(brief);
+            let fits = |text: &str| self.within(text, limit);
+            if fits(&typed) {
+                return Some(typed);
             }
-            match scripts::untagged(text) {
-                Cow::Borrowed(_) => None,
-                Cow::Owned(marks) => Some(scripts::typed(&marks).into_owned()),
-            }
+            // `10^2` and `m2` can take more room than `10²` and `㎡`, but never more than a tag.
+            let read = |text: &str| scripts::typed_of(text).into_owned();
+            let view = |first| scripts::partly(text, first, read);
+            scripts::fitted(scripts::costs(text), view, fits).or_else(|| {
+                match scripts::untagged(text) {
+                    Cow::Borrowed(_) => None,
+                    Cow::Owned(marks) => Some(scripts::typed(&marks).into_owned()),
+                }
+            })
         };
         let index = typed(packet.index.as_deref().unwrap_or(&packet.text), self.size);
         packet.index = index.or(packet.index.take());

@@ -1225,10 +1225,22 @@ fn _typed_signs<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyStrin
     project(text, doctwill::typed_signs)
 }
 
-/// The typed form of a text where there is no room for the sign in `10^2`.
+/// How many characters of a text take more room typed than as they stand, such as `㎡` for `m2`.
 #[pyfunction]
-fn _brief_scripts(typed: &str, text: &str) -> String {
-    doctwill::brief_scripts(typed, text).into_owned()
+fn _costly_signs(text: &str) -> usize {
+    doctwill::costly_signs(text)
+}
+
+/// The text with all of these but the first ones out of the sight of any reader of it.
+#[pyfunction]
+fn _held_signs(text: &str, first: usize) -> String {
+    doctwill::held_signs(text, first)
+}
+
+/// The text with the characters that `_held_signs` took out of sight.
+#[pyfunction]
+fn _released_signs(text: &str) -> String {
+    doctwill::released_signs(text)
 }
 
 /// The same for a title, also for `x^(a)` in it, to compare it with a text that may show it.
@@ -1402,7 +1414,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_plain_marks, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_scripts, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_signs, m)?)?;
-    m.add_function(wrap_pyfunction!(_brief_scripts, m)?)?;
+    m.add_function(wrap_pyfunction!(_costly_signs, m)?)?;
+    m.add_function(wrap_pyfunction!(_held_signs, m)?)?;
+    m.add_function(wrap_pyfunction!(_released_signs, m)?)?;
     m.add_function(wrap_pyfunction!(_cleared, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_title, m)?)?;
     m.add_function(wrap_pyfunction!(_names_contents, m)?)?;

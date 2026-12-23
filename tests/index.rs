@@ -193,9 +193,44 @@ fn strong_marks_go_only_where_they_are_emphasis() {
             "The Gender  \nAppraisal of",
         ),
         ("共**十二**個，**總計**：12", "共十二個，總計：12"),
-        ("**kw: `**kwargs`** and **x**", "**kw: `**kwargs`** and x"),
+        ("**kw: `**kwargs`** and **x**", "kw: `**kwargs` and x"),
+        (
+            "The **`<meta>`** tag, **a `b` c `d`**",
+            "The `<meta>` tag, a `b` c `d`",
+        ),
+        ("***`a`,** b* and *c, **`d`***", "*`a`, b* and *c, `d`*"),
+        ("**a `b` **c** and `**`", "**a `b` c and `**`"),
+        // Backticks that nothing closes open no code.
+        ("об`єктів» **142** грн.", "об`єктів» 142 грн."),
+        ("**O`ahu** and **Maui**", "O`ahu and Maui"),
+        ("Prize ` **100/-** and `` **5**", "Prize ` 100/- and `` 5"),
     ] {
         assert_eq!(index_text(text), expected, "{text}");
+    }
+}
+
+/// A line of a cell ends at its `<br>`, beside marks and code as anywhere else.
+#[test]
+fn marks_beside_a_line_break_join_no_words() {
+    for (cell, expected) in [
+        ("one<br>**two**", "one two"),
+        ("**one**<br>two", "one two"),
+        ("**one**<br>**two**<br>", "one two"),
+        ("**one<br>**", "one"),
+        ("<br>**one<br><br> two**", "one two"),
+        ("one<br>`two`<br>three", "one `two` three"),
+        ("**one<br>`two`**<br>three", "one `two` three"),
+        ("one &amp;<br>**two**", "one & two"),
+        ("Oahu`<br>**two** &amp; x\\|y", "Oahu` two & x|y"),
+        (
+            "*one*<br>**10<sup>3</sup>**<br>m<sup>2</sup>",
+            "*one* 10^3 m2",
+        ),
+    ] {
+        let row = format!("| {cell} | c |");
+        assert_eq!(index_rows(&row), format!("{expected}  c"), "{row}");
+        let row = format!("<tr><td>{}</td><td>c</td></tr>", cell.replace("\\|", "|"));
+        assert_eq!(index_text(&row), format!("{expected}  c"), "{row}");
     }
 }
 
@@ -299,7 +334,7 @@ fn syntax_that_only_looks_like_layout_is_returned_unchanged() {
         "|  |  |",
         // Unclosed marks.
         "**open",
-        "`**a** | b",
+        "`**a | b",
     ] {
         assert!(
             matches!(index_text(text), Cow::Borrowed(same) if same == text),
@@ -538,6 +573,9 @@ fn hostile_marks_take_linear_time() {
         "</sub>",
         "`<sup>",
         "10<sup>10<sup>3</sup></sup>",
+        "**a `b` ",
+        "**a `b`** ",
+        "| **a**<br>`b`<br> |\n",
     ] {
         let text = unit.repeat((1 << 20) / unit.len());
         index_text(&text);

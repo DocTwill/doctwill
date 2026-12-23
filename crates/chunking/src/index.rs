@@ -473,7 +473,8 @@ pub(super) fn field(out: &mut String, text: &str, first: bool) {
 /// A cell of a Markdown row without its escapes.
 pub(super) fn plain(text: &str) -> String {
     let mut out = String::new();
-    unescape(&mut out, text.trim(), CELL);
+    unescape(&mut out, 0, text.trim(), CELL);
+    out.truncate(out.trim_end_matches(' ').len());
     out
 }
 
@@ -602,8 +603,7 @@ fn tag(name: &str) -> bool {
         })
 }
 
-/// Copies one line or cell without paired strong marks. Text in backticks stays as it is, and
-/// so does everything after a backtick that never closes.
+/// Copies one line or cell without paired strong marks. Text in backticks stays as it is.
 fn inline(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
     // Most cells have none of the signs that mean something, and stay as they are.
     let sign = |b: &u8| matches!(b, b'\\' | b'`' | b'*' | b'&' | b'<');
@@ -620,55 +620,77 @@ fn inline(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
     }
 }
 
-/// The text with marks around its raised and lowered figures. In code a tag or sign is text. Backticks
-/// that never close open none: people write Oahu with one.
+/// The text with marks around its raised and lowered figures. In code a tag or sign is text.
 fn scripted(text: &str) -> Cow<'_, str> {
     if !text.contains('`') || !(text.contains("<su") || scripts::signed(text)) {
         return scripts::raised(text);
     }
-    // Where the last backticks of each length stand, so that none looks through the rest in vain.
-    let mut last = HashMap::new();
-    let mut end = 0;
-    while let Some(at) = text[end..].find('`').map(|at| end + at) {
-        let size = backticks(text, at);
-        last.insert(size, at);
-        end = at + size;
-    }
+    let ticks = Ticks::new(text);
     let mut out = String::with_capacity(text.len());
     // Everything before `done` is written.
     let (mut done, mut at) = (0, 0);
-    while let Some(next) = text[at..].find('`').map(|next| at + next) {
-        let size = backticks(text, next);
-        at = next + size;
-        if last.get(&size).is_some_and(|&last| last > next)
-            && let Some(end) = code(text, next)
-        {
+    while let Some((next, _)) = ticks.next(at) {
+        let code;
+        (at, code) = ticks.end(next);
+        if code {
             out.push_str(&scripts::raised(&text[done..next]));
-            out.push_str(&text[next..end]);
-            (done, at) = (end, end);
+            out.push_str(&text[next..at]);
+            done = at;
         }
     }
     out.push_str(&scripts::raised(&text[done..]));
     out.into()
 }
 
-/// How many backticks stand at `at`.
-fn backticks(text: &str, at: usize) -> usize {
-    text[at..].bytes().take_while(|b| *b == b'`').count()
+/// The backticks of a text. Those that no others of their number follow open no code: people write
+/// Oahu with one.
+struct Ticks<'t> {
+    text: &'t str,
+    /// Where the last ones of each number stand, so that none looks through the rest in vain.
+    last: HashMap<usize, usize>,
 }
 
-/// The end of the code that the backticks at `at` open, if as many close it.
-fn code(text: &str, at: usize) -> Option<usize> {
-    let size = backticks(text, at);
-    let mut end = at + size;
-    loop {
-        let next = end + text[end..].find('`')?;
-        let n = backticks(text, next);
-        end = next + n;
-        if n == size {
-            return Some(end);
+impl<'t> Ticks<'t> {
+    fn new(text: &'t str) -> Self {
+        let mut ticks = Self {
+            text,
+            last: HashMap::new(),
+        };
+        let mut end = 0;
+        while let Some((at, size)) = ticks.next(end) {
+            ticks.last.insert(size, at);
+            end = at + size;
         }
+        ticks
     }
+
+    /// Where the next ones stand, and how many.
+    fn next(&self, from: usize) -> Option<(usize, usize)> {
+        let at = from + self.text[from..].find('`')?;
+        let size = self.text[at..].bytes().take_while(|b| *b == b'`').count();
+        Some((at, size))
+    }
+
+    /// The end of the code that the ones at `at` open, or their own end if they open none.
+    fn end(&self, at: usize) -> (usize, bool) {
+        let mut ticks = std::iter::successors(self.next(at), |(at, size)| self.next(at + size));
+        let Some((_, size)) = ticks.next() else {
+            return (at, false);
+        };
+        let closing = match self.last.get(&size) {
+            Some(last) if *last > at => ticks.find(|(_, n)| *n == size),
+            _ => None,
+        };
+        closing.map_or((at + size, false), |(at, size)| (at + size, true))
+    }
+}
+
+/// A mark of strong text that is open.
+struct Open {
+    at: usize,
+    stars: usize,
+    /// Its place in the output, if it is written: text with code in it can still turn out to be strong.
+    written: Option<usize>,
 }
 
 fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
@@ -677,9 +699,11 @@ fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
         let same = |b: &&u8| **b == bytes[at];
         bytes[at..].iter().take_while(same).count()
     };
-    let mut open: Option<(usize, usize)> = None;
+    let start = out.len();
+    let mut open: Option<Open> = None;
     // The star of italic text that is open. It stays.
     let mut italic: Option<usize> = None;
+    let mut ticks = None;
     // Everything before `done` is written. A pending opening mark holds back the rest.
     let mut done = 0;
     let mut at = 0;
@@ -687,41 +711,54 @@ fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
         match bytes[at] {
             b'\\' => at += 2,
             b'`' => {
-                unescape(out, &text[done..at], escapes);
-                open = None;
-                let Some(end) = code(text, at) else {
-                    return out.push_str(&text[at..]);
-                };
-                out.push_str(&text[at..end]);
-                (done, at) = (end, end);
+                let (end, code) = ticks.get_or_insert_with(|| Ticks::new(text)).end(at);
+                if code {
+                    if let Some(open) = open.as_mut().filter(|open| open.written.is_none()) {
+                        unescape(out, start, &text[done..open.at], escapes);
+                        open.written = Some(out.len());
+                        done = open.at;
+                    }
+                    unescape(out, start, &text[done..at], escapes);
+                    out.push_str(&text[at..end]);
+                    done = end;
+                }
+                at = end;
             }
             b'*' => {
                 let size = run(at);
                 let end = at + size;
                 let before = text[..at].chars().next_back();
-                let after = text[end..].chars().next();
-                match open {
-                    Some((from, n))
-                        if n == size
+                // A line of a cell ends at `<br>`.
+                let line = !escapes.is_empty() && text[end..].starts_with("<br>");
+                let after = text[end..].chars().next().filter(|_| !line);
+                let closing = |open: &Open| match (open.stars, size) {
+                    // `*one, **two***` and `***one,** two*`
+                    (3, 2) => true,
+                    (2, 3) => italic.is_some(),
+                    (stars, size) => stars == size,
+                };
+                match &open {
+                    Some(mark)
+                        if closing(mark)
                             && closes(before, after)
-                            && text[from + n..at].contains(char::is_alphanumeric) =>
+                            && text[mark.at + mark.stars..at].contains(char::is_alphanumeric) =>
                     {
-                        unescape(out, &text[done..from], escapes);
-                        unescape(out, &text[from + n..at], escapes);
-                        done = end;
+                        // The third star of three is that of italic text.
+                        let gone = mark.stars.min(size);
+                        let stays = mark.stars - gone;
+                        match mark.written {
+                            Some(place) => out.replace_range(place + stays..place + mark.stars, ""),
+                            None => {
+                                unescape(out, start, &text[done..mark.at + stays], escapes);
+                                done = mark.at + mark.stars;
+                            }
+                        }
+                        unescape(out, start, &text[done..at], escapes);
+                        done = at + gone;
+                        if mark.stars != size {
+                            italic = (mark.stars == 3).then_some(mark.at);
+                        }
                         open = None;
-                    }
-                    // `*one, **two***` and `***one,** two*`.
-                    Some((from, n))
-                        if ((n, size) == (3, 2) || (n, size) == (2, 3) && italic.is_some())
-                            && closes(before, after)
-                            && text[from + n..at].contains(char::is_alphanumeric) =>
-                    {
-                        unescape(out, &text[done..from + n - 2], escapes);
-                        unescape(out, &text[from + n..at], escapes);
-                        done = at + 2;
-                        open = None;
-                        italic = (n == 3).then_some(from);
                     }
                     _ if size == 1 => {
                         italic = match italic {
@@ -730,14 +767,24 @@ fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
                             open => open,
                         };
                     }
-                    _ => open = (size < 4 && opens(before, after)).then_some((at, size)),
+                    _ => {
+                        open = (size < 4 && opens(before, after)).then_some(Open {
+                            at,
+                            stars: size,
+                            written: None,
+                        });
+                    }
                 }
                 at = end;
             }
             _ => at += 1,
         }
     }
-    unescape(out, &text[done..], escapes);
+    unescape(out, start, &text[done..], escapes);
+    if !escapes.is_empty() && !text.ends_with(' ') {
+        // A line break at the end of a cell parts nothing.
+        out.truncate(start + out[start..].trim_end_matches(' ').len());
+    }
 }
 
 /// `2**3`, `f(x)**2`, `src/**/x` and `/**` are powers, paths and comments, not emphasis.
@@ -760,7 +807,8 @@ fn ideograph(c: char) -> bool {
     matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
 }
 
-fn unescape(out: &mut String, mut text: &str, escapes: &[(&str, &str)]) {
+/// Writes a part of a cell, which begins at `start`, without its escapes.
+fn unescape(out: &mut String, start: usize, mut text: &str, escapes: &[(&str, &str)]) {
     while !escapes.is_empty()
         && let Some(at) = text.find(['\\', '&', '<'])
     {
@@ -771,11 +819,12 @@ fn unescape(out: &mut String, mut text: &str, escapes: &[(&str, &str)]) {
             .find(|(from, _)| text.starts_with(from))
             .map_or((1, &text[..1]), |(from, to)| (from.len(), *to));
         if text.starts_with("<br>") && from > 1 {
-            // However many lines of a cell are blank, two spaces would look like its end.
+            // However many lines of a cell are blank, two spaces would look like its end. A mark or code
+            // can follow this part, so that the end of it is not yet that of the cell.
             while let Some(rest) = text.strip_prefix("<br>") {
                 text = rest.trim_start_matches(' ');
             }
-            if !text.is_empty() && !out.ends_with(' ') {
+            if out.len() > start && !out.ends_with(' ') {
                 out.push_str(to);
             }
             continue;
@@ -817,21 +866,35 @@ impl Parts {
         max_chars: usize,
         written: Written,
     ) -> String {
-        let mut out = String::new();
-        for part in self.0 {
-            let part = match part {
-                Part::Prose(range) => prose(&text[range], written).into_owned(),
-                Part::Ready(value) => value,
-            };
-            if !out.is_empty() && !part.is_empty() {
-                out.push('\n');
+        // The words of the parts, where only the `first` characters that take more room typed can be so.
+        let read = |mut first: Option<usize>| {
+            let mut out = String::new();
+            for part in &self.0 {
+                let part = match (part, &mut first) {
+                    (Part::Prose(range), None) => prose(&text[range.clone()], written),
+                    (Part::Prose(range), Some(first)) => {
+                        let text = &text[range.clone()];
+                        let here = *first;
+                        *first = here.saturating_sub(scripts::costs(text));
+                        let read = |text: &str| prose(text, written).into_owned();
+                        scripts::partly(text, here, read).into()
+                    }
+                    (Part::Ready(value), _) => value.into(),
+                };
+                if !out.is_empty() && !part.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&part);
             }
-            out.push_str(&part);
+            out
+        };
+        let fits = |text: &str| text.chars().count() <= max_chars;
+        let mut out = read(None);
+        if !fits(&out) {
+            let some = |first| read(Some(first));
+            out = scripts::fitted(scripts::costs(text), some, fits).unwrap_or_default();
         }
-        if out.chars().count() > max_chars {
-            out = scripts::brief(&out, text).into_owned();
-        }
-        if out.trim().is_empty() || out.chars().count() > max_chars {
+        if out.trim().is_empty() {
             return text.into();
         }
         let nearest = headings.len().saturating_sub(1);

@@ -104,9 +104,8 @@ impl Room<'_> {
             return end;
         }
         let cell = text[..end].rfind(" | ").filter(|at| *at >= end / 3);
-        let word = text[..end].rfind([' ', '\n']).filter(|at| *at > end / 2);
         cell.map(|at| at + 3)
-            .or(word.map(|at| at + 1))
+            .or_else(|| super::word_end(text, end))
             .unwrap_or(end)
     }
 }

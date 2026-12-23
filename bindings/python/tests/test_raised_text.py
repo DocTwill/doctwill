@@ -1131,9 +1131,9 @@ def test_a_wide_table_says_its_raised_names_once_and_beside_each_value_plain(wor
     texts = [packet["text"] for packet in raised.chunks]
     # A row that takes several passages has no line of names above it.
     line = "Part<sup>[0]</sup> 0, m<sup>2</sup> | Part<sup>[1]</sup> 1, m<sup>2</sup> | "
-    assert texts[0].split("\n")[1].startswith(line if words == "b" else "Part^([0]) 0, m²: a0")
+    assert texts[0].split("\n")[1].startswith(line if words == "b" else "Part^[0] 0, m²: a0")
     assert sum(text.count("<sup>[7]</sup>") for text in texts) == (words == "b")
-    assert sum(text.count("Part^([7]) 7, m²: ") for text in texts) >= 8
+    assert sum(text.count("Part^[7] 7, m²: ") for text in texts) >= 8
     for packet in raised.chunks:
         fields = [cell["field"] for cell in packet["data"]["cells"] if "field" in cell]
         assert all(f"{field}: " in packet["text"] for field in fields)
@@ -1337,3 +1337,44 @@ def test_the_characters_of_code_stay():
     assert doctwill.index_text(text) == text.replace("for m² and CO₂", "for m2 and CO2").replace(
         "10⁻⁶", "10^-6"
     )
+
+
+@pytest.mark.parametrize(
+    "make", [*FORMATS, lambda rows: ("a.xlsx", xlsx(rows)), lambda rows: ("a.xls", xls(rows))]
+)
+def test_a_search_finds_a_unit_in_one_character(make, tmp_path):
+    """East Asian fonts have `㎡`, `㎏` and `℃` as one character. People type `m2`, `kg` and `°C`."""
+    rows = [["建坪", "重さ", "温度"], ["100㎡以上", "5㎏", "15℃"], ["面積m^2^", "3㎏/㎝", "10㌔"]]
+    passages, [(text, *_)] = searched(*make(rows), tmp_path)
+    for words in ("m2以上", "kg", "°C", "面積m2", "kg/cm", "キロ"):
+        assert words in text
+    assert not re.search("[㎡㎏℃㎝㌔]", text)
+    # The passage has them as the file does.
+    assert all(words in passages[0] for words in ("㎡以上", "㎏/㎝", "15℃", "10㌔"))
+
+
+def test_a_full_table_is_searched_by_its_units(tmp_path):
+    """`m2` can take more than the character `㎡`. No text for a search is longer for it than it may be."""
+    rows = [["Lot", "Site", "Built"], *([f"Lot {n}", f"{n}.5 ㎡", f"{n * 7} ㎡"] for n in range(1, 500))]
+    for name, data in (docx(rows), html(rows), ("a.xlsx", xlsx(rows))):
+        _, texts = searched(name, data, tmp_path)
+        assert len(texts) > 2 and all(count_tokens(text) <= 4096 for text, *_ in texts)
+        units = [unit for _, *units in texts for unit in units]
+        assert len(units) > 9 and all(count_tokens(unit) <= 384 for unit in units)
+        found = [text for passage in texts for text in passage]
+        assert all("m2" in text for text in found), name
+        assert not any("㎡" in text for text in found), name
+
+
+@pytest.mark.parametrize("name", ["a.txt", "a.html"])
+def test_a_full_text_types_as_many_units_as_fit(name, tmp_path):
+    """Where not all of them fit as `m2` and `10^2`, the first ones do, and only the others stay `㎡` and `10²`."""
+    text = " ".join(f"Site {n} has {n}7 ㎡ and {n}0² lots." for n in range(10, 700))
+    _, texts = searched(name, f"<meta charset=utf-8><p>{text}</p>".encode(), tmp_path)
+    units = [unit for _, *units in texts for unit in units]
+    assert len(units) > 9 and all(count_tokens(unit) <= 384 for unit in units)
+    kept = [re.search("[㎡²]", unit) for unit in units]
+    assert any(kept)
+    for unit, sign in zip(units, kept):
+        words = unit[: sign and sign.start()]
+        assert "7 m2" in words and "0^2" in words

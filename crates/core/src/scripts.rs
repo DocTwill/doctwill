@@ -7,6 +7,8 @@
 //! and the text for a search that of [`typed`].
 use crate::silent::without_forms;
 use std::borrow::Cow;
+use std::ops::Range;
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script {
@@ -31,10 +33,10 @@ const SIGNS: [[char; 3]; 5] = [
 const TAG: usize = Script::Raised.tags()[0].len();
 /// Units that people write with a digit behind them, as in `km2` and `s-1`. Any single letter is
 /// taken for one, as in `m2`, `x2` and `R2`.
-const UNITS: [&str; 34] = [
+const UNITS: [&str; 43] = [
     "Hz", "MJ", "MPa", "Pa", "cm", "dm", "fm", "ft", "gal", "ha", "hm", "hr", "in", "kJ", "kPa",
     "kg", "km", "lb", "mL", "mg", "mi", "min", "ml", "mm", "mol", "ms", "nm", "pm", "sec", "sr",
-    "um", "yd", "µm", "μm",
+    "um", "yd", "µm", "μm", "CM", "FT", "KM", "Km", "MM", "дм", "км", "мм", "см",
 ];
 
 impl Script {
@@ -70,7 +72,8 @@ impl Script {
     }
 
     /// Adds the text as it stands where no tag can: `³`, `⁻¹` or `₂` where Unicode has each of its
-    /// signs, else `^(a)` or `_(max)`. A sign such as `*` or `®` says by itself what it is.
+    /// signs, else `^(a)` or `_(max)`, and `^[1]` with the brackets of the text. A sign such as `*` or
+    /// `®` says by itself what it is.
     pub fn push_plain(self, text: &str, out: &mut String) {
         let start = out.len();
         // The raised digits of `10¹⁰⁰` in a raised text are a level of their own.
@@ -79,6 +82,9 @@ impl Script {
             let Some(c) = self.sign(c).filter(|_| !levels) else {
                 out.truncate(start);
                 return match text.contains(char::is_alphanumeric) {
+                    true if inside(text, ['[', ']']).is_some() => {
+                        out.extend([["^", "_"][self as usize], text]);
+                    }
                     true => out.extend([["^(", "_("][self as usize], unbracketed(text), ")"]),
                     false => out.push_str(text),
                 };
@@ -123,25 +129,30 @@ impl Script {
             _ if number.contains(|c: char| !digit(c) && !"+-".contains(c)) => text,
             _ => &number,
         };
-        let joined = match self {
-            Self::Raised => beside(out, text),
-            Self::Lowered => !(out.ends_with(digit) && text.starts_with(digit)),
-        };
-        if !joined {
+        if !self.joins(out, text) {
             out.push(['^', '_'][self as usize]);
         }
         out.push_str(text);
+    }
+
+    /// Whether the text follows what stands in front of it without a sign between them.
+    fn joins(self, before: &str, text: &str) -> bool {
+        match self {
+            Self::Raised => beside(before, text),
+            Self::Lowered => !(before.ends_with(digit) && text.starts_with(digit)),
+        }
     }
 }
 
 /// `a` for `(a)`.
 fn unbracketed(text: &str) -> &str {
-    let inner = text
-        .strip_prefix('(')
-        .and_then(|text| text.strip_suffix(')'));
-    inner
-        .filter(|text| !text.contains(['(', ')']))
-        .unwrap_or(text)
+    inside(text, ['(', ')']).unwrap_or(text)
+}
+
+/// What stands inside of one pair of brackets, if nothing else is in the text.
+fn inside(text: &str, [open, close]: [char; 2]) -> Option<&str> {
+    let inner = text.strip_prefix(open)?.strip_suffix(close)?;
+    (!inner.contains([open, close])).then_some(inner)
 }
 
 /// The digit or sign that a raised or lowered character of Unicode stands for.
@@ -162,18 +173,51 @@ fn unscripted(c: char) -> Option<(Script, char)> {
         })
 }
 
-/// Whether a text holds a raised or lowered digit or sign of Unicode. Their first bytes in UTF-8 are
-/// C2 for the raised 1, 2 and 3, and E2 for all others.
+/// The letters of a character that stands for several of them: the fonts of East Asia have units and
+/// words in the square of one sign, such as `㎡`, `㎏` and `㌔`, and one for `℃`.
+fn spelled(c: char) -> Option<String> {
+    match c {
+        // Its letters are `PH` in Unicode, but nobody writes it so.
+        '㏗' => Some("pH".into()),
+        '\u{3300}'..='\u{33ff}' | '℃' | '℉' => {
+            let letters = std::iter::once(c).nfkc();
+            Some(letters.map(|c| if c == '∕' { '/' } else { c }).collect())
+        }
+        _ => None,
+    }
+}
+
+/// Whether a text holds a raised or lowered digit or sign of Unicode, or a character that is
+/// [spelled]. Their first bytes in UTF-8 are C2 for the raised 1, 2 and 3, E3 for the squares, and E2
+/// for all others.
 pub fn signed(text: &str) -> bool {
     let bytes = text.as_bytes();
-    memchr::memchr2_iter(0xc2, 0xe2, bytes).any(|at| {
+    let known = |at: usize| {
         matches!(
             bytes[at..],
             [0xc2, 0xb2 | 0xb3 | 0xb9, ..]
                 | [0xe2, 0x81, 0xb0 | 0xb4..=0xbe, ..]
                 | [0xe2, 0x82, 0x80..=0x8e, ..]
+                | [0xe2, 0x84, 0x83 | 0x89, ..]
+                | [0xe3, 0x8c..=0x8f, ..]
         )
-    })
+    };
+    // The first two bytes of these, for all pairs of a block at once. Kana begin with E3 too, and
+    // quotation marks with E2, so that a look at each such byte takes long.
+    let pair = |found: u8, (a, b): (&u8, &u8)| {
+        let c2 = u8::from(*a == 0xc2) & u8::from(b & 0xf0 == 0xb0);
+        let e2 = u8::from(*a == 0xe2) & u8::from(b.wrapping_sub(0x81) < 4);
+        let e3 = u8::from(*a == 0xe3) & u8::from(b & 0xfc == 0x8c);
+        found | c2 | e2 | e3
+    };
+    let last = bytes.len().saturating_sub(1);
+    // Most texts are short and ASCII.
+    !text.is_ascii()
+        && (0..last).step_by(64).any(|start| {
+            let end = last.min(start + 64);
+            let pairs = bytes[start..end].iter().zip(&bytes[start + 1..=end]);
+            pairs.fold(0, pair) > 0 && (start..end).any(known)
+        })
 }
 
 fn digit(c: char) -> bool {
@@ -182,6 +226,20 @@ fn digit(c: char) -> bool {
 
 fn minus(c: char) -> bool {
     matches!(c, '-' | '−' | '–' | '\u{2010}' | '\u{2011}')
+}
+
+/// Letters of East Asia and of Thai, which touch the unit behind them, as in `面積m²`.
+fn eastern(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0e00}'..='\u{0eff}'
+            | '\u{1100}'..='\u{11ff}'
+            | '\u{3040}'..='\u{318f}'
+            | '\u{3400}'..='\u{9fff}'
+            | '\u{ac00}'..='\u{d7ff}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{20000}'..='\u{3ffff}'
+    )
 }
 
 /// Whether a raised text follows what stands in front of it without a sign between them.
@@ -197,7 +255,9 @@ fn beside(before: &str, raised: &str) -> bool {
     if charge.len() < raised.len() && charge.chars().all(digit) {
         return true;
     }
-    let letters = |c: &char| c.is_alphabetic();
+    // `面積m²` ends with the word `m`, and `（注²）` with one letter as well.
+    let east = before.ends_with(eastern);
+    let letters = |c: &char| c.is_alphabetic() && eastern(*c) == east;
     let word: usize = (before.chars().rev().take_while(letters))
         .map(char::len_utf8)
         .sum();
@@ -581,8 +641,8 @@ pub fn typed(text: &str) -> Cow<'_, str> {
 }
 
 /// The text of [`plain`] with marks again, also for the raised and lowered digits and signs of
-/// Unicode that the file itself holds. What stands in brackets, as in `x_(max)`, only where the text
-/// is known to be ours: a file can name a sheet `Table_(old)`.
+/// Unicode that the file itself holds, and with units [spelled]. What stands in brackets, as in
+/// `x_(max)`, only where the text is known to be ours: a file can name a sheet `Table_(old)`.
 fn lifted(text: &str, brackets: bool) -> Cow<'_, str> {
     if !signed(text) && !(brackets && text.contains(['^', '_'])) {
         return text.into();
@@ -606,22 +666,43 @@ fn lifted(text: &str, brackets: bool) -> Cow<'_, str> {
             rest = after;
             continue;
         }
-        out.push(sign.map_or(c, |(_, c)| c));
         rest = &rest[c.len_utf8()..];
+        match spelled(c) {
+            Some(letters) => {
+                out.push_str(&letters);
+                // The 2 of `㎡` does not run into the number behind it.
+                if letters.ends_with(digit) && rest.starts_with(digit) {
+                    out.push(' ');
+                }
+            }
+            None => out.push(sign.map_or(c, |(_, c)| c)),
+        }
     }
     out.push_str(open.map_or("", |script| script.marks()[1]));
     out.into()
 }
 
-/// The text inside of `^(…)` or `_(…)`, and what follows it.
+/// The text of `^(…)`, `^[…]` or the same with `_`, and what follows it.
 fn bracketed(text: &str) -> Option<(Script, &str, &str)> {
-    let script = match text.as_bytes() {
-        [b'^', b'(', ..] => Script::Raised,
-        [b'_', b'(', ..] => Script::Lowered,
+    let script = match text.as_bytes().first()? {
+        b'^' => Script::Raised,
+        b'_' => Script::Lowered,
         _ => return None,
     };
-    let (inner, after) = text[2..].split_once(')')?;
-    let whole = !inner.is_empty() && !inner.contains(['(', '\n']);
+    let (open, close) = match text.as_bytes().get(1)? {
+        b'(' => ('(', ')'),
+        b'[' => ('[', ']'),
+        _ => return None,
+    };
+    let inner = &text[2..2 + text[2..].find(close)?];
+    let after = &text[3 + inner.len()..];
+    let whole = !inner.is_empty() && !inner.contains([open, '\n']);
+    // Round brackets are ours, and square ones those of the text.
+    let inner = if open == '[' {
+        &text[1..text.len() - after.len()]
+    } else {
+        inner
+    };
     whole.then_some((script, inner, after))
 }
 
@@ -634,7 +715,7 @@ pub fn plain_of(text: &str) -> Cow<'_, str> {
 }
 
 /// The text with marks in place of the tags that DocTwill writes, and around the raised and lowered
-/// digits and signs of Unicode: one file has `m²` where the next one raises the 2 of `m2`.
+/// digits and signs of Unicode: one file has `m²` or `㎡` where the next one raises the 2 of `m2`.
 pub fn raised(text: &str) -> Cow<'_, str> {
     match untagged(text) {
         Cow::Borrowed(text) => lifted(text, false),
@@ -667,28 +748,107 @@ pub fn typed_signs(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// The [`typed`] form of a text where there is no room for the sign in `10^2`: such a number stays `10²`.
-/// A text that has the sign itself keeps it.
-pub fn brief<'a>(typed: &'a str, text: &str) -> Cow<'a, str> {
-    if text.contains('^') || !typed.contains('^') {
-        return typed.into();
+/// Where characters take more room typed than as they stand: `10²` as `10^2`, and `㎡` as `m2`.
+fn costly(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    // A text of private characters keeps them.
+    if !signed(text) || text.contains(|c| hidden(c).is_some()) {
+        return found;
     }
-    let mut out = String::with_capacity(typed.len());
-    for (n, piece) in typed.split('^').enumerate() {
-        let sign = piece.starts_with(['+', '-']) as usize;
-        let digits = piece[sign..].bytes().take_while(u8::is_ascii_digit).count();
-        let (number, rest) = piece.split_at(if n > 0 && digits > 0 {
-            sign + digits
-        } else {
-            0
-        });
-        match number {
-            "" if n > 0 => out.push('^'),
-            number => Script::Raised.push_plain(number, &mut out),
+    let mut chars = text.char_indices().peekable();
+    while let Some((start, c)) = chars.next() {
+        let mut end = start + c.len_utf8();
+        let joins = match unscripted(c) {
+            None if spelled(c).is_none() => continue,
+            None => false,
+            Some((script, sign)) => {
+                let mut number = String::from(sign);
+                let same = |c| unscripted(c).filter(|(other, _)| *other == script);
+                while let Some((at, c)) = chars.next_if(|(_, c)| same(*c).is_some()) {
+                    end = at + c.len_utf8();
+                    number.extend(same(c).map(|(_, sign)| sign));
+                }
+                let before = &text[..start];
+                let behind = before.ends_with(|c| unscripted(c).is_some());
+                !behind && !text[end..].starts_with(digit) && script.joins(before, &number)
+            }
+        };
+        if !joins {
+            found.push(start..end);
         }
-        out.push_str(rest);
     }
-    out.into()
+    found
+}
+
+/// How many characters of a text take more room typed than as they stand.
+pub fn costs(text: &str) -> usize {
+    costly(text).len()
+}
+
+/// Where characters stand that nobody shall type: at the end of Unicode, in an area for private use.
+/// The last three digits of their numbers stay.
+const HELD: u32 = 0x10_f000;
+
+/// The character that has a number of this area in its place.
+fn hidden(c: char) -> Option<char> {
+    let last = (c as u32).checked_sub(HELD)?;
+    let block = match last {
+        0xb2 | 0xb3 | 0xb9 => 0,
+        0x300..=0x3ff => 0x3000,
+        0..=0x2ff => 0x2000,
+        _ => return None,
+    };
+    char::from_u32(block | last)
+}
+
+/// The text with all [costly] characters but the first ones out of the sight of [`typed_of`] and of
+/// any other reader. [`released`] gives them back.
+pub fn held(text: &str, first: usize) -> String {
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut done = 0;
+    for place in costly(text).into_iter().skip(first) {
+        out.push_str(&text[done..place.start]);
+        done = place.end;
+        let hide = |c| char::from_u32(HELD | c as u32 & 0xfff).unwrap_or(c);
+        out.extend(text[place].chars().map(hide));
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
+/// The text with the characters that [`held`] took out of sight.
+pub fn released(text: &str) -> String {
+    text.chars().map(|c| hidden(c).unwrap_or(c)).collect()
+}
+
+/// What `read` makes of a text for a search when only the first [costly] characters are typed, as in
+/// `10^2` and `m2`, and the others stay `10²` and `㎡`.
+pub fn partly(text: &str, first: usize, read: impl Fn(&str) -> String) -> String {
+    match costs(text) {
+        0 => read(text),
+        _ => released(&read(&held(text, first))),
+    }
+}
+
+/// The view with as many typed characters as fit, for a text where all of its `costs` do not. None
+/// where not even the view without any fits.
+pub fn fitted(
+    costs: usize,
+    view: impl Fn(usize) -> String,
+    fits: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let mut found = None;
+    let (mut low, mut high) = (0, costs);
+    while low < high {
+        let first = (low + high) / 2;
+        let view = view(first);
+        if fits(&view) {
+            (found, low) = (Some(view), first + 1);
+        } else {
+            high = first;
+        }
+    }
+    found
 }
 
 /// The [`typed`] form of a title, also of `x^(a)` in it: to compare it with a text that may show it,
@@ -807,6 +967,24 @@ mod tests {
             ("C~max~", "C<sub>max</sub>", "C_(max)", "Cmax"),
             ("log~2~8", "log<sub>2</sub>8", "log₂8", "log2 8"),
             ("90m^2^3", "90m<sup>2</sup>3", "90m²3", "90m2 3"),
+            (
+                "面積m^2^以上",
+                "面積m<sup>2</sup>以上",
+                "面積m²以上",
+                "面積m2以上",
+            ),
+            (
+                "文章^2^（注^2^）",
+                "文章<sup>2</sup>（注<sup>2</sup>）",
+                "文章²（注²）",
+                "文章^2（注2）",
+            ),
+            (
+                "5 см^3^, 2 Km^2^",
+                "5 см<sup>3</sup>, 2 Km<sup>2</sup>",
+                "5 см³, 2 Km²",
+                "5 см3, 2 Km2",
+            ),
             ("101~2~", "101<sub>2</sub>", "101₂", "101_2"),
             ("1,234^2^", "1,234<sup>2</sup>", "1,234²", "1,234^2"),
             ("56^a^", "56<sup>a</sup>", "56^(a)", "56^a"),
@@ -814,6 +992,14 @@ mod tests {
             ("Revenue^2^", "Revenue<sup>2</sup>", "Revenue²", "Revenue^2"),
             ("GDP^(1)^", "GDP<sup>(1)</sup>", "GDP⁽¹⁾", "GDP^(1)"),
             ("56^(a)^", "56<sup>(a)</sup>", "56^(a)", "56^a"),
+            ("56^[1]^", "56<sup>[1]</sup>", "56^[1]", "56^[1]"),
+            ("x~[a]~, y", "x<sub>[a]</sub>, y", "x_[a], y", "x[a], y"),
+            (
+                "56^[1][2]^",
+                "56<sup>[1][2]</sup>",
+                "56^([1][2])",
+                "56^[1][2]",
+            ),
             ("^1^ Source", "<sup>1</sup> Source", "¹ Source", "1 Source"),
             ("^1^Source", "<sup>1</sup>Source", "¹Source", "1 Source"),
             (
@@ -839,7 +1025,10 @@ mod tests {
             assert_eq!(plain_of(tags), plain_text);
             assert_eq!([typed_of(tags), typed_title(plain_text)], [search; 2]);
             // Of the plain form only the characters of Unicode are known to be raised or lowered.
-            if !plain_text.contains("^(") && !plain_text.contains("_(") {
+            if !["^(", "_(", "^[", "_["]
+                .iter()
+                .any(|s| plain_text.contains(s))
+            {
                 assert_eq!([typed_of(plain_text), typed_signs(plain_text)], [search; 2]);
             }
         }
@@ -946,22 +1135,63 @@ mod tests {
         assert_eq!(typed_signs("m² or m<sup>2</sup>"), "m2 or m<sup>2</sup>");
         // The quick question knows the same characters.
         for c in '\0'..='\u{ffff}' {
-            assert_eq!(signed(&c.to_string()), unscripted(c).is_some(), "{c:?}");
+            let known = unscripted(c).is_some() || spelled(c).is_some();
+            assert_eq!(signed(&c.to_string()), known, "{c:?}");
         }
         assert!(!signed("’20 °C\u{a0}½ – naïve ⁿ") && signed("’20 °C\u{a0}½ – naïve ⁿ ₂"));
     }
 
     #[test]
-    fn a_full_text_keeps_the_numbers_that_would_need_a_sign() {
-        for (text, short) in [
-            ("10² m² of CO₂", "10² m2 of CO2"),
-            ("10⁻⁶-3, Revenue¹, 5¹²", "10⁻⁶-3, Revenue¹, 5¹²"),
-            ("10² and 2^3", "10^2 and 2^3"),
-            ("56<sup>a</sup> m²", "56^a m2"),
-            ("m²", "m2"),
-            ("", ""),
+    fn units_in_one_character_are_spelled() {
+        for (text, search) in [
+            ("建坪100㎡以上、5㎏/㎝", "建坪100m2以上、5kg/cm"),
+            ("㎏f/㎠, kg㎡, 10³㎡, ㎡3", "kgf/cm2, kgm2, 10^3 m2, m2 3"),
+            ("15℃, 59℉, 3㎧, 8㎯", "15°C, 59°F, 3m/s, 8rad/s2"),
+            (
+                "5㌔, 10㍍, ㌫, ㍻30年, ㏗7",
+                "5キロ, 10メートル, パーセント, 平成30年, pH7",
+            ),
+            ("５ｋｇ ① № ㈱", "５ｋｇ ① № ㈱"),
         ] {
-            assert_eq!(brief(&typed_of(text), text), short);
+            assert_eq!(typed_of(text), search);
+            assert_eq!(typed_signs(text), search);
+            assert_eq!(plain_of(text), text);
+        }
+        for c in '\u{3300}'..='\u{33ff}' {
+            let letters = spelled(c).unwrap();
+            assert!(letters.chars().count() > 1 && !signed(&letters), "{c}");
+        }
+    }
+
+    #[test]
+    fn a_full_text_types_as_many_characters_as_fit() {
+        let text = "10² m² of CO₂, 5㎡, Revenue¹ and 3㎏ at 10⁻⁶";
+        let read = |text: &str| typed_of(text).into_owned();
+        let view = |first| partly(text, first, read);
+        assert_eq!(costs(text), 5);
+        let longest = read(text).chars().count();
+        for (room, shown) in [
+            (4, "10^2 m2 of CO2, 5m2, Revenue^1 and 3kg at 10⁻⁶"),
+            (3, "10^2 m2 of CO2, 5m2, Revenue^1 and 3㎏ at 10⁻⁶"),
+            (1, "10^2 m2 of CO2, 5㎡, Revenue¹ and 3㎏ at 10⁻⁶"),
+            (0, "10² m2 of CO2, 5㎡, Revenue¹ and 3㎏ at 10⁻⁶"),
+        ] {
+            let fits = |view: &str| view.chars().count() <= longest - 5 + room;
+            assert_eq!(fitted(5, view, fits).as_deref(), Some(shown));
+        }
+        assert_eq!(fitted(5, view, |view| view.len() < 9), None);
+        assert_eq!(partly("10² \u{10f0b2}", 0, read), "10^2 \u{10f0b2}");
+        assert_eq!(costs("m² of H₂O, m<sup>2</sup>, x₁ and 100"), 0);
+        assert_eq!(
+            [costs("m²3"), costs("10₂"), costs("¹²³⁴ and 5¹²₃")],
+            [1, 1, 2]
+        );
+        for c in ('\0'..='\u{ffff}').filter(|c| signed(&c.to_string())) {
+            let text = format!("10{c}");
+            let hidden = held(&text, 0);
+            // `10⁺` takes no more room as `10+`.
+            assert_eq!(signed(&hidden), costs(&text) == 0, "{c}");
+            assert_eq!(released(&hidden), text);
         }
     }
 
