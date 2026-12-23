@@ -40,7 +40,7 @@ impl PdfDocument {
         let area = Area([x0, y0, x1, y1]);
         let resources = self.get_page_resources(page).unwrap_or(Object::Null);
         let mut walk = Walk::new(self, area, 1.0);
-        let names = Names::new(Arc::new(resources), &walk.sets);
+        let names = Names::of(&resources, self).unwrap_or_default();
         walk.frames.push(Frame {
             content: Arc::clone(&content),
             scope: Rc::new(Scope {
