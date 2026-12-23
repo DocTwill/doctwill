@@ -62,6 +62,10 @@ const RULES: usize = 8;
 const DRAWN: usize = 1_000_000;
 /// The same words at the same height of so many pages are a running head.
 const PAGES: usize = 3;
+/// A level with so many sentences among its headings is one of the text, if at least one in so many is a sentence.
+const SENTENCES: usize = 5;
+/// The letters of a sentence that is longer than most titles.
+const SENTENCE: usize = 50;
 /// So many titles that stand above running text show how the titles of a file look.
 const LIKE: usize = 2;
 /// So many titles and bold lines that look alike, with nothing between them, are a list.
@@ -801,6 +805,7 @@ impl Titles {
             _ => false,
         };
         running.extend(self.strays.into_iter().filter(|block| !author(block)));
+        running.extend(clauses(doc));
         // On how many pages the same words are a heading, and the last of them.
         let mut again: HashMap<String, (usize, usize)> = HashMap::new();
         for (i, block) in doc.blocks.iter().enumerate() {
@@ -809,7 +814,7 @@ impl Titles {
             let known = || self.heads.get(&i).copied().unwrap_or(UNSEEN);
             let runs = running.contains(&i);
             match (title, given) {
-                (None, Some(level)) if tagged => drop(heads.given.insert(i, level)),
+                (None, Some(level)) if tagged && !runs => drop(heads.given.insert(i, level)),
                 (Some(_), _) | (_, Some(_)) if runs || tied.contains(&i) => {}
                 (Some(look), _) => heads.looks.entry(*look).or_default().push(i),
                 (None, Some(_)) => heads.looks.entry(known()).or_default().push(i),
@@ -2623,6 +2628,42 @@ fn running_heads(edges: &[Edge], pages: usize) -> HashSet<usize> {
         (edge.small && edge.low || 2 * all > pages) && first < edge.page && n >= PAGES
     };
     edges.iter().filter(again).map(|edge| edge.block).collect()
+}
+
+/// The headings of a level that a file gives to its text, as the clauses of a contract often have the style of
+/// a heading for their numbers: many of them are whole sentences. What can be a title stays one.
+fn clauses(doc: &Document) -> Vec<usize> {
+    let words = |block: usize| {
+        let words = doc.block_text(&doc.blocks[block]).unwrap_or_default();
+        words
+            .trim_start_matches('#')
+            .replace('*', "")
+            .trim()
+            .to_owned()
+    };
+    let mut levels: BTreeMap<u8, (usize, Vec<usize>)> = BTreeMap::new();
+    for (i, block) in doc.blocks.iter().enumerate() {
+        if let Some(level) = block.level.filter(|_| block.kind == Kind::Heading) {
+            let (sentences, all) = levels.entry(level).or_default();
+            *sentences += usize::from(sentence(&words(i)));
+            all.push(i);
+        }
+    }
+    let text = |(sentences, all): &(usize, Vec<usize>)| {
+        *sentences >= SENTENCES && sentences * SENTENCES >= all.len()
+    };
+    let levels = levels.into_values().filter(text);
+    levels
+        .flat_map(|(_, all)| all)
+        .filter(|block| !title(&words(*block)))
+        .collect()
+}
+
+/// Whether words are a whole sentence, longer than most titles.
+fn sentence(words: &str) -> bool {
+    let end = words.trim_end_matches(CLOSING);
+    let capitals = words.chars().filter(|c| c.is_uppercase()).count();
+    end.ends_with(STOPS) && !end.ends_with("..") && letters(words) >= SENTENCE.max(2 * capitals)
 }
 
 /// The size in which most letters of a page are set.

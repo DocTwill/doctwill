@@ -62,11 +62,11 @@ _COMMENT = re.compile(r"\*\*Comment(?: \(.*?\))?:\*\*")
 _SHARE = 4
 
 
-def title(doc, graph) -> str:
-    """The document's title, or "" when it shows none."""
+def title(doc, graph, meta=None) -> str:
+    """The document's title, or "" when it shows none. `meta` is the metadata of the document, where the caller has it:
+    each look at it makes new objects."""
+    meta = doc.metadata if meta is None else meta
     opening = [b for b in graph.blocks[:_OPENING] if b.text and b.kind not in {"header", "footer", "notes"}]
-    # Each look at the metadata makes new objects of all of it.
-    meta = doc.metadata
     stated = _plain(str((meta.get("properties") or {}).get("title") or ""))
     name = _unfiled(stated, opening)
     if _borne_out(stated, opening):

@@ -56,6 +56,11 @@ _DRAWING = frozenset("=~+|^`")
 def join(graph, chunks, max_size, measure):
     """Join each chunk to the passage before while both belong to one area and their text fits max_size. A small
     table takes the text beside it first (`_beside`)."""
+    if len(chunks) < 2:
+        # Most small files are one passage.
+        for chunk in chunks:
+            chunk.index = 0
+        return chunks
     from .layout import LayoutChunk
 
     lookup = {b.id: b for b in graph.blocks}

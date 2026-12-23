@@ -566,6 +566,21 @@ pub(super) fn prepare_diagram(
     Ok(text)
 }
 
+/// The lines of a diagram in the order of reading, without their levels: for a worksheet, which has no
+/// reader of its own for them.
+pub(crate) fn diagram_lines(xml: &str, limits: &doctwill_core::Limits) -> Result<Vec<String>> {
+    let prepared = prepare_diagram(xml, limits, true)?;
+    let doc = crate::tree::parse(prepared.as_deref().unwrap_or(xml))?;
+    let named = |node: &Node<'_, '_>, name: &str| node.tag_name().name() == name;
+    let points = doc.descendants().filter(|node| named(node, "pt"));
+    let lines = points.flat_map(|point| point.children().filter(|node| named(node, "t")));
+    let lines = lines.filter_map(|line| line.text()).map(str::trim);
+    Ok(lines
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
 /// Flatten each `<dgm:t>` in a Word SmartArt data part into one `<dgm:t>` per
 /// non-empty `<a:p>` paragraph with exact run spacing, `<a:br/>` -> space, and
 /// `<a:tab/>` -> tab preserved before `office_oxide::docx::diagram_text_lines`

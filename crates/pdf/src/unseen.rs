@@ -42,8 +42,8 @@ use memchr::memmem;
 use notes::{drawings, Note};
 use scan::{all_numbers, matrix_of, name, numbers, one, pieces, plain, Piece, Scan};
 use shape::{
-    bands, cells, corners, count_cells, on, outline, straight, Area, Begun, Clip, Grid, Point,
-    Shape,
+    bands, cells, corners, count_cells, is_begun, on, outline, straight, Area, Begun, Clip, Grid,
+    Point, Shape,
 };
 use smallvec::SmallVec;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -52,7 +52,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use traced::Traced;
+use traced::{broad, Traced};
 
 mod alphabet;
 mod notes;
@@ -914,7 +914,6 @@ impl Type {
                     pen += width + count as f32 * self.after + spaces as f32 * self.word;
                     found.low = found.low.min(start).min(pen);
                     found.high = found.high.max(start).max(pen);
-                    found.wide += width.abs();
                     found.count += count;
                     found.inked |= spaces < count;
                 }
@@ -922,7 +921,6 @@ impl Type {
         }
         found.low *= self.stretch;
         found.high *= self.stretch;
-        found.wide *= self.stretch.abs();
         found.end = pen * self.stretch;
         found
     }
@@ -941,7 +939,6 @@ impl Type {
             let far = glyph.pen + if vertical { glyph.step } else { glyph.width };
             found.low = found.low.min(glyph.pen).min(far);
             found.high = found.high.max(glyph.pen).max(far);
-            found.wide += glyph.width.abs();
             found.count += 1;
             found.inked |= glyph.code != b" ";
             if let Some(font) = font {
@@ -949,6 +946,19 @@ impl Type {
             }
         });
         found
+    }
+
+    /// The height of a font that draws its glyphs. Its size says nothing about them. A
+    /// small letter is about as high as the letters are wide, and a Chinese one is as
+    /// wide as the font is high.
+    fn height(&self, operands: &[u8]) -> f32 {
+        let (mut sum, mut count) = (0.0, 0);
+        self.write(operands, |glyph| {
+            let broad = self.text(&glyph).is_some_and(|text| text.contains(broad));
+            sum += glyph.width.abs() * if broad { 1.0 } else { 2.0 };
+            count += 1;
+        });
+        sum / count.max(1) as f32
     }
 
     /// Follow the pen over the text of an operator. Gives where it stops.
@@ -1040,8 +1050,7 @@ struct Extent {
     low: f32,
     high: f32,
     end: f32,
-    /// The sum of the widths of its glyphs, and their number.
-    wide: f32,
+    /// The number of its glyphs.
     count: usize,
     /// Whether there is anything but spaces.
     inked: bool,
@@ -1068,7 +1077,6 @@ impl Default for Extent {
             low: f32::MAX,
             high: f32::MIN,
             end: 0.0,
-            wide: 0.0,
             count: 0,
             inked: false,
             odd: false,
@@ -1952,7 +1960,7 @@ impl<'d> Walk<'d> {
             }
             self.painted();
         }
-        if let Some(even_odd) = clip {
+        if let Some(even_odd) = clip.filter(|_| is_begun(path)) {
             state.clip.add(inside(even_odd));
         }
     }
@@ -2287,7 +2295,6 @@ impl<'d> Walk<'d> {
             low,
             high,
             end,
-            wide,
             count,
             inked,
             ..
@@ -2309,10 +2316,8 @@ impl<'d> Walk<'d> {
             }
             return;
         }
-        // The size of a font that draws its glyphs says nothing about them.
-        // A small letter is about as high as the letters are wide.
         let em = match kind.drawn {
-            Some(_) => 2.0 * wide / count as f32,
+            Some(_) => kind.height(operands),
             None => kind.size,
         };
         let [x0, y0, x1, y1] = match vertical {

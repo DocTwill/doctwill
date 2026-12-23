@@ -786,6 +786,41 @@ def test_what_stands_between_the_halves_of_a_paragraph(tmp_path, others):
     assert sorted(outside.split()) == sorted(" ".join(text[name] for name in others).split())
 
 
+@pytest.mark.parametrize("gap", [16, 30, 48])
+def test_two_lists_below_titles_of_their_own_are_two(tmp_path, gap):
+    """Their entries begin in small letters and end without a stop."""
+    entries = ["a plan for the winter road", "a new bridge over the river", "a small harbour in the north"]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    for x, title in ((60, "What the town needs"), (240, "What the river gives")):
+        canvas.setFont("Times-Bold", 12)
+        canvas.drawString(x, 660, title)
+        canvas.setFont(FONT, 10)
+        for i, entry in enumerate(entries):
+            canvas.drawString(x, 660 - gap - 20 * i, entry)
+    canvas.save()
+    found = [block.strip("#* ") for block in blocks(tmp_path)]
+    second = found.index("What the river gives")
+    assert found[0] == "What the town needs"
+    assert " ".join(found[1:second]) == " ".join(found[second + 1 :]) == " ".join(entries)
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_two_heads_of_a_page_are_no_titles_of_two_lists(tmp_path, first):
+    """Another title stands between them and the text, which goes on in the next column."""
+    left, right = [*broken(WORDS), *broken(MORE)[:3]], [*broken(MORE)[3:], *broken(THIRD)]
+    heads = [(60, 790, "The river and the town"), (320, 790, "The winter of the flood")]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    texts = [(60, 764, ["What to read"], 12), (60, 740, left, 10), (320, 764, right, 10)]
+    heads = [(x, y, [head], 12) for x, y, head in heads]
+    for x, y, lines, size in [*heads, *texts] if first else [*texts, *heads]:
+        canvas.setFont(FONT, size)
+        for i, line in enumerate(lines):
+            canvas.drawString(x, y - 12 * i, line)
+    canvas.save()
+    found = [block.strip("#* ") for block in blocks(tmp_path)]
+    assert [text for text in found if text in (WORDS, MORE, THIRD)] == [WORDS, MORE, THIRD]
+
+
 def test_a_running_head_is_no_half_of_a_sentence(tmp_path):
     """The line before it ends in a small word, behind which a name can follow."""
     for room in range(230, 170, -1):
@@ -1653,6 +1688,31 @@ def test_an_entry_whose_number_stands_apart(tmp_path):
         canvas.drawString(LEFT + 30, 760 - 16 * i, text)
     canvas.save()
     assert blocks(tmp_path) == [brief(f"{i} {text}") for i, text in enumerate(entries, 1)]
+
+
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "below a table"])
+@pytest.mark.parametrize("font", ["Courier", FONT])
+def test_a_typist_sets_two_blanks_behind_a_sentence(tmp_path, font, below):
+    """A line can end soon behind such a blank, with the first words of the next sentence."""
+    lines = [
+        "The ice broke at the upper mill in the night. The miller",
+        "went down to the gate with a lamp and found it open. No",
+        "one had closed it since the flood of the last spring. He",
+        "called his neighbours and asked them for all their ropes",
+        "and hooks, which they had kept dry in the old barn. Then",
+        "they pulled the largest piece out of the wheel by hand.",
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 740) - 30 if below else 740
+    canvas.setFont(font, 10)
+    for line in lines:
+        x = LEFT
+        for word in line.split():
+            canvas.drawString(x, y, word)
+            x += canvas.stringWidth(word) + (15 if word.endswith(".") else 7.5)
+        y -= 13
+    canvas.save()
+    assert blocks(tmp_path)[-1] == brief(" ".join(lines))
 
 
 @pytest.mark.parametrize("line", ["26 April 2021", "3760 Mill Street, Suite 100", "$750.00"])
