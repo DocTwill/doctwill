@@ -417,7 +417,9 @@ def test_a_sheet_whose_end_is_too_far_away_is_left_out(tmp_path):
     assert rows_of(doc.content) == rows_of(doc.content, "c") == [1, 2, 3]
     packets, warnings = passages(path, max_archive_bytes=40_000)
     assert warnings == [left_out]
-    assert "777" not in str(doc.to_dict()) + str(packets)
+    # The hash of the file can hold these digits as well.
+    found = str(doc.to_dict()) + str(packets)
+    assert "777" not in found.replace(doc.metadata["sha256"], "")
 
 
 @pytest.mark.parametrize("shows", [True, False])

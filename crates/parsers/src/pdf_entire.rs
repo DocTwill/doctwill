@@ -233,7 +233,7 @@ fn untitled<'a>(rows: &'a [Vec<String>], merges: &[Merge]) -> (&'a [Vec<String>]
     let below = merges.iter().filter(|m| m.row > titles);
     let below = below.map(|m| Merge {
         row: m.row - titles,
-        ..m.clone()
+        ..*m
     });
     (&rows[titles..], below.collect())
 }
