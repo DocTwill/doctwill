@@ -206,3 +206,21 @@ The judge is a small model, so it is tested twice, and the page gives both resul
   judged before the next file. If the run is broken off, the files that are done for all readers count, and the page
   says how many.
 - The program was tested on four made-up files and five made-up questions only.
+
+## The second run: DocTwill 0.4.0
+
+Written on 23 December 2026, 15:36 Taipei time, before DocTwill 0.4.0 was released and before any build of it had read a
+file of these benchmarks.
+
+- **DocTwill 0.4.0 takes the place of 0.3.2**: the wheel of the release, with the same calls and default settings. The
+  revisions, the scorers, the adapters, the limits, the prompts, the model and the judge stay as written above. In
+  [parsebench2.py](parsebench2.py) only the name of the pipeline changes.
+- **The five other readers are not read again.** Their outputs, their answers and their scores stay those of the first
+  run. The intervals are drawn again, with the same draw for every reader.
+- **Only what is new is asked.** In Microsoft's benchmark a request with the same words as one of the first run keeps
+  its answer, and the same answer to the same question keeps its verdicts. Before the first new request, 40 requests of
+  the first run, drawn by lot, are sent again. The page says how many of their answers are the same to the letter.
+- **What was known.** The scores of 0.3.2, and what it lost them by, were known to those who led the work on 0.4.0. Its
+  developers were not allowed to use a file of these benchmarks in any form.
+- **The page shows the numbers of 0.4.0** in the place of those of 0.3.2, whether they are better or worse. The first
+  run stays in the history of the page (commit `6b5682e30eb0`).

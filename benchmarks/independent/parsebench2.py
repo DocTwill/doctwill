@@ -1,9 +1,9 @@
 """ParseBench 2 (LlamaIndex, Apache-2.0) on the six readers without OCR, run and scored by its own package, unchanged.
 
   export PUBLIC_ENVS=... PUBLIC_HOME=... PUBLIC_LOGS=... PUBLIC_PROCESSES=8      only for reading
-  python benchmarks/independent/parsebench2.py inference run doctwill_0_3_2 --input_dir DATA/text \
+  python benchmarks/independent/parsebench2.py inference run doctwill_0_4_0 --input_dir DATA/text \
       --output_dir OUT/parsebench-2/text --max_concurrent 8                         one subset
-  python benchmarks/independent/parsebench2.py run doctwill_0_3_2 --dataset parsebench-2 --input_dir DATA \
+  python benchmarks/independent/parsebench2.py run doctwill_0_4_0 --dataset parsebench-2 --input_dir DATA \
       --output_dir OUT --skip_inference --open_report False                          the score of all subsets
 
 This file adds six pipelines to ParseBench through `parse_bench.extensions`, the way that its makers describe in
@@ -39,7 +39,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 PIPELINES = {  # ParseBench's name for each reader -> the reader's environment
-    "doctwill_0_3_2": "doctwill",
+    "doctwill_0_4_0": "doctwill",
     "tika_3_3_1": "tika",
     "xberg_1_5_5": "xberg",
     "markitdown_0_1_10": "markitdown",
