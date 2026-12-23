@@ -397,6 +397,17 @@ def test_a_layout_cuts_a_figure_in_the_same_way(tmp_path, fmt, near):
     assert sum(chunk.text.count("Aldby") for chunk in parts) == 60
 
 
+@pytest.mark.parametrize("above", [False, True])
+@pytest.mark.parametrize("fmt", ["html", "odt", "rtf"])
+def test_a_document_without_tables_gives_a_picture_of_words_its_caption(tmp_path, fmt, above):
+    texts = [paragraph(0), "Figure 17: The harbour in May", paragraph(1)]
+    data = FORMATS[fmt](texts, 2 if above else 1)
+    (packet,) = of_figures(ingest(tmp_path, fmt, data, "# The harbour\n\nTwo cranes and a boat"))
+    stretch = packet["text"][slice(*packet["figures"][0]["span"])]
+    lines = ["Figure 17: The harbour in May", "**The harbour**", "Two cranes and a boat"]
+    assert stretch.split("\n") == (lines if above else [*lines[1:], lines[0]])
+
+
 @pytest.mark.parametrize("size", [64, 100, 256])
 def test_a_workbook_with_long_names_loses_no_row_of_a_figure(tmp_path, size):
     openpyxl = pytest.importorskip("openpyxl")
