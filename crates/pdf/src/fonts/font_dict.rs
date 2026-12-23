@@ -5468,6 +5468,14 @@ impl FontInfo {
         self.cid_text(u16::try_from(code).ok()?)
     }
 
+    /// The glyph of the embedded program that a byte of a simple font selects.
+    pub(crate) fn glyph_of(&self, byte: u8) -> Option<u16> {
+        match &self.cff_gid_map {
+            Some(map) => map.get(&byte).copied(),
+            None => self.truetype_cmap()?.code_to_gid(byte.into()),
+        }
+    }
+
     pub(crate) fn uses_substitute(&self, byte: u8) -> bool {
         if let Some(slots) = &self.tex_slots {
             return slots.contains_key(&byte);

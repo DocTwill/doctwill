@@ -53,13 +53,15 @@ pub enum Marks {
     EscapedScripts,
     /// Markdown written by the reader of another format.
     Markdown,
+    /// The same with formulas between dollar signs. A dollar sign of the file has a backslash.
+    Formulas,
     /// Markdown written by a person, with comments that no viewer shows.
     Person,
 }
 
 impl Marks {
     pub fn markdown(self) -> bool {
-        matches!(self, Marks::Markdown | Marks::Person)
+        matches!(self, Marks::Markdown | Marks::Formulas | Marks::Person)
     }
 
     /// How to read a text of such a document that has backslashes.
@@ -94,6 +96,11 @@ pub fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
             }
         }
         Marks::Markdown => Parser::new(text).run(0, text.len(), 0),
+        Marks::Formulas => {
+            let mut parser = Parser::new(text);
+            parser.formulas = true;
+            parser.run(0, text.len(), 0)
+        }
         Marks::Person => person(text, None),
     }
 }
@@ -213,6 +220,8 @@ struct Parser<'a, 'd> {
     cell: bool,
     /// Whether comments are hidden.
     comments: bool,
+    /// Whether formulas stand between dollar signs.
+    formulas: bool,
     definitions: Option<&'d Definitions<'a>>,
     index: Option<Index<'a>>,
 }
@@ -476,6 +485,7 @@ impl<'a> Parser<'a, '_> {
             text,
             cell: false,
             comments: false,
+            formulas: false,
             definitions: None,
             index: None,
         }
@@ -503,6 +513,15 @@ impl<'a> Parser<'a, '_> {
         while at < end {
             let b = bytes[at];
             match b {
+                // No mark in a formula is one of the text.
+                b'$' if self.formulas => {
+                    let size = 1 + usize::from(text[at + 1..end].starts_with('$'));
+                    match text[at + size..end].find('$') {
+                        Some(length) => at = (at + 2 * size + length).min(end),
+                        // None ends in what comes behind either.
+                        None => self.formulas = false,
+                    }
+                }
                 b'\\' | b'`' | b'*' | b'_' | b'~' | b'!' if self.cell => at += 1,
                 b'<' if comments && text[at..end].starts_with("<!--") => {
                     // `<!-->` is a whole one.

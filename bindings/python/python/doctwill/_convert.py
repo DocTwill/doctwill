@@ -28,6 +28,7 @@ __all__ = [
 
 TextOutput = Literal["markdown", "md", "text", "txt", "html", "xml", "json"]
 Layer = Literal["content", "scope", "detail", "relation"]
+Math = Literal["text", "latex"]
 Status = Literal["ok", "partial", "needs_ocr", "empty", "unsupported", "limit", "failed"]
 Source = Union[str, "os.PathLike[str]", bytes, bytearray, memoryview, IO[bytes]]
 
@@ -532,6 +533,7 @@ def _read(
     max_video_seconds=None,
     max_video_calls=32,
     include_macro_source=False,
+    math="text",
 ):
     """Read one file. Returns (status, output, notes, format) or raises the reader's exception."""
     # Without OCR, a note on a picture says how to read its text.
@@ -549,7 +551,16 @@ def _read(
                 loader._admit(os.path.getsize(path))  # type: ignore[arg-type]
                 data = Path(path).read_bytes()  # type: ignore[arg-type]
             result = _one(
-                name, data, size, ocr, video, max_video_seconds, max_video_calls, include_macro_source, limits
+                name,
+                data,
+                size,
+                ocr,
+                video,
+                max_video_seconds,
+                max_video_calls,
+                include_macro_source,
+                limits,
+                math,
             )
             notice = None
         else:
@@ -582,6 +593,13 @@ def _read(
     return status, text, notes, doc.metadata["format"]
 
 
+def _math(math, output):
+    """The reader's setting for formulas. Only Markdown and passages have LaTeX."""
+    if math != "text" and output not in ("markdown", "chunks"):
+        raise ValueError(f"math={math!r} needs to='markdown' or to='chunks'")
+    return math
+
+
 @overload
 def convert(
     source: Source,
@@ -594,6 +612,7 @@ def convert(
     max_video_seconds: float | None = None,
     max_video_calls: int = 32,
     include_macro_source: bool = False,
+    math: Math = "text",
     limits: Mapping[str, int] | None = None,
 ) -> str: ...
 @overload
@@ -608,6 +627,7 @@ def convert(
     max_video_seconds: float | None = None,
     max_video_calls: int = 32,
     include_macro_source: bool = False,
+    math: Math = "text",
     limits: Mapping[str, int] | None = None,
 ) -> list[Chunk]: ...
 def convert(
@@ -621,6 +641,7 @@ def convert(
     max_video_seconds=None,
     max_video_calls=32,
     include_macro_source=False,
+    math="text",
     limits=None,
 ):
     """Convert one local path, byte string or binary stream.
@@ -646,6 +667,10 @@ def convert(
     include_macro_source adds the VBA source of macro workbooks to chunks and
     json. Source code can hold passwords, server names and paths.
 
+    math says how markdown and chunks have the formulas of a PDF. "latex"
+    writes LaTeX between dollar signs where the reader is sure of a formula.
+    The default is the text of the page, as in every other output.
+
     limits changes reading limits by the names that Loader gives them, for
     example limits={"max_blocks": 3_000_000}. Larger ones take more memory.
     """
@@ -662,6 +687,7 @@ def convert(
         max_video_seconds=max_video_seconds,
         max_video_calls=max_video_calls,
         include_macro_source=include_macro_source,
+        math=_math(math, output),
         **limits,
     )
     name, path, data = _source(source)
@@ -680,6 +706,7 @@ def convert(
             max_video_seconds=max_video_seconds,
             max_video_calls=max_video_calls,
             include_macro_source=include_macro_source,
+            math=math,
         )
     except (DocumentError, LimitError, UnsupportedFormatError) as exc:
         raise _explain(exc, name) from None
@@ -769,6 +796,7 @@ def convert_all(
     workers=None,
     max_batch_bytes=None,
     include_macro_source=False,
+    math="text",
     limits=None,
 ) -> Iterator[Converted]:
     """Yield one Converted result per input in order, with options as for convert().
@@ -794,6 +822,7 @@ def convert_all(
         max_video_seconds=max_video_seconds,
         max_video_calls=max_video_calls,
         include_macro_source=include_macro_source,
+        math=_math(math, output),
         **limits,
     )
     workers = _workers(ocr, workers, video)

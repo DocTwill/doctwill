@@ -466,7 +466,7 @@ fn behind(operands: &[u8], at: usize) -> usize {
 }
 
 /// The last numbers among some operands.
-pub(super) fn numbers<const N: usize>(operands: &[u8]) -> Option<[f32; N]> {
+pub(crate) fn numbers<const N: usize>(operands: &[u8]) -> Option<[f32; N]> {
     let (mut found, mut count, mut at) = ([0.0; N], 0, 0);
     while at < operands.len() {
         match parse_float_fast(&operands[at..]) {
@@ -484,7 +484,7 @@ pub(super) fn numbers<const N: usize>(operands: &[u8]) -> Option<[f32; N]> {
 
 /// The matrix that an operator sets. For numbers that are not there viewers take 0,
 /// some behind the others and some before them.
-pub(super) fn matrix_of(operands: &[u8]) -> Matrix {
+pub(crate) fn matrix_of(operands: &[u8]) -> Matrix {
     let of = |[a, b, c, d, e, f]: [f32; 6]| Matrix { a, b, c, d, e, f };
     if let Some(six) = numbers(operands) {
         return of(six);
@@ -500,7 +500,7 @@ pub(super) fn matrix_of(operands: &[u8]) -> Matrix {
     }
 }
 
-pub(super) fn one(operands: &[u8]) -> Option<f32> {
+pub(crate) fn one(operands: &[u8]) -> Option<f32> {
     numbers::<1>(operands).map(|[value]| value)
 }
 
@@ -519,7 +519,7 @@ pub(super) fn all_numbers(operands: &[u8]) -> SmallVec<[f32; 8]> {
 }
 
 /// The last name among some operands.
-pub(super) fn name(operands: &[u8]) -> Option<Cow<'_, str>> {
+pub(crate) fn name(operands: &[u8]) -> Option<Cow<'_, str>> {
     let start = memchr::memrchr(b'/', operands)?;
     let raw = &operands[start + 1..skip_name_raw(operands, start)];
     Some(match std::str::from_utf8(raw) {

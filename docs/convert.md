@@ -63,6 +63,8 @@ In Markdown a sign of the file that a reader would take for a mark has a backsla
 
 A line that ends in the document ends with `<br>` in HTML and `<br/>` in XML too, as in an address or below a greeting. Where the end of a line only wraps the text, in the source of a Markdown or XML file, the text goes on.
 
+`math="latex"` writes the formulas of a PDF as LaTeX in Markdown and in passages, `$x_i \leq 5$`, where the reader is sure of them. By default, and in every other output, they are text. [Formulas in PDF files](formulas.md)
+
 Raised and lowered text has tags in Markdown, HTML and XML and in passages: `10<sup>3</sup>`, `H<sub>2</sub>O`. Plain text has the signs of Unicode, `10³` and `H₂O`, or `x^(ab)` and `y_(max)` where there are none. The search text of a passage has `10^3` and `H2O`.
 
 Text that is crossed out is `<del>` in HTML and XML. In Markdown, passages and plain text it is `~~40~~ 35`, because without the signs both prices would read as valid.

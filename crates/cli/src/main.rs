@@ -1,5 +1,5 @@
 use clap::{Parser, ValueEnum};
-use doctwill::{Document, Error, Loader, PathError, Result};
+use doctwill::{Document, Error, Loader, Math, PathError, Result};
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -55,6 +55,10 @@ struct Args {
     /// Choose how to render tables with merged cells.
     #[arg(long,default_value="minimal_html",value_parser=["minimal_html","markdown_grid","styled_html"])]
     table_style: String,
+    /// Write the formulas of a PDF as LaTeX where the reader is sure of them. Needs Markdown
+    /// output.
+    #[arg(long, default_value = "text", value_parser = ["text", "latex"])]
+    math: String,
     /// Fail on a malformed JSON Lines record during document conversion.
     #[arg(long)]
     strict_jsonl: bool,
@@ -169,6 +173,16 @@ fn run(args: Args) -> Result<bool> {
     loader.services.cache_dir = args.cache_dir;
     loader.services.encoding = args.encoding;
     loader.options.table_style = args.table_style.parse()?;
+    let markdown = match args.to {
+        Some(to) => to == doctwill::Output::Markdown,
+        None => matches!(args.format, Output::Markdown),
+    };
+    loader.options.math = match args.math.parse()? {
+        Math::Latex if !markdown => {
+            return Err(Error::Option("--math latex needs Markdown output".into()));
+        }
+        math => math,
+    };
     loader.options.extract_images = args.extract_images;
     loader.options.include_formulas = args.include_formulas || matches!(args.format, Output::Agent);
     loader.options.include_workflows = args.include_workflows || args.include_macro_source;

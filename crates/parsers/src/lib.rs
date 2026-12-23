@@ -76,6 +76,7 @@ mod pdf_extent;
 mod pdf_fields;
 mod pdf_flow;
 mod pdf_fonts;
+mod pdf_formulas;
 mod pdf_furniture;
 mod pdf_glyphs;
 mod pdf_held;
