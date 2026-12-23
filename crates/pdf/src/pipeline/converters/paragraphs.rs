@@ -4,6 +4,8 @@
 //! step to a line is measured against the step of lines that surely go on, and a line that its
 //! writer has set in, or has not put on the line above although there was room, begins a
 //! paragraph also where all lines are equally far apart.
+mod floats;
+
 use super::contents::{leaders, values};
 use super::is_cjk_char;
 use super::marks::is_note;
@@ -11,6 +13,8 @@ use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use crate::text::ideographs;
 use doctwill_core::letters::Letter;
+
+pub(super) use floats::clear;
 
 /// Lines above and below a line that are asked for the usual step.
 const NEAR: usize = 12;
@@ -30,6 +34,11 @@ const HANG: f32 = 6.;
 const INDENT: f32 = 3.;
 /// The letters that a label before an item can have.
 const LABEL: usize = 8;
+/// The lines on each side of the edge of a column that are asked for the language of its text, the
+/// small words that tell it, and those of a text that has most small words of its language.
+const PAGE: usize = 40;
+const WORDS: u32 = 12;
+const MANY: u32 = 48;
 /// The letters of a sign that leaders part from what it stands for.
 const SIGN: usize = 4;
 /// The lines before and behind one in the order of reading that can be its neighbours in print.
@@ -59,6 +68,13 @@ pub enum Turn {
     Sure,
     /// They say nothing.
     Open,
+}
+
+impl Turn {
+    /// Whether nothing shows that a paragraph begins.
+    fn goes_on(self) -> bool {
+        matches!(self, Self::On | Self::Sure | Self::Open)
+    }
 }
 
 /// A line in its column.
@@ -138,6 +154,10 @@ struct Line {
     number: Option<(char, u32)>,
     /// Whether that number has a stop, as the one of a day has, and a word behind it.
     day: bool,
+    /// Whether it begins as only the middle of a sentence does, and whether it ends so.
+    inner: (bool, bool),
+    /// Its small words, each as one bit.
+    small_words: [u64; 4],
 }
 
 /// A sign of Chinese or Japanese. Between the words of Korean stand blanks.
@@ -248,6 +268,55 @@ pub(super) fn ends(text: &str) -> bool {
     let decimal = |text: &str| text.ends_with(|c: char| c.is_ascii_digit());
     text.ends_with(|c| full(c) || ":;…：；".contains(c))
         || (noted.strip_suffix(full)).is_some_and(|rest| !decimal(rest))
+}
+
+/// Whether a text begins as no paragraph does, with a comma, a closing sign or a sign between two
+/// numbers, or as hardly one does, with a bracket. The label of an item can stand in one, and so can
+/// the number of an entry in a list of books.
+fn within(text: &str) -> bool {
+    let sign = |c: char| ",;:!?)]}%=≤≥±×、，。；：）］」』】".contains(c);
+    let word = text.split(char::is_whitespace).next().unwrap_or(text);
+    let aside = word
+        .strip_prefix(['(', '[', '（', '［'])
+        .is_some_and(|rest| {
+            let name = rest.trim_end_matches([')', ']', '）', '］']);
+            let roman = |c: char| "ivxlcIVXLC".contains(c);
+            let label = name.chars().count() <= 3 || name.chars().all(roman);
+            let plain = name.chars().all(|c| c.is_alphanumeric() || c == '.');
+            name.len() == rest.len() || !(label && plain)
+        });
+    text.starts_with(sign) || aside
+}
+
+/// Whether a text ends as no paragraph does, with a comma or with a word of up to three small
+/// letters: such words are articles, prepositions and conjunctions. The last letters of a word can
+/// be `torn` from it.
+fn unfinished(text: &str, torn: bool) -> bool {
+    let word = text.rsplit(char::is_whitespace).next().unwrap_or(text);
+    let whole = !torn || word.len() < text.len();
+    word.ends_with([',', '，', '、', '،'])
+        || whole && (1..=3).contains(&word.chars().count()) && word.chars().all(char::is_lowercase)
+}
+
+/// The words of up to three small letters in a text, each as one of 256 bits. The articles and the
+/// prepositions of a language are among them.
+fn small_words(text: &str) -> [u64; 4] {
+    let mut words = [0; 4];
+    let (mut hash, mut count) = (0_u32, 0);
+    for c in text.chars().chain([' ']) {
+        if c.is_lowercase() {
+            hash = (hash ^ c as u32).wrapping_mul(0x9e37_79b1);
+            count += 1;
+        } else if c.is_letter() {
+            count = 4;
+        } else {
+            if (1..4).contains(&count) {
+                words[(hash >> 30) as usize] |= 1 << (hash >> 24 & 63);
+            }
+            (hash, count) = (0, 0);
+        }
+    }
+    words
 }
 
 fn ring(c: char) -> bool {
@@ -417,6 +486,8 @@ impl Line {
             signed: signed(text),
             number: numbered(text),
             day: day(text),
+            inner: (within(text), unfinished(text, false)),
+            small_words: small_words(text),
         }
     }
 
@@ -448,7 +519,8 @@ impl Line {
 
     fn add(&mut self, run: &Run) {
         let next = Said::of(run.text);
-        if self.open && self.gap(run) < 0.15 * self.em.max(run.em) {
+        let near = self.gap(run) < 0.15 * self.em.max(run.em);
+        if self.open && near {
             self.word += run.word;
             self.open = run.open;
         } else {
@@ -483,6 +555,10 @@ impl Line {
         }
         self.hyphen = next.hyphen;
         self.comma = next.comma;
+        self.inner.1 = unfinished(run.text, near);
+        for (words, more) in self.small_words.iter_mut().zip(small_words(run.text)) {
+            *words |= more;
+        }
         self.bold.1 = run.bold && (self.bold.1 || !self.lettered);
         let value = self.leaders.0 && self.lettered && run.text.contains(char::is_alphanumeric);
         self.rows += usize::from(value) + rows;
@@ -716,6 +792,36 @@ impl<'a> Column<'a> {
             && (a.hyphen && width >= 0.5 * SHORT * a.em || full())
     }
 
+    /// Whether the text of this column goes on at the head of the next one to its right: the last
+    /// line is full and has not ended its sentence, and the next one goes on in small letters or in
+    /// a script that has none, without being set in.
+    fn runs_over(&self, next: &Self) -> bool {
+        let (last, b) = (self.lines.len() - 1, &next.lines[0]);
+        let a = &self.lines[last];
+        let edge = self.edge(last);
+        let width = a.x1 - a.x0;
+        let full = width >= SHORT * a.em && edge - a.x1 - b.word < a.em;
+        let inset = (next.lines.get(1)).is_some_and(|c| b.x0 - c.x0 > 0.5 * b.em);
+        let bare = a.cjk.1 && b.cjk.0 || a.bare.1 && b.bare.0;
+        let inner = (b.inner.0 || a.inner.1 && !b.signed) && a.same(b);
+        // A line of bold letters above light ones is a title or a label, whatever it begins with.
+        let title =
+            b.bold == (true, true) && !a.bold.1 && next.lines.get(1).is_none_or(|c| !c.bold.0);
+        // A running head, a caption or a field can stand alone above the text of a column. Nothing
+        // but a small letter shows that a line by itself goes on.
+        let more = || next.lines.len() > 1 && next.turn(1).goes_on();
+        let on =
+            b.small || !inset && (inner || bare && self.filled(last) && self.stops(last)) && more();
+        // Further down, a note or a picture with its words can be wider than the column. No column
+        // has room between the two.
+        let left = |lines: &[Line]| lines.iter().map(|l| l.x0).fold(f32::MAX, f32::min);
+        let begin = left(&next.lines[..next.lines.len().min(3)]);
+        let wide =
+            (edge - left(&self.lines[last.saturating_sub(EDGE)..])).max(next.edge(0) - begin);
+        let beside = begin > edge && begin - edge < wide;
+        on && !title && beside && (full || a.hyphen && width >= 0.5 * SHORT * a.em)
+    }
+
     /// The usual step around a line, of the lines that `like` takes. The lines that hang behind the
     /// signs of the items have a step of their own, and so can those have that begin at one place, as
     /// the verses do that a text cites. But paragraphs of one line are no text with wide steps: the
@@ -824,14 +930,18 @@ impl<'a> Column<'a> {
         pitch.map_or(Turn::Open, |_| Turn::On)
     }
 
-    /// Writes what is said of each line to the place of its first run.
-    fn places(&self, out: &mut [Option<Place>]) {
+    /// Writes what is said of each line to the place of its first run. `over` are the letters of the
+    /// paragraph that goes on from the column before, if one does. Returns those of the last one.
+    fn places(&self, over: Option<usize>, out: &mut [Option<Place>]) -> usize {
         let mut from = 0;
-        let mut letters = 0;
+        let mut letters = over.unwrap_or(0);
         for (i, line) in self.lines.iter().enumerate() {
-            let turn = if i == 0 { Turn::Open } else { self.turn(i) };
+            let turn = match i {
+                0 => over.map_or(Turn::Open, |_| Turn::Sure),
+                _ => self.turn(i),
+            };
             let above = i.checked_sub(1).map(|i| &self.lines[i]);
-            let alike = above.is_some_and(|above| above.alike(line.em));
+            let alike = above.map_or(over.is_some(), |above| above.alike(line.em));
             // A title above a text can fill its line, and is told by its letters then. Bold words
             // in a text go on over the end of a line.
             let same = |above: &Line| {
@@ -868,6 +978,7 @@ impl<'a> Column<'a> {
                 }
             }
         }
+        letters
     }
 }
 
@@ -962,6 +1073,69 @@ fn spread(lines: &[Line], places: &mut [Option<Place>]) {
     }
 }
 
+/// Whether the text of a column goes on at the head of another one. Only the lines at this edge are
+/// asked: further up or down, a column can have the width of both.
+fn goes_on(above: &[Line], below: &[Line]) -> bool {
+    let above = &above[above.len().saturating_sub(2 * EDGE)..];
+    let below = &below[..below.len().min(2 * EDGE)];
+    let Some(b) = below.first() else {
+        return false;
+    };
+    let wide = above.iter().rposition(|l| l.x1 > b.x0);
+    let above = &above[wide.map_or(0, |i| i + 1)..];
+    let [_, _, .., a] = above else {
+        return false;
+    };
+    a.rtl == b.rtl
+        && !a.ended
+        && a.alike(b.em)
+        && b.y > a.y + 3. * a.em
+        && Column::new(above).runs_over(&Column::new(below))
+}
+
+/// Whether one line is the last of its column and another one the first of its own, and both columns
+/// are in one language. Where the order of reading has torn a column, another line of it stands
+/// right below the one or right above the other. Two columns can also say the same in two languages.
+fn meet(lines: &[Line], last: usize, next: usize) -> bool {
+    let step = |i: usize, k: Option<usize>| {
+        let step = k.and_then(|k| Some((lines[i].y - lines.get(k)?.y).abs()));
+        let em = lines[i].em;
+        1.2 * step
+            .filter(|step| (em..3. * em).contains(step))
+            .unwrap_or(1.2 * em)
+    };
+    let near = |i: usize| i.saturating_sub(REACH)..lines.len().min(i + REACH);
+    let over = |a: &Line, b: &Line, most: f32| a.over(b) && a.y - b.y < most && a.alike(b.em);
+    let (down, up) = (step(last, last.checked_sub(1)), step(next, Some(next + 1)));
+    let (a, b) = (&lines[last], &lines[next]);
+    !near(last).any(|i| over(a, &lines[i], down))
+        && !near(next).any(|i| over(&lines[i], b, up))
+        && one_language(
+            &lines[(last + 1).saturating_sub(PAGE)..=last],
+            &lines[next..lines.len().min(next + PAGE)],
+        )
+}
+
+/// Whether two texts can be in one language: they share half of its small words, or fewer where a
+/// text has not `MANY`. Without enough of them it is not known.
+fn one_language(a: &[Line], b: &[Line]) -> bool {
+    let all = |lines: &[Line]| {
+        let mut all = [0; 4];
+        for line in lines {
+            (all.iter_mut().zip(line.small_words)).for_each(|(all, words)| *all |= words);
+        }
+        all
+    };
+    let foreign = |lines: &[Line], known: [u64; 4]| {
+        let count = |of: [u64; 4]| of.iter().map(|words| words.count_ones()).sum::<u32>();
+        let shared = |line: &Line| std::array::from_fn(|i| line.small_words[i] & known[i]);
+        let words: u32 = lines.iter().map(|line| count(line.small_words)).sum();
+        let shared: u32 = lines.iter().map(|line| count(shared(line))).sum();
+        words >= WORDS && 2 * MANY * shared < words * words.min(MANY)
+    };
+    !(foreign(a, all(b)) && foreign(b, all(a)))
+}
+
 /// The lines of a text, for a view that forms its lines itself.
 #[derive(Debug)]
 pub struct Text {
@@ -1010,6 +1184,15 @@ impl Text {
         }
         turns
     }
+
+    /// Whether the last paragraph of a text goes on at the head of the next one.
+    pub fn runs_over(&self, next: &Self) -> bool {
+        let ends = |pair: &[Line]| !pair[0].over(&pair[1]);
+        let from = self.lines.windows(2).rposition(ends).map_or(0, |i| i + 1);
+        let to = next.lines.windows(2).position(ends);
+        let to = to.map_or(next.lines.len(), |i| i + 1);
+        goes_on(&self.lines[from..], &next.lines[..to]) && one_language(&self.lines, &next.lines)
+    }
 }
 
 /// Mirrors the places of the lines that are read from the right.
@@ -1023,13 +1206,31 @@ fn mirror(lines: &mut [Line]) {
 fn columns(lines: &[Line], parted: Vec<usize>, places: &mut [Option<Place>]) {
     let mut parted = parted.into_iter().peekable();
     let mut from = 0;
+    // The column before, if nothing parts it from this one, and the letters of its last paragraph.
+    let mut before: Option<(&[Line], usize)> = None;
     for to in 1..=lines.len() {
         while parted.next_if(|&line| line < to).is_some() {}
         let cut = parted.peek() == Some(&to);
         if to < lines.len() && !cut && lines[to - 1].over(&lines[to]) {
             continue;
         }
-        Column::new(&lines[from..to]).places(places);
+        let column = &lines[from..to];
+        let over =
+            before.filter(|(before, _)| goes_on(before, column) && meet(lines, from - 1, from));
+        let letters = Column::new(column).places(over.map(|(_, letters)| letters), places);
+        // Names right below a title, each at a place of its own, are other letters than the title.
+        let (first, above) = (&column[0], before.and_then(|(before, _)| before.last()));
+        let title = |a: &Line| {
+            let below = (0.5 * a.em..3. * a.em).contains(&(a.y - first.y)) && first.x0 < a.x1;
+            below && a.bold.1 && a.lettered && !first.bold.0 && !a.alike(first.em)
+        };
+        if let Some(place) = places[first.first]
+            .as_mut()
+            .filter(|_| above.is_some_and(title))
+        {
+            place.turn = Turn::Edge;
+        }
+        before = (!cut).then_some((column, letters));
         from = to;
     }
 }
@@ -1087,5 +1288,21 @@ mod tests {
             "insertion of two wires. The ends of these wires are bent",
         );
         assert!(!goes_on([&above, &words, &below]));
+    }
+
+    #[test]
+    fn only_what_stands_right_below_a_title_is_a_name_below_it() {
+        let below = |text, x, y| {
+            let run =
+                |text, x, y, em, bold| [Run::new(text, x, y, em, bold, |_, n| 0.5 * em * n as f32)];
+            let title = run("The Second Wheel", (60., 148.), 500., 11., true);
+            let lines = [title, run(text, x, y, 8., false)];
+            Text::of(lines.into_iter()).turns()[1]
+        };
+        assert_eq!(below("Anna Miller", (120., 164.), 484.), Turn::Edge);
+        assert_eq!(below("Anna Miller", (10., 54.), 484.), Turn::Edge);
+        // The number of the page, and the first words of the next column.
+        assert_eq!(below("2", (51., 55.), 442.), Turn::Open);
+        assert_eq!(below("the wheel was", (230., 282.), 502.), Turn::Open);
     }
 }

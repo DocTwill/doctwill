@@ -1412,6 +1412,13 @@ impl MarkdownOutputConverter {
         }
         marks::lead(&mut sorted);
         marks::follow(&mut sorted);
+        // Modified by DocTwill: a paragraph goes on at the head of the next column, whatever stands
+        // between the two on the page.
+        let artifacts = config.output.include_artifacts;
+        paragraphs::clear(&mut sorted, |s| {
+            let left_out = !artifacts && s.span.artifact_type.is_some();
+            (!left_out).then(|| super::span_in_table(s, tables).is_none())
+        });
 
         // Body-font size for the heading-ratio reference. Span-count
         // mode bucketed to 0.5pt, with smaller-bucket tiebreak so body

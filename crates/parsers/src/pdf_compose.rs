@@ -617,6 +617,20 @@ fn paragraph(lines: &[Line], links: Option<&Links>) -> String {
     w.out
 }
 
+/// Adds the second half of a paragraph to the first one. Stressed words can go on from one to the
+/// other.
+fn go_on(text: &mut String, more: &str) {
+    let words = text.trim_end_matches('*');
+    let (rest, stars) = (more.trim_start_matches('*'), text.len() - words.len());
+    let sep = paint::wrap(words, rest);
+    let stressed = stars > 0 && stars == more.len() - rest.len() && words.contains('*');
+    if stressed {
+        text.truncate(text.len() - stars);
+    }
+    text.push_str(sep);
+    text.push_str(if stressed { rest } else { more });
+}
+
 /// A document's body size, as far as this page shows it.
 fn body_size(pieces: &[Piece]) -> f32 {
     let mut sizes: BTreeMap<i32, usize> = BTreeMap::new();
@@ -734,6 +748,10 @@ struct Composer<'c> {
     rules: HashMap<i8, Rules>,
     page: gaps::Page<'c>,
     parts: Vec<Part>,
+    /// The last text with its last piece, and how many parts there were behind it.
+    before: Option<(Text, String, usize)>,
+    /// The parts that go on with the one before them, from the foot of another column.
+    over: Vec<usize>,
     /// How the texts among the parts look, with their first letters.
     looks: HashMap<usize, (Look, String)>,
     /// Numbered lines that only their type makes headings, as the paragraphs that they are in a list.
@@ -996,12 +1014,25 @@ fn in_rows(a: &Line, b: &Line) -> bool {
 
 impl Composer<'_> {
     fn text(&mut self, rows: &[Row]) {
+        if rows.is_empty() {
+            return;
+        }
         let mut lines = lines(rows);
         for line in &mut lines {
             line.look_up(self.listed);
         }
         let text = Text::of(lines.iter().map(Line::runs));
         let turns = text.turns();
+        let first = self.parts.len();
+        let before = self.before.take().filter(|(.., parts)| *parts == first);
+        if let Some((before, last, _)) = before
+            && before.runs_over(&text)
+        {
+            self.over.push(first);
+            self.evidence
+                .text
+                .between(&last, &lines[0].pieces[0].text());
+        }
         let mut drops: Vec<f32> = lines
             .windows(2)
             .filter(|w| (w[0].em - w[1].em).abs() < 0.1 * w[0].em)
@@ -1061,6 +1092,8 @@ impl Composer<'_> {
             self.emit(&lines[at..end]);
             at = end;
         }
+        let last = lines.last().and_then(|line| line.pieces.last());
+        self.before = last.map(|piece| (text, piece.text(), self.parts.len()));
     }
 
     /// Notes the pieces of a line for the evidence. A line that stands `close` below another one is
@@ -1230,6 +1263,24 @@ impl Composer<'_> {
         let parts = self.parts.iter_mut().filter(|part| line(part).is_some());
         for (part, text) in parts.zip(texts.split('\n')) {
             part.body = Body::Text(text.to_owned());
+        }
+    }
+
+    /// Puts the halves of the paragraphs together that the edge of a column divides. The place of
+    /// such a paragraph is where it begins: a box around both halves covers what stands beside them.
+    fn halves(&mut self) {
+        let over = std::mem::take(&mut self.over);
+        if over.is_empty() {
+            return;
+        }
+        let mut over = over.into_iter().peekable();
+        for (at, part) in std::mem::take(&mut self.parts).into_iter().enumerate() {
+            let second = over.next_if(|&over| over <= at) == Some(at);
+            let first = self.parts.last_mut().filter(|_| second);
+            match (first.map(|first| &mut first.body), &part.body) {
+                (Some(Body::Text(text)), Body::Text(more)) => go_on(text, more),
+                _ => self.parts.push(part),
+            }
         }
     }
 
@@ -1612,6 +1663,8 @@ fn compose<'a>(
             false => page,
         },
         parts: Vec::new(),
+        before: None,
+        over: Vec::new(),
         looks: HashMap::new(),
         numbered: Vec::new(),
         evidence: Evidence::default(),
@@ -1769,6 +1822,7 @@ fn compose<'a>(
         return compose(spans, &Context { contents, ..*ctx }, plain);
     }
     composer.numbers();
+    composer.halves();
     Some((composer.parts, composer.evidence))
 }
 

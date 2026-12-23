@@ -325,8 +325,10 @@ impl<'a> Positions<'a> {
         best.1
     }
 
-    /// Where a paragraph stands. `runs` tells whether a running line has the
-    /// letters of a paragraph too. The page does not show where a link leads.
+    /// Where a paragraph stands. The place of one that goes on at the head of the next column is
+    /// where it begins: a box around both parts covers what stands beside them. `runs` tells
+    /// whether a running line has the letters of a paragraph too. The page does not show where a
+    /// link leads.
     fn locate(&mut self, text: &str, runs: impl Fn(&str) -> bool) -> Option<Rect> {
         self.matched.clear();
         let text = &*links::shown(text);
@@ -352,9 +354,18 @@ impl<'a> Positions<'a> {
             }
             rest = &rest[end..];
         }
-        (self.matched.iter())
-            .map(|&i| self.spans[i].bbox)
+        let spans = || self.matched.iter().map(|&i| self.spans[i]);
+        let turns = |(a, b): (&TextSpan, &TextSpan)| next_column(a, b);
+        let end = spans().zip(spans().skip(1)).position(turns);
+        (spans().take(end.map_or(usize::MAX, |last| last + 1)))
+            .map(|s| s.bbox)
             .reduce(|a, b| a.union(&b))
+    }
+
+    /// The box around all runs of the last paragraph, in each of its columns.
+    fn extent(&self) -> Option<Rect> {
+        let boxes = self.matched.iter().map(|&i| self.spans[i].bbox);
+        boxes.reduce(|a, b| a.union(&b))
     }
 
     /// Where a text starts: its first run that is half as long as the longest one. A short run, as the
@@ -427,6 +438,13 @@ impl<'a> Positions<'a> {
         }
         None
     }
+}
+
+/// Whether a text goes on at the head of the next column between two of its runs: further up, and
+/// beside the first one.
+fn next_column(a: &TextSpan, b: &TextSpan) -> bool {
+    let apart = b.bbox.x > a.bbox.x + a.bbox.width || b.bbox.x + b.bbox.width < a.bbox.x;
+    apart && b.bbox.y > a.bbox.y + 3. * a.font_size.max(b.font_size)
 }
 
 fn bbox(boxes: &mut Map<String, Value>, i: usize, rect: Rect, height: f32) {
@@ -551,18 +569,20 @@ fn paragraphs(
 ) -> Result<()> {
     for paragraph in md.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
         let mut location = positions.locate(paragraph, |key| desk.says(key));
+        let mut whole = positions.extent();
         // Correct a match against the small copy before filtering text.
         if paragraph.starts_with('#') {
             location = desk.title_box(paragraph, location).or(location);
+            whole = location;
         }
         // A running line in the middle of the paragraph.
         let mut stuck = None;
-        if location.is_some_and(|at| desk.crosses(&at)) {
+        if whole.is_some_and(|at| desk.crosses(&at)) {
             positions.give_way(|run| desk.stands(run));
             stuck = desk.cut_out(paragraph, &positions.printed(), positions.key);
         }
         if let Some((_, at)) = &stuck {
-            location = at.or(location);
+            location = at.filter(|_| whole == location).or(location);
         }
         let paragraph = stuck.as_ref().map_or(paragraph, |(rest, _)| rest);
         let rest = desk.take(paragraph, location);
