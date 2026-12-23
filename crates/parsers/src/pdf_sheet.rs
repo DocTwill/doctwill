@@ -50,6 +50,8 @@ pub struct Cell {
     pub x1: f32,
     /// The size of its longest piece of text.
     pub size: f32,
+    /// The font of that piece: the same number for the same name.
+    pub face: u32,
     pub text: String,
     pub bold: bool,
     /// Marked-content number in the page stream, if the PDF is tagged.
@@ -293,6 +295,7 @@ fn lines(mut pieces: Vec<Piece>, borders: &[Area], blanks: &[Blank]) -> Vec<Line
                     last.x1 = last.x1.max(end);
                     if text.len() > longest {
                         (last.size, longest) = (size, text.len());
+                        last.face = face(&p.span.font_name);
                     }
                     last.bold &= p.span.font_weight.is_bold();
                     last.mark = last.mark.or(mark);
@@ -304,6 +307,7 @@ fn lines(mut pieces: Vec<Piece>, borders: &[Area], blanks: &[Blank]) -> Vec<Line
                 x0: p.x,
                 x1: end,
                 size,
+                face: face(&p.span.font_name),
                 text: text.to_owned(),
                 bold: p.span.font_weight.is_bold(),
                 mark,
@@ -316,6 +320,13 @@ fn lines(mut pieces: Vec<Piece>, borders: &[Area], blanks: &[Blank]) -> Vec<Line
         out.clear();
     }
     out
+}
+
+/// A number for the name of a font, without the letters that name a part of it.
+fn face(name: &str) -> u32 {
+    let name = name.split_once('+').map_or(name, |(_, name)| name);
+    let next = |hash: u32, byte: u8| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    name.bytes().fold(0x811c_9dc5, next)
 }
 
 fn quarter(span: &TextSpan, turned: bool) -> i32 {

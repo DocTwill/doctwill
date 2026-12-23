@@ -682,6 +682,28 @@ BODY = [
 ]
 
 
+def tagged(path, paragraphs):
+    """A page whose tags say no more than which of its texts are one paragraph."""
+    kids = b" ".join(b"%d 0 R" % (9 + at) for at in range(len(paragraphs)))
+    return write(
+        path,
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 %d]/Contents 4 0 R/StructParents 0"
+            b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>" % H,
+            4: stream(b"".join(b"/P<</MCID %d>>BDC\n%sEMC\n" % each for each in enumerate(paragraphs))),
+            7: b"<</Type/StructTreeRoot/K 8 0 R/ParentTree<</Nums[0[%s]]>>>>" % kids,
+            8: b"<</Type/StructElem/S/Document/P 7 0 R/K[%s]>>" % kids,
+            **{
+                9 + at: b"<</Type/StructElem/S/P/P 8 0 R/Pg 3 0 R/K %d>>" % at
+                for at in range(len(paragraphs))
+            },
+            **FONTS,
+        },
+    )
+
+
 @pytest.mark.parametrize("lines", [1, 2, 3])
 def test_a_title_that_hangs_beside_its_number_stays_whole(tmp_path, lines):
     """Its second line stands between the numbers, as the label of several table rows does."""
@@ -697,20 +719,7 @@ def test_a_title_that_hangs_beside_its_number_stays_whole(tmp_path, lines):
             content += t(90, top, line)
             expected += line
         top += 30
-    path = write(
-        tmp_path / "hang.pdf",
-        {
-            1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R>>",
-            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 %d]/Contents 4 0 R/StructParents 0"
-            b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>" % H,
-            4: stream(b"/P<</MCID 0>>BDC\n" + content + b"EMC\n"),
-            7: b"<</Type/StructTreeRoot/K 8 0 R/ParentTree<</Nums[0[8 0 R]]>>>>",
-            8: b"<</Type/StructElem/S/P/P 7 0 R/Pg 3 0 R/K 0>>",
-            **FONTS,
-        },
-    )
-    text = doctwill.load(path).content
+    text = doctwill.load(tagged(tmp_path / "hang.pdf", [content])).content
     assert key(text) == key(expected), text
 
 
@@ -764,6 +773,23 @@ def test_a_letter_that_reaches_below_a_scanned_line_stays_in_it(tmp_path):
     assert text.strip() == "http://our.eu/the-meeting last"
 
 
+def test_the_words_of_a_scanned_line_keep_their_order_at_uneven_heights(tmp_path):
+    """Each word has a baseline of its own. One that is larger and hardly lower than the next word went up to it, and
+    a word behind both stood ahead of them."""
+    boxes = [
+        (179.28, 347.28, 9.0, "The founders "),
+        (238.80, 345.60, 8.5, "of the bank "),
+        (227.52, 314.16, 10.5, "notice, "),
+        (270.80, 314.40, 8.5, "served on "),
+        (315.20, 314.64, 9.0, "the debtor "),
+        (367.70, 314.64, 10.5, "and/or "),
+        (404.90, 314.88, 11.0, "others "),
+    ]
+    content = b"".join(t(x, H - y, word, size=size) for x, y, size, word in boxes)
+    text, _ = read(tmp_path / "scan.pdf", content)
+    assert " ".join(text.split()) == "".join(box[-1] for box in boxes).strip()
+
+
 def table_of_numbers(x, top, seed, rows):
     """Labels of different lengths with two numbers each, painted one column after the other."""
     told, painted = [], [b"", b"", b""]
@@ -786,3 +812,44 @@ def test_two_tables_beside_each_other_are_read_one_after_the_other(tmp_path):
     words = re.findall(r"\w+", text)
     assert sorted(words[: len(west)]) == sorted(west)
     assert sorted(words[len(west) :]) == sorted(east)
+
+
+def test_the_words_behind_a_raised_ending_stay_in_their_line(tmp_path):
+    """They stand beside nothing at the left edge, as the label of several rows does, and went to
+    the top of the page. Most pieces at that edge are blanks, as word processors write them."""
+
+    def line(x, top, words):
+        content = b""
+        for at, piece in enumerate(words.split("^")):
+            size = (9, 6)[at % 2]
+            content += t(x, top - 3 * (at % 2), piece, size=size)
+            x += width(piece, size)
+        return content
+
+    notice = [
+        "After twelve days of work in a row nobody has to work on the next one,",
+        "unless the producer asks for it in writing before that day begins",
+        "and the technicians agree.",
+    ]
+    clauses = [
+        [
+            "A technician who is called after the first day of the week may not",
+            "claim the 6^th^ day or the 7^th^ one, unless the work goes on without a day off.",
+        ],
+        ["A technician who is called before that day may claim both of them."],
+    ]
+    blank = line(63, 90, " ")
+    painted = [blank, b"".join(line(61, 101 + 11 * at, words) for at, words in enumerate(notice))]
+    painted += [line(63, 134, " "), line(76, 145, "Technicians who are called later")]
+    expected, top = [*notice, "Technicians who are called later"], 167
+    for clause in clauses:
+        content = line(63, top - 11, " ") + line(74, top, " ")
+        for words in clause:
+            content += line(99, top, words)
+            top += 11
+        painted.append(content)
+        expected += clause
+        top += 11
+    painted.append(line(63, top - 11, " "))
+    text = doctwill.load(tagged(tmp_path / "clauses.pdf", painted)).content
+    assert key(text) == key(" ".join(expected)), text

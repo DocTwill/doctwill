@@ -62,6 +62,19 @@ def test_a_heading_with_the_same_words_stands_again_behind_another_heading():
     assert second.text == f"{talk}\n### 14 October\n{talk}\nPensions for the self-employed."
 
 
+def test_each_section_shows_its_heading_when_the_next_one_has_the_same_words():
+    graph = DocumentGraph("rooms.docx", "d")
+    for name in ("Blue", "Tower", "Garden"):
+        room = graph.add("heading", "Room", {}, level=2)
+        graph.add("normal", f"Name: {name} room", {}, room)
+        # A group without words of its own is no section.
+        graph.add("normal", "Beds: 2", {}, graph.add("group", "", {}, room))
+    (whole,) = graph.chunks(400, pack_neighbors=True)
+    assert whole.text == "\n".join(
+        f"## Room\nName: {name} room\nBeds: 2" for name in ("Blue", "Tower", "Garden")
+    )
+
+
 def test_a_table_below_a_heading_with_the_same_words_keeps_it():
     talk, table = "## Programme › Evening with a talk", "| Seat | Price |\n| --- | --- |\n| Hall | 12 |"
     (shared,) = evenings("table", table).chunks(400, measure=count_tokens, pack_neighbors=True)

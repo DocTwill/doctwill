@@ -557,9 +557,10 @@ fn a_row_that_is_cut_repeats_its_label_and_its_column_names() {
         &format!("id,note\n7,{}\n8,-9\n", "word ".repeat(30)),
     );
     let all = passages(&doc, 60, 60, 0).unwrap();
-    assert_eq!(all[0].text, "| id | note |\n| --- | --- |");
-    let cut = &all[1..all.len() - 1];
+    // The names stand before the values, so no passage shows them alone, and the first one cites them.
+    let cut = &all[..all.len() - 1];
     assert!(cut.len() > 2);
+    assert_eq!((cut[0].block_ids.len(), cut[1].block_ids.len()), (2, 1));
     let mut words = 0;
     for p in cut {
         assert!(p.text.starts_with("id: 7\nnote: word"), "{}", p.text);
