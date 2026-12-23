@@ -382,14 +382,17 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     - **For `ingest()`** a unit is searched and reranked by its `text`, and the model gets its `excerpt`, as the
       documentation tells users. For the other rows the window is both. A passage over 8,192 tokens is read in parts and
       counts with the best one, for the encoder and for the reranker.
-    - **Overlapping excerpts of `ingest()` are joined.** *Entered on 24 December 2026, 00:11, after set F had been
-      answered and before a single reply of the second search was graded.* Two hits in one packet can have excerpts that
-      overlap or are the same. The first requests gave both, so that about a tenth of what `ingest()` handed to the
-      model over all files, and about a seventh with the right file, was there twice (counted on set F). The
-      [documentation](../../docs/ingestion.md) of the released version tells users to join such excerpts and to take the
-      next hit in place of one that the model already has. It is done so now, for all sets, and the requests that change
-      are asked again. **This helps `ingest()` and nobody else;** windows do not overlap. The replies without joining
-      are kept and graded as a control.
+    - **Text that would stand twice is joined, for every reader.** *Entered on 24 December 2026, 00:16, after set F had
+      been answered and before a single reply of the second search was graded; it takes the place of an entry of 00:11
+      that spoke of `ingest()` alone.* Two hits can share text: excerpts of `ingest()` in one packet overlap or are the
+      same, and a window shares its last 32 words with the next one of its file. The first requests gave such text
+      twice. For `ingest()` that was about a tenth of what it handed to the model over all files and about a seventh
+      with the right file (counted on set F); the shares of the other rows stand with the results. Now overlapping
+      excerpts, and windows that follow each other, are joined at the place of the better one, the shared text stands
+      there once, and the next hit fills the room. The [documentation](../../docs/ingestion.md) of the released version
+      tells users of `ingest()` to do so. The entry of 00:11 said that windows do not overlap; that was wrong, and it
+      would have helped `ingest()` alone. The requests that change are asked again, for all rows, sets and ways; the
+      replies without joining are kept.
     - **Blanks.** A run of blanks becomes one blank and a run of four or more dashes becomes three, for every reader, in
       what is searched and in what the model gets. **This helps Docling and nobody else:** it draws its tables to an
       even width, and 79 % of the characters of its passages are such runs, against 0 to 3 % for the others. Without
