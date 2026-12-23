@@ -532,7 +532,7 @@ def test_labels_over_some_rows_stand_in_each_of_them(tmp_path):
         assert "↑" not in packet["text"]
         assert all(packet["text"].count(side) == high for side in SIDES)
     # The signs that stand in the file are texts, also below words.
-    rows = "| ".join(["2^Quay", "good"]), "↑"
+    rows = "2^Quay| good", "↑"
     (packet,) = passages(html(tmp_path / "b.html", "!Place | !Trend", *rows))
     assert shown(packet["text"])[1] == ["| Quay | good |", "| Quay | ↑ |"]
 
