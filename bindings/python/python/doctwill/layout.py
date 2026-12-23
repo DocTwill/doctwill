@@ -61,6 +61,8 @@ class LayoutChunk:
     places: dict[str, tuple[int, int]] | None = field(default=None, kw_only=True)
     # So many lines at its start are titles and labels, in a part of a row that is too long for one passage.
     _above: int | None = field(default=None, kw_only=True, repr=False)
+    # The rows and columns of the further tables of a passage of several small ones, by their blocks.
+    more: dict[str, tuple] | None = field(default=None, kw_only=True)
 
     @property
     def layers(self) -> list[EmbeddingLayer]:

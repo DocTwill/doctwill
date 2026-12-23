@@ -12,7 +12,7 @@ from pathlib import Path
 from ._beside import apart
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
-from ._index import FIGURES, headed, path_line, project, typed_to_fit, unsigned
+from ._index import FIGURES, headed, path_line, project, tables_of, typed_to_fit, unsigned
 from ._native import (
     Loader,
     _fits_bytes,
@@ -241,11 +241,17 @@ def _cells_in(cells, rows, columns, most):
 
 
 def _without_cells(packet):
-    """The same without the cells of a table whose rows the text shows. They only use the room that is left."""
-    data = packet.get("data", {})
-    if "rows" not in data or "cells" not in data:
+    """The same without the cells of the tables whose rows the text shows. They only use the room that is left."""
+    found = tables_of(packet)
+    if not any("rows" in table and "cells" in table for table in found):
         return None
-    return {**packet, "data": {key: value for key, value in data.items() if key != "cells"}}
+    data, *further = (
+        {key: value for key, value in table.items() if key != "cells" or "rows" not in table}
+        for table in found
+    )
+    if further:
+        data["further"] = further
+    return {**packet, "data": data}
 
 
 def _table_numbers(chunk):
@@ -601,54 +607,18 @@ class AgentDocument:
                     drawing["scope"] = "single block placement"
 
         if b.kind in {"table", "grid"}:
-            item["data"] = {
-                "addresses": "one-based table-local coordinates",
-                "parent_cell": b.attributes.get("parent_cell"),
-            }
-            table_index = b.source.get("table_index")
-            named = self._naming.get(b.id)
-            if table_index is not None and table_index < len(self._tables):
-                table = self._tables[table_index]
-                data = item["data"]
-                data.update(table=f"table:{table_index + 1}", shape=[table["rows"], table["columns"]])
-                names = self._nodes[named].source.get("table_index") if named else table["header_table"]
-                if names is not None:
-                    data.update(header_rows=[], header_table=f"table:{names + 1}")
-                elif not named and not table["repeats"]:
-                    data["header_rows"] = table["header_rows"]
-                if chunk.rows:
-                    first, last = data["rows"] = list(chunk.rows)
-                    if table["merges"] or last - first + 1 == table["rows"]:
-                        # Each cell takes at least a letter and the space before it. Of a row in several
-                        # passages, one can show less than that.
-                        shown = len(text) // 2
-                        cells = self._table_cells(table_index) or []
-                        cells = _cells_in(
-                            cells, chunk.rows, chunk.columns, shown if most is None else min(shown, most)
-                        )
-                        if cells is not None:
-                            data["cells"] = cells
-                elif coords := {
-                    (int(m[1]), int(m[2])) for m in re.finditer(r"R(\d+)C(\d+)(?::R\d+C\d+)?=", chunk.text)
-                }:
-                    data["cells"] = [
-                        cell
-                        for cell in (self._table_cells(table_index) or ())
-                        if (cell["row"], cell["column"]) in coords
-                    ]
-                elif b.text in chunk.text and (cells := self._table_cells(table_index)):
-                    data["cells"] = cells
-                if parent := data["parent_cell"]:
-                    # Each of many tables in the rows of one looks for its own cell.
-                    owner = self._table_cells(parent["table_index"]) or []
-                    at = bisect_left(owner, _place(parent), key=_place)
-                    found = at < len(owner) and _place(owner[at]) == _place(parent)
-                    data["parent_text"] = owner[at]["text"] if found else None
-            elif chunk.rows:
-                # A table without native cells still names the rows that the passage shows.
-                item["data"]["rows"] = list(chunk.rows)
-                if (table := self._shown.get(b.id)) and not named:
-                    item["data"]["header_rows"] = table["header_rows"]
+            shown = [(b, chunk.rows, chunk.columns)]
+            shown += [(self._nodes[key], *ends) for key, ends in (chunk.more or {}).items()]
+            # Of several small tables, each is told by its own lines.
+            data = [
+                self._table_data(
+                    table, *ends, text[slice(*chunk.places[table.id])] if chunk.more else chunk.text, most
+                )
+                for table, *ends in shown
+            ]
+            item["data"] = data[0]
+            if data[1:]:
+                item["data"]["further"] = data[1:]
         if b.kind == "record":
             parts = [self._nodes[key] for key in chunk.block_ids]
             if len(parts) > 1 and "\n".join(p.text for p in parts) == chunk.text:
@@ -668,9 +638,56 @@ class AgentDocument:
                 item["limitations"].append("unparsed record")
         return item
 
+    def _table_data(self, b, rows, columns, text, most):
+        """What the packet of a table tells about it: its number and size, the rows that name its columns, the rows
+        that the text shows and their cells."""
+        data = {
+            "addresses": "one-based table-local coordinates",
+            "parent_cell": b.attributes.get("parent_cell"),
+        }
+        index = b.source.get("table_index")
+        named = self._naming.get(b.id)
+        if index is None or index >= len(self._tables):
+            if rows:
+                # A table without native cells still names the rows that the passage shows.
+                data["rows"] = list(rows)
+                if (table := self._shown.get(b.id)) and not named:
+                    data["header_rows"] = table["header_rows"]
+            return data
+        table = self._tables[index]
+        data.update(table=f"table:{index + 1}", shape=[table["rows"], table["columns"]])
+        names = self._nodes[named].source.get("table_index") if named else table["header_table"]
+        if names is not None:
+            data.update(header_rows=[], header_table=f"table:{names + 1}")
+        elif not named and not table["repeats"]:
+            data["header_rows"] = table["header_rows"]
+        if rows:
+            first, last = data["rows"] = list(rows)
+            if table["merges"] or last - first + 1 == table["rows"]:
+                # Each cell takes at least a letter and the space before it. Of a row in several
+                # passages, one can show less than that.
+                shown = len(text) // 2
+                cells = self._table_cells(index) or []
+                cells = _cells_in(cells, rows, columns, shown if most is None else min(shown, most))
+                if cells is not None:
+                    data["cells"] = cells
+        elif coords := {(int(m[1]), int(m[2])) for m in re.finditer(r"R(\d+)C(\d+)(?::R\d+C\d+)?=", text)}:
+            data["cells"] = [
+                cell for cell in (self._table_cells(index) or ()) if (cell["row"], cell["column"]) in coords
+            ]
+        elif b.text in text and (cells := self._table_cells(index)):
+            data["cells"] = cells
+        if parent := data["parent_cell"]:
+            # Each of many tables in the rows of one looks for its own cell.
+            owner = self._table_cells(parent["table_index"]) or []
+            at = bisect_left(owner, _place(parent), key=_place)
+            found = at < len(owner) and _place(owner[at]) == _place(parent)
+            data["parent_text"] = owner[at]["text"] if found else None
+        return data
+
     def _apart(self, item, chunk, max_size, text_budget, measure):
-        """The packets of a table and the text beside it where one has no room for the citations and cells of all: those
-        of the text above, of the table and of the text below."""
+        """The packets of small tables and the text beside them where one has no room for the citations and cells of all:
+        those of each table and of each text above, between and below them."""
         for number, part in enumerate(apart(chunk, _lead(self._nodes, chunk).id), 1):
             piece = {**self._packet(part, 0), "id": f"{item['id']}.{number}"}
             yield from self._fit(piece, max_size, text_budget, measure, block_ids=part.block_ids)

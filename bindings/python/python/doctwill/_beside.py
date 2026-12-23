@@ -123,7 +123,7 @@ def beside(parts, lookup, max_size, measure):
             return False
         before = side[:]
         side[:] = [*chosen, *side] if step < 0 else [*side, *chosen]
-        if not adds_up and measure(_shared(lookup, *parts[i], *tables[i]).text) > max_size:
+        if not adds_up and measure(_shared(lookup, (parts[i][0], parts[i][2], *tables[i])).text) > max_size:
             side[:] = before
             return False
         sizes[i] = size
@@ -179,7 +179,7 @@ def beside(parts, lookup, max_size, measure):
     out = []
     for i, (chunk, area, head) in enumerate(parts):
         if i in tables and any(tables[i]):
-            chunk = _shared(lookup, chunk, area, head, *tables[i])
+            chunk = _shared(lookup, (chunk, head, *tables[i]))
         elif i in texts:
             if not texts[i]:
                 continue
@@ -273,19 +273,26 @@ def _line_with(body, text):
     return 0, len(body)
 
 
-def _shared(lookup, chunk, _, head, above, below):
-    """The chunk of a table with the texts above and below it, each under its own heading line."""
-    own = headless(chunk.text, head)
-    # The table stands with all that its chunk shows of it, such as a caption, which has its own lines there. Several
-    # charts of a slide stand in one chunk: the first one ends where the next begins.
-    others = chunk.block_ids[1:]
+def _table(lookup, chunk, head):
+    """The table of a chunk with all that the chunk shows of it, such as a caption, which has its own lines there. Several
+    charts of a slide stand in one chunk: the first one ends where the next begins."""
+    own, others = headless(chunk.text, head), chunk.block_ids[1:]
     places = _places(lookup, others, own)
     charts = (a for key, (a, _) in zip(others, places, strict=True) if a and lookup[key].kind in FIGURES)
     end = len(own[: min(charts, default=len(own))].rstrip("\n"))
     slide = chunk.sources[0].get("slide")
-    table = _Text(head, slide, own, chunk.block_ids, chunk.sources, [(0, end), *places])
-    lines, places, sources, at, shown = [], {}, [], 0, (None, None, chunk.block_ids[0])
-    for text in (*above, table, *below):
+    return _Text(head, slide, own, chunk.block_ids, chunk.sources, [(0, end), *places])
+
+
+def _shared(lookup, *tables):
+    """One chunk for tables that follow each other, each given as (chunk, heading line, texts above it, texts below it):
+    each text stands under its own heading line."""
+    first = tables[0][0]
+    texts = [
+        text for chunk, head, above, below in tables for text in (*above, _table(lookup, chunk, head), *below)
+    ]
+    lines, places, sources, at, shown = [], {}, [], 0, (None, None, first.block_ids[0])
+    for text in texts:
         if lines and parted(lines[-1], shown, text.first):
             lines.append("")
             at += 1
@@ -299,28 +306,32 @@ def _shared(lookup, chunk, _, head, above, below):
                 sources.append(source)
         lines.append(text.text)
         at += len(text.text) + 1
-    return type(chunk)(
+    return type(first)(
         "\n".join(lines),
         list(places),
         sources,
-        chunk.parent,
-        chunk.index,
-        rows=chunk.rows,
-        columns=chunk.columns,
+        first.parent,
+        first.index,
+        rows=first.rows,
+        columns=first.columns,
         places=places,
+        more={chunk.block_ids[0]: (chunk.rows, chunk.columns) for chunk, *_ in tables[1:]} or None,
     )
 
 
 def apart(chunk, table):
-    """The text above the table, the table and the text below it as chunks of their own, each with the heading line
-    that stands above it."""
+    """The texts and the tables of a passage as chunks of their own, each with the heading line that stands above it.
+    `table` is the first table."""
     from .layout import LayoutChunk
 
-    start, end = chunk.places[table]
+    tables = {table: (chunk.rows, chunk.columns), **(chunk.more or {})}
+    spots = [chunk.places[key] for key in tables]
+    # Odd ones hold a table, the others the text above, between or below them.
     sides = {}
     for key, source in zip(chunk.block_ids, chunk.sources, strict=True):
         at = chunk.places[key][0]
-        sides.setdefault((at >= start) + (at > end), []).append((key, source))
+        sides.setdefault(sum((at >= a) + (at > b) for a, b in spots), []).append((key, source))
+    shown = list(tables.values())
     at, head = 0, ""
     for side, cited in sides.items():
         lines = []
@@ -337,12 +348,13 @@ def apart(chunk, table):
             if a >= at:
                 lines.append(chunk.text[a:b])
                 at = b + 1
+        rows, columns = shown[side // 2] if side % 2 else (None, None)
         yield LayoutChunk(
             "\n".join(lines),
             [key for key, _ in cited],
             [source for _, source in cited],
             chunk.parent,
             chunk.index,
-            rows=chunk.rows if side == 1 else None,
-            columns=chunk.columns if side == 1 else None,
+            rows=rows,
+            columns=columns,
         )

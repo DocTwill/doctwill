@@ -29,6 +29,7 @@ from ._index import (
     _ADDRESS,
     CODED,
     LITERAL,
+    figures,
     headed,
     heading_text,
     passage,
@@ -36,6 +37,7 @@ from ._index import (
     projections,
     shared,
     table,
+    tables_of,
     typed,
     typed_to_fit,
     unlinked,
@@ -185,8 +187,9 @@ def units(packet, primary=None, size=UNIT, measure=None):
         for e in evidence
         if "span" in e and e.get("slide") is not None
     }
-    # A passage that shows the text beside its table: the search finds each of them for itself.
-    spot = shared(packet)
+    # A passage that shows the text beside its table: the search finds each of them for itself. Several small tables are
+    # found together.
+    spot, spots = shared(packet), figures(packet)
     long = packet.get("kind") == "procedure" and len(text.encode()) > MACRO
     marked = getattr(packet, "_headings", ())
     plain = unsigned(text, marked)
@@ -198,7 +201,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
         for t in ((primary, plain) if packet.get("kind") != "procedure" and primary != plain else (primary,))
     )
     fits = fits and len(set(slide.values())) < 2
-    if fits and spot is None:
+    if fits and (spot is None or len(spots) > 1):
         return [(primary, 0, len(text), ids, "")]
     # Long lines are cut where their tokens end (`token_ends`); each piece is counted once, while it is cut.
     tokens = measure or counter(marked)
@@ -263,10 +266,14 @@ def units(packet, primary=None, size=UNIT, measure=None):
     table_of, headers = _tables(lettering, lines, borders)
     # They have no text, whether the row above them names columns or not.
     rules = set(headers)
-    if _unnamed(packet):
-        # Markdown puts a row above every rule line. Here it is one like all others, and names nothing.
-        rows = (top <= i < below and text.startswith("|", *line) for i, line in enumerate(lines))
-        table_of, headers = [0 if row else None for row in rows], {}
+    # Markdown puts a row above every rule line. In a table without names it is one like all others, and names nothing.
+    for start, end in _unnamed(packet, spots):
+        if len(spots) < 2:
+            start, end = lines[top][0], lines[below - 1][1]
+        inside = [i for i, (a, b) in enumerate(lines) if start <= a and b <= end]
+        for i in inside:
+            table_of[i] = inside[0] if text.startswith("|", *lines[i]) else None
+            headers.pop(i, None)
     # The column names of a table repeat on every unit of its rows, in at most half of it.
     columns = {r: _shorter(header, size // 2, tokens) for r, header in headers.items()}
     # An excerpt gives them as the passage writes them, also where a drawing is searched in lower case.
@@ -851,10 +858,15 @@ def _shorter(header, room, measure):
     return f"| {' | '.join(names)} |" if names else ""
 
 
-def _unnamed(packet):
-    """Whether no row names the columns of the table of a passage, nor another table that it goes on with."""
-    data = packet.get("data")
-    return isinstance(data, dict) and data.get("header_rows") == [] and "header_table" not in data
+def _unnamed(packet, spots):
+    """The places of the tables of a passage whose columns no row names, nor another table that they go on with. `spots`
+    are the places of all."""
+    places = spots or [[0, len(packet["text"])]]
+    return [
+        place
+        for place, table in zip(places, tables_of(packet), strict=False)
+        if table.get("header_rows") == [] and "header_table" not in table
+    ]
 
 
 def _tables(text, lines, borders=()):

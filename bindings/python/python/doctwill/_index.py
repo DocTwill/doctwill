@@ -95,17 +95,34 @@ def lettered(packet, text: str) -> str:
     return lettering if lettering is not None and text == packet.get("text") else text
 
 
-def shared(packet: dict):
-    """The place [start, end) of the table, or of all charts of a slide, in a passage that also shows the text beside it
-    (`_beside`), else None."""
+def figures(packet: dict):
+    """The place [start, end) of each table, or of all charts of a slide, in a passage that shows several small tables or
+    the text beside one (`_beside`), else nothing. A title of a table can be a table of its own within the place of it."""
     kind = packet.get("kind")
-    if kind not in FIGURES:
-        return None
     evidence = packet.get("evidence") or ()
-    if "kind" not in next(iter(evidence), {}):
-        return None
-    spans = [e["span"] for e in evidence if e["kind"] == kind and "span" in e]
-    return [spans[0][0], spans[-1][1]] if spans else None
+    if kind not in FIGURES or "kind" not in next(iter(evidence), {}):
+        return []
+    found = []
+    for start, end in (e["span"] for e in evidence if e["kind"] == kind and "span" in e):
+        if found and (kind == "chart" or start < found[-1][1]):
+            found[-1][1] = max(end, found[-1][1])
+        else:
+            found.append([start, end])
+    return found
+
+
+def tables_of(packet: dict):
+    """What a packet tells about each table that it shows. The data of a record are its own fields, of any names."""
+    data = packet.get("data")
+    if packet.get("kind") not in {"table", "grid"} or not isinstance(data, dict):
+        return []
+    return [data, *data.get("further", ())]
+
+
+def shared(packet: dict):
+    """The place [start, end) from the first to the last of these, or None."""
+    found = figures(packet)
+    return [found[0][0], found[-1][1]] if found else None
 
 
 def projections(packet: dict):
@@ -148,16 +165,17 @@ def project(packet: dict, text: str) -> str:
     if kind is None or kind in LITERAL:
         return typed(packet, text)
     text = unlinked(text)
-    place = shared(packet)
-    if place is not None:
+    places = figures(packet)
+    if places:
         # The empty lines between a table and its text have no word.
         text = _EMPTY.sub("\n", text)
     if kind not in _TABLE:
         return prose(text)
-    if place is None:
+    if not places:
         return _tabular(packet, text, rows)
     # Text beside a table is no row of it, also where it holds a bar, such as `Report 2024 | page 7`.
-    told = unlinked(unsigned(packet["text"][: place[0]] + packet["text"][place[1] :], headings))
+    gaps = zip([0, *(end for _, end in places)], [*(start for start, _ in places), None], strict=True)
+    told = unlinked(unsigned("".join(packet["text"][a:b] for a, b in gaps), headings))
     parts = []
     for beside, lines in groupby(text.split("\n"), set(told.split("\n")).__contains__):
         part = "\n".join(lines)
