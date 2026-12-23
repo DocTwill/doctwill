@@ -147,9 +147,9 @@ fn named<'a>(
         places.extend(rows.map(|(row, r)| (r.low(), n, row)));
     }
     places.sort_by(|a, b| a.0.total_cmp(&b.0));
-    // The rows that go to another group, the groups that they leave, and those with other rows now.
+    // The rows that go to another group, and the groups that they leave.
     let mut gone: HashSet<(usize, usize)> = HashSet::new();
-    let (mut left, mut new) = (HashSet::new(), HashSet::new());
+    let mut left = HashSet::new();
     for n in 0..groups.len() {
         let g = &groups[n];
         if checks == 0 || left.contains(&n) || !open(g) || !columns::unnamed(&g.rows) {
@@ -164,7 +164,7 @@ fn named<'a>(
         let mut above: Vec<(usize, usize)> = Vec::new();
         let (mut next, mut end) = (&body[0], f32::MAX);
         for &(low, from, row) in &places[places.partition_point(|p| p.0 <= body[0].top())..] {
-            if from == n || new.contains(&from) || gone.contains(&(from, row)) {
+            if from == n || gone.contains(&(from, row)) {
                 continue;
             }
             let (other, r) = (&groups[from], &groups[from].rows[row]);
@@ -197,7 +197,6 @@ fn named<'a>(
         }
         gone.extend(&above[..taken - from]);
         left.extend(above[..taken - from].iter().map(|p| p.0));
-        new.insert(n);
         let mut head = rows;
         head.drain(..head.len() - count);
         head.extend_from_slice(&body[from..]);
@@ -205,6 +204,11 @@ fn named<'a>(
             head: count,
             ..Group::of(g.axis, head)
         };
+        // The names of the next table can stand at its end.
+        let rows = groups[n].rows.iter().enumerate().skip(count);
+        places.retain(|p| p.1 != n);
+        places.extend(rows.map(|(row, r)| (r.low(), n, row)));
+        places.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
     let mut out = Vec::with_capacity(groups.len());
     for (n, mut g) in groups.into_iter().enumerate() {

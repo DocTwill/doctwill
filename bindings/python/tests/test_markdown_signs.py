@@ -269,3 +269,33 @@ def test_links_of_every_form_are_links_in_every_way_out(tmp_path, name):
     xml = doctwill.convert(path, to="xml")
     assert '<link href="https://a.org/ci"><figure src="https://a.org/b.svg">Build</figure></link>' in xml
     assert "](" not in xml + doctwill.convert(path, to="text")
+
+
+LABELS = {
+    "Rules (see [4] and [5": r"Rules (see [4] and \[5",
+    "5] of the list": r"5\] of the list",
+    "] and [": r"\] and \[",
+    "Rules ![4": r"Rules !\[4",
+    # A pair of its own does no harm.
+    "Rules [4] of 5": "Rules [4] of 5",
+}
+
+
+@pytest.mark.parametrize("words", LABELS)
+def test_a_bracket_without_a_partner_ends_no_link(tmp_path, words):
+    address = "https://example.org/rules"
+    forms = {
+        f"<p>See <a href='{address}'>{e(words)}</a>, please.</p>": "See [{}]({}), please.",
+        f"<p>See <a href='{address}' aria-label='{e(words)}'></a> please.</p>": "See [{}]({}) please.",
+        f"<p>See <img src='{address}' alt='{e(words)}'> please.</p>": "See ![{}]({}) please.",
+        f"<p><a href='{address}'><img src='{address}/p' alt='A [b'> {e(words)}</a></p>": r"[![A \[b]({1}/p) {0}]({1})",
+    }
+    for body, wanted in forms.items():
+        path = tmp_path / "rules.html"
+        path.write_text(body)
+        assert doctwill.load(path).content.strip() == wanted.format(LABELS[words], address)
+        page = doctwill.convert(path, to="html")
+        assert words in html.unescape(re.sub(r"<[^>]*>", "", page)) or f'alt="{e(words)}"' in page
+    path = tmp_path / "plain.html"
+    path.write_text(f"<p>{e(words)}</p>")
+    assert doctwill.load(path).content.strip() == words

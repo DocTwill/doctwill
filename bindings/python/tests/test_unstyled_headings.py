@@ -370,6 +370,43 @@ def test_the_name_of_a_part_and_its_number_name_the_text_below_them(rows):
     assert headings(MORE, first, TEXT, second) == ["# " + first]
 
 
+def test_an_article_stands_above_its_title_in_whatever_size():
+    rows = [("Article 1", BOLD, CENTRED), ("Piles", BOLD + LARGE), TEXT]
+    rows += [("Article 2", BOLD, CENTRED), ("Cranes", BOLD + LARGE), MORE]
+    assert [line.lstrip("# ") for line in headings(MORE, *rows)] == [
+        "Article 1",
+        "Piles",
+        "Article 2",
+        "Cranes",
+    ]
+    # The place of a photograph is no number.
+    rows = [(name, *look) if name != "Article 1" else ("At the quay", *look) for name, *look in rows[:2]]
+    assert [line.lstrip("# ") for line in headings(MORE, *rows, TEXT)] == ["Piles"]
+
+
+def test_the_title_of_the_first_part_is_not_that_of_the_document():
+    """The title of a document has lines of its own above it, in larger letters."""
+    large, first = (BOLD + LARGE, CENTRED), ("Article 1", "", CENTRED)
+    title = [("Budget of the harbour", *large), ("for the year 2025", *large)]
+    part = ("I GENERAL PART", BOLD)
+    assert "I GENERAL PART" in [line.lstrip("# ") for line in headings(*title, part, first, TEXT)]
+    # Who wrote a text stands there too.
+    author = [("Ada Lind", BOLD + BLUE, CENTRED), ("Master of the northern harbour", BOLD + BLUE, CENTRED)]
+    names = ["Summary", "Piles", "Roads"]
+    rows = [row for name in names for row in ((name, BOLD), TEXT)]
+    assert [line.lstrip("# ") for line in headings(MORE, title[0], *author, *rows)] == names
+
+
+@pytest.mark.parametrize("gap", ["\t", " ........ ", "…… "])
+def test_the_title_of_a_table_of_contents_with_bold_entries(gap):
+    names = ["1. Quay", "2. Piles", "3. Roads", "4. Gates"]
+    entries = [(f"{name}{gap}{page}", BOLD) for page, name in enumerate(names, 3)]
+    assert headings(TEXT, ("Contents", BOLD + LARGE), *entries, TEXT) == ["# Contents"]
+    # The page of a long entry stands on the next line.
+    entries[1:1] = [("5. Repair of the harbour", BOLD + LARGE)]
+    assert headings(TEXT, *entries, TEXT) == []
+
+
 def test_what_only_has_the_shape_of_the_name_of_a_part():
     # The last lines of a table of contents, with the numbers of their pages
     assert not headings(MORE, "Roads 41", "Annex 43", "Sources 44", TEXT)

@@ -109,7 +109,8 @@ pub fn is_amount(cell: &str, first: bool) -> bool {
         // `10^3` and `2^n` are what people look for. Behind another amount a raised number is the
         // mark of a note.
         (Shown::Number, Some((value, mark)))
-            if value == "10" || mark.contains(char::is_alphabetic) =>
+            if value == "10" && mark.contains(char::is_numeric)
+                || mark.contains(char::is_alphabetic) =>
         {
             false
         }
@@ -141,8 +142,14 @@ fn digits(text: &str) -> bool {
 }
 
 /// A value and the raised text behind it, the mark of a note or an exponent, in each of the forms of
-/// [`scripts`](crate::scripts): `1,234²`, `56^(a)`, `56^[1]`, `10^3` and `5<sup>2</sup>`.
+/// [`scripts`](crate::scripts): `1,234²`, `56^(a)`, `56^[1]`, `10^3` and `5<sup>2</sup>`. Stars and
+/// daggers are marks of notes on the line as well, as in `0.081***`.
 fn unraised(text: &str) -> Option<(&str, &str)> {
+    let star = |c| matches!(c, '*' | '∗' | '⁎' | '†' | '‡');
+    let end = text.trim_end_matches(star).len();
+    if end < text.len() {
+        return Some(text.split_at(end));
+    }
     match text.as_bytes().last()? {
         b'0'..=b'9' => {
             let value = text.trim_end_matches(|c: char| c.is_ascii_digit());
@@ -450,6 +457,12 @@ mod tests {
                     "5.0% ⁽¹⁾",
                     "$ 12<sup>a, b</sup>",
                     "10^-3",
+                    "0.081***",
+                    "-1.45 *",
+                    "(0.31)**",
+                    "12†",
+                    "1,204‡",
+                    "0.5∗∗",
                     // A point of a list, and halves of a bracket that a page has in two cells
                     "1)",
                     "(1,234",
@@ -458,7 +471,10 @@ mod tests {
                     "20161",
                 ][..],
             ),
-            (Year, &["1900", "2024", " 2100 ", "２０２４", "٢٠٢٤"]),
+            (
+                Year,
+                &["1900", "2024", " 2100 ", "２０２４", "٢٠٢٤", "2024*"],
+            ),
             (
                 Date,
                 &[
@@ -469,6 +485,7 @@ mod tests {
                     "23:59:01",
                     "2024/1/5",
                     "２０２４／１／５",
+                    "31.12.2015*",
                 ],
             ),
             (
@@ -522,6 +539,11 @@ mod tests {
                     "2016 2)",
                     "2016 (3)",
                     "202012)",
+                    "Net*",
+                    "A4*",
+                    "3*4",
+                    "*5",
+                    "†",
                 ],
             ),
         ] {
@@ -577,6 +599,7 @@ mod tests {
         assert!(is_amount("-", false) && is_amount("…", true));
         assert!(is_amount("१२३४", false) && !is_amount("१२३४", true) && is_amount("－", true));
         assert!(is_amount("1,234^2", true) && is_amount("56²", false) && !is_amount("56²", true));
+        assert!(is_amount("0.081***", true) && is_amount("10*", false) && !is_amount("56*", true));
         for power in ["10³", "10^-3", "10<sup>3</sup>", "2^(n)", "2<sup>n</sup>"] {
             assert_eq!(Shown::of(power), Shown::Number);
             assert!(!is_amount(power, false), "{power}");

@@ -1107,14 +1107,18 @@ impl<'a> Page<'a> {
             && (self.seen(at + 1)).is_some_and(|seen| seen.name.is_none() && !signs(seen.words))
     }
 
-    /// Whether a line stands alone above plain ones, as `Contents` does.
+    /// Whether a line stands alone above plain ones or above numbers of pages, as `Contents` does.
     fn lists(&self, at: usize) -> bool {
         let quiet = |at: usize| !self.seen(at).is_some_and(Seen::stands_out);
         let entry = |at: usize| matches!(self.lines[at].kind, Kind::Entry(..)) && quiet(at);
+        let page = |at: usize| paged(self.lines[at].text());
+        // An entry of the contents can have its page on the next line.
+        let inside = |at: usize| page(at - 1) && self.seen(at).is_some_and(|seen| seen.numbered);
         at > self.first
             && at + NAMES < self.lines.len()
             && quiet(at - 1)
-            && (at + 1..=at + NAMES).all(|at| self.plain(at) || entry(at))
+            && !inside(at)
+            && (at + 1..=at + NAMES).all(|at| self.plain(at) || entry(at) || page(at))
     }
 
     /// Whether a line stands right below another entry of its list that looks the same. Such lines
@@ -1502,23 +1506,34 @@ impl<'a> Page<'a> {
         whole(group)
     }
 
-    /// The lines of one title stand one above the other.
+    /// The lines of one title stand one above the other, and the larger ones first unless it is the
+    /// number of a part that stands above: `Article 5`.
     fn stack(&self, can: &[bool], rows: &[usize], chosen: &mut [bool]) {
         for at in (0..can.len())
             .rev()
             .filter(|at| chosen[*at])
             .collect::<Vec<_>>()
         {
-            let mut top = at;
+            let (mut top, mut own) = (at, at);
             while top > 0
                 && can[top - 1]
                 && !chosen[top - 1]
                 && let (Some(above), Some(below)) = (self.seen(top - 1), self.seen(top))
                 && above.stands_out()
                 && !next_entry(&self.lines[top - 1], &self.lines[top])
-                && (above.look == below.look || above.strong && above.look.size >= below.look.size)
+                && (above.look == below.look
+                    || above.strong && (above.part || above.look.size >= below.look.size))
             {
+                if at - top < ROW && above.look.size > below.look.size {
+                    own = top;
+                }
                 top -= 1;
+            }
+            // What is larger above too many lines is another title, such as that of the document. Who
+            // wrote the text can stand below it, but not above a number.
+            let counted = self.seen(at).is_some_and(|seen| seen.numbered || seen.part);
+            if at - top >= ROW && counted {
+                top = own;
             }
             if top < at && at - top < ROW && rows[top] < ROW {
                 chosen[top..at].fill(true);
@@ -2153,6 +2168,17 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
         && !(open && cites(words))
         && !quoted()
         && !((digits > 4 || year) && dated(words))
+}
+
+/// Whether a line ends with the number of a page behind a gap, as the entries of a table of contents.
+fn paged(text: &str) -> bool {
+    let words = text.trim_end_matches(|c: char| c.is_ascii_digit() || "ivxlc".contains(c));
+    let page = &text[words.len()..];
+    let words = words.trim_end_matches(' ');
+    let digits = page.bytes().filter(u8::is_ascii_digit).count();
+    (1..=5).contains(&page.len())
+        && (digits == 0 || digits == page.len())
+        && (words.ends_with(['\t', '…']) || words.ends_with("...") || words.ends_with(". ."))
 }
 
 /// Whether nothing but an amount stands behind a colon.

@@ -1163,15 +1163,13 @@ fn meet(lines: &[Line], last: usize, next: usize, level: impl Fn(usize) -> bool)
     let over = |a: &Line, b: &Line, most: f32| a.over(b) && a.y - b.y < most && a.alike(b.em);
     let (down, up) = (step(last, last.checked_sub(1)), step(next, Some(next + 1)));
     let (a, b) = (&lines[last], &lines[next]);
+    let around = (near(last).start..near(next).end)
+        .filter(|&i| level(i))
+        .map(|i| &lines[i]);
     !near(last).any(|i| over(a, &lines[i], down))
         && !near(next).any(|i| over(&lines[i], b, up))
-        && !titled(
-            (near(last).start..near(next).end)
-                .filter(|&i| level(i))
-                .map(|i| &lines[i]),
-            a,
-            b,
-        )
+        && !titled(around.clone(), a, b)
+        && (running(&lines[..=last]) || !headed(around, a, b))
         && one_language(
             &lines[(last + 1).saturating_sub(PAGE)..=last],
             &lines[next..lines.len().min(next + PAGE)],
@@ -1203,6 +1201,36 @@ fn titled<'a>(lines: impl Iterator<Item = &'a Line> + Clone, a: &Line, b: &Line)
             near && own(l) && l.x0 < title.x1 && l.x1 > title.x0
         };
         !lines.clone().any(|l| beside(l) || ends(l))
+    })
+}
+
+/// Whether the last of these lines is one of a running text: it ends inside a word, or it ends where
+/// the two lines above it do, as lines are set to the width of a column. The entries of a list end
+/// where their words do.
+fn running(lines: &[Line]) -> bool {
+    let set = |a: &Line, b: &Line| (a.x1 - b.x1).abs() < 0.2 * b.em;
+    match lines {
+        [.., last] if last.hyphen => true,
+        [.., a, b, last] => set(a, last) && set(b, last),
+        _ => false,
+    }
+}
+
+/// Whether each of two columns stands below a title of its own, as two lists beside each other do. The
+/// two titles are level and in the same letters, each begins where its column does, and there is no
+/// other title between them and the text, as there is below two heads of a page.
+fn headed<'a>(lines: impl Iterator<Item = &'a Line> + Clone, a: &Line, b: &Line) -> bool {
+    let above = |text: &Line, l: &&Line| l.y > text.y && l.x0 < text.x1 && l.x1 > text.x0;
+    let large = |text: &Line, l: &&Line| l.em > 1.08 * text.em || l.bold.1 && !text.bold.1;
+    let begins = |text: &Line, title: &Line| (title.x0 - text.x0).abs() < text.em;
+    let own = (lines.clone()).filter(|l| above(a, l) && large(a, l));
+    let own = own.min_by(|k, l| k.y.total_cmp(&l.y));
+    let next = lines.filter(|l| above(b, l));
+    let next = next.min_by(|k, l| k.y.total_cmp(&l.y));
+    own.zip(next).is_some_and(|(own, next)| {
+        (large(b, &next) && begins(a, own) && begins(b, next) && own.x1 < next.x0)
+            && ((own.y - next.y).abs() < 0.3 * next.em && own.alike(next.em))
+            && own.bold.1 == next.bold.1
     })
 }
 
@@ -1282,6 +1310,11 @@ impl Text {
         let to = next.lines.windows(2).position(ends);
         let to = to.map_or(next.lines.len(), |i| i + 1);
         goes_on(&self.lines[from..], &next.lines[..to]) && one_language(&self.lines, &next.lines)
+    }
+
+    /// Whether its last line is one of a running text, and not the entry of a list.
+    pub fn runs(&self) -> bool {
+        running(&self.lines)
     }
 }
 

@@ -646,6 +646,19 @@ def test_a_square_drawn_beside_a_word_is_a_box(tmp_path, mark):
 
 
 @pytest.mark.parametrize(
+    "white", ["1 1 1 rg", "1 g", "0 0 0 0 k", "/DeviceGray cs 1 sc", "/DeviceRGB cs 1 1 1 scn"]
+)
+def test_a_colour_that_is_set_in_a_text_is_that_of_the_box_behind_it(tmp_path, white):
+    """The colour for the next box can be set before the text object ends."""
+    draw = "".join(
+        f"0 g BT /F 11 Tf 88 {y} Td (\\(1 g\\) {name}) Tj {white} ET {square(72, y - 1, paint='B')}"
+        for name, y in [("Birds", 720), *PAIR]
+    )
+    drawn(tmp_path / "white.pdf", draw)
+    assert said(tmp_path / "white.pdf") == "Application ☐ (1 g) Birds ☐ (1 g) Cats ☐ (1 g) Dogs"
+
+
+@pytest.mark.parametrize(
     "ground", ["/White cs 1 sc", "/White cs 1 scn", "1 g", "/Ink cs 0 scn", "0 0 0 0 k", "0.9 0.95 1 rg"]
 )
 def test_a_box_with_a_light_ground_is_empty(tmp_path, ground):
@@ -722,6 +735,81 @@ def test_a_box_can_have_round_corners_or_edges_of_light_and_shadow(tmp_path, dra
     draw = "".join(draw_box(72, y - 1) + word(88, y, name) for name, y in PAIR)
     draw += draw_box(172, 699) + CROSS.format(x=174, y=701, r=180, t=707) + word(188, 700, "Birds")
     assert said_of(drawn(tmp_path / "shape.pdf", draw)) == "☐ Cats ☒ Birds ☐ Dogs"
+
+
+def sided(x, y, side=10):
+    """Each side is a line of its own, and the lowest one goes on to the end of the page."""
+    ways = [(0, side, side, side), (0, 0, 0, side), (side, 0, side, side), (0, 0, 500 - x, 0)]
+    return "".join(f"{x + a} {y + b} m {x + c} {y + d} l S\n" for a, b, c, d in ways)
+
+
+def bordered(x, y, side=10, high=None):
+    """A text program paints a border as thin rectangles, and each corner apart."""
+    high = high or side
+    ways = [(0, 0, side, 0.5), (0, high, side, 0.5), (0, 0, 0.5, high), (side, 0, 0.5, high)]
+    ways += [(a, b, 0.5, 0.5) for a in (0, side) for b in (0, high)]
+    return "".join(f"{x + a} {y + b} {c} {d} re f\n" for a, b, c, d in ways)
+
+
+def cut_out(x, y, side=10):
+    """A black square with a hole in it, whose line goes around the other way."""
+    return f"{x} {y} {side} {side} re {x + 1} {y + side - 1} {side - 2} {2 - side} re f\n"
+
+
+def thick(x, y, side=10):
+    return f"2.4 w {square(x, y, side)}1 w\n"
+
+
+def white(x, y, side=10):
+    return f"0.8 0.9 0.7 rg {x - 6} {y - 6} 100 {side + 12} re f 1 g {square(x, y, side, 'f')}0 g\n"
+
+
+@pytest.mark.parametrize("draw_box", [sided, bordered, cut_out, thick, white])
+def test_a_box_can_be_drawn_in_many_ways(tmp_path, draw_box):
+    places = [("Cats", 72, 700), ("Birds", 172, 700)]
+    places += [(name, 72, 680 - 20 * n) for n, name in enumerate(("Dogs", "Fish", "Hens", "Cows"))]
+    draw = ""
+    for name, x, y in places:
+        draw += draw_box(x, y - 1) + word(x + 16, y, name)
+        if name in ("Birds", "Fish", "Hens"):
+            draw += CROSS.format(x=x + 3, y=y + 2, r=x + 7, t=y + 6)
+    read = said_of(drawn(tmp_path / "way.pdf", draw))
+    assert read == "☐ Cats ☒ Birds ☐ Dogs ☒ Fish ☒ Hens ☐ Cows"
+
+
+def test_what_looks_like_such_a_box_is_none(tmp_path):
+    """The corners of a printed code, the white points of a list on a colour, and the cells of three tables: with long
+    lines, with lines painted piece by piece, and with a white ground for each cell besides."""
+    code = "".join(cut_out(x, y, 9) + square(x + 2.7, y + 2.7, 3.6, "f") for x, y in ((72, 699), (92, 699)))
+    code += word(106, 700, "www.example.org")
+    points = "0.4 0.7 0.2 rg 40 600 400 140 re f 1 g "
+    points += "".join(square(72, 702 - 20 * n, 5, "f") + word(88, 700 - 20 * n, "Item") for n in range(4))
+    rows = "".join(f"72 {700 - 12 * n} m 400 {700 - 12 * n} l S\n" for n in range(6))
+    rows += "".join(f"{x} 640 m {x} 700 l S\n" for x in (72, 84, 400))
+    rows += "".join(word(90, 691 - 12 * n, "Value", 9) for n in range(5))
+    pieces, y = "", 700
+    for name, high in (("Gain", 18), ("Loss", 30), ("Cost", 18), ("Rent", 30), ("Food", 18)):
+        y -= high
+        pieces += bordered(72, y, 18, high) + bordered(90, y, 200, high) + word(96, y + 5, name)
+    white = "1 g " + "".join(
+        f"{x} {y} {wide} 18 re f\n" for y in (682, 634, 586) for x, wide in ((72, 18), (90, 200))
+    )
+    for n, draw in enumerate((code, points, rows, pieces, white + "0 g " + pieces)):
+        assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw))), n
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_box_can_stand_a_little_lower_than_its_only_line(tmp_path, whole):
+    places = [(72, "$10"), (136, "$20"), (200, "$50")]
+    draw = "".join(square(x, 693) for x, _ in places)
+    if whole:
+        draw += word(72, 700, "     $10               $20               $50")
+    else:
+        draw += "".join(word(x + 15, 700, name) for x, name in places)
+    # The line of another column stands as high as the boxes.
+    aside = "".join(word(330, y, "Our thanks go to all of you.") for y in (720, 707, 694, 681, 668))
+    read = drawn(tmp_path / "lower.pdf", word(72, 726, "Here is my gift:") + draw + aside)
+    assert "☐ $10 ☐ $20 ☐ $50" in read, read
 
 
 def test_points_or_a_number_can_stand_between_a_box_and_its_word(tmp_path):
@@ -999,6 +1087,16 @@ BITTEN = [
     (120, 60),
 ]
 OTHERS = {1: (860, [SHADOW, HOLE]), 2: (900, [JOINED, BITTEN]), 3: (900, [JOINED, BITTEN])}
+# A shadow can also go off slantwise, so that two corners of its line are cut.
+SLANTED = {
+    1: (
+        900,
+        [
+            [(60, 0), (60, 630), (160, 730), (790, 730), (790, 100), (690, 0)],
+            [(110, 50), (640, 50), (640, 580), (110, 580)],
+        ],
+    )
+}
 
 
 def compact(glyphs):
@@ -1051,7 +1149,7 @@ def lettered(path, glyphs, told, name=b"Orchid", kind="TrueType"):
     return doctwill.load(printed(path, font, b" ".join(words), more)).content
 
 
-@pytest.mark.parametrize("glyphs", [FRAMES, OTHERS], ids=["plain", "joined"])
+@pytest.mark.parametrize("glyphs", [FRAMES, OTHERS, FRAMES | SLANTED], ids=["plain", "joined", "slanted"])
 @pytest.mark.parametrize(
     "told, kind", [("¢", "TrueType"), ("\uf0a3", "TrueType"), (None, "TrueType"), ("¢£¤", "CFF")]
 )
@@ -1059,6 +1157,14 @@ def test_a_box_that_a_font_draws_is_read_as_one(tmp_path, told, kind, glyphs):
     """The file tells the key that a box lies on, or its number, or nothing. The page shows a box, or a ticked one."""
     read = lettered(tmp_path / "form.pdf", glyphs, told, kind=kind)
     assert " ".join(read.split()).endswith("Yes □ No ☒ Later ☒"), read
+
+
+@pytest.mark.parametrize("told, shown", [("\uf07f", "Yes □ No ☒ Later ☒"), ("\uf0b7", "Yes • No ☒ Later ☒")])
+def test_a_number_that_no_sign_has_is_the_empty_box_of_its_font(tmp_path, told, shown):
+    """Who writes 7F in the font Symbol wants the box that a font shows for what it does not have. A point is a point."""
+    lines = [(50, 0), (50, 625), (550, 625), (550, 0)], [(66, 16), (535, 16), (535, 609), (66, 609)]
+    read = lettered(tmp_path / "symbol.pdf", {0: (600, lines), 1: FRAMES[2], 2: FRAMES[3]}, told, b"Symbol")
+    assert shown in " ".join(read.split()), read
 
 
 def test_a_letter_that_looks_like_a_box_stays_a_letter(tmp_path):
