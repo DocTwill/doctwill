@@ -624,7 +624,7 @@ impl Marks {
 
 /// Whether a sign is smaller than the words behind it and stands higher, as the degree sign of a
 /// number and the star of a note do. One that stands on the line of the words has its rise beside it.
-fn raised(sign: &TextSpan, words: &TextSpan) -> bool {
+pub(super) fn raised(sign: &TextSpan, words: &TextSpan) -> bool {
     let em = words.font_size.max(1.);
     let y = sign.bbox.y + sign.text_rise * sign.font_size;
     sign.font_size < 0.85 * em && y - words.bbox.y > 0.2 * em

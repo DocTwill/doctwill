@@ -1724,10 +1724,14 @@ impl Reader<'_> {
             // readers, in `nonshppict`, is left out below, and so is a
             // picture in hidden (`\v`) or deleted text.
             "shppict" if self.reading || self.metafiles => return true,
+            // A picture that floats beside the text is a property of its shape.
             "pict"
                 if (self.reading || self.metafiles)
                     && self.picture.is_none()
-                    && matches!(place, Place::Body | Place::Shape)
+                    && (matches!(place, Place::Body | Place::Shape)
+                        || self.reading
+                            && place == Place::Value
+                            && self.property.0.trim() == "pib")
                     && !self.state.look.hidden
                     && !self.state.look.deleted =>
             {
