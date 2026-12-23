@@ -60,6 +60,8 @@ mod gutters;
 pub(super) mod heads;
 #[path = "pdf_inner.rs"]
 pub(super) mod inner;
+#[path = "pdf_labels.rs"]
+mod labels;
 #[path = "pdf_level.rs"]
 mod level;
 #[path = "pdf_links.rs"]
