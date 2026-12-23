@@ -5,6 +5,7 @@ import fcntl
 import gzip
 import hashlib
 import importlib
+import itertools
 import json
 import random
 import sys
@@ -1382,6 +1383,25 @@ def test_the_made_up_tables_of_a_format_are_counted_all_or_not_at_all(tmp_path, 
     assert (second["layout"], second["right"], second["table"]) == (99, second["cells"], True)
     with pytest.raises(ValueError, match="1 of 2 files in pdf"):
         counted(ledger[:1])
+
+    # An arrow in every covered cell: the table is right, but not by the rule of 0.3.2.
+    table = made.truth(tmp_path, 99, "pdf")[2]
+    rows = [[""] * table.cols for _ in range(max(x.r + x.h for x in table.cells))]
+    for x in table.cells:
+        for r, c in itertools.product(range(x.r, x.r + x.h), range(x.c, x.c + x.w)):
+            rows[r][c] = "\u2190" if c > x.c else "\u2191" if r > x.r else x.shown
+    lines = ["| " + " | ".join(row) + " |" for row in rows]
+    body = "\n".join([lines[0], "|" + "---|" * table.cols, *lines[1:]]).encode()
+    (tmp_path / "texts/ar").mkdir()
+    (tmp_path / "texts/ar/arrows.gz").write_bytes(gzip.compress(body))
+    row = json.loads(ledger[1]) | {"text_sha": "arrows"}
+    (tmp_path / "ledger").write_text(f"{ledger[0]}\n{json.dumps(row)}")
+    order = ["count", tmp_path, "a", "markdown", *(tmp_path / x for x in ("ledger", "texts", "out"))]
+    for more, whole in (([], True), (["--without-arrows"], False)):
+        monkeypatch.setattr(sys, "argv", ["merged_made.py", *map(str, order), *more])
+        made.main()
+        last = json.loads((tmp_path / "out").read_text().splitlines()[1])
+        assert last["table"] == whole and (last["right"] == last["cells"]) == whole
 
 
 def test_the_run_counts_a_partial_reading_and_says_where_it_failed(tmp_path, monkeypatch):

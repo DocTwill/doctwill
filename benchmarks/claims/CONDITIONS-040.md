@@ -156,10 +156,10 @@ nothing of 0.4.0 is scored before that.
       reader. In the outputs measured for 0.3.2 the new reading changes not one pair of any reader, in the strict or
       in the lenient count.
     - **The old rule stays beside it.** Wherever the results page gives a value of `ingest()`, it also gives the value
-      by the rule of 0.3.2, for which these arrows are signs like any other (`merged_run.py score --without-arrows`).
-      If DocTwill leads a format only with the arrow, every text that says so says this in the same place. *Added on
-      23 December, 04:52, at the word of a reader of this page, before any state of DocTwill that writes the arrow
-      alone was counted.*
+      by the rule of 0.3.2, for which these arrows are signs like any other (`merged_run.py score --without-arrows`,
+      and `merged_made.py count --without-arrows` for the made-up tables). If DocTwill leads a format only with the
+      arrow, every text that says so says this in the same place. *Added on 23 December, 04:52, at the word of a
+      reader of this page, before any state of DocTwill that writes the arrow alone was counted.*
     - **Tables beside the slide.** A table that lies wholly outside its slide is not shown, so it leaves the count,
       for every reader. Its place comes from the file: the frame of the table and those of its groups, with the larger
       of the frame and the sum of its columns and rows. A table that touches the slide stays in, and so does one whose
