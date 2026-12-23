@@ -1,6 +1,7 @@
 """The text a person sees: the second reference of the text measures (CONDITIONS.md, 16 December 2026).
 
   python -I benchmarks/claims/seen.py refs OUT [--split dev|held|all] [--formats docx pptx ...] [--order WORD] [--jobs 4]
+  python -I benchmarks/claims/seen.py add OUT --refs REFS [--jobs 4]
   python -I benchmarks/claims/seen.py score OUT --refs REFS [REFS ...] --doctwill RUN [--jobs 4] [--as-032]
 
 One rule for every format: everything the program shows on the page, slide or sheet, once, as it shows it. The old
@@ -62,9 +63,10 @@ counts without both, as 0.3.2 was counted. Text that nobody sees is in no kind, 
   (seen_pdf.divided()). The tokens leave the reference as a multiset, so the seen words have no places and no
   reading order; a reader that prints words nobody sees is charged for them in words not invented.
 
-Writes OUT/refs/<file>.json.z ({"format", "kinds": {kind: text}, "left_out": {reason: count}}) and
+`refs` writes OUT/refs/<file>.json.z ({"format", "kinds": {kind: text}, "left_out": {reason: count}}) and
 OUT/references.csv (file, format, status, the words of each kind, and what was left out by reason; for PDF the
-unseen tokens by reason).
+unseen tokens by reason). `add` takes a folder that `refs` wrote before rules 17 to 19 of CONDITIONS-033.md and writes it
+again with their kinds for its PPTX and PDF files; every other kind and format stays as it is.
 
 `score` measures the recorded output of every reader (benchmark output/) and DocTwill's text (RUN/text, from read.py)
 against these references, every text tokenized by the rescored rule (`every`). Words kept, reading order (trigrams,
@@ -2006,6 +2008,8 @@ def added(path, fmt, kinds, scratch):
     elif fmt == "pdf":
         rule = seen_pdf()
         pages = rule.printed(path)
+        if not any(found for _, found, _ in pages) and words(kinds.get("text", "")):
+            raise ValueError("Poppler finds no word in a file whose reference has some")
         later = rule.later_copies(pages, words)
         lines = [
             " ".join(words(found[j][4])) for (_, found, _), again in zip(pages, later) for j in sorted(again)
@@ -2360,6 +2364,58 @@ def score(a, data):
     )
 
 
+def add_file(job):
+    """One stored reference with the kinds of rules 17 to 19 added(): (file, status, {kind: its words})."""
+    path, fmt, source, target, scratch = job
+    record = json.loads(zlib.decompress(source.read_bytes()))
+    work = Path(tempfile.mkdtemp(dir=scratch))
+    try:
+        more = added(path, fmt, record["kinds"], work)
+    except Exception as exc:  # noqa: BLE001 - the reference stays as it was, and the caller counts it
+        shutil.copyfile(source, target)
+        return path.name, type(exc).__name__, {}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    record["kinds"] |= more
+    target.write_bytes(zlib.compress(json.dumps(record).encode(), 6))
+    return path.name, "ok", {k: len(words(v)) for k, v in more.items()}
+
+
+def add(a, data):
+    """The references of the folder `a.refs` with the kinds of rules 17 to 19 in `a.out`: PPTX and PDF files get them
+    from the files themselves, those of the other formats are copied."""
+    [folder] = a.refs
+    made = made_by(folder)
+    with (folder / "references.csv").open(newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    (a.out / "refs").mkdir(parents=True)
+    scratch = a.out / "scratch"
+    scratch.mkdir()
+    jobs = []
+    for r in rows:
+        if r["status"] != "ok":
+            continue
+        name = r["file"] + ".json.z"
+        if r["format"] in ("pptx", "pdf"):
+            file = data / "corpus/files" / r["file"]
+            jobs.append((file, r["format"], folder / "refs" / name, a.out / "refs" / name, scratch))
+        else:
+            shutil.copyfile(folder / "refs" / name, a.out / "refs" / name)
+    with ProcessPoolExecutor(a.jobs) as pool:
+        done = {name: (status, counts) for name, status, counts in pool.map(add_file, jobs)}
+    shutil.rmtree(scratch, ignore_errors=True)
+    kinds = sorted(k for f in ("pptx", "pdf") for k, role in KINDS[f].items() if role in (EXEMPT, HALVES))
+    write_csv(
+        a.out / "references.csv",
+        [r | {f"words_{k}": done.get(r["file"], ("", {}))[1].get(k, "") for k in kinds} for r in rows],
+    )
+    status = dict(Counter(status for status, _ in done.values()))
+    (a.out / "refs.json").write_text(json.dumps(made | {"added": {"kinds": kinds, "files": status}}) + "\n")
+    if (folder / "cut.json").exists():
+        shutil.copyfile(folder / "cut.json", a.out / "cut.json")
+    print(f"{len(rows)} references, {len(jobs)} of PPTX and PDF files read again: {status}")
+
+
 def interleaved(rows, word, formats):
     """The files in an order that a stop at any time leaves fair (decided on 17 December 2026, for the references of
     the held-out files made before the frozen head): each format's files sorted by the SHA-256 of `word:name`, and the
@@ -2391,6 +2447,10 @@ def main():
         "format's order (the held-out files before the frozen head)",
     )
     refs.add_argument("--jobs", type=int, default=4)
+    more = sub.add_parser("add", help="the kinds of rules 17 to 19 added to references made before them")
+    more.add_argument("out", type=Path)
+    more.add_argument("--refs", type=Path, nargs=1, required=True, help="a folder written by refs")
+    more.add_argument("--jobs", type=int, default=4)
     scoring = sub.add_parser("score", help="every reader's output against the references")
     scoring.add_argument("out", type=Path)
     scoring.add_argument("--refs", type=Path, nargs="+", required=True, help="folders written by refs")
@@ -2413,8 +2473,8 @@ def main():
     from local_data import root
 
     data = root() / "benchmark-0.2.0.dev7"
-    if a.command == "score":
-        return score(a, data)
+    if a.command in ("score", "add"):
+        return score(a, data) if a.command == "score" else add(a, data)
     manifest = [json.loads(s) for s in (data / "corpus/manifest.jsonl").read_text().split("\n") if s.strip()]
     chosen = [
         r

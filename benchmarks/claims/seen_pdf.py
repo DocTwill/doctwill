@@ -390,7 +390,7 @@ def edge_lines(crop, found, height, words):
         for _, row in rows:
             row.sort(key=lambda j: found[j][0])
             lines = [[row[0]]]
-            for a, b in zip(row, row[1:]):
+            for a, b in itertools.pairwise(row):
                 high = max(found[a][3] - found[a][1], found[b][3] - found[b][1])
                 if found[b][0] - found[a][2] > PART * high:
                     lines.append([])
@@ -435,7 +435,7 @@ def later_copies(pages, words):
     later = [set() for _ in pages]
     for _, copies in (group for found in groups.values() for group in found):
         if len(copies) >= COPIES:
-            for n, line in [(n, line) for n in sorted(copies) for line in copies[n]][1:]:
+            for n, line in [(page, line) for page in sorted(copies) for line in copies[page]][1:]:
                 later[n].update(line)
     return later
 

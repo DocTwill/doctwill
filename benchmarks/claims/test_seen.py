@@ -1,13 +1,17 @@
 """The reference of the text a person sees (seen.py), on made-up files whose content is known. Written before any
 reader was scored against it (CONDITIONS.md, 16 December 2026)."""
 
+import argparse
+import csv
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import subprocess
 import sys
 import zipfile
+import zlib
 from collections import Counter
 from pathlib import Path
 
@@ -1706,6 +1710,58 @@ def test_a_word_that_the_end_of_a_line_divides_counts_joined_or_in_two(tmp_path)
     assert seen.measure(tokens, "pdf", [*halves, "congress"])["precision"] < 1
     other = [t for t in joined if t not in ("from", "1990")] + ["from1990"]
     assert seen.measure(tokens, "pdf", other)["matched"] == len(halves) - 2
+
+
+def test_references_made_before_rules_17_to_19_get_their_kinds_and_nothing_else_changes(tmp_path):
+    """`seen.py add`: what it makes of an older reference is what a new one holds; a file that cannot be read again keeps
+    its older reference and is counted."""
+    data, old, new = tmp_path / "data", tmp_path / "old", tmp_path / "new"
+    files = data / "corpus/files"
+    files.mkdir(parents=True)
+    (old / "refs").mkdir(parents=True)
+    pages = [
+        pdf_text(72, 40, "Yearly report")
+        + pdf_text(72, 200, f"Page {n} is about con-")
+        + pdf_text(72, 214, "gress")
+        for n in ("one", "two", "three", "four")
+    ]
+    write_pdf(files / "a.pdf", pages)
+    package(
+        files / "b.docx",
+        {
+            "word/document.xml": f"<w:document xmlns:w='{W}'><w:body>{wp('Yearly report')}</w:body></w:document>"
+        },
+    )
+    text = subprocess.run(
+        ["pdftotext", "-layout", str(files / "a.pdf"), "-"], capture_output=True, text=True, check=True
+    ).stdout
+    fresh = {
+        k: "\n".join(v) for k, v in seen.pdf(files / "a.pdf", text, tmp_path)[0].items() if "".join(v).strip()
+    }
+    assert set(fresh) == {"text", "copies", "divided"}
+    records = {
+        "a.pdf": ("pdf", {"text": fresh["text"]}),
+        "b.docx": ("docx", build(files / "b.docx", "docx", tmp_path)[0]),
+        "gone.pdf": ("pdf", {"text": "a file that is no longer there"}),
+    }
+    rows = [{"file": n, "format": f, "status": "ok"} for n, (f, _) in records.items()]
+    seen.write_csv(old / "references.csv", [*rows, {"file": "c.pdf", "format": "pdf", "status": "timeout"}])
+    (old / "refs.json").write_text(json.dumps({"rule": "seen.py", "split": "dev"}))
+    for name, (fmt, kinds) in records.items():
+        body = json.dumps({"format": fmt, "kinds": kinds, "left_out": {}}).encode()
+        (old / "refs" / f"{name}.json.z").write_bytes(zlib.compress(body))
+    seen.add(argparse.Namespace(out=new, refs=[old], jobs=1), data)
+    made = {p.name[:-7]: json.loads(zlib.decompress(p.read_bytes())) for p in (new / "refs").iterdir()}
+    assert made["a.pdf"] == {"format": "pdf", "kinds": fresh, "left_out": {}}
+    for name in ("b.docx", "gone.pdf"):
+        assert made[name] == {"format": records[name][0], "kinds": records[name][1], "left_out": {}}
+    with (new / "references.csv").open(newline="") as f:
+        table = {r["file"]: r for r in csv.DictReader(f)}
+    assert [table["a.pdf"][f"words_{k}"] for k in ("copies", "divided")] == ["6", "8"]
+    assert table["c.pdf"]["status"] == "timeout" and "c.pdf" not in made
+    record = json.loads((new / "refs.json").read_text())
+    assert (record["rule"], record["split"]) == ("seen.py", "dev")
+    assert record["added"]["files"] == {"ok": 1, "ValueError": 1}
 
 
 def test_the_marks_that_0_3_2_did_not_know_are_no_words(tmp_path):

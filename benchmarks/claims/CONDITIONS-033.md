@@ -114,6 +114,11 @@ the 19,442 and count in the sums of the closed half.
       Xberg. The other four write these marks in a handful of files.
     - **The answers.** The windows of a text change where it has such a mark: in up to one of twenty texts of Xberg's,
       and in a handful of the others'. The model is asked again wherever a request has changed, for every reader.
+    - **What the list still gets wrong.** *Added on 23 December, 08:20.* Everything from `<b` to the next `>`, up to 800
+      characters, counts as a mark. So in `a <b and c> d` the words `b and c` go, although they are text, for every reader
+      that writes the two signs as they are. In the rehearsal we tried a stricter form that takes only what is built like a
+      mark, for the reference and every reader alike: no mean share of any reader moved by more than 0.03 points. So the
+      list stays as it is.
 17. **Text under a later shape of the slide.** *Written on 23 December 2026, 05:20.* The reference of a PPTX file took
     every box of a slide for text that a person sees, even one that lies wholly under a picture or a filled box drawn
     after it. It asked what lies underneath only for the shapes of layouts and masters. Such text is neutral now, for
