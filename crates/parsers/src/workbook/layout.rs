@@ -180,12 +180,15 @@ impl<'a> Table<'a> {
     }
 
     /// The name of a column in a row that has the whole name of another one of its group already: the first
-    /// words stand for the text that they have in common.
+    /// words stand for the text that they have in common. A longer rest would lose its end, which tells most.
     pub fn brief(&self, i: usize, most: usize) -> String {
         let name = scripts::untagged(&self.names[i]);
         let (outer, own) = name.split_at(self.outer[i].1);
-        let first = first_words(outer);
-        format!("{first} {}", clip(&scripts::tagged(own), most - FIRST))
+        let own = scripts::tagged(own);
+        if own.len() > most - FIRST {
+            return self.name(i, most);
+        }
+        format!("{} {}", first_words(outer), clip(&own, most - FIRST))
     }
 
     /// The same in words about the table, where a local file is named without its folders.

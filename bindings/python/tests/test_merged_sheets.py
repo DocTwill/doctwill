@@ -888,6 +888,21 @@ def test_a_long_text_over_many_names_stands_whole_once_in_each_row(tmp_path):
     assert second.split(" | ")[1:3] == [f"{load} 11 m: 201", "Greatest load that a… 12 m: 202"]
 
 
+def test_a_long_name_below_a_long_text_keeps_its_end_in_each_row(tmp_path):
+    """The end says most: `Weight when it arrived`, below two lines of groups."""
+    ship = "What the harbour office wrote down about each ship of the coast"
+    goods = "Goods of the ship as far as its papers and the word of its master tell about them"
+    parts = ["Kind when it arrived", "Weight when it arrived", "Kind when it left", "Weight when it left"]
+    names = [*(f"Day {n}" for n in range(1, 22)), *parts]
+    rows = [["Ship", ship, *[None] * 24], [None, *names[:21], goods, *[None] * 3], [None] * 22 + parts]
+    rows += [[f"Ship {r}", *(r * 100 + c for c in range(25))] for r in range(1, 5)]
+    merges = ["A1:A3", "B1:Z1", "W2:Z2", *(f"{column}2:{column}3" for column in "BCDEFGHIJKLMNOPQRSTUV")]
+    ((_, _, first, *_),) = blocks(book(tmp_path / "a.xlsx", rows, merges, heads=3))
+    said = [cell.rpartition(": ") for cell in first.split(" | ")]
+    assert all(name.endswith(part) for (name, _, _), part in zip(said[-4:], parts, strict=True)), said
+    assert len({name for name, _, _ in said}) == 26
+
+
 def test_two_long_texts_with_the_same_first_words_stay_whole_in_each_row(tmp_path):
     """Else two values would have the same name, `Last yard of the ship… 3 m`."""
     texts = [
