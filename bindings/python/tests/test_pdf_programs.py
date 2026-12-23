@@ -70,13 +70,14 @@ def test_a_few_words_in_typewriter_letters(tmp_path, words, command):
     assert words.split()[0] in few
 
 
-INDENTED = """\
-def ground(corn, stones):
-    flour = {"rye": 0, "wheat": 0}
-    for name, amount in corn.items():
-        if amount > 0:
-            flour[name] += amount * stones[0]
-    return flour""".split("\n")
+INDENTED = [
+    "def ground(corn, stones):",
+    '    flour = {"rye": 0, "wheat": 0}',
+    "    for name, amount in corn.items():",
+    "        if amount > 0:",
+    "            flour[name] += amount * stones[0]",
+    "    return flour",
+]
 
 
 def by_strings(canvas, y, line, left):
