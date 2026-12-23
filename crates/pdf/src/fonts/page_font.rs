@@ -47,6 +47,22 @@ impl Deref for PageFont {
 /// be changed.
 pub type FontSet = Arc<HashMap<String, PageFont>>;
 
+/// The font that a graphics state sets, and its size (ISO 32000-1, 8.4.5).
+pub(crate) fn of_state(font: &Object) -> Option<(ObjectRef, f32)> {
+    let [font, size] = font.as_array()?.as_slice() else {
+        return None;
+    };
+    let whole = || size.as_integer().map(|size| size as f64);
+    let size = size.as_real().or_else(whole)?;
+    Some((font.as_reference()?, size as f32))
+}
+
+/// Resources that list this font only, under the empty name.
+pub(crate) fn listed(font: ObjectRef) -> Object {
+    let list = |name: &str, entry| Object::Dictionary(HashMap::from([(name.to_owned(), entry)]));
+    list("Font", list("", Object::Reference(font)))
+}
+
 /// The sets of a page, by the object that lists them.
 #[derive(Debug, Default)]
 pub(crate) struct FontSets(HashMap<ObjectRef, FontSet>);

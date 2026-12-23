@@ -57,7 +57,7 @@ pub use cmap::{parse_tounicode_cmap, CMap, LazyCMap};
 pub(crate) use outline_edges::Allowance;
 
 pub use font_dict::{CIDSystemInfo, CIDToGIDMap, Encoding, FontInfo, VerticalMetrics};
-pub(crate) use page_font::FontSets;
+pub(crate) use page_font::{listed, of_state, FontSets};
 pub use page_font::{FontSet, PageFont};
 
 pub use provenance::MappingProvenance;

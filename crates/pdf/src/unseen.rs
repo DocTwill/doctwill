@@ -29,7 +29,7 @@ use crate::extractors::TextExtractor;
 use crate::fonts::ink::{letters, KnownInk, Shows, FEW};
 use crate::fonts::known_texts::GlyphText;
 use crate::fonts::unicode_decode::TextCharIter;
-use crate::fonts::{FontInfo, FontSet, FontSets, PageFont};
+use crate::fonts::{listed, of_state, FontInfo, FontSet, FontSets, PageFont};
 use crate::object::{Held, Object, ObjectRef};
 use crate::optional_content::{
     annotation_is_excluded, decode_pdf_text_string, resolve_and_check_ocg_excluded,
@@ -414,13 +414,15 @@ impl Ground<'_> {
 }
 
 /// What a graphics state dictionary changes.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Look {
     fill: Option<f32>,
     stroke: Option<f32>,
     mixed: Option<bool>,
     masked: Option<bool>,
     width: Option<f32>,
+    /// Where its font has the empty name, and the size.
+    font: Option<(Rc<Scope>, f32)>,
 }
 
 /// What matters here of the properties of a marked sequence.
@@ -560,7 +562,7 @@ impl Names {
 
     fn look(&self, doc: &PdfDocument, name: &str) -> Look {
         if let Some(known) = self.looks.borrow().get(name) {
-            return *known;
+            return known.clone();
         }
         let state = entry(doc, &self.part(doc, "ExtGState"), name);
         let value = |key| entry(doc, state.as_ref()?, key);
@@ -568,14 +570,19 @@ impl Names {
             Object::Array(modes) => modes.first()?.as_name().map(str::to_owned),
             mode => mode.as_name().map(str::to_owned),
         });
+        let font = value("Font").and_then(|font| of_state(&font));
         let look = Look {
             fill: value("ca").as_ref().and_then(number),
             stroke: value("CA").as_ref().and_then(number),
             mixed: mode.map(|mode| !matches!(mode.as_str(), "Normal" | "Compatible")),
             masked: value("SMask").map(|mask| mask.as_name() != Some("None")),
             width: value("LW").as_ref().and_then(number),
+            font: font.map(|(font, size)| {
+                let names = Rc::new(Names::new(Arc::new(listed(font)), &self.sets));
+                (Rc::new(Scope { names, outer: None }), size)
+            }),
         };
-        self.looks.borrow_mut().insert(name.into(), look);
+        self.looks.borrow_mut().insert(name.into(), look.clone());
         look
     }
 
@@ -1608,6 +1615,10 @@ impl<'d> Walk<'d> {
                     state.mixed = look.mixed.unwrap_or(state.mixed);
                     state.masked = look.masked.unwrap_or(state.masked);
                     state.width = look.width.unwrap_or(state.width);
+                    if let Some((scope, size)) = look.font {
+                        state.kind.select(doc, &scope, "");
+                        state.kind.size = size;
+                    }
                 }
                 b"w" => state.width = one(args).unwrap_or(state.width),
                 b"d" => state.dashed = all_numbers(args).len() > 1,

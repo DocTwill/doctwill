@@ -4,11 +4,12 @@ import re
 
 import doctwill
 import pytest
-from test_pdf_hidden_text import _assert_no_leak, _form, _page, _t
+from test_pdf_hidden_text import FONT, _assert_no_leak, _form, _page, _t
 
 BODY = _t(72, 700, "SEEN_first line of the page")
 LEAK = _t(72, 600, "LEAK")
 STATES = "/ExtGState<</G1<</ca 0>>/G2<</ca 1>>>>"
+OTHER = FONT.replace(b"/WinAnsiEncoding", b"<</BaseEncoding/WinAnsiEncoding/Differences[65/S]>>")
 FORMS = "/XObject<</X1 6 0 R/X2 7 0 R>>"
 
 
@@ -57,3 +58,26 @@ def test_a_comment_within_an_array_is_not_read(tmp_path, end):
     path = _page(tmp_path / "page.pdf", BODY + shown(line))
     _assert_no_leak(path, ["SEEN_before"])
     assert "hidden_content" not in doctwill.load(path).metadata
+
+
+@pytest.mark.parametrize(
+    "size, content, text",
+    [
+        (".2", "/G1 gs BT 72 600 Td (LEAK) Tj ET", ""),
+        ("12", "BT /F1 .2 Tf /G1 gs 72 600 Td (SEEN_word) Tj ET", "SEEN_word"),
+        # The letters of the other font: what is A in the first is S in it.
+        ("12", "BT /F1 12 Tf /G1 gs 72 600 Td (AEEN_word) Tj ET", "SEEN_word"),
+        (
+            "12",
+            "q /G1 gs BT 72 600 Td (AEEN_word) Tj ET Q BT 72 560 Td (SEEN_word) Tj ET",
+            "SEEN_word\n\nSEEN_word",
+        ),
+    ],
+)
+def test_a_graphics_state_can_set_the_font(tmp_path, size, content, text):
+    more = {6: OTHER} if "AEEN" in content else {6: FONT}
+    states = f"/ExtGState<</G1<</Font[6 0 R {size}]>>>>"
+    first = BODY + ("/F1 12 Tf " if "Q BT" in content else "")
+    path = _page(tmp_path / "page.pdf", first + content, states, "", more)
+    _assert_no_leak(path, ["SEEN_first"])
+    assert doctwill.load(path).content.split("\n\n", 1)[1:] == [text][: len(text)]
