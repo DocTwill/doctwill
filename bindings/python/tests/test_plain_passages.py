@@ -253,17 +253,41 @@ def test_a_bar_inside_a_cell_keeps_the_row_whole():
     ]
 
 
+def test_the_caption_of_a_table_has_no_marks_in_the_index_text(tmp_path):
+    rows = "".join(
+        f"<tr><td>Berth {n}</td><td>Quay {n % 7}</td><td>free since May {n}</td></tr>" for n in range(90)
+    )
+    body = (
+        "<p><b>Table 2.</b> Berths of the harbour with 40 m<sup>2</sup> and more<b>*</b></p>"
+        f"<table><tr><th>Berth</th><th>Quay</th><th>State</th></tr>{rows}</table>"
+    )
+    chunks = passages("berths.html", body.encode(), 1024)
+    units = [unit for chunk in chunks for unit in chunk["embed"]]
+    assert len(units) > len(chunks) > 1
+    for chunk in chunks:
+        assert (
+            chunk["text"].split("\n")[0]
+            == r"**Table 2.** Berths of the harbour with 40 m<sup>2</sup> and more**\***"
+        )
+    path = tmp_path / "berths.html"
+    path.write_text(body)
+    [document] = doctwill.ingest(path)
+    packets = document.chunks
+    for text in [unit["text"] for unit in units] + [packet["index_text"] for packet in packets]:
+        assert text.split("\n")[0] == "Table 2. Berths of the harbour with 40 m2 and more*"
+
+
 def test_a_sign_beside_a_mark_of_its_kind_keeps_its_backslash():
     body = "<p><b>*p &lt; 0.05 for both</b> against *p</p><p><b>400 mg**</b> and <b>x*</b> too</p>"
     (chunk,) = passages("notes.html", body.encode(), 4096)
-    # `***p` would read as a longer mark. The index text drops the marks and nothing else.
+    # `***p` would read as a longer mark. The index text drops the marks, and what they need.
     assert chunk["text"].split("\n") == [
         r"**\*p < 0.05 for both** against *p",
         r"**400 mg\*\*** and **x\*** too",
     ]
     assert chunk["embed"][0]["text"].split("\n") == [
-        r"\*p < 0.05 for both against *p",
-        r"400 mg\*\* and x\* too",
+        "*p < 0.05 for both against *p",
+        "400 mg** and x* too",
     ]
 
 

@@ -1036,7 +1036,9 @@ impl<'a> Filler<'a> {
         let mut best = (0, Line::default());
         for count in 1..=titles.len() {
             let text = titles[..count].join(if lines { "\n" } else { " › " });
-            let line = self.room.line(text.clone(), text);
+            // A caption can have marks of its own, as the text around the table has.
+            let index = index::plain_index_text(&text).into_owned();
+            let line = self.room.line(text, index);
             if line.size > self.room.size / 4 {
                 break;
             }

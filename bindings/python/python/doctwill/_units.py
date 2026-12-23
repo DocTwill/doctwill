@@ -1302,13 +1302,13 @@ def _compose(packet, stretch, lead, columns, inside, bound):
     # The heading that a later unit repeats reads as it does in the first one.
     lead = [unsigned(line, getattr(packet, "_headings", ())) for line in lead]
     if packet.get("kind") not in LITERAL:
-        # It can be a row of the table above the names of the columns.
-        rows = projections(packet)[1]
+        # It can be a row of the table above the names of the columns, and a caption can have marks of its own.
+        prose, rows = projections(packet)
         lead = [
             "\n".join(rows(part) if part.startswith("| ") else part for part in line.split("\n"))
             for line in lead
         ]
-        lead = [_typed_scripts(unlinked(line)) for line in lead]
+        lead = [prose(unlinked(line)) for line in lead]
     if inside:
         stretch = f"{inside}\n{stretch}"
     if columns:
