@@ -434,6 +434,52 @@ def test_a_question_above_its_answers_names_no_columns(tmp_path, look):
     assert "header_rows" not in packet["evidence"][0]
 
 
+@pytest.mark.parametrize("high, wide", [(2, 1), (3, 1), (3, 4)])
+def test_names_in_several_rows_stay_names_where_they_look_like_the_values(tmp_path, high, wide):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        sheet.merge_range(0, 0, high - 1, wide - 1, "V0101")
+        sheet.merge_range(0, wide, 0, wide + 1, "V0102")
+        for r in range(1, high):
+            sheet.write_row(r, wide, [f"V0{r + 1}03", f"V0{r + 1}04"])
+        for r in range(high, high + 9):
+            sheet.write_row(r, 0, [f"V{r + 1:02}{c + 1:02}" for c in range(wide + 2)])
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    assert packet["evidence"][0]["header_rows"] == list(range(1, high + 1))
+
+
+def ask(sheet, top, number, form, answers):
+    """Writes a question with its number at the left and its answers below, and returns the texts of both."""
+    question = f"Which rope of shed s{top} holds the boat?"
+    if form == "down":
+        sheet.merge_range(top, 0, top + answers, 0, number)
+    else:
+        sheet.write(top, 0, number)
+    if form == "alone":
+        sheet.write(top, 1, question)
+    else:
+        sheet.merge_range(top, 1, top, 2, question)
+    said = [f"The rope r{top + k} of the yard" for k in range(answers)]
+    for k, answer in enumerate(said):
+        sheet.write_row(top + k + 1, 1, ["ABCDE"[k % 5], answer])
+    return question, said
+
+
+@pytest.mark.parametrize("form", ["down", "across", "alone"])
+def test_the_first_of_many_questions_names_no_columns(tmp_path, form):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        first, _ = [ask(sheet, 6 * q, f"{q + 1}.", form, 5) for q in range(60)][0]
+    (doc,) = doctwill.ingest(f, chunk_size=1000)
+    found = rows(doc)
+    assert len(found) > 3
+    assert not any("header_rows" in packet["evidence"][0] for packet in found)
+    assert ["shed s0 " in packet["text"] for packet in found] == [True] + [False] * (len(found) - 1), first
+
+
 def test_a_line_between_blank_ones_keeps_the_label_merged_down_beside_it(tmp_path):
     f = tmp_path / "t.xlsx"
     with writer.Workbook(f) as book:
