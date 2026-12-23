@@ -573,3 +573,12 @@ def test_each_passage_knows_the_bold_title_above_it(tmp_path):
     texts = [text for text, _ in doc.records()]
     assert len(texts) > len(titles)
     assert all(any(title in text for title in titles) for text in texts)
+
+
+def test_a_bar_can_part_the_number_of_a_section_from_its_title(tmp_path):
+    """One number before a bar can be that of the page."""
+    titles = ["2.1 | Study population", "2.2 | Boats and captains"]
+    parts = [part for title in titles for part in ([(title, True)], TEXT)]
+    assert headings(page_of(tmp_path / "bars.pdf", parts)) == titles
+    parts = [[("12 | Yearbook of boats", True)], TEXT]
+    assert headings(page_of(tmp_path / "page.pdf", parts)) == []

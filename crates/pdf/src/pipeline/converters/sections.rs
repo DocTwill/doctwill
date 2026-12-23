@@ -66,7 +66,9 @@ fn number(text: &str) -> Option<Number<'_>> {
     if parts == 1 && !roman {
         return None;
     }
-    let after = behind.unwrap_or(rest);
+    // "2.1 | Study design". One number before a bar can be that of the page.
+    let barred = || rest.trim_start().strip_prefix('|').filter(|_| parts > 1);
+    let after = behind.or_else(barred).unwrap_or(rest);
     let dashed = behind.and_then(|text| text.strip_prefix(['-', '–', '—']));
     // Chinese, Japanese and Korean titles need no space behind the full stop. Without one, "12月"
     // is a month and "3年" are three years.
