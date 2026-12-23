@@ -387,7 +387,7 @@ impl Stage<'_> {
                     lines,
                     seen,
                     level: level(shape.body),
-                    listed: false,
+                    body: false,
                 });
             };
             if grid(at) {
