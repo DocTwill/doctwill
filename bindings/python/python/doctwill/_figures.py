@@ -17,6 +17,7 @@ from ._units import FEW
 
 # The place of a figure and its caption: they never stand on two slides or sheets.
 _PLACE = ("slide", "sheet", "layout", "layer")
+_MARGINS = frozenset({"header", "footer"})
 
 
 class Figure:
@@ -34,23 +35,27 @@ def of(graph, captions, blank):
     figures, order = {}, []
     for block in graph.blocks:
         reading = block.source.get("reading")
-        if not block.text or block.id in blank or block.kind in {"header", "footer", "notes"}:
+        if not block.text or block.id in blank or block.kind == "notes":
             continue
         if reading not in graph._figures:
-            order.append(block)
+            # The header and the footer of a Word document part no figure from its caption.
+            if block.kind not in _MARGINS:
+                order.append(block)
             continue
         if reading not in figures:
             figures[reading] = Figure(reading)
-            order.append(figures[reading])
+            if block.kind not in _MARGINS:
+                order.append(figures[reading])
         figures[reading].blocks.append(block)
     own = {block.id for figure in figures.values() for block in figure.blocks}
     taken = {caption.id for key, caption in captions.items() if key not in own}
     at = {part.id: n for n, part in enumerate(order) if not isinstance(part, Figure)}
+    for figure in figures.values():
+        first = figure.blocks[0]
+        figure.title = first if BOLD.fullmatch(first.text) else None
     for n, figure in enumerate(order):
         if not isinstance(figure, Figure):
             continue
-        first = figure.blocks[0]
-        figure.title = first if BOLD.fullmatch(first.text) else None
         named = [captions[block.id] for block in figure.blocks if block.id in captions]
         for caption in dict.fromkeys(caption.id for caption in named if caption.id not in own | taken):
             taken.add(caption)

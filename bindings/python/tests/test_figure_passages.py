@@ -513,3 +513,28 @@ def test_every_part_of_a_figure_cites_what_it_shows(tmp_path, size):
     rows = [*(f"Aldby {n} " for n in range(70)), *(f"Pier {n} " for n in range(70))]
     assert re.findall(r"(?:Aldby|Pier) \d+ ", told) == rows
     assert told.count("All yards") == told.count("The harbour office") == 1
+
+
+@pytest.mark.parametrize("rows", [0, 3, 90])
+def test_a_picture_in_the_header_of_a_word_document_is_a_figure_too(tmp_path, rows):
+    file = pytest.importorskip("docx").Document()
+    file.sections[0].header.paragraphs[0].add_run().add_picture(io.BytesIO(png()))
+    file.add_heading("Report", 1)
+    for n in range(5):
+        file.add_paragraph(paragraph(n))
+    path = tmp_path / "file.docx"
+    file.save(path)
+    (document,) = doctwill.ingest(path, ocr=Reader(figure(rows)), chunk_size=400)
+    parts = of_figures(document.chunks)
+    assert document.status == "ok" and (len(parts) > 1) == (rows == 90)
+    for packet in parts:
+        stretch = packet["text"][slice(*packet["figures"][0]["span"])]
+        assert stretch.startswith("**Coal of the yards**") and not re.search(r"end\d", stretch)
+    told = "\n".join(chunk["text"] for chunk in document.chunks)
+    assert re.findall(r"Aldby \d+ ", told) == [f"Aldby {n} " for n in range(rows)]
+    assert (
+        told.count("Source: harbour office")
+        == told.count("Thousand tonnes\n") - (len(parts) - 1) * bool(rows)
+        == 1
+    )
+    assert re.findall(r"end\d", told) == [f"end{n}" for n in range(5)]
