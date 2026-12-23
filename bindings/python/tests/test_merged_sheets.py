@@ -915,3 +915,68 @@ def test_two_long_texts_with_the_same_first_words_stay_whole_in_each_row(tmp_pat
     ((_, _, first, *_),) = blocks(path)
     values = [f"{texts[c // 13]} {c % 13 + 1} m: {100 + c}" for c in range(26)]
     assert first.split(" | ") == ["Ship: Ship 1", *values]
+
+
+PLATE = [["Place on the plate", None, None, "First look", *[None] * 14, "Second look", *[None] * 14]]
+PLATE += [["Row", "Column", "Field", *(f"{volt / 100:.2f} V" for volt in range(120, 90, -1))]]
+
+
+@pytest.mark.parametrize("title", [False, True])
+@pytest.mark.parametrize("size", [4096, 256])
+def test_a_table_that_nobody_has_filled_in_says_the_groups_at_its_names(tmp_path, title, size):
+    """With empty cells behind each group nobody could tell in a wide sheet where the next one begins."""
+    rows, merges = PLATE, ["A1:C1", "D1:R1", "S1:AG1"]
+    if title:
+        rows, merges = [["Plates of June"], *rows], ["A2:C2", "D2:R2", "S2:AG2"]
+    (item,) = doctwill.ingest(book(tmp_path / "a.xlsx", rows, merges, heads=len(rows)), chunk_size=size)
+    texts = [text for p in item.chunks if p["kind"] == "row" for text in p["text"].split("\n\n")]
+    places, names = zip(*(text.split("\n") for text in texts), strict=True)
+    assert all(("Plates of June" in place) == title for place in places)
+    groups = ["Place on the plate"] * 3 + ["First look"] * 15 + ["Second look"] * 15
+    # A small passage has a part of the columns, and the first one again.
+    said = dict.fromkeys(name for line in names for name in line.split(" | "))
+    assert list(said) == [f"{group} {name}" for group, name in zip(groups, PLATE[1], strict=True)]
+    assert (len(texts) > 1) == (size < 512)
+    evidence = [e for p in item.chunks if p["kind"] == "row" for e in p["evidence"] if "role" not in e]
+    ranges = [e["range"] for e in evidence]
+    assert all(e["header_rows"] == [1 + title, 2 + title] for e in evidence)
+    assert ranges == [place.partition(" ")[0].rpartition("!")[2] for place in places]
+    assert ranges[0].startswith(f"A{1 + title}:")
+
+
+@pytest.mark.parametrize(
+    ("rows", "merges"),
+    [
+        # A title above the fields of a filter
+        (
+            [
+                [None, "Loads by the time they took", None, None, None],
+                ["Berth", None, "From", "To", "Clear it"],
+            ],
+            ["B1:E1"],
+        ),
+        # The labels of a form
+        (
+            [
+                ["Sender (name and address)", None, "Receiver (name and address)", None],
+                ["Name:", "Phone:"] * 2,
+            ],
+            ["A1:B1", "C1:D1"],
+        ),
+        # Fields with their values above the names
+        (
+            [
+                [None, None, None, "Kind of bill", None, None, "Due on"],
+                [None, None, None, "Credit", None, None, "22 Dec"],
+                ["Goods", "Count", "Unit", "Price", "Sum", "Discount", "To pay"],
+            ],
+            ["D1:F1", "D2:F2"],
+        ),
+    ],
+)
+def test_a_form_that_nobody_has_filled_in_keeps_its_lines(tmp_path, rows, merges):
+    """What stands above does not belong to what stands below."""
+    found = blocks(book(tmp_path / "a.xlsx", rows, merges, heads=0))
+    lines = [line for block in found for line in block]
+    texts = [text for row in rows[:-1] for text in row if text]
+    assert not any(f"{text} {name}" in line for line in lines for text in texts for name in rows[-1] if name)

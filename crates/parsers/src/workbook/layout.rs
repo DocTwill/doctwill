@@ -805,8 +805,13 @@ impl<'a> Reader<'a, '_> {
             end = self.above_labels(table, first, end);
         }
         let mut below = None;
+        let empty = self.nothing_but_names(table, first);
+        if empty.is_some() {
+            end = first;
+        }
         if end == first
-            && let Some(names) = (self.names_by_words(table, first))
+            && let Some(names) = empty
+                .or_else(|| self.names_by_words(table, first))
                 .or_else(|| self.names_above_names(table, first))
                 .or_else(|| self.names_down(table, first))
         {
@@ -1153,6 +1158,36 @@ impl<'a> Reader<'a, '_> {
             })
         });
         (header, merges.collect())
+    }
+
+    /// The lines of names in a table that nobody has filled in yet, by the rules of `load()`: they reach down
+    /// to its end, and each cell above the last line stands over several names, goes down to that line or
+    /// stands at the left. The labels of a form have a colon or empty cells beside them.
+    fn nothing_but_names(&self, table: &Table<'_>, first: usize) -> Option<Range<usize>> {
+        let (lines, all) = (&table.lines, table.lines.len());
+        if table.merges.is_empty() || !(first + 2..=first + NAMES).contains(&all) {
+            return None;
+        }
+        let (header, merges) = self.as_loaded(table, first);
+        let (_, rows) = header.read(&merges, 0, None);
+        let names = first + rows.first()? - 1..first + rows.last()?;
+        let last = lines[all - 1].row;
+        let mut groups = 0;
+        let mut stands = |at: usize, cell: &Cell| {
+            let area = self.sheet.merge(cell);
+            let bottom = area.map_or(cell.row, |area| area.end.0);
+            let places = area.map_or(0..1, |area| table.places(area));
+            let named = |i: usize| covered(table, at + 1, all, table.columns[i]).is_some();
+            let divides = bottom < last && places.len() > 1 && places.clone().all(named);
+            groups += usize::from(divides);
+            divides || bottom >= last || cell.column == table.columns[0]
+        };
+        let label = |cell: &Cell| self.sheet.plain(cell).trim_end().ends_with([':', '：']);
+        let mut cells = names
+            .clone()
+            .flat_map(|at| lines[at].cells.iter().map(move |cell| (at, cell)));
+        let names_all = cells.all(|(at, cell)| is_label(cell) && !label(cell) && stands(at, cell));
+        (names.len() > 1 && names.end == all && names_all && groups > 0).then_some(names)
     }
 
     /// The lines that name columns of values by the rules of `load()`, which know no looks.
