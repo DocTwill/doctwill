@@ -1,6 +1,8 @@
 //! Optional OCR boundary. The parser owns routing and accounting.
 #[path = "reading.rs"]
 pub(crate) mod reading;
+#[path = "together.rs"]
+pub(crate) mod together;
 use crate::{
     digest::Digest,
     workbook::{Count, Measure},
@@ -55,6 +57,26 @@ pub trait Recognizer: Send + Sync {
     fn markdown(&self) -> bool {
         true
     }
+    /// How many pictures may be under way at the same time. With one, each picture is asked for when
+    /// the reader comes to its place. With more, a file is first gone through for all of its pictures,
+    /// and they are asked for together.
+    fn at_once(&self) -> usize {
+        1
+    }
+    /// The answers for all pictures of a file, in their order. At most `at_once` are under way at the
+    /// same time, and the next one starts as soon as one has its answer. A failure belongs to its
+    /// picture. Only a wrong setting ends the rest: None for a picture that was not asked for.
+    fn recognize_many(&self, pictures: &[PictureRequest]) -> Vec<Option<Result<Answer>>> {
+        together::each(self, pictures)
+    }
+}
+/// One picture for [`Recognizer::recognize_many`].
+#[derive(Clone, Copy, Debug)]
+pub struct PictureRequest<'a> {
+    /// PNG, or JPEG where the provider's limit on bytes forces it.
+    pub picture: &'a [u8],
+    /// The pages beside a page, as context.
+    pub neighbors: &'a [Vec<u8>],
 }
 pub struct Tesseract {
     /// Tesseract language codes joined with +. Defaults to eng.
@@ -538,9 +560,11 @@ impl Services {
                 digest,
             });
         }
-        let mut session = Session::new(self, options);
-        session.notes = notes.then(Vec::new);
-        super::parse(&mut out, bytes, &mut session)?;
+        let mut session = self.parsed(&mut out, bytes, |services| {
+            let mut session = Session::new(services, options);
+            session.notes = notes.then(Vec::new);
+            session
+        })?;
         session.report(&mut out);
         let mut notes = session.notes.take().unwrap_or_default();
         clear(&mut out, &mut notes);
@@ -621,11 +645,13 @@ impl Services {
         } else {
             bytes
         };
-        let mut session = Session::new(self, options);
-        session.unlisted = !listed;
-        let limit = options.limits.max_output_bytes;
-        session.book = Some(crate::workbook::Book::new(limit));
-        super::parse(&mut out, bytes, &mut session)?;
+        let mut session = self.parsed(&mut out, bytes, |services| {
+            let mut session = Session::new(services, options);
+            session.unlisted = !listed;
+            let limit = options.limits.max_output_bytes;
+            session.book = Some(crate::workbook::Book::new(limit));
+            session
+        })?;
         let package = (session.recovered.take()).expect("the workbook reader keeps the package");
         session.report(&mut out);
         let book = session.book.take().expect("the reader keeps the book");
@@ -766,6 +792,10 @@ pub(crate) struct Session<'a> {
     pub options: Options,
     stats: Stats,
     memo: HashMap<String, Answer>,
+    /// While a file is gone through only for its pictures: what was found.
+    pub(crate) gathered: Option<together::Gathered>,
+    /// What came back for all of them, before the file is read.
+    given: together::Given,
     /// Pictures given to OCR, by the digest of their standard form.
     seen: HashMap<String, usize>,
     /// First reading of a single embedded image, keyed by the file bytes.
@@ -826,6 +856,8 @@ impl<'a> Session<'a> {
             options,
             stats: Stats::default(),
             memo: HashMap::new(),
+            gathered: None,
+            given: Default::default(),
             seen: HashMap::new(),
             originals: HashMap::new(),
             met: HashSet::new(),

@@ -416,7 +416,8 @@ def test_a_model_that_cannot_see_pictures_stops_with_one_sentence(server):
     assert len(calls) == 1
 
 
-def test_a_rejection_after_answers_keeps_the_pages_already_read(server):
+@pytest.mark.parametrize("at_once", [1, 3])
+def test_a_rejection_after_answers_keeps_the_pages_already_read(server, at_once):
     pytest.importorskip("langchain_openai")
     from io import BytesIO
 
@@ -427,21 +428,26 @@ def test_a_rejection_after_answers_keeps_the_pages_already_read(server):
     tiff = BytesIO()
     pages[0].save(tiff, format="TIFF", save_all=True, append_images=pages[1:])
     ocr = doctwill.OCR(
-        "openai-compatible", model="late-401", base_url=url, api_key="local-test", max_retries=0
+        "openai-compatible",
+        model="late-401",
+        base_url=url,
+        api_key="local-test",
+        max_retries=0,
+        config=doctwill.OCRConfig(max_concurrency=at_once),
     )
     doc = doctwill.load_bytes("pages.tiff", tiff.getvalue(), ocr=ocr)
     sentence = (
         "The openai-compatible API refused the credentials (401): "
         "check the key or the account's access to late-401."
     )
-    # The two pages answered before the key was refused stay, with what they cost; page 4 is not sent.
-    assert len(calls) == 3
-    assert [(r["frame"], r["status"], r.get("reason")) for r in doc.to_dict()["readings"]] == [
-        (1, "read", None),
-        (2, "read", None),
-        (3, "failed", sentence),
-        (4, "failed", sentence),
-    ]
+    # The two pages answered before the key was refused stay, with what they cost; one after the
+    # other, page 4 is not sent.
+    assert len(calls) == doc.metadata["ocr"]["calls"] and 3 <= len(calls) <= 2 + at_once
+    states = [(r["frame"], r["status"], r.get("reason")) for r in doc.to_dict()["readings"]]
+    assert [s[1:] for s in states].count(("read", None)) == 2
+    assert [s[1:] for s in states].count(("failed", sentence)) == 2
+    assert [s[0] for s in states] == [1, 2, 3, 4]
+    assert at_once > 1 or [s[1] for s in states] == ["read", "read", "failed", "failed"]
     assert doc.metadata["token_usage"] == {"input_tokens": 38, "output_tokens": 10, "total_tokens": 48}
     assert doc.content.count("INVOICE 78421") == 2
 
