@@ -1964,7 +1964,9 @@ fn write<'p>(
         ));
     }
     words.join(&mut out.doc);
+    let divide = wrapped.soft_divides();
     wrapped.join(&mut out.doc);
+    super::pdf_divided::print_soft_hyphens(&mut out.doc, divide);
     titles.settle(&mut out.doc, pdf.tags_name_headings());
     if estimate {
         out.field("ocr_candidates", page_inputs + distinct.len());

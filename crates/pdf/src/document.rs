@@ -19301,6 +19301,8 @@ impl PdfDocument {
             });
             !ruled && crate::pipeline::converters::listed(lines)
         };
+        // Modified by DocTwill: the bars that may be looked at on this page.
+        let bars = std::cell::Cell::new(100_usize);
         let mut tables: Vec<crate::structure::Table> = raw_tables
             .into_iter()
             .filter(|t| t.is_real_grid())
@@ -19312,6 +19314,7 @@ impl PdfDocument {
             // word x-alignment. Reject those before they reach the
             // converter. See `looks_like_prose_table` for the heuristic.
             .filter(|t| !looks_like_prose_table(t))
+            .filter(|t| !bars_deny(t, input_spans, &bars) && (ruled || !cuts_at_blanks(t)))
             .collect();
 
         if raw_count != tables.len() {
@@ -19470,6 +19473,7 @@ impl PdfDocument {
                 // most discriminating prose signal we have.
                 .filter(|t| !looks_like_prose_table(t))
                 .filter(|t| !listed(t))
+                .filter(|t| !bars_deny(t, input_spans, &bars) && (ruled || !cuts_at_blanks(t)))
                 .collect();
             if !text_tables.is_empty() {
                 log::debug!(
@@ -19625,15 +19629,6 @@ impl PdfDocument {
         } else {
             Vec::new()
         };
-        // A stand-alone rule can get merged into a table during layout.
-        // Signal an ambiguous page so the caller can use the text layer.
-        // Modified by DocTwill: only then. A bar beside no table, as between
-        // the names of a running foot, takes no layout from its page.
-        let mut cells = (tables.iter().flat_map(|t| &t.rows)).flat_map(|row| &row.cells);
-        if cells.any(|cell| cell.spans.iter().any(|span| span.text.trim() == "|")) {
-            return Err(Error::LayoutAnalysis("Isolated table delimiter".into()));
-        }
-
         let mut spans = base_spans;
         // The header that a page prints again stands in its table now.
         spans.retain(|span| !tables.iter().any(|table| table.repeats(span)));
@@ -20774,6 +20769,109 @@ fn first_in_use_uncompressed(xref: &crate::xref::CrossRefTable) -> Option<Object
         .filter_map(|n| xref.get(n).map(|e| (n, e)))
         .find(|(_, e)| e.in_use && e.entry_type == crate::xref::XRefEntryType::Uncompressed)
         .map(|(n, e)| ObjectRef::new(n, e.generation))
+}
+
+/// Whether the bars in the cells of a guessed table say that it is none.
+///
+/// A bar between two words belongs to a line of text, as in "Clutch upgrade! | Grizzly
+/// Cave". If words a blank apart lead from there out of the cell, the table cuts the line.
+/// A bar with a value on both sides in one cell, but far from one of them, is a line drawn
+/// between two columns that the table took for one. A bar that stands alone is a value (in
+/// a timetable the bus does not stop there), and "yes | no" is the text of its cell.
+///
+/// Modified by DocTwill: this function is new.
+fn bars_deny(
+    table: &crate::structure::Table,
+    words: &[TextSpan],
+    bars: &std::cell::Cell<usize>,
+) -> bool {
+    let ends = |word: &TextSpan| (word.bbox.x, word.bbox.right());
+    let denies = |cell: &crate::structure::TableCell, bar: &TextSpan| {
+        let level = |word: &&TextSpan| {
+            (word.bbox.y - bar.bbox.y).abs() <= 0.3 * bar.font_size && !word.text.trim().is_empty()
+        };
+        let mut line: Vec<_> = words.iter().filter(level).map(ends).collect();
+        let gap = |a: (f32, f32), b: (f32, f32)| (b.0 - a.1) / bar.font_size;
+        let bar_at = ends(bar);
+        // The words nearest to the bar.
+        let near = |line: &[(f32, f32)]| {
+            let left = line.iter().filter(|word| word.1 <= bar_at.0 + 0.1);
+            let right = line.iter().filter(|word| word.0 >= bar_at.1 - 0.1);
+            let left = left.map(|word| gap(*word, bar_at));
+            let right = right.map(|word| gap(bar_at, *word));
+            (
+                left.fold(f32::MAX, f32::min),
+                right.fold(f32::MAX, f32::min),
+            )
+        };
+        // A blank and a little more. Some parts of a line stand further from their bar, but
+        // then the bar is in the middle.
+        let (left, right) = near(&line);
+        let middle = left <= 2.0 && (left - right).abs() <= 0.1;
+        let reach = 0.7_f32.max(if middle { left + 0.1 } else { 0.0 });
+        let (mut from, mut to) = bar_at;
+        line.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for &word in line.iter().filter(|word| word.0 >= bar_at.0) {
+            if gap((from, to), word) <= reach {
+                to = to.max(word.1);
+            }
+        }
+        line.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for &word in line.iter().filter(|word| word.1 <= bar_at.1) {
+            if gap(word, (from, to)) <= reach {
+                from = from.min(word.0);
+            }
+        }
+        let own: Vec<_> = cell.spans.iter().filter(level).map(ends).collect();
+        let (first, last) = own
+            .iter()
+            .fold(bar_at, |at, word| (at.0.min(word.0), at.1.max(word.1)));
+        let (left, right) = near(&own);
+        from < first || to > last || left.max(right) < f32::MAX && left.max(right) > reach
+    };
+    table.rows.iter().flat_map(|row| &row.cells).any(|cell| {
+        let mut found = cell.spans.iter().filter(|word| word.text.trim() == "|");
+        found.any(|bar| {
+            let left = bars.get();
+            bars.set(left.saturating_sub(1));
+            left > 0 && denies(cell, bar)
+        })
+    })
+}
+
+/// Whether most neighbouring cells of a guessed table stand only a blank apart: then its
+/// columns are the words of lines of text, as in "Telefon: +49 40 5544" below each other.
+/// Two numbers side by side tell nothing: they are one number in groups, or two values.
+///
+/// Modified by DocTwill: this function is new.
+fn cuts_at_blanks(table: &crate::structure::Table) -> bool {
+    let word = |span: &TextSpan| span.text.contains(char::is_alphabetic);
+    let (mut pairs, mut cut) = (0, 0);
+    for row in &table.rows {
+        let filled = row.cells.iter().filter(|cell| !cell.spans.is_empty());
+        for (left, right) in filled.clone().zip(filled.skip(1)) {
+            let last = left
+                .spans
+                .iter()
+                .max_by(|a, b| a.bbox.right().total_cmp(&b.bbox.right()));
+            let first = right
+                .spans
+                .iter()
+                .min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+            if let (Some(last), Some(first)) = (last, first) {
+                if !word(last) && !word(first) {
+                    continue;
+                }
+                let size = last.font_size.max(first.font_size);
+                pairs += 1;
+                cut += usize::from(
+                    (last.bbox.y - first.bbox.y).abs() <= 0.3 * size
+                        && first.bbox.x - last.bbox.right() <= 0.4 * size,
+                );
+            }
+        }
+    }
+    2 * cut > pairs
 }
 
 /// Heuristic: does this candidate table actually look like wrapped prose
@@ -22798,5 +22896,61 @@ mod resolving_tests {
         assert!(broken.is_err());
         assert!(RESOLVING_STACK.with(|s| s.borrow().is_empty()));
         assert_eq!(RECURSION_DEPTH.with(|d| *d.borrow()), 0);
+    }
+}
+
+#[cfg(test)]
+mod plain_text_tests {
+    #[test]
+    fn the_slant_of_a_letter_is_no_blank_where_the_font_changes() {
+        // TeX adds the slant of f behind it, and half a point behind an index. Beside a word
+        // it is a blank. Each piece: the gap before it, its font and size, how high it stands.
+        let pieces = [
+            (0.0, "F1", 10.0, 0.0, "The map "),
+            (0.0, "F2", 10.0, 0.0, "f"),
+            (1.1, "F1", 10.0, 0.0, "["),
+            (0.0, "F2", 10.0, 0.0, "x"),
+            (0.0, "F2", 7.0, -1.5, "i"),
+            (0.9, "F1", 10.0, 0.0, ", 0] is k"),
+            (0.3, "F2", 7.0, -1.5, "j"),
+            (-1.554, "F1", 7.0, 3.6, "n"),
+            (0.9, "F1", 10.0, 0.0, "; the sin"),
+            (1.2, "F2", 10.0, 0.0, "mu"),
+            (2.5, "F1", 10.0, 0.0, "is odd"),
+        ];
+        let width = |letter: u8| match letter {
+            b'i' | b'j' | b'l' => 222.0,
+            b' ' | b'f' | b't' | b'r' => 278.0,
+            _ => 556.0,
+        };
+        let (mut content, mut x) = (String::new(), 72.0);
+        for (gap, font, size, rise, text) in pieces {
+            x += gap;
+            let y = 700.0 + rise;
+            content += &format!("BT /{font} {size} Tf {x:.2} {y:.2} Td ({text}) Tj ET\n");
+            x += text.bytes().map(width).sum::<f64>() * size / 1000.0;
+        }
+        let widths: String = (32..127).map(|c| format!("{} ", width(c))).collect();
+        let font = |name: &str| {
+            format!(
+                "<</Type/Font/Subtype/Type1/BaseFont/{name}/Encoding/WinAnsiEncoding\
+                 /FirstChar 32/LastChar 126/Widths[{widths}]>>"
+            )
+        };
+        let pdf = super::tree_tests::from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R\
+             /Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>"
+                .into(),
+            format!(
+                "<</Length {}>>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            font("Usual"),
+            font("Slanted"),
+        ]);
+        let text = pdf.body_text(0).unwrap();
+        assert_eq!(text.trim(), "The map f[xi, 0] is kjn; the sin mu is odd");
     }
 }
