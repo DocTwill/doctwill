@@ -1,11 +1,15 @@
 //! Text that Word 2, 6 and 95 do not show, and the styles of its paragraphs. The shared reader hands
 //! on the words of such files without a look at the formatting that hides or deletes them, or that
 //! makes them headings.
-use super::records::{
-    Fields, Props, Runs, State, Withheld, blank, long, piece_props, styles, take, uses, word,
+use super::{
+    old_lists::{Looks, Marks},
+    records::{Fields, Piece, Props, Runs, State, Withheld, blank, long, styles, take, uses, word},
+    turns::{Calmed, Place, calm_places},
 };
+use doctwill_core::Result;
+use std::ops::Range;
 
-/// Files of Word 6 and 95 for Windows, and of the same versions for the Macintosh.
+/// Files of Word 6 and 95 for Windows, and of the Japanese, Korean and Chinese ones of these versions.
 pub(super) fn wrote(magic: u16) -> bool {
     matches!(magic, 0xa5dc | 0xa697..=0xa699)
 }
@@ -32,10 +36,22 @@ pub(super) fn each<'a>(
             111..=113 if macintosh => 2,
             73 | 95 => 3,
             20 | 70 => 4,
+            // Those of the rows of tables
+            185 | 186 => 1,
+            182..=184 | 189 | 195 | 197 | 198 => 2,
+            192 | 194 | 196 | 200 => 4,
+            193 | 199 => 5,
+            187 => 12,
+            // The size counts its own second byte.
+            188 | 190 => take(&mut rest, 2)
+                .and_then(|n| word(n, 0)?.checked_sub(1))
+                .map_or(usize::MAX, usize::from),
             3 | 12 | 15 | 23 | 64 | 68 | 74 | 77 | 79 | 81 | 82 | 103 | 105 | 106 | 108 => {
                 take(&mut rest, 1).map_or(usize::MAX, |n| n[0].into())
             }
-            111..=116 | 120 => take(&mut rest, 1).map_or(usize::MAX, |n| n[0].into()),
+            111..=116 | 120 | 179 | 181 | 191 | 207 => {
+                take(&mut rest, 1).map_or(usize::MAX, |n| n[0].into())
+            }
             _ => usize::MAX,
         };
         let Some(value) = take(&mut rest, size) else {
@@ -95,8 +111,13 @@ const FLAT_PARAGRAPHS: Index = Index {
     ..PARAGRAPHS
 };
 
-/// The runs of characters or of paragraphs, from the pages that an index names.
-fn runs(doc: &[u8], from: &Index, read: impl Fn(&[u8]) -> Props) -> Option<Runs> {
+/// The runs of characters or of paragraphs, from the pages that an index names: where each begins
+/// and ends, and what `read` makes of its record.
+fn listed<T: Default>(
+    doc: &[u8],
+    from: &Index,
+    read: impl Fn(&[u8]) -> T,
+) -> Option<Vec<(u32, u32, T)>> {
     let index = part(doc, from.pair)?;
     let listed = index.len().saturating_sub(4) / 6;
     // The index can name fewer pages than there are. The others follow the first one in order.
@@ -116,7 +137,7 @@ fn runs(doc: &[u8], from: &Index, read: impl Fn(&[u8]) -> Props) -> Option<Runs>
         for i in 0..count {
             let (start, end) = (long(page, 4 * i)?, long(page, 4 * i + 4)?);
             let at = 2 * usize::from(*page.get(4 * (count + 1) + i * from.step)?);
-            let mut props = Props::default();
+            let mut props = T::default();
             if at != 0 {
                 let size = usize::from(page[at]) * from.unit;
                 props = read(page.get(at + 1..)?.get(..size)?);
@@ -124,7 +145,12 @@ fn runs(doc: &[u8], from: &Index, read: impl Fn(&[u8]) -> Props) -> Option<Runs>
             runs.push((start, end, props));
         }
     }
-    runs.sort_by_key(|&(start, end, _)| (start, end));
+    runs.sort_by_key(|run| (run.0, run.1));
+    Some(runs)
+}
+
+fn runs(doc: &[u8], from: &Index, read: impl Fn(&[u8]) -> Props) -> Option<Runs> {
+    let mut runs = listed(doc, from, read)?;
     runs.dedup_by(|next, last| {
         // Two runs of a damaged file cover the same text. It is hidden when one of them hides it.
         let shared = next.0 < last.1;
@@ -159,7 +185,12 @@ fn pieces(doc: &[u8], read: impl Fn(&[u8]) -> Props) -> Option<Vec<(usize, usize
     let piece = |i: usize| {
         let (start, end) = (long(table, 4 * i)?, long(table, 4 * i + 4)?);
         let at = 4 * (count + 1) + 8 * i;
-        let props = piece_props(word(table, at + 6)?, &groups)?;
+        let prm = word(table, at + 6)?;
+        let props = match prm & 1 {
+            // One property with a value of one byte
+            0 => read(&[prm as u8 >> 1, (prm >> 8) as u8]),
+            _ => *groups.get(usize::from(prm >> 1))?,
+        };
         let end = len.min(end as usize);
         Some((
             long(table, at + 2)? as usize,
@@ -170,20 +201,39 @@ fn pieces(doc: &[u8], read: impl Fn(&[u8]) -> Props) -> Option<Vec<(usize, usize
     (0..count).map(piece).collect()
 }
 
+/// What `read` makes of the properties of each paragraph of a file of Word 6 or 95, in the order of
+/// the stream. It gets their list, and whether the file is one of the Macintosh.
+pub(super) fn paragraph_lists<T: Default>(
+    doc: &[u8],
+    read: impl Fn(&[u8], bool) -> T,
+) -> Option<Vec<(u32, u32, T)>> {
+    let macintosh = macintosh(doc)?;
+    listed(doc, &PARAGRAPHS, |record| {
+        read(record.get(2..).unwrap_or_default(), macintosh)
+    })
+}
+
+/// The pieces of the text of such a file, and how many characters its body has.
+pub(super) fn text(doc: &[u8]) -> Option<(Vec<Piece>, usize)> {
+    let width = width(doc)?;
+    let mut cp = 0_usize;
+    let mut piece = |(at, len, _): (usize, usize, Props)| {
+        let piece = Piece::new(cp, at, len, width);
+        cp = cp.checked_add(len)?;
+        Some(piece)
+    };
+    let pieces = pieces(doc, |_| Props::default())?;
+    let pieces = pieces.into_iter().map(&mut piece).collect::<Option<_>>()?;
+    Some((pieces, long(doc, 0x34)? as usize))
+}
+
 /// Shows the text of buttons and equations, which stands in the code of their fields. Gives whether
 /// something has changed.
 pub(super) fn expand(doc: &mut [u8]) -> bool {
     if !crate::office::fields::has_doc_keyword(doc) {
         return false;
     }
-    let width = width(doc);
-    let places = pieces(doc, |_| Props::default()).and_then(|pieces| {
-        let place = |(start, len, _): (usize, usize, Props)| {
-            Some(start..start.checked_add(len.checked_mul(width?)?)?)
-        };
-        pieces.into_iter().map(place).collect::<Option<Vec<_>>>()
-    });
-    let (Some(places), Some(width)) = (places, width) else {
+    let (Some(places), Some(width)) = (places(doc), width(doc)) else {
         return false;
     };
     let len = doc.len();
@@ -211,6 +261,40 @@ pub(super) fn expand(doc: &mut [u8]) -> bool {
     fields.modified
 }
 
+/// Takes the fields out of a text that has too many of them for the shared reader, which knows no
+/// looks of letters here. Gives what there is to say then.
+pub(super) fn calm(doc: &mut [u8]) -> Result<Calmed> {
+    let Some((pieces, width)) = pieces(doc, |_| Props::default()).zip(width(doc)) else {
+        return Ok(Calmed::default());
+    };
+    let places = pieces.into_iter().map(|(start, len, _)| Place {
+        at: start..start.saturating_add(len.saturating_mul(width)),
+        width,
+        plain: true,
+    });
+    let places: Vec<_> = places.collect();
+    // No character of a sound file is read twice.
+    let sum = places.iter().map(|place| place.at.len());
+    let shared = sum.fold(0, usize::saturating_add) > doc.len();
+    calm_places(doc, &[], places, shared, false, |_, _| ())
+}
+
+/// The places of the text in the stream.
+pub(super) fn places(doc: &[u8]) -> Option<Vec<Range<usize>>> {
+    let width = width(doc)?;
+    let place = |(start, len, _): (usize, usize, Props)| {
+        Some(start..start.checked_add(len.checked_mul(width)?)?)
+    };
+    let pieces = pieces(doc, |_| Props::default())?;
+    pieces.into_iter().map(place).collect()
+}
+
+/// Whether a file was written by one of the East Asian versions, where some codes, those of the fonts for each
+/// script, have values of another size. The shared reader takes their numbers for the ones of the Macintosh.
+fn macintosh(doc: &[u8]) -> Option<bool> {
+    Some(matches!(word(doc, 0)?, 0xa697..=0xa699))
+}
+
 /// How many bytes a character takes.
 fn width(doc: &[u8]) -> Option<usize> {
     let wide = !flat(doc) && word(doc, 10)? & 0x1000 != 0;
@@ -221,7 +305,7 @@ fn width(doc: &[u8]) -> Option<usize> {
 /// hidden or deleted. `None` means that the formatting could not be read.
 pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
     let flat = flat(doc);
-    let macintosh = matches!(word(doc, 0)?, 0xa697..=0xa699);
+    let macintosh = macintosh(doc)?;
     let width = width(doc)?;
     let read = |list: &[u8]| {
         let mut props = Props::default();
@@ -250,7 +334,7 @@ pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
     }
     let mut paragraphs = Runs(Vec::new());
     if !styles.is_empty() {
-        paragraphs = self::paragraphs(doc, macintosh)?;
+        paragraphs = self::paragraphs(doc, macintosh, |_, _, _| ())?;
     }
     // The characters of a paragraph take the properties of its style, which its end names.
     let mut settle = |doc: &mut [u8], open: &mut Vec<(usize, Props)>, end: usize, piece: Props| {
@@ -283,46 +367,74 @@ pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
 }
 
 /// What the styles say about each line of the body that shows text, and whether it is the first one
-/// of its paragraph. What is hidden must have left the text.
-pub(super) fn said(doc: &mut [u8]) -> Option<Vec<(Props, bool)>> {
+/// of its paragraph. What is hidden must have left the text. Puts the numbers and bullets in front of
+/// the paragraphs into `marks`.
+pub(super) fn said(
+    doc: &mut [u8],
+    marks: &mut Marks,
+    available: &mut usize,
+) -> Option<Vec<(Props, bool)>> {
     let flat = flat(doc);
-    let macintosh = matches!(word(doc, 0)?, 0xa697..=0xa699);
-    let width = 1 + usize::from(!flat && word(doc, 10)? & 0x1000 != 0);
+    let macintosh = macintosh(doc)?;
+    let width = width(doc)?;
+    let looks = Looks::default();
     let read = |list: &[u8]| {
         let mut props = Props::default();
-        each(list, macintosh, |code, value| props.set(code, value));
+        each(list, macintosh, |code, value| {
+            props.set(code, value);
+            looks.set(&mut props, code, value);
+        });
         props
     };
     let styles = match flat {
         true => flat_styles(part(doc, 0x5e)?)?,
         false => styles(part(doc, 0x60)?, false, |list| Some(read(list)))?,
     };
-    let paragraphs = paragraphs(doc, macintosh)?;
+    let paragraphs = paragraphs(doc, macintosh, |props, code, value| {
+        looks.set(props, code, value);
+    })?;
     let body = long(doc, 0x34)? as usize;
     let pieces = pieces(doc, read)?;
+    let mut found = Marks::new(&looks, &styles);
     let mut said = Vec::new();
     let (mut visible, mut first) = (false, true);
-    walk(doc, width, &pieces, |_, sign| {
+    walk(doc, width, &pieces, |doc, sign| {
         if !matches!(sign.unit, BREAK | END) {
             visible = visible || !blank(sign.unit, width);
             return;
         }
-        if std::mem::take(&mut visible) && sign.count < body {
+        let (limit, own) = paragraphs.run(sign.at as u32);
+        // The end of a page can stand inside of a paragraph.
+        let inside =
+            doc[sign.at] == 12 && limit.is_some_and(|limit| limit as usize > sign.at + width);
+        let ends = sign.unit == END && !inside;
+        let seen = std::mem::take(&mut visible);
+        if sign.count < body {
             let mut props = *sign.piece;
-            let own = paragraphs.at(sign.at as u32);
             let style = props.style.or(own.style).unwrap_or_default();
+            let style = styles.get(usize::from(style)).copied().unwrap_or_default();
             props.place = props.place.or(own.place);
-            props.inherit(styles.get(usize::from(style)).copied().unwrap_or_default());
-            said.push((props, first));
-            first = false;
+            props.depth = props.depth.or(own.depth);
+            props.location = props.location.or(own.location);
+            props.table = own.table;
+            props.inherit(style);
+            if seen {
+                found.line(first);
+                said.push((props, first));
+                first = false;
+            }
+            if ends {
+                found.end(&looks, &props, &style, available);
+            }
         }
-        first |= sign.unit == END;
+        first |= ends;
     })?;
+    *marks = found;
     Some(said)
 }
 
-/// The number of the style of each paragraph, and its place.
-fn paragraphs(doc: &[u8], macintosh: bool) -> Option<Runs> {
+/// The number of the style of each paragraph, its place, and what `more` makes of its other properties.
+fn paragraphs(doc: &[u8], macintosh: bool, more: impl Fn(&mut Props, u8, &[u8])) -> Option<Runs> {
     let flat = flat(doc);
     let index = if flat { &FLAT_PARAGRAPHS } else { &PARAGRAPHS };
     runs(doc, index, |record| {
@@ -335,12 +447,18 @@ fn paragraphs(doc: &[u8], macintosh: bool) -> Option<Runs> {
             props.set(2, record);
             record.get(2..)
         };
-        each(list.unwrap_or_default(), macintosh, |code, value| {
-            // Whether it stands in the middle
-            if code == 5 {
-                props.set(code, value);
-            }
-        });
+        each(
+            list.unwrap_or_default(),
+            macintosh,
+            |code, value| match code {
+                // Whether it stands in the middle
+                5 => props.set(code, value),
+                24 => props.table = value != [0],
+                // Word 2 has other properties with these numbers.
+                _ if !flat => more(&mut props, code, value),
+                _ => {}
+            },
+        );
         props
     })
 }

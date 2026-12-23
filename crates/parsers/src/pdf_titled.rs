@@ -68,22 +68,32 @@ fn captioned(rows: &[Vec<String>]) -> usize {
     };
     let named = |text: &str| table_label(text).is_some();
     let mut bare = !top[0].1[end..].contains(char::is_alphanumeric);
+    // Whether a title goes on in small letters.
+    let goes_on = |title: &str, next: &str| {
+        let first = next.chars().find(|c| c.is_alphanumeric());
+        first.is_some_and(char::is_lowercase) && !title.ends_with(['.', '!', '?', ':'])
+    };
+    // The columns cut the title, and their names follow.
+    let cut = || {
+        let names = rows.get(1).map(|row| filled(row)).unwrap_or_default();
+        let name = |&(_, text): &(usize, &str)| !value(text) || year(text);
+        top.windows(2).all(|pair| goes_on(pair[0].1, pair[1].1))
+            && names.len() > top.len()
+            && names.iter().all(name)
+    };
     let mut last = match top[..] {
         [label] => label,
         [_, title] if bare && !named(title.1) => {
             bare = false;
             title
         }
+        [_, .., end] if !bare && cut() => end,
         _ => return 0,
     };
     let mut count = 1;
     while let Some(&[line]) = rows.get(count).map(|row| filled(row)).as_deref() {
-        let small = || {
-            let first = line.1.chars().find(|c| c.is_alphanumeric());
-            first.is_some_and(char::is_lowercase) && !last.1.ends_with(['.', '!', '?'])
-        };
         let below = line.0 == at || line.0 == last.0;
-        if !(bare && line.0 <= at || !bare && below && small()) {
+        if !(bare && line.0 <= at || !bare && below && goes_on(last.1, line.1)) {
             break;
         }
         (bare, last) = (false, line);
@@ -240,6 +250,15 @@ mod tests {
         let label = ["| Table 3. Goods |  |  |", "| North |  |  |"];
         assert_eq!(of(&label).unwrap(), "Table 3. Goods");
         assert!(of(&["| Table 1. Goods |  |  |", "| Table 2. Ships | 4 | |"]).is_none());
+        // The columns cut the title within its line.
+        let halves = "| Table 3 Goods of the | northern harbours |  |";
+        assert_eq!(
+            of(&[halves]).unwrap(),
+            "Table 3 Goods of the northern harbours"
+        );
+        // Names of columns beside the caption have no other names below them.
+        let beside = ["| Table 3 Goods | ships | crews |", "| Aldby | 14 | 210 |"];
+        assert!(split(&beside).is_none());
         assert!(split(&["| Tables of the north |  |  |", names]).is_none());
     }
 

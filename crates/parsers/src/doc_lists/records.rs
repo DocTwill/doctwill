@@ -1,6 +1,6 @@
 //! Read the Word 97+ properties needed for numbers and visibility. The
 //! shared reader exposes neither the paragraph's ilfo nor its position.
-use super::notes::Notes;
+use super::{notes::Notes, pale};
 use std::{collections::HashMap, ops::Range};
 
 /// How far from the mark of a comment the text that it is about is looked for.
@@ -43,7 +43,8 @@ pub(super) struct Props {
     vanish: Option<u8>,
     special: Option<bool>,
     binary: Option<bool>,
-    location: Option<u32>,
+    /// Where its picture stands. Of a paragraph of Word 6 and 95 the number of the look of its mark.
+    pub location: Option<u32>,
     character_style: Option<u16>,
     deleted: Option<bool>,
     /// 1 for raised text, 2 for lowered text.
@@ -55,16 +56,28 @@ pub(super) struct Props {
     pub font: Option<u16>,
     /// There is a line below it.
     pub underlined: bool,
+    /// Whether its letters are white, or look like it.
+    pub pale: Option<bool>,
+    /// It has a fill, or an effect that draws more of its letters than their colour.
+    pub ground: bool,
+    /// Its letters can stand out of their place.
+    pub moved: bool,
+    /// The file names a style for it and does not hold that style, so nobody knows how it looks.
+    pub lost: bool,
     pub table: bool,
     pub outline: Option<u8>,
     /// The style is Word's own for the title of a document.
     pub title: bool,
     /// The style is Word's own for the names of tables and pictures.
     pub caption: bool,
+    /// The style is one of Word's own for headings, not one that is made from them.
+    pub heading: bool,
     /// Where the lines stand: 1 is the middle.
     pub place: Option<u8>,
     pub removed: bool,
     pub title_page: bool,
+    /// Where the mark of the paragraph stands in the stream.
+    pub mark: u32,
 }
 
 impl Props {
@@ -95,6 +108,11 @@ impl Props {
         }
     }
 
+    /// Whether nobody sees its letters on white paper, as far as it tells itself.
+    pub fn sunk(self) -> bool {
+        self.pale == Some(true) && !(self.ground || self.moved || self.lost)
+    }
+
     /// Visibility in the shared paragraph reader before style resolution.
     pub fn excluded(self) -> bool {
         self.vanish == Some(1) || self.deleted == Some(true)
@@ -111,7 +129,10 @@ impl Props {
             0x41 => self.deleted = Some(first != 0),
             0x47 => self.binary = Some(first != 0),
             0x50 => self.character_style = word(value, 0),
+            0x4d => self.ground |= !matches!(first, 0 | pale::WHITE),
+            0x4e | 0x4f | 0x58 | 0x59 | 0x74 => self.ground |= first != 0,
             0x5c => self.vanish = Some(first),
+            0x62 => self.pale = Some(first == pale::WHITE),
             0x75 => self.special = Some(matches!(first, 1 | 0x81)),
             _ => {}
         }
@@ -119,16 +140,23 @@ impl Props {
 
     pub fn resolve(mut self, extra: Self, paragraph: Self, styles: &[Self]) -> Self {
         let mut base = paragraph;
-        if let Some(id) = extra.character_style.or(self.character_style)
-            && let Some(style) = styles.get(id as usize)
-        {
-            base = *style;
+        if let Some(id) = extra.character_style.or(self.character_style) {
+            base = Self::styled(styles, id);
             base.inherit(paragraph);
         }
         self.inherit(base);
         let mut result = extra;
         result.inherit(self);
         result
+    }
+
+    /// What the style with this number says.
+    fn styled(styles: &[Self], id: u16) -> Self {
+        let lost = || Self {
+            lost: true,
+            ..Self::default()
+        };
+        styles.get(usize::from(id)).copied().unwrap_or_else(lost)
     }
 
     pub fn inherit(&mut self, base: Self) {
@@ -150,6 +178,10 @@ impl Props {
         self.character_style = self.character_style.or(base.character_style);
         self.deleted = self.deleted.or(base.deleted);
         self.script = self.script.or(base.script);
+        self.pale = self.pale.or(base.pale);
+        self.ground |= base.ground;
+        self.moved |= base.moved;
+        self.lost |= base.lost;
     }
 }
 
@@ -189,7 +221,20 @@ pub(super) fn each(data: &[u8], mut f: impl FnMut(u16, Range<usize>)) -> Option<
     Some(())
 }
 
+/// How a list of properties is read.
+pub(super) type Read = fn(&[u8]) -> Option<Props>;
+
+/// What a list of properties says about numbers and visibility.
 pub(super) fn properties(data: &[u8]) -> Option<Props> {
+    list(data, |_, _, _| ())
+}
+
+/// The same, with all that counts for white letters.
+pub(super) fn looks(data: &[u8]) -> Option<Props> {
+    list(data, pale::look)
+}
+
+fn list(data: &[u8], other: impl Fn(&mut Props, u16, &[u8])) -> Option<Props> {
     let mut props = Props::default();
     each(data, |code, place| {
         let value = &data[place];
@@ -212,7 +257,7 @@ pub(super) fn properties(data: &[u8]) -> Option<Props> {
             0x4a4f => props.font = word(value, 0),
             0x2a3e => props.underlined = value[0] != 0,
             0x300a => props.title_page = value[0] != 0,
-            _ => {}
+            code => other(&mut props, code, value),
         }
     })?;
     Some(props)
@@ -224,26 +269,36 @@ pub(super) fn margins(doc: &[u8], table: &[u8]) -> (bool, Vec<bool>) {
     let even = part(doc, table, 0x192)
         .and_then(|dop| dop.first())
         .is_some_and(|b| b & 1 != 0);
-    let mut title_pages = Vec::new();
-    if let Some(sed) = part(doc, table, 0xca)
-        && sed.len() >= 20
-        && (sed.len() - 4).is_multiple_of(16)
-    {
-        let n = (sed.len() - 4) / 16;
-        let base = (n + 1) * 4;
-        for i in 0..n {
-            let fc = long(sed, base + i * 12 + 2).unwrap_or(u32::MAX) as i32;
-            let title = usize::try_from(fc)
-                .ok()
-                .and_then(|at| {
-                    let cb = usize::from(word(doc, at)?);
-                    properties(doc.get(at + 2..at.checked_add(2 + cb)?)?)
-                })
-                .is_some_and(|p| p.title_page);
-            title_pages.push(title);
-        }
+    let sections = sections(doc, table);
+    (
+        even,
+        sections.iter().map(|props| props.title_page).collect(),
+    )
+}
+
+/// What each section says about its pages, or nothing where that cannot be read. Sections can share a record:
+/// each is read once, and all of them together hold no more than the file.
+pub(super) fn sections(doc: &[u8], table: &[u8]) -> Vec<Props> {
+    let sed = part(doc, table, 0xca).unwrap_or_default();
+    if sed.len() < 20 || !(sed.len() - 4).is_multiple_of(16) {
+        return Vec::new();
     }
-    (even, title_pages)
+    let count = (sed.len() - 4) / 16;
+    let mut room = doc.len();
+    let mut read = |place: u32| {
+        let at = usize::try_from(place as i32).ok()?;
+        let size = usize::from(word(doc, at)?);
+        room = room.checked_sub(size)?;
+        looks(doc.get(at + 2..at.checked_add(2 + size)?)?)
+    };
+    let mut known = HashMap::new();
+    let places = (0..count).map(|i| long(sed, 4 * (count + 1) + 12 * i + 2).unwrap_or(u32::MAX));
+    let said = places.map(|place| {
+        *known
+            .entry(place)
+            .or_insert_with(|| read(place).unwrap_or_default())
+    });
+    said.collect()
 }
 
 /// Canonical single-byte non-Western LCID for a Windows LCID, or `None` for
@@ -293,6 +348,24 @@ fn word6_chpx(grp: &[u8]) -> Option<(Option<u16>, Option<u16>, bool)> {
     rest.is_empty().then_some((ftc, lid, special))
 }
 
+/// The character set of each font of a Word 6.0 / Word 95 document (`Sttbfffn`, FIB 0xD0):
+/// [u16 cbTotal] followed by [u8 cb, FFN...].
+pub(super) fn old_fonts(doc: &[u8]) -> Vec<u8> {
+    let table = || {
+        let (at, size) = (long(doc, 0xd0)? as usize, long(doc, 0xd4)? as usize);
+        doc.get(at..at.checked_add(size)?)?.get(2..)
+    };
+    let mut rest = table().unwrap_or_default();
+    let mut fonts = Vec::new();
+    while let Some((&size, more)) = rest.split_first()
+        && let Some(font) = more.get(..size.into()).filter(|font| !font.is_empty())
+    {
+        fonts.push(font.get(3).copied().unwrap_or(0));
+        rest = &more[size.into()..];
+    }
+    fonts
+}
+
 /// Infer the effective single-byte non-Western LCID for a Word 6.0 / Word 95
 /// document whose FIB `lid` defaults to Windows-1252, using its font table
 /// (`Sttbfffn`, FIB 0xD0) and character runs (`PlcBteChpx`, FIB 0xB8).
@@ -308,22 +381,7 @@ pub(super) fn word6_lid(doc: &[u8]) -> Option<u16> {
     if non_western_lid(word(doc, 0x06)?).is_some() {
         return None;
     }
-    // Parse Word 6 Sttbfffn at 0xD0: [u16 cbTotal] followed by [u8 cb, FFN...].
-    let mut fonts = Vec::new();
-    let (fc_ffn, lcb_ffn) = (long(doc, 0xd0)? as usize, long(doc, 0xd4)? as usize);
-    if lcb_ffn > 2
-        && let Some(ffn) = doc.get(fc_ffn..fc_ffn.checked_add(lcb_ffn)?)
-    {
-        let mut pos = 2usize;
-        while pos < ffn.len() {
-            let cb = usize::from(ffn[pos]);
-            if cb == 0 || pos + 1 + cb > ffn.len() {
-                break;
-            }
-            fonts.push(ffn.get(pos + 4).copied().unwrap_or(0));
-            pos += 1 + cb;
-        }
-    }
+    let fonts = old_fonts(doc);
     let (fc_min, fc_mac) = (long(doc, 0x18)? as usize, long(doc, 0x1c)? as usize);
     let (fc_bte, lcb_bte) = (long(doc, 0xb8)? as usize, long(doc, 0xbc)? as usize);
     if fc_mac <= fc_min || lcb_bte < 10 || !(lcb_bte - 4).is_multiple_of(6) {
@@ -434,8 +492,11 @@ pub(super) fn styles(
         let size = word(take(&mut bytes, 2)?, 0)?;
         let style = take(&mut bytes, size as usize)?;
         let kind = word(style, 2).unwrap_or(0);
-        let mut props = Props::default();
-        if matches!(kind & 15, 1 | 2) && word(style, 4)? & 15 != 0 {
+        let mut props = Props {
+            lost: !matches!(kind & 15, 1 | 2),
+            ..Props::default()
+        };
+        if !props.lost && word(style, 4)? & 15 != 0 {
             let mut start = if wide {
                 fixed.checked_add(4 + 2 * usize::from(word(style, fixed)?))?
             } else {
@@ -457,16 +518,23 @@ pub(super) fn styles(
                 props.outline = props.outline.or(level);
                 props.title = sti == 62;
                 props.caption = sti == 34;
+                props.heading = (1..=9).contains(&sti);
                 start += 2 + n.next_multiple_of(2);
             }
-            if (kind & 15 == 2 || word(style, 4)? & 15 > 1)
-                && let Some(len) = word(style, start)
-                && let Some(raw) = style.get(start + 2..start + 2 + usize::from(len))
-                && let Some(chars) = properties(raw)
-            {
-                props.vanish = chars.vanish;
-                props.deleted = chars.deleted;
-                props.script = chars.script;
+            if kind & 15 == 2 || word(style, 4)? & 15 > 1 {
+                let raw = word(style, start)
+                    .and_then(|len| style.get(start + 2..start + 2 + usize::from(len)));
+                if let Some(chars) = raw.and_then(&properties) {
+                    props.vanish = chars.vanish;
+                    props.deleted = chars.deleted;
+                    props.script = chars.script;
+                    props.pale = chars.pale;
+                    props.ground |= chars.ground;
+                    props.moved |= chars.moved;
+                } else {
+                    // Nobody can tell whether it has a fill.
+                    props.ground = true;
+                }
             }
         }
         styles.push(props);
@@ -495,10 +563,15 @@ pub(super) struct Runs(pub Vec<(u32, u32, Props)>);
 
 /// The pages of properties that a PlcfBte names, `None` for one that the stream does not hold.
 pub(super) fn pages<'a>(doc: &'a [u8], index: &[u8]) -> impl Iterator<Item = Option<&'a [u8]>> {
+    page_places(index).map(|at| doc.get(at?..)?.get(..512))
+}
+
+/// Where these pages stand in the stream.
+pub(super) fn page_places(index: &[u8]) -> impl Iterator<Item = Option<usize>> {
     let count = index.len().saturating_sub(4) / 8;
     (0..count).map(move |i| {
         let page = (long(index, (count + 1 + i) * 4)? & 0x3fffff) as usize;
-        doc.get(page.checked_mul(512)?..)?.get(..512)
+        page.checked_mul(512)
     })
 }
 
@@ -511,9 +584,14 @@ fn place(runs: usize, i: usize, para: bool) -> usize {
 /// What a page says about its run `i`, the properties of a paragraph behind the number of its style.
 /// Empty where it says nothing.
 pub(super) fn record(page: &[u8], i: usize, para: bool) -> Option<&[u8]> {
+    page.get(record_place(page, i, para)?)
+}
+
+/// Where that stands on the page.
+pub(super) fn record_place(page: &[u8], i: usize, para: bool) -> Option<Range<usize>> {
     let offset = *page.get(place(page[511].into(), i, para))? as usize * 2;
     if offset == 0 {
-        return Some(&[]);
+        return Some(0..0);
     }
     let mut record = page.get(offset..511)?;
     let mut len = take(&mut record, 1)?[0] as usize;
@@ -526,12 +604,19 @@ pub(super) fn record(page: &[u8], i: usize, para: bool) -> Option<&[u8]> {
             len * 2 - 1
         };
     }
-    take(&mut record, len)
+    let start = 511 - record.len();
+    (len <= record.len()).then_some(start..start + len)
 }
 
 impl Runs {
     /// A PlcfBte indexes 512-byte formatting pages by file offset.
-    pub fn read(doc: &[u8], index: &[u8], data: &[u8], para: bool) -> Option<Self> {
+    pub fn read(
+        doc: &[u8],
+        index: &[u8],
+        data: &[u8],
+        para: bool,
+        properties: Read,
+    ) -> Option<Self> {
         let mut runs = Vec::new();
         if index.is_empty() {
             return Some(Self(runs));
@@ -586,6 +671,16 @@ impl Runs {
         Some(Self(runs))
     }
 
+    /// The properties at a place of the stream, and where they end.
+    fn from(&self, at: usize) -> (Props, usize) {
+        let i = self.0.partition_point(|run| run.1 as usize <= at);
+        match self.0.get(i) {
+            Some(&(start, _, _)) if at < start as usize => (Props::default(), start as usize),
+            Some(&(_, end, run)) => (run, end as usize),
+            None => (Props::default(), usize::MAX),
+        }
+    }
+
     /// How many bytes from `fc` on have the same properties.
     pub fn rest(&self, fc: u32) -> usize {
         let i = self.0.partition_point(|&(_, end, _)| end <= fc);
@@ -599,12 +694,14 @@ impl Runs {
     }
 
     pub fn at(&self, fc: u32) -> Props {
+        self.run(fc).1
+    }
+
+    /// The same with the end of the run, if there is one.
+    pub fn run(&self, fc: u32) -> (Option<u32>, Props) {
         let i = self.0.partition_point(|&(_, end, _)| end <= fc);
-        self.0
-            .get(i)
-            .filter(|&&(start, _, _)| start <= fc)
-            .map(|r| r.2)
-            .unwrap_or_default()
+        let run = self.0.get(i).filter(|&&(start, _, _)| start <= fc);
+        run.map(|run| (Some(run.1), run.2)).unwrap_or_default()
     }
 }
 
@@ -720,6 +817,28 @@ pub(super) struct Withheld {
     pub conflict: bool,
 }
 
+/// How many of the next characters of this size stand before the first control character, `most` of
+/// them at most.
+pub(super) fn letters(text: &[u8], size: usize, most: usize) -> usize {
+    /// So many bytes are looked at together.
+    const STEP: usize = 32;
+    let text = &text[..text.len().min(most * size)];
+    let control = |unit: &[u8]| unit[0] < 32 && unit[1..].iter().all(|&byte| byte == 0);
+    let steps = text.as_chunks::<STEP>().0.iter();
+    let clear = steps.take_while(|step| match size {
+        1 => step.iter().fold(true, |clear, &byte| clear & (byte >= 32)),
+        _ => {
+            let units = step.as_chunks::<2>().0.iter();
+            units.fold(true, |clear, &unit| {
+                clear & (u16::from_le_bytes(unit) >= 32)
+            })
+        }
+    });
+    let clear = clear.count() * STEP;
+    let rest = text[clear..].chunks_exact(size);
+    clear / size + rest.take_while(|unit| !control(unit)).count()
+}
+
 /// Whether characters of this size hold more than white space.
 fn words(text: &[u8], size: usize) -> bool {
     text.chunks_exact(size).any(|u| {
@@ -784,9 +903,14 @@ pub(super) fn paragraphs(
     if text_len > doc.len().saturating_mul(2) {
         return None;
     }
-    let para = Runs::read(doc, part(doc, table, 0x102)?, data, true)?;
-    let chars = Runs::read(doc, part(doc, table, 0xfa)?, data, false)?;
-    let styles = styles(part(doc, table, 0xa2)?, true, properties)?;
+    // Most files have no white letters.
+    let read = match pale::may_hold(doc, table) {
+        true => looks,
+        false => properties,
+    };
+    let para = Runs::read(doc, part(doc, table, 0x102)?, data, true, read)?;
+    let chars = Runs::read(doc, part(doc, table, 0xfa)?, data, false, read)?;
+    let styles = styles(part(doc, table, 0xa2)?, true, read)?;
     let sed = part(doc, table, 0xca)?;
     let sections = sed.len().saturating_sub(4) / 16;
     let mut section = 1;
@@ -794,7 +918,7 @@ pub(super) fn paragraphs(
     let mut groups = Vec::new();
     while clx.first() == Some(&1) {
         let size = word(take(&mut clx, 3)?, 1)?;
-        groups.push(properties(take(&mut clx, size as usize)?)?);
+        groups.push(read(take(&mut clx, size as usize)?)?);
     }
     if take(&mut clx, 1)?[0] != 2 {
         return None;
@@ -812,9 +936,16 @@ pub(super) fn paragraphs(
     let mut instructions = 0;
     let runs = || chars.0.iter().map(|r| &r.2);
     let veiled = styles.iter().chain(&groups).chain(runs());
+    // Whether some letters are white, and stand on nothing but the paper where the text tells no other ground.
+    let mut prms = (0..pieces).map(|i| word(plc, (pieces + 1) * 4 + i * 8 + 6));
+    let white = |props: &Props| props.pale == Some(true);
+    let bare = (veiled.clone().any(white) || prms.any(|prm| prm == Some(pale::PIECE))) && {
+        let paragraphs = para.0.iter().map(|r| &r.2);
+        pale::bare(doc, table, veiled.clone().chain(paragraphs))
+    };
     // Where text that must leave the stream begins, at the earliest. The shared reader leaves
     // the deleted text of the body out, but not that of the other stories.
-    let from = if veiled.copied().any(Props::veiled) {
+    let from = if bare || veiled.copied().any(Props::veiled) {
         0
     } else if runs().any(|run| run.deleted == Some(true)) {
         stories.parts[0].1
@@ -854,7 +985,41 @@ pub(super) fn paragraphs(
         } else {
             from
         };
-        for j in 0..end.checked_sub(cp)? {
+        let count = end.checked_sub(cp)?;
+        let mut next_one = 0;
+        while next_one < count {
+            let j = next_one;
+            // Most characters are letters with which the text only goes on.
+            let pos = base as usize + j * width;
+            let kept = cp >= from && instructions == 0;
+            let mut until = doc.len();
+            let goes_on = if kept {
+                j > 0 && spans.last().is_some_and(|(range, ..)| range.end == pos)
+            } else if visible || instructions == 0 {
+                visible
+            } else {
+                // In a field's instruction, it counts only whether some of it is hidden.
+                hidden_text || {
+                    let (mut run, direct) = (extra, chars.from(pos));
+                    run.inherit(direct.0);
+                    until = until.min(direct.1);
+                    !run.excluded()
+                }
+            };
+            if goes_on {
+                let stop = if cp < from { due.min(from) } else { due };
+                let most = (count - j).min(stop.saturating_sub(cp));
+                let more = letters(doc.get(pos..until).unwrap_or_default(), width, most);
+                if more > 0 {
+                    if kept && let Some((range, ..)) = spans.last_mut() {
+                        range.end += more * width;
+                    }
+                    cp += more;
+                    next_one += more;
+                    continue;
+                }
+            }
+            next_one += 1;
             cp += 1;
             let fc = base.checked_add((j * width) as u32)?;
             let ch = doc.get(fc as usize..)?.get(..width)?;
@@ -908,9 +1073,9 @@ pub(super) fn paragraphs(
                 props.inherit(direct);
                 props.table = direct.table;
                 let style = extra.style.or(direct.style).unwrap_or_default();
-                if let Some(base) = styles.get(style as usize) {
-                    props.inherit(*base);
-                }
+                props.style = Some(style);
+                props.mark = fc;
+                props.inherit(Props::styled(&styles, style));
                 for (anchor, pos, piece, state) in pending.drain(..) {
                     let run = chars.at(pos).resolve(piece, props, &styles);
                     pictures.add(anchor, state.max(run.state()));
@@ -956,12 +1121,7 @@ pub(super) fn paragraphs(
                 for (range, size, piece) in spans.drain(..) {
                     let mut pos = range.start;
                     while pos < range.end {
-                        let i = chars.0.partition_point(|r| r.1 as usize <= pos);
-                        let (end, direct) = match chars.0.get(i) {
-                            Some(&(a, _, _)) if pos < a as usize => (a as usize, Props::default()),
-                            Some(&(_, b, run)) => (b as usize, run),
-                            None => (range.end, Props::default()),
-                        };
+                        let (direct, end) = chars.from(pos);
                         let end = end.min(range.end);
                         let run = direct.resolve(piece, props, &styles);
                         let special = run.special == Some(true);
@@ -994,8 +1154,26 @@ pub(super) fn paragraphs(
                                 }
                             }
                         } else {
-                            stretch = false;
-                            visible = visible || words(&doc[pos..end], size);
+                            let sunk = bare
+                                && run.sunk()
+                                && !special
+                                && !props.table
+                                && !matches!(kind, Part::Comment | Part::Box | Part::HeaderBox)
+                                && words(&doc[pos..end], size);
+                            if sunk && !scanned {
+                                uses = shared_bytes(plc, pieces, text_len, doc.len())?;
+                                scanned = true;
+                            }
+                            // Where the same bytes stand for other letters too, those may show.
+                            if sunk && (uses.is_empty() || !uses[pos..end].contains(&2)) {
+                                withheld.count += usize::from(!stretch);
+                                withheld.any = true;
+                                stretch = true;
+                                pale::blank(&mut doc[pos..end], size);
+                            } else {
+                                stretch = false;
+                                visible = visible || words(&doc[pos..end], size);
+                            }
                         }
                         pos = end;
                     }
@@ -1083,6 +1261,29 @@ pub(super) struct Piece {
     prm: u16,
 }
 
+impl Piece {
+    /// Where its characters stand in the stream.
+    pub fn bytes(&self) -> Range<usize> {
+        self.at..self.at + self.len * self.width
+    }
+
+    /// Whether it says nothing about the look of its characters itself.
+    pub fn plain(&self) -> bool {
+        self.prm == 0
+    }
+
+    /// One whose own properties do not matter.
+    pub fn new(cp: usize, at: usize, len: usize, width: usize) -> Self {
+        Self {
+            cp,
+            at,
+            len,
+            width,
+            prm: 0,
+        }
+    }
+}
+
 fn pieces(plc: &[u8], count: usize, text_len: usize) -> Option<Vec<Piece>> {
     let mut pieces = Vec::new();
     for i in 0..count {
@@ -1139,7 +1340,8 @@ impl Text {
         })
     }
 
-    fn find(&self, cp: usize) -> Option<(Piece, Range<usize>)> {
+    /// The piece with the character at a position of the text, and where that stands in the stream.
+    pub fn find(&self, cp: usize) -> Option<(Piece, Range<usize>)> {
         let i = self.pieces.partition_point(|p| p.cp + p.len <= cp);
         let piece = *self.pieces.get(i).filter(|p| p.cp <= cp)?;
         let at = piece.at + (cp - piece.cp) * piece.width;
@@ -1160,6 +1362,11 @@ impl Text {
         doc.get(place.clone())?;
         let shared = !self.uses.is_empty() && self.uses.get(place.clone())?.contains(&2);
         (!shared).then_some(place)
+    }
+
+    /// Whether some bytes of the stream stand for several characters.
+    pub fn shares(&self) -> bool {
+        !self.uses.is_empty()
     }
 
     /// The characters at some positions of the text.
@@ -1304,6 +1511,8 @@ struct OpenField {
 /// vanished-text blanking, and tracked deletions stay exact.
 pub(super) struct Fields<F> {
     stack: Vec<OpenField>,
+    /// How many of them have not come to their result.
+    codes: usize,
     /// How often the text uses each byte of the stream, up to 2 times, or nothing if none is used twice.
     count: F,
     uses: Option<Vec<u8>>,
@@ -1314,6 +1523,7 @@ impl<F: FnMut() -> Option<Vec<u8>>> Fields<F> {
     pub fn new(count: F) -> Self {
         Self {
             stack: Vec::new(),
+            codes: 0,
             count,
             uses: None,
             modified: false,
@@ -1323,6 +1533,7 @@ impl<F: FnMut() -> Option<Vec<u8>>> Fields<F> {
     /// No field goes on into the next text.
     pub fn end_story(&mut self) {
         self.stack.clear();
+        self.codes = 0;
     }
 
     /// Whether the next character stands in no field.
@@ -1349,30 +1560,33 @@ impl<F: FnMut() -> Option<Vec<u8>>> Fields<F> {
                     units: Vec::new(),
                     nested: None,
                 });
+                self.codes += 1;
             }
             0x14 => {
-                if let Some(top) = stack.last_mut() {
+                if let Some(top) = stack.last_mut().filter(|top| !top.in_result) {
                     top.in_result = true;
+                    self.codes -= 1;
                 }
             }
             0x15 => {
                 if let Some(field) = stack.pop()
                     && !field.in_result
-                    && stack.iter().all(|f| f.in_result)
-                    && field.slots.len() >= 2
                 {
-                    self.show(doc, &field)?;
+                    self.codes -= 1;
+                    if self.codes == 0 && field.slots.len() >= 2 {
+                        self.show(doc, &field)?;
+                    }
                 }
             }
             _ => {
-                let enclosing_visible =
-                    stack.len() <= 1 || stack[..stack.len() - 1].iter().all(|f| f.in_result);
-                if enclosing_visible
+                // The fields around the innermost one show what stands in it.
+                if self.codes == 1
                     && let Some(top) = stack.last_mut()
                     && !top.in_result
                 {
                     if top.slots.len() >= 65_536 {
                         top.in_result = true;
+                        self.codes = 0;
                     } else {
                         top.all_wide &= width == 2;
                         top.slots.push((at, width as u8));
@@ -1457,4 +1671,27 @@ pub(super) fn uses(mut places: Vec<Range<usize>>, len: usize) -> Option<Vec<u8>>
         uses[b] = (uses[b] + 1).min(2);
     }
     Some(uses)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::letters;
+
+    #[test]
+    fn letters_end_before_the_first_control_character_wherever_it_stands() {
+        for (size, letter) in [(1, &b"\x80"[..]), (2, b"\x07\x01")] {
+            for count in 0..80 {
+                for place in 0..=count {
+                    let mut text = letter.repeat(count);
+                    // At the last place there is none.
+                    if let Some(unit) = text.chunks_exact_mut(size).nth(place) {
+                        unit.fill(0);
+                        unit[0] = 31;
+                    }
+                    assert_eq!(letters(&text, size, count), place);
+                    assert_eq!(letters(&text, size, count / 2), place.min(count / 2));
+                }
+            }
+        }
+    }
 }

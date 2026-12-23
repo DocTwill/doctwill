@@ -12,10 +12,12 @@ from pathlib import Path
 import doctwill
 import xlsxwriter
 import xlwt
+from made_formulas import pdf as formula_pdf
 from test_convert import workbook
 from test_media_files import movie_deck, recording, tone
 from test_ocr_reading import page as scan_page
 from test_ocr_reading import scanned
+from test_pdf_math import page as formula_page
 from test_pdf_table_parts import make, site
 from test_powerbi import package as powerbi_package
 from test_powerbi import report as powerbi_report
@@ -24,6 +26,8 @@ ROOT = Path(__file__).resolve().parents[3]
 # Identify only examples that contact a provider. Keep this list narrow so new examples run.
 HOSTED = {
     ("ocr.md", 'ocr="gemini"'),
+    ("ocr.md", "max_concurrency=8"),
+    ("ocr.md", 'doubt["read"]'),
     ("ocr.md", "OCRAgent.from_provider("),
     ("video.md", 'video="openai"'),
     ("video.md", 'doctwill.Video("openai", execution="client")'),
@@ -88,6 +92,7 @@ def inputs(folder):
     make(folder / "report.pdf", first, second)
     shutil.copyfile(folder / "report.pdf", folder / "manual.pdf")
     (folder / "scan.pdf").write_bytes(scanned([scan_page("INVENTORY 78421")]))
+    formula_pdf(folder / "paper.pdf", formula_page())
     for directory in ("incoming", "inbox"):
         target = folder / directory
         target.mkdir()
@@ -139,6 +144,8 @@ def test_guides_run_as_written(tmp_path, monkeypatch):
             formula = scope["formula"]
             assert formula["sheet"] == "Costs" and formula["expression"].startswith("=")
             assert formula["cached"] and formula["words"]
+        if path.name == "formulas.md" and "doc" in scope:
+            assert r"$$S_n = \sum_{i=1}^n" in scope["doc"].content and scope["doc"].metadata["math"]["latex"]
         if path.name == "ocr.md" and "preview" in scope:
             assert scope["preview"].warnings
             assert scope["doc"].readings[0]["status"] == "read"

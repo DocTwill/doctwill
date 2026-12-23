@@ -786,6 +786,41 @@ def test_what_stands_between_the_halves_of_a_paragraph(tmp_path, others):
     assert sorted(outside.split()) == sorted(" ".join(text[name] for name in others).split())
 
 
+@pytest.mark.parametrize("gap", [16, 30, 48])
+def test_two_lists_below_titles_of_their_own_are_two(tmp_path, gap):
+    """Their entries begin in small letters and end without a stop."""
+    entries = ["a plan for the winter road", "a new bridge over the river", "a small harbour in the north"]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    for x, title in ((60, "What the town needs"), (240, "What the river gives")):
+        canvas.setFont("Times-Bold", 12)
+        canvas.drawString(x, 660, title)
+        canvas.setFont(FONT, 10)
+        for i, entry in enumerate(entries):
+            canvas.drawString(x, 660 - gap - 20 * i, entry)
+    canvas.save()
+    found = [block.strip("#* ") for block in blocks(tmp_path)]
+    second = found.index("What the river gives")
+    assert found[0] == "What the town needs"
+    assert " ".join(found[1:second]) == " ".join(found[second + 1 :]) == " ".join(entries)
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_two_heads_of_a_page_are_no_titles_of_two_lists(tmp_path, first):
+    """Another title stands between them and the text, which goes on in the next column."""
+    left, right = [*broken(WORDS), *broken(MORE)[:3]], [*broken(MORE)[3:], *broken(THIRD)]
+    heads = [(60, 790, "The river and the town"), (320, 790, "The winter of the flood")]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    texts = [(60, 764, ["What to read"], 12), (60, 740, left, 10), (320, 764, right, 10)]
+    heads = [(x, y, [head], 12) for x, y, head in heads]
+    for x, y, lines, size in [*heads, *texts] if first else [*texts, *heads]:
+        canvas.setFont(FONT, size)
+        for i, line in enumerate(lines):
+            canvas.drawString(x, y - 12 * i, line)
+    canvas.save()
+    found = [block.strip("#* ") for block in blocks(tmp_path)]
+    assert [text for text in found if text in (WORDS, MORE, THIRD)] == [WORDS, MORE, THIRD]
+
+
 def test_a_running_head_is_no_half_of_a_sentence(tmp_path):
     """The line before it ends in a small word, behind which a name can follow."""
     for room in range(230, 170, -1):
@@ -985,6 +1020,43 @@ def test_the_words_of_a_justified_line_stay_together(tmp_path, last):
     canvas.drawString(60, justified(canvas, y, lines), end)
     canvas.save()
     assert " ".join(blocks(tmp_path)) == " ".join([*(line for text in texts for line in text), LAST])
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [
+            "Electric cooling",
+            "fans afterwards",
+            "depend on the tem-",
+            "perature, how-",
+            "ever slowly it rises",
+        ],
+        ["opens afterwards from", 'inside with the "OFF" position', "key.", "Driver Door : every other one"]
+        + ["opens afterwards from", "outside."],
+        [
+            "Every slippery road needs a low",
+            "speed, wherever snow",
+            "lies.",
+            "ABS (or ESC-",
+            "units) stop a little later.",
+        ],
+    ],
+    ids=["two words", "three words", "end of a sentence"],
+)
+def test_a_narrow_justified_column_is_no_table(tmp_path, lines):
+    """Some of its lines have two or three words, far from each other, and others fill it by themselves. The last line of
+    a paragraph is short."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, 10)
+    full = max(canvas.stringWidth(line, FONT, 10) for line in lines)
+    for i, line in enumerate(lines):
+        room = 0 if line.endswith(".") else full - canvas.stringWidth(line, FONT, 10)
+        canvas.drawString(60, 740 - 12 * i, line, wordSpace=room / max(line.count(" "), 1))
+    canvas.save()
+    text = " ".join(blocks(tmp_path))
+    assert "|" not in text and "<t" not in text, text
+    assert text.replace("-", "").split() == " ".join(lines).replace("- ", "").replace("-", "").split(), text
 
 
 def test_the_first_line_below_a_title_can_be_justified(tmp_path):
@@ -1653,3 +1725,123 @@ def test_an_entry_whose_number_stands_apart(tmp_path):
         canvas.drawString(LEFT + 30, 760 - 16 * i, text)
     canvas.save()
     assert blocks(tmp_path) == [brief(f"{i} {text}") for i, text in enumerate(entries, 1)]
+
+
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "below a table"])
+@pytest.mark.parametrize("font", ["Courier", FONT])
+def test_a_typist_sets_two_blanks_behind_a_sentence(tmp_path, font, below):
+    """A line can end soon behind such a blank, with the first words of the next sentence."""
+    lines = [
+        "The ice broke at the upper mill in the night. The miller",
+        "went down to the gate with a lamp and found it open. No",
+        "one had closed it since the flood of the last spring. He",
+        "called his neighbours and asked them for all their ropes",
+        "and hooks, which they had kept dry in the old barn. Then",
+        "they pulled the largest piece out of the wheel by hand.",
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 740) - 30 if below else 740
+    canvas.setFont(font, 10)
+    for line in lines:
+        x = LEFT
+        for word in line.split():
+            canvas.drawString(x, y, word)
+            x += canvas.stringWidth(word) + (15 if word.endswith(".") else 7.5)
+        y -= 13
+    canvas.save()
+    assert blocks(tmp_path)[-1] == brief(" ".join(lines))
+
+
+@pytest.mark.parametrize(
+    ("numbers", "entries"),
+    [((38, 40, 42, 44, 54), True), ((5, 5, 9, 12, 13), True), ((1, 2, 3, 4, 5), False)],
+    ids=["pages", "two on a page", "numbers of lines"],
+)
+def test_the_number_of_a_page_begins_an_entry_of_contents(tmp_path, numbers, entries):
+    """The longest line fills its column. The numbers of the lines of a text grow by one each."""
+    titles = [
+        "The mill",
+        "The flood of the last spring and its cost",
+        "The wheel and its stones",
+        "What the river gives",
+        "Names",
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, 13)
+    for i, (number, title) in enumerate(zip(numbers, titles, strict=True)):
+        canvas.drawString(72, 700 - 16 * i, str(number))
+        canvas.drawString(108, 700 - 16 * i, title)
+    canvas.save()
+    text = doctwill.load(tmp_path / "a.pdf").content.strip()
+    found = [part for part in text.split("\n\n") if part[0].isdigit()]
+    assert (len(found) == len(titles)) == entries, text
+
+
+def test_a_sentence_can_end_with_a_number_in_brackets(tmp_path):
+    """The number of another place that a line begins with does not make a list of the two."""
+    lines = [
+        "The miller wrote down what the wheel needs in a wet year, as we saw in",
+        "(2) above. In a dry year it needs less. The brook then turns it with half",
+        "of its water, which is why the brothers changed its stones, as shown in",
+        "(3).",
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, 10)
+    for i, line in enumerate(lines):
+        canvas.drawString(72, 700 - 12 * i, line)
+    canvas.save()
+    assert doctwill.load(tmp_path / "a.pdf").content.strip() == " ".join(lines)
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        [
+            "(7) broker or dealer in securities",
+            "(8) banking or thrift institution",
+            "(9) trust company",
+            "(10) accountant or accounting firm",
+            "(11) lawyer or law firm",
+        ],
+        ["(1) Less than $5,000", "(2) $5,000 - $10,000", "(3) $11,000 - $20,000", "(4) $21,000"],
+    ],
+    ids=["words", "amounts"],
+)
+def test_items_with_their_numbers_in_brackets_are_apart(tmp_path, items):
+    """None is the value of the one above it, also if no word stands behind its number."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, 10)
+    for i, item in enumerate(items):
+        canvas.drawString(72, 700 - 12 * i, item)
+    canvas.save()
+    text = doctwill.load(tmp_path / "a.pdf").content
+    assert [line for line in text.split("\n") if line] == items
+
+
+def test_the_numbers_beside_the_lines_of_a_law_are_no_pages(tmp_path):
+    """The scan has lost some of them, so they do not grow by one each."""
+    lines = broken(f"{WORDS} {MORE}", 380)
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, 10)
+    for i, line in enumerate(lines):
+        if i not in (2, 4):
+            canvas.drawString(72, 700 - 14 * i, str(14 + i))
+        canvas.drawString(100, 700 - 14 * i, line)
+    canvas.save()
+    text = doctwill.load(tmp_path / "a.pdf").content.strip()
+    assert "\n\n" not in text, text
+
+
+@pytest.mark.parametrize("line", ["26 April 2021", "3760 Mill Street, Suite 100", "$750.00"])
+def test_a_title_takes_no_line_with_a_number_below_it(tmp_path, line):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica-Bold", 16)
+    canvas.drawString(72, 740, "The mill and its wheels")
+    canvas.setFont("Helvetica", 10)
+    canvas.drawString(72, 718, line)
+    for i, text in enumerate(simpleSplit(WORDS, "Helvetica", 10, 440)):
+        canvas.drawString(72, 690 - 12 * i, text)
+    canvas.save()
+    title, below, words = doctwill.load(tmp_path / "a.pdf").content.strip().split("\n\n")
+    assert title.lstrip("# ") == "The mill and its wheels"
+    assert (below, words) == (line, WORDS)

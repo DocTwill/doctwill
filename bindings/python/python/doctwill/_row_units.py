@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 
 from ._convert import DEFAULT_SIZE
-from ._index import passage, shared, unsigned
+from ._index import figures, passage, projections, unlinked, unsigned
 from ._native import _table_values, _typed_scripts
 from ._units import NAMES, UNIT, counter, units
 from .structure import rule_names
@@ -20,6 +20,8 @@ def separate_tables(packets):
     The passage index stays compact. Search a row with its values only when the usual
     projection would make the entire table indistinguishable from another one.
     """
+    if sum(packet.get("kind") == "table" for packet in packets) < 2:
+        return
     groups = {}
     for table in _small(packets):
         groups.setdefault(table.index, []).append(table)
@@ -78,11 +80,12 @@ def _small(packets):
     found, beside = [], []
     for packet in packets:
         if packet.get("kind") == "table" and len(packet["text"]) <= _SHORT and packet._units is None:
-            place = shared(packet)
-            if place is None:
+            places = figures(packet)
+            if not places:
                 found.append(packet)
-            elif not packet._lettering:
-                beside.append((packet, place))
+            elif len(places) == 1 and not packet._lettering:
+                # No table that shares its passage with others has the index text of another one (`_beside`).
+                beside.append((packet, places[0]))
     for packet in found:
         # Only a complete table with a single source can give every row that same citation.
         ids = [e["id"] for e in packet["evidence"]]
@@ -94,12 +97,19 @@ def _small(packets):
         )
     if not beside:
         return
-    # The units of a table beside text are cut only where another table has the same columns.
-    names = Counter(rule_names(p["text"]) for p in found)
-    names.update(rule_names(p["text"][slice(*place)]) for p, place in beside)
-    for packet, (a, b) in beside:
-        text, header = packet["text"], rule_names(packet["text"][a:b])
-        pieces = units(packet) if header and names[header] > 1 else ()
+    # The units of a table beside text are cut only where another table has the same columns, and rows with the same
+    # words for the search.
+    tables = [(p, p["text"]) for p in found] + [(p, p["text"][slice(*place)]) for p, place in beside]
+    names = [rule_names(text) for _, text in tables]
+    often = Counter(names)
+    words = [
+        _words(*table) if header and often[header] > 1 else None
+        for table, header in zip(tables, names, strict=True)
+    ]
+    often = Counter(filter(None, words))
+    for (packet, (a, b)), said in zip(beside, words[len(found) :], strict=True):
+        text = packet["text"]
+        pieces = units(packet) if often[said] > 1 else ()
         for k, (index, start, end, ids, heading) in enumerate(pieces):
             if not (start <= a and b <= end):
                 continue
@@ -118,6 +128,12 @@ def _small(packets):
                 pieces[:k],
                 pieces[k + 1 :],
             )
+
+
+def _words(packet, text):
+    """What the search reads of the rows of a table, which is the same in two units that read alike."""
+    rows = "\n".join(line for line in text.split("\n") if line.startswith("|"))
+    return projections(packet)[1](unlinked(rows))
 
 
 def _tied(group):

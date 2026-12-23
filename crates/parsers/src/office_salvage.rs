@@ -72,6 +72,7 @@ pub(super) fn again(
     next.doc.metadata.size_bytes = meta.size_bytes;
     next.table_style = out.table_style;
     next.include_table_cells = out.include_table_cells;
+    next.plain_cells = out.plain_cells;
     next.doc.warnings.extend(out.doc.warnings.drain(..before));
     let settled = message.is_none();
     if let Some(message) = message {
@@ -85,6 +86,7 @@ pub(super) fn again(
         fresh.book = Some(crate::workbook::Book::new(out.limits.max_output_bytes));
     }
     fresh.settled = true;
+    fresh.plain = session.plain;
     if !settled {
         fresh.incomplete = true;
         fresh.recovered = Some(copy.clone());
@@ -1019,6 +1021,7 @@ mod tests {
             frame: None,
             same_as: None,
             reason: None,
+            found: Default::default(),
         };
         out.doc.readings.push(reading.clone());
         assert!(fresh(&out, &session));

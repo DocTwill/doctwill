@@ -1,22 +1,30 @@
 //! Byte signatures are the only way in. A page owns its pixels, so a long
 //! TIFF can be processed a page at a time, including after a damaged page.
+mod archive;
 mod container;
+mod dicom;
 mod gdi;
 mod identify;
+mod jpeg;
+mod jpeg_ls;
 mod legacy;
+mod light;
 mod modern;
 mod opaque;
 mod patches;
 pub(crate) mod png;
 mod svg;
+mod texture;
 mod tiff;
 mod vector;
+mod workstation;
 pub(crate) use gdi::Words;
-pub(crate) use identify::identify;
+pub(crate) use identify::{foreign, identify};
 pub(crate) use opaque::opaque;
 
 use crate::{picture::check, route};
 use doctwill_core::{Error, Format, Limits, Result, invalid, quietly};
+use doctwill_pdf::decoders::Jbig2File;
 use image::{
     DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation,
 };
@@ -46,6 +54,10 @@ pub(crate) struct Pages<'a> {
     kind: Format,
     limits: Limits,
     directories: std::vec::IntoIter<u64>,
+    /// Where the pages of a DCX file begin
+    starts: Vec<u64>,
+    /// The pages of a JBIG2 file
+    dots: Option<Jbig2File>,
     work: tiff::Work,
     pub more: bool,
 }
@@ -81,18 +93,29 @@ pub(crate) fn decode_at<'a>(
     } else {
         Cow::Borrowed(bytes)
     };
-    let kind =
-        identify(&data).ok_or_else(|| Error::Unsupported("unknown picture signature".into()))?;
+    let kind = identify(&data).ok_or_else(|| {
+        let name = foreign(&data).unwrap_or("unknown picture signature");
+        Error::Unsupported(name.into())
+    })?;
     if compressed && !matches!(kind, Format::Emf | Format::Wmf | Format::Svg) {
         return Err(invalid("not a compressed drawing"));
     }
     if limits.max_entries == 0 {
         return Err(Error::Limit("max_entries", 0));
     }
+    let mut dots = None;
     let (offsets, more) = if kind == Format::Tiff {
         tiff::pages(bytes, limits.max_entries)?
+    } else if kind == Format::Jbig2 {
+        let file = quietly(|| Jbig2File::open(bytes, limits.max_pixels))
+            .unwrap_or_else(|_| Err(doctwill_pdf::Error::Image("the decoder panicked".into())))
+            .map_err(|error| invalid(format!("Cannot read a JBIG2 picture: {error}")))?;
+        let count = file.count();
+        let most = count.min(limits.max_entries);
+        dots = Some(file);
+        ((0..most as u64).collect(), count > most)
     } else {
-        (vec![0], false)
+        archive::dcx(bytes, limits.max_entries).unwrap_or((vec![0], false))
     };
     if offsets.is_empty() {
         return Err(invalid("TIFF has no readable directory"));
@@ -102,7 +125,13 @@ pub(crate) fn decode_at<'a>(
         dpi,
         kind,
         limits: *limits,
+        starts: if kind == Format::Pcx {
+            offsets.clone()
+        } else {
+            Vec::new()
+        },
         directories: offsets.into_iter(),
+        dots,
         work: tiff::Work::new(limits),
         more,
     })
@@ -147,15 +176,31 @@ pub(crate) fn may_say(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x1f, 0x8b, 8]) || is_metafile(bytes)
 }
 
+/// How a picture stands in its document.
+#[derive(Clone, Copy)]
+pub(crate) struct Stand {
+    /// The part of it that shows.
+    pub crop: Option<crate::office_cut::Crop>,
+    /// What lies below it is surely dark, so white letters show without a ground of their own.
+    pub dark: bool,
+}
+
+impl From<Option<crate::office_cut::Crop>> for Stand {
+    fn from(crop: Option<crate::office_cut::Crop>) -> Self {
+        Self { crop, dark: false }
+    }
+}
+
 /// The text that a picture holds itself, for a reader without OCR: only an EMF
 /// or a WMF, compressed or not, says it. Nothing for other pictures, nor for a
 /// metafile that only wraps a bitmap. A crop leaves the words of the part that is left.
 pub(crate) fn said(
     bytes: &[u8],
     limits: &Limits,
-    crop: Option<crate::office_cut::Crop>,
+    stand: impl Into<Stand>,
 ) -> Result<Option<(Format, Said)>> {
     use std::io::Read;
+    let stand = stand.into();
     if bytes.len() > limits.max_media_bytes {
         return Err(Error::Limit("max_media_bytes", limits.max_media_bytes));
     }
@@ -176,7 +221,7 @@ pub(crate) fn said(
         Some(kind @ (Format::Emf | Format::Wmf)) if bitmap_in_emf(data).is_none() => kind,
         _ => return Ok(None),
     };
-    let drawn = quietly(|| gdi::words(data, limits, kind == Format::Emf, crop))
+    let drawn = quietly(|| gdi::words(data, limits, kind == Format::Emf, stand))
         .unwrap_or_else(|_| Err(invalid("the metafile reader panicked")))?;
     Ok(Some((
         kind,
@@ -199,10 +244,18 @@ impl Iterator for Pages<'_> {
         Some(
             quietly(|| {
                 if self.kind == Format::Tiff {
-                    tiff::page(&self.data, dir, &self.limits, &mut self.work)
-                } else {
-                    page(self.kind, &self.data, &self.limits, self.dpi)
+                    return tiff::page(&self.data, dir, &self.limits, &mut self.work);
                 }
+                if let Some(file) = &self.dots {
+                    let (w, h, dots) = file.page(dir as usize);
+                    let image = workstation::from_bytes(w, h, 1, dots)?;
+                    return Ok(Page::new(image, Orientation::NoTransforms));
+                }
+                // Only the pages of a DCX file begin behind its start. Each ends where another begins.
+                let next = self.starts.iter().filter(|&&start| start > dir).min();
+                let end = next.map_or(self.data.len(), |&next| next as usize);
+                let data = &self.data[dir as usize..end];
+                page(self.kind, data, &self.limits, self.dpi)
             })
             .unwrap_or_else(|_| Err(invalid("the decoder panicked")))
             .map_err(|err| match err {
@@ -216,7 +269,9 @@ impl Iterator for Pages<'_> {
 
 fn page(kind: Format, bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result<Page> {
     use Format::*;
-    let im = match kind {
+    let map = (kind == Pnm).then(|| workstation::floats(bytes)).flatten();
+    let mut im = match kind {
+        Pnm if map.is_some() => light::floats(&map.unwrap(), limits)?,
         Avif => return modern::avif(bytes, limits),
         Heic => modern::heic(bytes, limits)?,
         Jxr => return modern::xr(bytes, limits),
@@ -236,6 +291,31 @@ fn page(kind: Format, bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result
         Psd => legacy::psd(bytes, limits)?,
         Eps => return legacy::eps(bytes, limits),
         Pict => legacy::pict(bytes, limits)?,
+        Sgi => workstation::sgi(bytes, limits)?,
+        Ras => workstation::sun(bytes, limits)?,
+        Xbm => workstation::xbm(bytes, limits)?,
+        Xpm => workstation::xpm(bytes, limits)?,
+        Xwd => workstation::xwd(bytes, limits)?,
+        Wbmp => workstation::wbmp(bytes, limits)?,
+        Qoi => workstation::qoi(bytes, limits)?,
+        Hdr => light::hdr(bytes, limits)?,
+        Exr => light::exr(bytes, limits)?,
+        Dpx => light::dpx(bytes, limits)?,
+        Cin => light::cineon(bytes, limits)?,
+        Fits => light::fits(bytes, limits)?,
+        Dds => texture::dds(bytes, limits)?,
+        Iff => archive::iff(bytes, limits)?,
+        Gem => archive::gem(bytes, limits)?,
+        Pix => archive::pix(bytes, limits)?,
+        Pgx => archive::pgx(bytes, limits)?,
+        Pic => archive::pictor(bytes, limits)?,
+        Pcd => return archive::photo_cd(bytes, limits),
+        Cals => return archive::cals(bytes, limits),
+        Dcm => return dicom::read(bytes, limits),
+        Png if matches!(bytes[0], 0x8a | 0x8b) => {
+            let (kind, first) = archive::first_of_network(bytes)?;
+            return page(kind, &first, limits, dpi);
+        }
         Emf | Wmf => {
             if let Some(data) = bitmap_in_emf(bytes) {
                 return dib(data, limits);
@@ -258,7 +338,24 @@ fn page(kind: Format, bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result
         }
     };
     check(limits, im.width(), im.height())?;
+    if matches!(kind, Sgi | Qoi | Exr | Dpx | Dds) {
+        uncovered(&mut im);
+    }
     Ok(Page::new(im, Orientation::NoTransforms))
+}
+
+/// Some programs leave zeros in the fourth part of each pixel. A picture without any cover would be an
+/// empty page, so it is shown as if it had none of these parts.
+fn uncovered(im: &mut DynamicImage) {
+    let (samples, size) = match im {
+        DynamicImage::ImageRgba8(im) => (im.as_mut(), 4),
+        DynamicImage::ImageLumaA8(im) => (im.as_mut(), 2),
+        _ => return,
+    };
+    if samples.iter().skip(size - 1).step_by(size).all(|&v| v == 0) {
+        let covers = samples.iter_mut().skip(size - 1).step_by(size);
+        covers.for_each(|v| *v = 255);
+    }
 }
 
 /// A decoder that calls itself for each level that a file describes can need more than the 2 MiB of an
@@ -389,6 +486,15 @@ fn raster(bytes: &[u8], format: ImageFormat, limits: &Limits) -> Result<Page> {
         return Ok(Page::new(image.into(), Orientation::NoTransforms));
     }
     if format == ImageFormat::Jpeg {
+        if jpeg::rare(bytes) {
+            let samples = jpeg::samples(bytes, limits)?;
+            let short = samples.short;
+            let mut page = Page::new(samples.picture()?, Orientation::NoTransforms);
+            if short {
+                page.warnings.push(crate::media::EARLY_JPEG.into());
+            }
+            return Ok(page);
+        }
         let (w, h) = doctwill_pdf::decoders::jpeg_dimensions(bytes).map_err(invalid)?;
         check(limits, w, h)?;
     }
@@ -524,15 +630,6 @@ fn bitmap_in_emf(bytes: &[u8]) -> Option<&[u8]> {
         return None;
     }
     Some(dib)
-}
-
-pub(crate) fn pdf_jpeg(bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
-    if bytes.len() > limits.max_media_bytes {
-        return Err(Error::Limit("max_media_bytes", limits.max_media_bytes));
-    }
-    quietly(|| raster(bytes, ImageFormat::Jpeg, limits))
-        .map_err(|_| invalid("JPEG decoder panicked"))?
-        .map(|p| p.image)
 }
 
 /// GIF logical screen and first frame each cause an allocation. No later

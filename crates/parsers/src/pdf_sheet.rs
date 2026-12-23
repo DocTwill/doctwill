@@ -1,12 +1,12 @@
 //! Positioned lines and drawn boxes of one PDF page. Rules that compare pages
 //! or look for captions read this view. It never changes the extracted text.
 use doctwill_pdf::{
-    elements::{PathContent, PathOperation},
+    elements::{LineCap, PathContent, PathOperation},
     layout::TextSpan,
     structure::McidScope,
 };
 use serde_json::{Value, json};
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 /// Pages beyond these sizes are drawings or damaged. They give no evidence.
 const MAX_SPANS: usize = 12_000;
@@ -94,7 +94,7 @@ pub struct Frame {
     /// From the top of the page to its bottom.
     pub lines: Vec<Line>,
     pub boxes: Vec<Area>,
-    edges: [OnceCell<Vec<Area>>; 2],
+    edges: [OnceLock<Vec<Area>>; 2],
 }
 
 /// A glyph without text on a line of the page.
@@ -136,6 +136,8 @@ pub struct Sheet {
     pub blanks: Vec<Blank>,
     /// The runs that are not level, from the bottom up. None where most of the page is set so.
     aslant: Vec<Aslant>,
+    /// Its upright lines that are drawn as level strokes, which are in no frame.
+    strokes: Vec<Area>,
 }
 
 /// A run that is set sideways or aslant.
@@ -201,6 +203,26 @@ fn drawn(paths: &[PathContent]) -> Vec<Area> {
         }
     }
     out
+}
+
+/// The upright lines that are drawn as level strokes: shorter than their pen is wide.
+fn strokes(paths: &[PathContent]) -> Vec<Area> {
+    let wide = |path: &&PathContent| {
+        path.stroke_color.is_some() && path.line_cap == LineCap::Butt && path.stroke_width > THIN
+    };
+    let stroke = |path: &PathContent| {
+        let (pen, half) = (path.stroke_width, path.stroke_width / 2.);
+        let level = move |a: &Area| a.height() < 0.6 && a.width() < pen;
+        let across = move |a: Area| Area {
+            y0: a.y0 - half,
+            y1: a.y1 + half,
+            ..a
+        };
+        let drawn = drawn(std::slice::from_ref(path));
+        drawn.into_iter().filter(level).map(across)
+    };
+    let strokes = paths.iter().filter(wide).flat_map(stroke);
+    strokes.take(MAX_BOXES).collect()
 }
 
 /// Drawn borders between two cells, sorted by position.
@@ -465,10 +487,11 @@ impl Sheet {
         paths: &[PathContent],
         turned: bool,
     ) -> Self {
-        let (mut frames, mut tilted) = (Vec::new(), Vec::new());
+        let (mut frames, mut tilted, mut across) = (Vec::new(), Vec::new(), Vec::new());
         if spans.len() <= MAX_SPANS && width.is_finite() && height.is_finite() {
             tilted = aslant(spans, turned);
             let boxes = drawn(paths);
+            across = strokes(paths);
             for turn in [0, 90, 270] {
                 let count = spans.iter().filter(|s| quarter(s, turned) == turn).count();
                 // A few sideways words are a margin note or an axis title.
@@ -485,6 +508,7 @@ impl Sheet {
             frames,
             blanks: blanks.to_vec(),
             aslant: tilted,
+            strokes: across,
         }
     }
 
@@ -508,8 +532,17 @@ impl Sheet {
     /// each other make one edge, as do the pieces of a line, with up to `gap`
     /// points between them.
     pub fn sides(&self, gap: f32, lines: bool) -> Vec<Area> {
-        let mut out = Vec::new();
         let drawn = self.boxes().iter().filter(|b| !lines || b.width() <= THIN);
+        Self::joined(drawn, gap)
+    }
+
+    /// The same edges of lines and boxes, and lines that are drawn as level strokes.
+    pub fn columns(&self, gap: f32) -> Vec<Area> {
+        Self::joined(self.boxes().iter().chain(&self.strokes), gap)
+    }
+
+    fn joined<'a>(drawn: impl Iterator<Item = &'a Area>, gap: f32) -> Vec<Area> {
+        let mut out = Vec::new();
         let drawn: Vec<Area> = drawn.copied().collect();
         for level in borders(&drawn).chunk_by_mut(|a, b| b.x0 - a.x0 < 1.5) {
             level.sort_by(|a, b| b.y1.total_cmp(&a.y1));
@@ -540,6 +573,36 @@ impl Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_drawn_as_wide_strokes_parts_columns_and_no_cells() {
+        let stroke = |y: f32, pen: f32| {
+            let mut path = PathContent::line(300., y, 300.4, y);
+            path.stroke_width = pen;
+            path
+        };
+        // Two pieces of a line below each other, a short underline of an ordinary pen, and a dot.
+        let paths = [
+            stroke(700., 40.),
+            stroke(640., 80.),
+            stroke(300., 1.),
+            stroke(200., 5.),
+        ];
+        let span = TextSpan {
+            text: "Text".into(),
+            bbox: doctwill_pdf::geometry::Rect::new(60., 700., 20., 10.),
+            font_size: 10.,
+            ..Default::default()
+        };
+        let sheet = Sheet::new(1, (612., 792.), &[span], &[], &paths, false);
+        let columns = sheet.columns(2.);
+        let ends: Vec<_> = columns
+            .iter()
+            .map(|side| (side.x0, side.y0, side.y1))
+            .collect();
+        assert_eq!(ends, [(300., 600., 720.)]);
+        assert_eq!(sheet.sides(2., false), []);
+    }
 
     #[test]
     fn a_run_ends_behind_its_last_visible_letter() {

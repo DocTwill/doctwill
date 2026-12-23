@@ -575,16 +575,22 @@ fn open_ends(h: &[Edge], v: &[Edge], texts: &Texts, sheet: &Range<f32>) -> Vec<E
 // Journals leave the outer sides of a grid open. The rules at the top and at
 // the bottom then end at the same place beyond the last vertical rule, and
 // the column between them has its own text.
-fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> Vec<Edge> {
+//
+// The first rows can name several columns up to the side: the rule at the edge begins below these
+// names, and another one goes on beside them. Whether a side is one behind such names. Then the
+// rules at the top and at the bottom are enough for the other side, if it has one text in each row:
+// the rows are only drawn beside their labels.
+fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> (Vec<Edge>, bool) {
     let (xs, ys) = (axes(v), axes(h));
+    let (mut sides, mut named) = (vec![], false);
     let (Some((&left, &right)), &[low, .., top]) = (xs.first().zip(xs.last()), &ys[..]) else {
-        return vec![];
+        return (sides, named);
     };
     if ys.len() * h.len() > 4_000_000 {
-        return vec![];
+        return (sides, named);
     }
-    let mut sides = vec![];
-    for (inner, sign) in [(left, -1.), (right, 1.)] {
+    let mut close = |inner: f32, sign: f32, named: &mut bool| {
+        let alone = *named;
         // Distances grow outwards on both sides.
         let reach = |y: f32| {
             let rules = h.iter().filter(|e| (e.axis - y).abs() < 1.5);
@@ -594,22 +600,37 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> Vec<Edge> {
         };
         let outer = reach(top);
         let level = |y: f32| (reach(y) - outer).abs() < 1.5;
-        let whole = v
-            .iter()
-            .any(|e| (e.axis - inner).abs() < 1.5 && e.lo < low + 3. && e.hi > top - 3.);
+        let up = |e: &&Edge| e.lo < low + 3.;
+        let end = v.iter().filter(up).filter(|e| (e.axis - inner).abs() < 1.5);
+        let end = end.map(|e| e.hi).fold(f32::MIN, f32::max);
+        let below = ys.partition_point(|y| *y < end - 3.);
+        let names = ys.len() - 1 - below.min(ys.len() - 1);
+        let whole = end > top - 3.;
+        let behind_names = || {
+            (ys.get(below)).is_some_and(|y| (y - end).abs() < 3. && level(*y))
+                && names < below
+                && v.iter().filter(up).any(|e| e.hi > top - 3.)
+        };
         let own = |p: &Point| {
             let x = p.x * sign;
             inner * sign < x && x < outer && low < p.y && p.y < top
         };
-        if whole
+        let held = || (texts.all().iter()).filter(|(p, s)| own(p) && !s.text.trim().is_empty());
+        let labels = || {
+            let mut runs: Vec<_> = held().map(|(_, s)| (s.bbox, s.font_size)).collect();
+            runs.sort_by(|(a, _), (b, _)| b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x)));
+            runs.windows(2).all(|pair| {
+                let [(a, em), (b, _)] = [pair[0], pair[1]];
+                let apart = (b.x - a.x - a.width).max(a.x - b.x - b.width);
+                (a.y - b.y).abs() > 0.5 * em || apart < em
+            })
+        };
+        let inside = || ys[1..ys.len() - 1].iter().any(|y| level(*y));
+        if (whole || behind_names())
             && outer > inner * sign + 6.
             && level(low)
-            && ys[1..ys.len() - 1].iter().any(|y| level(*y))
-            && (texts.all().iter())
-                .filter(|(p, s)| own(p) && !s.text.trim().is_empty())
-                .take(2)
-                .count()
-                == 2
+            && held().take(2).count() == 2
+            && (inside() || alone && labels())
         {
             let side = behind(texts.all(), (inner * sign, outer), sign, (low, top));
             sides.push(Edge {
@@ -617,9 +638,18 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> Vec<Edge> {
                 lo: low,
                 hi: top,
             });
+            *named |= !whole;
+            return true;
         }
+        false
+    };
+    let closed = close(left, -1., &mut named);
+    let other = close(right, 1., &mut named);
+    if named && closed != other {
+        let (inner, sign) = if other { (left, -1.) } else { (right, 1.) };
+        close(inner, sign, &mut named);
     }
-    sides
+    (sides, named)
 }
 
 /// Where the side of a column stands that the rules leave open. A line that begins in the column can run
@@ -724,6 +754,36 @@ fn open_corners(
     closed
 }
 
+/// Draws the right side of the first rows where only these have none. A name over several columns is
+/// often set without the rule behind it, which leaves the last name of its row open: the level rules
+/// above and below go on to the side and end there, and a rule within the row parts the name from the
+/// one before it.
+fn open_names(h: &[Edge], v: &mut Vec<Edge>, xs: &[f32], ys: &[f32]) {
+    let (nr, nc) = (ys.len() - 1, xs.len() - 1);
+    let middle = |at: &[f32], k: usize| (at[k] + at[k + 1]) / 2.;
+    let side = |v: &[Edge], c: usize, r: usize| drawn(v, xs[c], middle(ys, r));
+    let open = (0..nr).take_while(|r| !side(v, nc, *r)).count();
+    let ends = || h.iter().all(|e| e.hi < xs[nc] + 6.);
+    if open == 0 || nr < open + 2 || !(open..nr).all(|r| side(v, nc, r)) || !ends() {
+        return;
+    }
+    let several = |r: usize| {
+        let from = (1..nc).rev().find(|c| side(v, *c, r));
+        from.is_some_and(|from| {
+            let level =
+                |c: usize| drawn(h, ys[r], middle(xs, c)) && drawn(h, ys[r + 1], middle(xs, c));
+            from + 1 < nc && (from..nc).all(level)
+        })
+    };
+    if (0..open).all(several) {
+        v.push(Edge {
+            axis: xs[nc],
+            lo: ys[open],
+            hi: ys[0],
+        });
+    }
+}
+
 fn build(
     frame: &Frame,
     texts: &Texts,
@@ -735,7 +795,8 @@ fn build(
     let (mut h, mut v) = (single(&frame.level), single(&frame.upright));
     let mut assumed = axes(&v).len() == 1 || axes(&h).len() < 3;
     h.extend(open_ends(&h, &v, texts, sheet));
-    v.extend(open_sides(&h, &v, texts));
+    let (sides, named) = open_sides(&h, &v, texts);
+    v.extend(sides);
     let mut v = stacked::cut(v, &frame.titles);
     let xs = axes(&v);
     let mut ys = axes(&h);
@@ -762,6 +823,7 @@ fn build(
         return None;
     }
     assumed |= open_corners(&mut h, &mut v, &xs, &ys, texts);
+    open_names(&h, &mut v, &xs, &ys);
     let grid = Grid::of(&h, &v, &xs, &ys);
     let mut anchors: Vec<Option<(usize, usize)>> = vec![None; nr * nc];
     let mut merges = vec![];
@@ -881,6 +943,8 @@ fn build(
             .any(|c| c.len() > 1 && c.iter().all(|l| subrows::amount(&l.text())));
     let mut fields = fields.into_iter();
     let mut boundaries = vec![0];
+    // Whether a grid whose names show its side joins columns, or rows at its end.
+    let mut joined = false;
     let mut groups = Vec::new();
     for (r, shared) in shared.into_iter().enumerate() {
         let lines: Vec<_> = fields.by_ref().take(nc).collect();
@@ -912,6 +976,11 @@ fn build(
             }
             values.extend(split.rows);
         } else {
+            let joins = || {
+                lines.iter().any(|cell| inner::values_beside(cell))
+                    || r + 1 == nr && inner::several(&lines)
+            };
+            joined |= named && joins();
             values.push(lines.into_iter().map(paint::lines_text).collect());
         }
         boundaries.push(values.len());
@@ -924,16 +993,21 @@ fn build(
         m.row = boundaries[start] + 1;
     }
     merges.extend(groups);
-    let filled = values.iter().filter(|r| r.iter().any(|v| !v.is_empty()));
-    let filled = filled.count();
+    // How many rows have so many texts at least. A line that goes on with a field above it can stand
+    // here in a row of its own.
+    let filled = |least: usize| {
+        let texts = |r: &&Vec<String>| r.iter().filter(|v| !v.is_empty()).count();
+        values.iter().filter(|r| texts(r) >= least).count()
+    };
     if let Some(found) = painted
         && let width = found.fields[0].len()
-        && found.rows >= filled
         && width >= columns
-        && (found.rows > filled || width > columns)
+        && (found.rows > filled(1) || width > columns && found.rows >= filled(2))
         && found.rows * width <= limit.min(50_000)
     {
         (values, merges) = (found.fields, found.merges);
+    } else if joined {
+        return None;
     }
     if values.iter().flatten().filter(|s| !s.is_empty()).count() < 3 {
         return None;
@@ -1112,6 +1186,65 @@ mod tests {
             }
         }
         assert!(drawn_places.iter().all(|n| *n > 1000), "{drawn_places:?}");
+    }
+    /// Rules at some places, each from `lo` to `hi`.
+    fn rules(places: &[(f32, f32, f32)]) -> Vec<Edge> {
+        let rule = |&(axis, lo, hi): &(f32, f32, f32)| Edge { axis, lo, hi };
+        places.iter().map(rule).collect()
+    }
+    #[test]
+    fn the_last_name_over_several_columns_ends_at_the_side() {
+        // Five columns and six rows. The rules within the first row end at 60.
+        let h: Vec<_> = (0..7).map(|n| (n as f32 * 10., 0., 100.)).collect();
+        let v = [
+            (0., 60.),
+            (20., 60.),
+            (40., 50.),
+            (60., 60.),
+            (80., 50.),
+            (100., 50.),
+        ];
+        let v = v.map(|(x, top)| (x, 0., top));
+        let sides = |h: &[(f32, f32, f32)], v: &[(f32, f32, f32)]| {
+            let (h, mut v) = (rules(h), rules(v));
+            let (xs, mut ys) = (axes(&v), axes(&h));
+            ys.reverse();
+            open_names(&h, &mut v, &xs, &ys);
+            drawn(&v, 100., 55.)
+        };
+        assert!(sides(&h, &v));
+        // The last field of the row is no wider than the column below it.
+        let mut own = v;
+        own[4].2 = 60.;
+        assert!(!sides(&h, &own));
+        // Nothing parts the text of the first row, or the level rules go on.
+        let mut title = v;
+        (title[1].2, title[3].2) = (50., 50.);
+        assert!(!sides(&h, &title));
+        let on: Vec<_> = h.iter().map(|&(y, lo, _)| (y, lo, 130.)).collect();
+        assert!(!sides(&on, &v));
+        // A side that is drawn at one row only is none.
+        let mut few = v;
+        few[5].2 = 10.;
+        assert!(!sides(&h, &few));
+    }
+    #[test]
+    fn a_rule_between_two_others_parts_no_grid() {
+        let part = |low: f32| {
+            let level = [low, low + 10., low + 20.].map(|y| (y, 0., 100.));
+            let upright = [0., 50., 100.].map(|x| (x, low, low + 20.));
+            (rules(&level), rules(&upright))
+        };
+        let count = |gap: f32, between: &[(f32, f32, f32)]| {
+            let lone = between.iter().map(|rule| (rules(&[*rule]), vec![]));
+            let grids = [part(0.), part(20. + gap)].into_iter().chain(lone);
+            stacked::frames(grids, &Texts::of(&[])).len()
+        };
+        assert_eq!(count(2., &[]), 1);
+        assert_eq!(count(4., &[]), 2);
+        assert_eq!(count(4., &[(22., 0., 100.)]), 1);
+        assert_eq!(count(4., &[(22., 0., 70.)]), 2);
+        assert_eq!(count(8., &[(22., 0., 100.)]), 2);
     }
     #[test]
     fn nearby_axes_do_not_swallow_an_earlier_table() {

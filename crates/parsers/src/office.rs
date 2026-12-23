@@ -15,7 +15,7 @@ mod doc_lists;
 #[path = "office_encoding.rs"]
 pub(crate) mod encoding;
 #[path = "office_fields.rs"]
-mod fields;
+pub(crate) mod fields;
 #[path = "office_frames.rs"]
 pub(crate) mod frames;
 #[path = "office_heads.rs"]
@@ -54,7 +54,7 @@ mod origins;
 mod package;
 #[path = "office_paper.rs"]
 mod paper;
-pub(crate) use package::ampersands;
+pub(crate) use package::{aligned, ampersands};
 #[path = "office_pictures.rs"]
 pub(crate) mod pictures;
 #[path = "office_reports.rs"]
@@ -67,17 +67,19 @@ mod scene;
 mod silent;
 #[path = "office_slides.rs"]
 mod slides;
+pub(crate) use slides::diagram_lines;
 #[path = "office_strings.rs"]
 mod strings;
 #[path = "office_symbols.rs"]
 mod symbols;
 #[path = "office_text.rs"]
 mod text;
+pub(crate) use text::{evident, is_marker, target};
 #[path = "office_titles.rs"]
 mod titles;
 #[path = "office_unstyled.rs"]
 mod unstyled;
-pub(crate) use text::{comment_marker, note, scripted};
+pub(crate) use text::{comment_marker, note};
 #[path = "office_word.rs"]
 mod word;
 #[path = "office_xml.rs"]
@@ -212,7 +214,7 @@ fn read(
         if package.len() > limit {
             return Err(Error::Limit("max_entries", limit));
         }
-        let mut unpacked = 0u64;
+        let (mut unpacked, mut pictures) = (0u64, 0u64);
         // The body of a spreadsheet, of which a part can be enough
         let mut body = 0;
         let office = matches!(
@@ -250,13 +252,20 @@ fn read(
                 check = opc::unusual(name);
             }
             unpacked = unpacked.saturating_add(part.size());
+            if held::picture(name).is_some() {
+                pictures = pictures.saturating_add(part.size());
+            }
             if format == Format::Ods && name == b"content.xml" {
                 body = part.size();
             }
         }
-        let others = unpacked.saturating_sub(body);
         let most = out.limits.max_archive_bytes as u64;
+        // Only a document or a slide deck is read together with its pictures.
+        let crowded = unpacked > most && matches!(format, Format::Docx | Format::Pptx);
+        let unpacked = unpacked - pictures + held::counted(pictures, &out.limits);
+        let others = unpacked.saturating_sub(body);
         let part = (body > 0 && others < most).then_some(0);
+        let full = Error::Limit("max_archive_bytes", out.limits.max_archive_bytes);
         let Some(remaining) = most.checked_sub(unpacked).or(part) else {
             if matches!(format, Format::Xlsx | Format::Xlsm)
                 && let Ok(Some(copy)) = crate::long_sheets::shorten(&mut package.zip, &out.limits)
@@ -265,8 +274,7 @@ fn read(
                 drop(bytes);
                 return read(out, copy.into(), session, original);
             }
-            let limit = out.limits.max_archive_bytes;
-            return Err(Error::Limit("max_archive_bytes", limit));
+            return Err(full);
         };
         let before = out.doc.warnings.len();
         // A damaged, unused local header can also look like a timestamp
@@ -297,8 +305,24 @@ fn read(
             if !session.media() && matches!(format, Format::Docx | Format::Pptx) {
                 photos = Some(held::Photos::look(&bytes, &out.limits));
             }
+            if crowded {
+                // Photos that nobody looks at give way. Of the others the first ones get the room.
+                let fits = match &photos {
+                    Some(photos) => {
+                        let rest = photos.rest(&bytes).filter(|&rest| rest <= remaining);
+                        rest.map(|_| bytes)
+                    }
+                    None => held::within(bytes, remaining),
+                };
+                let Some(fits) = fits else {
+                    return Err(full);
+                };
+                bytes = fits;
+            }
             let zip = ZipArchive::new(bytes.view()).map_err(invalid)?;
             package = package::Package::new(zip);
+        } else if crowded {
+            return Err(full);
         }
         check |= crate::properties::package(out, &mut package.zip);
         // A retry is bounded to one private copy, before any content
@@ -359,7 +383,15 @@ fn read(
             if index.is_err() {
                 recover!();
             }
-            let index = index?;
+            let mut index = index?;
+            if let Some(names) = index.names.take() {
+                let copy = names.copy(package.zip.clone())?;
+                out.doc.warnings.truncate(before);
+                out.doc.warnings.extend(names.warning());
+                drop(package);
+                drop(bytes);
+                return read(out, copy.into(), session, original);
+            }
             if index.sheets.values().any(|sheet| sheet.uses_strings)
                 && let Some(part) = index.shared_part.as_ref()
                 && strings::damaged(&mut package.zip, &bytes.file, part)?
@@ -466,8 +498,7 @@ fn read(
             {
                 recover!();
             }
-            let mut xml = xml?;
-            crate::odf::usual_prefixes_first(&mut xml);
+            let xml = xml?;
             let mut styles = String::new();
             let mut styles_untrusted = session.settled;
             if package.index_for_name("styles.xml").is_some() {
@@ -485,10 +516,7 @@ fn read(
                     {
                         return Err(invalid(mend::UNSTYLED));
                     }
-                    Ok(mut text) => {
-                        crate::odf::usual_prefixes_first(&mut text);
-                        styles = text;
-                    }
+                    Ok(text) => styles = text,
                     Err(error @ Error::Limit(..)) => {
                         out.warn(format!("styles.xml skipped: {error}"));
                         styles_untrusted = true;
@@ -533,7 +561,7 @@ fn read(
                             )
                     })
                 });
-            if !session.ocr()
+            if !session.media()
                 && !metafiles
                 && !(format == Format::Odp && session.services.video.is_some())
             {
@@ -632,7 +660,7 @@ fn read(
         if crate::ppt95::try_parse(out, &mut file, session)? {
             return Ok(());
         }
-        streams = crate::ppt_pictures::streams(&mut file);
+        streams = crate::ppt_pictures::streams(&mut file, true);
     }
     let mut shapes = crate::ppt_pictures::Shapes::read(streams.as_mut());
     if let Some(deck) = &mut streams
@@ -644,7 +672,7 @@ fn read(
         (kind == Office::Doc).then(|| doc_lists::Labels::read(bytes, out.limits.max_output_bytes));
     if let Some(labels) = &mut labels {
         let mut original = Vec::<u8>::from(std::mem::take(bytes));
-        labels.conceal(&mut original, out);
+        labels.conceal(&mut original, out)?;
         *bytes = original.into();
     }
     if let Some(old) = &streams
@@ -652,7 +680,7 @@ fn read(
     {
         *bytes = padded.into();
         streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
-            .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
+            .and_then(|mut file| crate::ppt_pictures::streams(&mut file, false));
     }
     if let Some(deck) = &streams
         && let Some((copy, texts)) = crate::ppt_runs::lighter(bytes, &deck.main)?
@@ -693,19 +721,20 @@ fn read(
     let mut fixed = names::Fixed::default();
     let name = out.doc.metadata.filename.clone();
     let name = name.as_str();
-    let mut document = names::open(package, runs, kind, &settings, name, &mut fixed);
+    let old = |file| shapes.without(file);
+    let mut document = names::open(package, runs, kind, &settings, name, old, &mut fixed);
     // The photos are looked at beside the reader. It tells what is wrong with a damaged one.
     let checked = guesses.map(held::Guesses::check).transpose();
     session.drawings = checked.as_ref().ok().cloned().flatten().flatten();
     if let Err(photos) = checked
-        && let Some(whole) = whole.clone()
+        && let Some(whole) = whole
     {
         let (package, guesses) = held::thin(whole, Some(photos), &out.limits, false);
         session.drawings = guesses.and_then(|guesses| guesses.check().ok().flatten());
         session.package = Some(package.clone());
         deck = deck.map(|_| package.clone());
         fixed = names::Fixed::default();
-        document = names::open(package, Vec::new(), kind, &settings, name, &mut fixed);
+        document = names::open(package, Vec::new(), kind, &settings, name, old, &mut fixed);
     }
     let mut document = document?;
     crate::visibility::left_out(out, "shapes", fixed.hidden);
@@ -728,10 +757,12 @@ fn read(
     if let Some(doc) = document.one().as_docx() {
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
     }
-    let mut ir = tree(&mut document, whole, kind, &settings, name)?;
+    // The tables of a legacy workbook are written from its cells, see `xls`. It gets no tree of them.
+    let outline = (document.one().as_xls()).and_then(crate::xls_outline::read);
+    let mut ir = outline.unwrap_or_else(|| document.tree());
     let styled = match (document.one().as_docx(), &mut labels) {
         (Some(doc), _) => unstyled::Styled::of(doc, &ir.sections),
-        (_, Some(labels)) => unstyled::Styled::old(labels.heads()),
+        (_, Some(labels)) => unstyled::Styled::old(labels.styles()),
         _ => unstyled::Styled::default(),
     };
     if let Some(doc) = document.one().as_docx() {
@@ -750,7 +781,15 @@ fn read(
     if let Some(labels) = labels {
         even = labels.even();
         session.cut = Some(labels.cut(document.one().as_doc()).map(Into::into));
-        marks = labels.apply(&mut ir, out, doc_bytes.as_deref().unwrap_or_default());
+        let bytes = doc_bytes.as_deref().unwrap_or_default();
+        let floating = match session.media() {
+            true => labels.floating(bytes),
+            false => Vec::new(),
+        };
+        marks = labels.apply(&mut ir, out, bytes);
+        if let Some(last) = ir.sections.last_mut() {
+            last.elements.extend(floating);
+        }
     }
     // The notes of each slide, for an index that reads them beside the text.
     let mut spoken = match &session.notes {
@@ -776,6 +815,7 @@ fn read(
         titles::raise(slide, section);
         bullets::apply(slide, section);
         bullets::diagrams(section, &mut ids);
+        crate::slide_heads::raise(&mut section.elements);
         origins.push(ids);
     }
     let mut shape_ids = Vec::new();
@@ -892,8 +932,15 @@ fn read(
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         if kind == Office::Ppt {
-            // Each picture is named by its place among those of its slide.
-            let apart = |name: &str| session.media() && session.charts.named(name).is_none();
+            // The shared reader gives the title of a slide the level of the deck.
+            for element in &mut section.elements {
+                if let Element::Heading(title) = element {
+                    title.level = title.level.max(crate::slide_titles::LEVEL);
+                }
+            }
+            // Each picture is named by its place among those of its slide. What OCR reads in the picture
+            // of an object takes the place of its words, so the name of the object stands apart.
+            let apart = |name: &str| session.ocr() && session.charts.named(name).is_none();
             origins.push(deck_pictures.put(index, &mut section.elements, apart));
         }
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
@@ -1010,6 +1057,7 @@ fn read(
             }
             let start = out.doc.blocks.len();
             let id = ids.next().copied().flatten();
+            session.dark = signs.dark(index, id);
             // An object that is a chart has its mark for a name.
             let name = match &item {
                 Element::Image(image) if kind == Office::Ppt => image.alt_text.as_deref(),
@@ -1041,7 +1089,7 @@ fn read(
                     kept?;
                 }
             } else if slides
-                && !session.media()
+                && !session.ocr()
                 && let Element::Image(image) = &item
             {
                 let words = image.alt_text.clone();
@@ -1118,29 +1166,6 @@ fn read(
     silent.report(out, session, &mut writer, slides)
 }
 
-/// The tree that the shared reader makes of a document. From a total size on it leaves pictures out,
-/// and says so. A document that may come near is read again as it was before its photos gave way.
-fn tree(
-    document: &mut decks::Read,
-    whole: Option<Joined<bytes::Bytes>>,
-    kind: Office,
-    settings: &office_oxide::options::ParseOptions,
-    name: &str,
-) -> Result<DocumentIR> {
-    // The tables of a legacy workbook are written from its cells, see `xls`. It gets no tree of them.
-    let outline = (document.one().as_xls()).and_then(crate::xls_outline::read);
-    let ir = outline.unwrap_or_else(|| document.tree());
-    // The limit is half of this memory. A picture in a header counts one time more than it is drawn.
-    match whole.filter(|_| held::drawn(&ir) > settings.limits.memory_bytes / 4) {
-        Some(whole) => {
-            let fixed = &mut names::Fixed::default();
-            *document = names::open(whole, Vec::new(), kind, settings, name, fixed)?;
-            Ok(document.tree())
-        }
-        None => Ok(ir),
-    }
-}
-
 /// Whether a picture is a metafile, or what is left of one.
 fn draws(session: &Session, data: &[u8]) -> bool {
     let known = |drawings: &held::Drawings| drawings.find(data).is_some();
@@ -1158,19 +1183,37 @@ fn picture(
     sign: Sign,
 ) -> Result<usize> {
     let (mut drawing, mut words, mut linked) = (None, String::new(), false);
+    let mut signed = false;
     if let Element::Image(image) = &mut item {
         let data = image.data.take();
+        if let Some(data) = data.as_ref().filter(|_| session.hands()) {
+            signed = crate::media::given(out, session, &source, image.alt_text.as_deref(), data)?;
+        }
         drawing = data.filter(|data| draws(session, data));
         words = image.alt_text.clone().unwrap_or_default();
         linked = image.source_url.is_some();
     }
+    if signed {
+        if linked {
+            // The address of a picture that lies elsewhere is a sign of its own.
+            let address = writer.markdown(&mut item);
+            out.prose(trim(&address), Kind::Text, source.clone(), None)?;
+        }
+        if let Some(data) = drawing {
+            crate::media::drawn(out, session, source, &data)?;
+        }
+        return Ok(0);
+    }
     let shown = writer.markdown(&mut item);
     let shown = trim(&shown);
+    let before = out.doc.blocks.len();
+    let mut signs = 0;
     if linked && !shown.is_empty() {
         // The address of a picture that lies elsewhere is a sign of its own.
         out.prose(shown, Kind::Text, source.clone(), None)?;
     } else if !words.is_empty() {
         out.picture(&words, shown, source.clone())?;
+        signs = out.doc.blocks.len() - before;
     }
     let start = out.doc.blocks.len();
     if let Some(data) = drawing {
@@ -1180,7 +1223,7 @@ fn picture(
     if bare {
         out.picture("", "", source)?;
     }
-    Ok(usize::from(bare))
+    Ok(signs + usize::from(bare))
 }
 
 fn render(
@@ -1205,14 +1248,20 @@ fn render(
         Element::Table(table) => {
             return render_table(out, session, writer, table, source, None, 0);
         }
-        Element::Image(im) if session.media() => {
+        Element::Image(im) if session.ocr() => {
             if let Some(data) = &im.data {
+                session.handed.words = im.alt_text.clone();
                 crate::media::embedded(out, session, source.clone(), data)?;
                 return crate::media::drawn(out, session, source, data);
             }
             (Kind::Image, None)
         }
         Element::Image(im) => {
+            if let Some(data) = im.data.as_ref().filter(|_| session.hands())
+                && crate::media::given(out, session, &source, im.alt_text.as_deref(), data)?
+            {
+                return crate::media::drawn(out, session, source, data);
+            }
             // The writer takes the element, so a metafile keeps its bytes for its own text.
             drawing = im
                 .data
@@ -1376,6 +1425,10 @@ fn render_table(
             if height.saturating_mul(end) > out.limits.max_cells {
                 return Err(Error::Limit("max_cells", out.limits.max_cells));
             }
+            if columns::absent(cell) {
+                values.resize_with(end, String::new);
+                continue;
+            }
             if colspan > 1 || rowspan > 1 {
                 merges.push(doctwill_core::Merge {
                     row: r + 1,
@@ -1389,18 +1442,33 @@ fn render_table(
             if let Some(looks) = looks.get_mut(r) {
                 looks.extend(look(cell, row.is_header).map(|look| (column, look)));
             }
-            for el in &cell.content {
+            pictures::describe(&mut cell.content, false);
+            for el in &mut cell.content {
+                let mut sign = None;
                 if let Element::Image(image) = el
                     && let Some(data) = &image.data
                 {
                     if session.media() {
+                        // The sign of a picture stands in its cell. What OCR reads stands before the table.
+                        let aside = session.hands() && !session.ocr();
+                        session.handed.aside = aside.then(Vec::new);
+                        session.handed.words = image.alt_text.clone();
                         crate::media::embedded(out, session, source.clone(), data)?;
+                        session.handed.words = None;
+                        let signs = session.handed.aside.take().unwrap_or_default();
+                        sign = (!signs.is_empty()).then(|| signs.join(" "));
                     }
                     crate::media::drawn(out, session, source.clone(), data)?;
                 }
+                if let Some(sign) = sign {
+                    let line = vec![InlineContent::Text(TextSpan::plain(sign))];
+                    *el = Element::Paragraph(office_oxide::ir::Paragraph {
+                        content: line,
+                        ..Default::default()
+                    });
+                }
             }
             drop_breaks(&mut cell.content);
-            pictures::describe(&mut cell.content, false);
             writer.cite(&mut cell.content);
             text::mark_scripts(&mut cell.content);
             let section = Section {

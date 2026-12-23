@@ -6,7 +6,9 @@
 use crate::error::Result;
 use crate::extractors::forms::{has_box, is_field, is_labels};
 use crate::layout::FontWeight;
-use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan};
+use crate::pipeline::{
+    OrderedTextSpan, ReadingOrderSource, StructRole, TextPipelineConfig, TextSpan,
+};
 use crate::structure::table_extractor::Table;
 use crate::text::emphasis;
 use crate::text::ideographs::{line_runs_on, runs_on_below};
@@ -27,6 +29,27 @@ static RE_URL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(https?://[^\s<>\[\]]*[^\s<>\[\].,!?;:])").unwrap());
 static RE_EMAIL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})").unwrap());
+
+/// Added by DocTwill: a printed address without the brackets, quotation marks and stops behind it that belong
+/// to the text around it, as in "(see https://example.org/a)". A bracket that the address opens stays.
+fn address(text: &str) -> &str {
+    let mut address = text;
+    loop {
+        let closed = |open: char, close: char| {
+            let count = |sign: char| address.matches(sign).count();
+            address.ends_with(close) && count(close) > count(open)
+        };
+        let shorter = if closed('(', ')') || closed('{', '}') {
+            &address[..address.len() - 1]
+        } else {
+            address.trim_end_matches(['.', ',', ';', ':', '!', '?', '"', '\'', '”', '’', '»'])
+        };
+        if shorter.len() == address.len() || shorter.ends_with('/') && shorter.len() < 9 {
+            return address;
+        }
+        address = shorter;
+    }
+}
 
 /// The text with every whitespace character removed.
 ///
@@ -444,8 +467,9 @@ fn merge_consecutive_same_level_headings(s: &str) -> String {
                 break;
             }
             let next_text = next_trim[next_level + 1..].trim().to_string();
-            // Modified by DocTwill: a numbered title begins a section of its own.
-            if sections::depth(&next_text).is_some() {
+            // Modified by DocTwill: a numbered title begins a section of its own, and so does the
+            // chapter of a law: "第一章 总则" has no more words than a line of a slide.
+            if sections::depth(&next_text).is_some() || sections::law(&next_text).is_some() {
                 break;
             }
             // Hard guard: refuse to even ATTEMPT merge if any single
@@ -652,6 +676,8 @@ fn coalesce_camelcase_bold_fragments(s: &str) -> String {
 pub struct MarkdownOutputConverter {
     /// Line spacing threshold ratio for paragraph detection.
     paragraph_gap_ratio: f32,
+    /// Modified by DocTwill: the fonts in which the pages of the file show programs.
+    program_fonts: std::sync::Arc<HashSet<String>>,
 }
 
 impl MarkdownOutputConverter {
@@ -680,7 +706,14 @@ impl MarkdownOutputConverter {
     pub fn new() -> Self {
         Self {
             paragraph_gap_ratio: 1.5,
+            program_fonts: Default::default(),
         }
+    }
+
+    /// Modified by DocTwill: the fonts in which the pages of the file show programs.
+    pub(crate) fn with_program_fonts(mut self, fonts: std::sync::Arc<HashSet<String>>) -> Self {
+        self.program_fonts = fonts;
+        self
     }
 
     /// Check if a span should be rendered as bold.
@@ -720,8 +753,9 @@ impl MarkdownOutputConverter {
         let mut result = if might_have_url {
             RE_URL
                 .replace_all(text, |caps: &regex::Captures| {
-                    let url = &caps[0];
-                    format!("[{}]({})", url, url)
+                    // Modified by DocTwill: what closes the sentence around it stands behind the link.
+                    let (url, rest) = caps[0].split_at(address(&caps[0]).len());
+                    format!("[{}]({}){}", url, url, rest)
                 })
                 .to_string()
         } else {
@@ -1200,8 +1234,7 @@ impl MarkdownOutputConverter {
             return None;
         }
         let text = words(spans, places, runs);
-        let bare = text.chars().filter(|&c| paragraphs::caseless(c)).count();
-        let bare = 2 * bare > alphabetic(&text);
+        let bare = paragraphs::mostly_caseless(&text);
         let most = match level {
             1 | 2 if !bare => 40,
             3 | 4 if bare => 0,
@@ -1234,6 +1267,8 @@ impl MarkdownOutputConverter {
         at: usize,
         body: f32,
         own: impl Fn(&str, &TextSpan) -> bool,
+        in_row: impl Fn(usize) -> bool,
+        labelled: impl Fn(usize) -> bool,
     ) -> Option<u8> {
         let span = &spans[at].span;
         let (run, line) = match sections::beside(spans, at) {
@@ -1249,6 +1284,18 @@ impl MarkdownOutputConverter {
             None => (span, Cow::Borrowed(span.text.as_str())),
         };
         if let Some(level) = self.heading_level_ratio(run, &line, body) {
+            // Bold words before others in the letters of the text are a label if that text runs on, and so
+            // is the number of an article: the first page of a law can have most of its letters in small
+            // print.
+            let label = |words: &TextSpan| {
+                own(&words.text, words) && labelled(at) || lists::bold_article(spans, at)
+            };
+            if lists::beside_bold(spans, at).is_some_and(label) {
+                return None;
+            }
+            if by_outline(run, body) && in_row(at) {
+                return None;
+            }
             // The number of a section tells a title in any letters, unless a sentence follows.
             let text = match sections::numbered_title(&line) {
                 Some(_) => sections::sentence(spans, at),
@@ -1362,10 +1409,6 @@ impl MarkdownOutputConverter {
                             }
                         }
 
-                        // Apply column-spanning-decimal split (issue 487
-                        // nougat_018): sailing-score cells emitted as a
-                        // single Tj "1.10" with sparse char_widths split
-                        // into two tokens "1 10".
                         let mut processed_text = String::new();
                         crate::document::PdfDocument::push_span_text(&mut processed_text, span);
                         let mut text = processed_text.replace('|', "\\|").replace('\n', " ");
@@ -1539,11 +1582,17 @@ impl MarkdownOutputConverter {
         // monospace (a fixed-pitch / code font). A plain paragraph that is all
         // monospace is a code line; consecutive ones are fused into a fenced
         // block by `fence_monospace_blocks` after rendering.
+        // Modified by DocTwill: and part of a program, as `programs` tells it.
         let mut current_line_all_mono = true;
+        // Modified by DocTwill: how many blanks stand before a line of a program, and how many letters
+        // and blanks it has so far.
+        let (mut indent, mut column) = (0, 0);
         // Modified by DocTwill: whether it is a running head, a running foot
         // or a page number, by a tag of the file or by the guess of the
         // header pass.
         let mut current_line_aside = true;
+        // Modified by DocTwill: whether it is a note behind its number.
+        let mut current_line_note = false;
 
         // Strip markdown emphasis markers (**bold**, *italic*) from a line.
         // Used when emitting heading lines, where the `#` prefix already
@@ -1602,6 +1651,8 @@ impl MarkdownOutputConverter {
                 || footnote_plan.definition_spans.contains(&i)
         };
         let places = paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
+        let programs = super::programs::Programs::of(&sorted, &places, &self.program_fonts);
+        let of_program = |idx: usize| programs.has(idx);
         let loose = super::tagged::loose_blanks(&sorted, |at| marks.at(&sorted, at).is_some());
         let mut turn = Turn::Open;
         let mut alike = false;
@@ -1624,6 +1675,16 @@ impl MarkdownOutputConverter {
         let own = |line: &str, run: &TextSpan| {
             let sizes = sizes.get_or_init(|| Sizes::of(&sorted, &places));
             sizes.of_the_text(line, run)
+        };
+        let bold_rows = std::cell::OnceCell::new();
+        let in_row = |run: usize| {
+            let rows = bold_rows.get_or_init(|| sections::bold_rows(&sorted));
+            rows.contains(&run)
+        };
+        let labels = std::cell::OnceCell::new();
+        let labelled = |run: usize| {
+            let labels = labels.get_or_init(|| sections::labels(&sorted));
+            labels.contains(&run)
         };
 
         for (idx, span) in sorted.iter().enumerate() {
@@ -1663,7 +1724,8 @@ impl MarkdownOutputConverter {
                     nothing =
                         named && sections::heads_nothing(&words(&sorted, &places, runs.clone()));
                     let amid = place.amid && current_heading_level.is_none();
-                    let found = (!item && !amid && !items.contains(idx))
+                    let row = by_outline(&span.span, body) && in_row(idx);
+                    let found = (!item && !amid && !row && !items.contains(idx))
                         .then(|| self.title_of_lines(&sorted, &places, runs, body, own))
                         .flatten();
                     untitled = item || found.as_ref().is_some_and(|(_, level)| level.is_none());
@@ -1977,8 +2039,8 @@ impl MarkdownOutputConverter {
                             push_plain_paragraph(
                                 &mut result,
                                 current_line.trim(),
-                                current_line_all_mono,
-                                current_line_aside,
+                                current_line_all_mono.then_some(indent),
+                                standing(current_line_aside, current_line_note),
                             );
                             current_line.clear();
                         }
@@ -2009,7 +2071,7 @@ impl MarkdownOutputConverter {
                 Some(StructRole::Heading(level)) if !within => Some(level.clamp(1, 6)),
                 _ if title.is_some() && (within || !span.span.text.trim().is_empty()) => title,
                 _ if config.output.detect_headings && !running && !items.contains(idx) => {
-                    self.printed_level(&sorted, idx, base_font_size, own)
+                    self.printed_level(&sorted, idx, base_font_size, own, in_row, labelled)
                 }
                 _ => None,
             };
@@ -2191,6 +2253,8 @@ impl MarkdownOutputConverter {
                 // So is the rest of a word that a soft hyphen divides.
                 let column_gap = !label_to_body
                     && !wrap_closed
+                    // The words of a program can stand far apart.
+                    && !(same_line && current_line_all_mono && of_program(idx))
                     && !word_goes_on
                     && !(same_line && dash_in_row(&sorted, idx))
                     && matches!(step, Turn::Open | Turn::Far)
@@ -2340,7 +2404,9 @@ impl MarkdownOutputConverter {
                     && !is_bullet
                     && !span_is_ordered
                     && levels.beside(&sorted, idx);
-                let parts = soft_break || list_item_changed || section || entry;
+                // Modified by DocTwill: a program ends its lines where they are printed.
+                let coded = !same_line && current_line_all_mono && of_program(idx);
+                let parts = soft_break || list_item_changed || section || entry || coded;
                 // The lines of a title are one, also where a blank stands between them.
                 let ends = column_gap || parts && !(within && current_heading_level == title);
                 if waits {
@@ -2350,12 +2416,16 @@ impl MarkdownOutputConverter {
                     if !current_line.is_empty() {
                         if let Some(level) = current_heading_level {
                             push_title(&mut result, &current_line, level);
+                            // Modified by DocTwill: only what stands on its line can be a value of a title.
+                            if same_line && result.ends_with("\n\n") {
+                                result.insert(result.len() - 2, super::BESIDE_SENTINEL);
+                            }
                         } else {
                             push_plain_paragraph(
                                 &mut result,
                                 current_line.trim(),
-                                current_line_all_mono,
-                                current_line_aside,
+                                current_line_all_mono.then_some(indent),
+                                standing(current_line_aside, current_line_note),
                             );
                         }
                         current_line.clear();
@@ -2493,11 +2563,8 @@ impl MarkdownOutputConverter {
                 continue;
             }
 
-            // Apply column-spanning-decimal / char_widths-boundary split
-            // (issue 487 nougat_018).  Mirrors `push_span_text` in the text
-            // extractor so sailing-score cells like "1.10" (sparse cw,
-            // really `1` + `10` in adjacent columns) split into two tokens
-            // for markdown output too.
+            // Apply the char_widths-boundary split, as `push_span_text` does
+            // in the text extractor.
             let mut text_str = String::new();
             crate::document::PdfDocument::push_span_text(&mut text_str, &span.span);
             // Modified by DocTwill: the star of a note is no mark of emphasis, and no more is one between two
@@ -2576,7 +2643,12 @@ impl MarkdownOutputConverter {
                 let had_leading_space =
                     same_line && prev_span.is_some() && text.starts_with(char::is_whitespace);
                 let had_trailing_space = text.ends_with(char::is_whitespace);
-                let mut norm = self.normalize_whitespace(text);
+                // Modified by DocTwill: the blanks of a program are a part of it.
+                let program = of_program(idx) && (current_line_all_mono || current_line.is_empty());
+                let mut norm = match program {
+                    true => text.replace(char::is_whitespace, " "),
+                    false => self.normalize_whitespace(text),
+                };
                 if had_leading_space && !norm.starts_with(' ') {
                     norm.insert(0, ' ');
                 }
@@ -2665,7 +2737,20 @@ impl MarkdownOutputConverter {
             // same gap heuristic used by extract_text()'s should_insert_space():
             // gap > 15% of font size → space, but not if > 5× font size (column
             // boundary).
-            if same_line && !lists::bare(&current_line).is_empty() {
+            // Modified by DocTwill: the words of a program stand in the columns of its letters.
+            let begun = same_line && !lists::bare(&current_line).trim().is_empty();
+            let place = programs
+                .column(&sorted, idx)
+                .filter(|_| begun && current_line_all_mono && !blank);
+            if let Some(place) = place {
+                let words = linkified.trim_start().len();
+                let gap = prev_span.is_some_and(|p| super::has_horizontal_gap(&p.span, &span.span));
+                let apart = !current_line.ends_with(' ') && (linkified.len() > words || gap);
+                linkified.drain(..linkified.len() - words);
+                let blanks = usize::max(place.saturating_sub(column), apart.into());
+                current_line.extend(std::iter::repeat_n(' ', blanks));
+                column += blanks;
+            } else if same_line && !lists::bare(&current_line).is_empty() {
                 if let Some(prev) = prev_span {
                     let no_existing_ws =
                         !current_line.ends_with(' ') && !linkified.starts_with(' ');
@@ -2754,9 +2839,28 @@ impl MarkdownOutputConverter {
             {
                 current_line_all_mono = true;
                 current_line_aside = true;
+                // The next entry of a list is no value of the one above it.
+                current_line_note = places[idx].is_some_and(|place| place.turn == Turn::Next);
+                indent = programs.indent(&sorted, idx);
+                column = indent;
+            }
+            // Modified by DocTwill: a short note is no value of the text that ends above it.
+            let number = lists::bare(&current_line).trim().trim_matches('*');
+            if !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()) {
+                // Before a text that stands apart from its number is a blank of its own.
+                let mut before = sorted[..idx].iter().rev().take(4);
+                let number = before.find(|run| !run.span.text.trim().is_empty());
+                current_line_note |=
+                    number.is_some_and(|number| super::numbers_a_note(&number.span, &span.span));
             }
             if span.span.text.chars().any(|c| !c.is_whitespace()) {
-                current_line_all_mono &= span.span.is_monospace;
+                // Modified by DocTwill: a text can be set in typewriter letters, too. Behind the words
+                // of a program on a line of text one blank is enough.
+                let program = of_program(idx);
+                if current_line_all_mono && !program && current_line.contains("  ") {
+                    current_line = one_blank(&current_line);
+                }
+                current_line_all_mono &= program;
                 current_line_aside &= matches!(
                     span.span.artifact_type,
                     Some(crate::extractors::text::ArtifactType::Pagination(_))
@@ -2768,6 +2872,11 @@ impl MarkdownOutputConverter {
                 linkified = linkified.replace('*', super::STAR_SENTINEL);
             }
             current_line.push_str(&linkified);
+            column += match blank {
+                true if begun => linkified.len(),
+                true => 0,
+                false => text.trim_start().chars().count(),
+            };
 
             prev_span = Some(span);
         }
@@ -2818,9 +2927,6 @@ impl MarkdownOutputConverter {
                     if !result.ends_with(' ') && !result.ends_with('\n') {
                         result.push(' ');
                     }
-                    // Apply column-spanning-decimal / char_widths-boundary
-                    // split (issue 487 nougat_018): orphan score spans
-                    // emitted as "25.10" with sparse cw split into "25 10".
                     let mut processed = String::new();
                     crate::document::PdfDocument::push_span_text(&mut processed, &orphan.span);
                     result.push_str(&processed);
@@ -2840,8 +2946,8 @@ impl MarkdownOutputConverter {
                         push_plain_paragraph(
                             &mut result,
                             current_line.trim(),
-                            current_line_all_mono,
-                            current_line_aside,
+                            current_line_all_mono.then_some(indent),
+                            standing(current_line_aside, current_line_note),
                         );
                     }
                     current_line.clear();
@@ -2858,12 +2964,11 @@ impl MarkdownOutputConverter {
             } else if current_line_all_mono {
                 // Trailing monospace paragraph — sentinel-wrap so the fence pass
                 // fuses it with any preceding code lines.
-                result.push(MONO_SENTINEL);
-                result.push_str(current_line.trim());
-                result.push(MONO_SENTINEL);
+                push_program_line(&mut result, current_line.trim(), indent);
                 result.push('\n');
             } else {
-                push_aside_sign(&mut result, current_line.trim(), current_line_aside);
+                let sign = standing(current_line_aside, current_line_note);
+                push_line_sign(&mut result, current_line.trim(), sign);
                 result.push_str(&super::no_title(current_line.trim()));
                 result.push('\n');
             }
@@ -2890,8 +2995,13 @@ impl MarkdownOutputConverter {
         // Merge key-value pairs that were split across lines due to column-based
         // reading order (e.g. "Grand Total\n$750.00" → "Grand Total $750.00").
         final_result = super::merge_key_value_pairs(&final_result);
-        if final_result.contains(super::ASIDE_SENTINEL) {
-            final_result = final_result.replace(super::ASIDE_SENTINEL, "");
+        for sign in [super::ASIDE_SENTINEL, super::NOTE_SENTINEL] {
+            if final_result.contains(sign) {
+                final_result = final_result.replace(sign, "");
+            }
+        }
+        if final_result.contains(super::BESIDE_SENTINEL) {
+            final_result = final_result.replace(super::BESIDE_SENTINEL, "");
         }
         if final_result.contains(super::STAR_SENTINEL) {
             final_result = final_result.replace(super::STAR_SENTINEL, "*");
@@ -3232,14 +3342,36 @@ fn in_text(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
             if apart(&sorted[at].span, run, step) > SENTENCE_REACH {
                 return false;
             }
-            let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 1;
-            if run.text.split_whitespace().any(word) {
+            if has_word(&run.text) {
                 return true;
             }
             at = next;
         }
         false
     })
+}
+
+/// Whether the tags put a sign of money, its number in run `at` and a word into one paragraph, as in the row of a
+/// menu. They stay together then, however wide the gaps between them are.
+fn in_tagged_text(sorted: &[&OrderedTextSpan], idx: usize, at: usize) -> bool {
+    let tag = |run: &OrderedTextSpan| {
+        run.block_id
+            .filter(|_| run.order_info.source == ReadingOrderSource::StructureTree)
+    };
+    let Some(block) = tag(sorted[idx]) else {
+        return false;
+    };
+    let near = idx.saturating_sub(MAX_RUNS_BETWEEN)..(idx + MAX_RUNS_BETWEEN).min(sorted.len());
+    tag(sorted[at]) == Some(block)
+        && sorted[near]
+            .iter()
+            .any(|run| tag(run) == Some(block) && has_word(&run.span.text))
+}
+
+/// Whether a text has a word of two letters and more.
+fn has_word(text: &str) -> bool {
+    let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 1;
+    text.split_whitespace().any(word)
 }
 
 /// A price that touches its sign of money stands closer to it than this.
@@ -3550,7 +3682,10 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
             })
         });
         return number.is_some_and(|at| {
-            text.starts_with('%') || in_text(sorted, idx) || price_alone(sorted, idx, at)
+            text.starts_with('%')
+                || in_text(sorted, idx)
+                || in_tagged_text(sorted, idx, at)
+                || price_alone(sorted, idx, at)
         });
     }
     let of_word = |at: &usize| sorted[*at].span.text.chars().any(char::is_letter_or_digit);
@@ -3964,28 +4099,53 @@ fn words(
     text
 }
 
+/// Modified by DocTwill: a line with one blank for each row of them.
+fn one_blank(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for c in line.chars() {
+        if c != ' ' || !out.ends_with(' ') {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Modified by DocTwill: writes a line of a program with the blanks that stand before it.
+fn push_program_line(result: &mut String, line: &str, indent: usize) {
+    result.push(MONO_SENTINEL);
+    result.extend(std::iter::repeat_n(' ', indent));
+    result.push_str(line);
+    result.push(MONO_SENTINEL);
+}
+
 /// Emit a plain (non-heading, non-list) paragraph, wrapping it in
 /// [`MONO_SENTINEL`] markers when it is entirely monospace so the fence pass
 /// can fuse a run of them into one code block.
-fn push_plain_paragraph(result: &mut String, line: &str, mono: bool, aside: bool) {
-    if mono && !line.is_empty() {
-        result.push(MONO_SENTINEL);
-        result.push_str(line);
-        result.push(MONO_SENTINEL);
+///
+/// Modified by DocTwill: `mono` has the blanks before a line of a program.
+fn push_plain_paragraph(result: &mut String, line: &str, mono: Option<usize>, sign: Option<char>) {
+    if let Some(indent) = mono.filter(|_| !line.is_empty()) {
+        push_program_line(result, line, indent);
     } else {
-        push_aside_sign(result, line, aside);
+        push_line_sign(result, line, sign);
         result.push_str(&super::no_title(line));
     }
     result.push_str("\n\n");
 }
 
-/// Modified by DocTwill: mark a running line of the page for
-/// [`super::merge_key_value_pairs`]. A page number is no value of the text
-/// that ends above it.
-fn push_aside_sign(result: &mut String, line: &str, aside: bool) {
-    if aside && !line.is_empty() {
-        result.push(super::ASIDE_SENTINEL);
+/// Modified by DocTwill: the sign of a running line of the page, or of a note,
+/// for [`super::merge_key_value_pairs`]. Neither a page number nor a note is a
+/// value of the text that ends above it.
+fn standing(aside: bool, note: bool) -> Option<char> {
+    match (aside, note) {
+        (true, _) => Some(super::ASIDE_SENTINEL),
+        (_, true) => Some(super::NOTE_SENTINEL),
+        _ => None,
     }
+}
+
+fn push_line_sign(result: &mut String, line: &str, sign: Option<char>) {
+    result.extend(sign.filter(|_| !line.is_empty()));
 }
 
 /// Fuse consecutive monospace paragraphs (each flagged with [`MONO_SENTINEL`])
@@ -4004,7 +4164,11 @@ fn fence_monospace_blocks(s: &str) -> String {
     let mut code: Vec<String> = Vec::new();
     let flush_code = |code: &mut Vec<String>, out: &mut Vec<String>| {
         if !code.is_empty() {
-            let body = code.join("\n");
+            // Modified by DocTwill: what stands further to the left can be in a block of its own.
+            let blanks = |line: &String| line.len() - line.trim_start_matches(' ').len();
+            let common = code.iter().map(blanks).min().unwrap_or_default();
+            let lines: Vec<&str> = code.iter().map(|line| &line[common..]).collect();
+            let body = lines.join("\n");
             // A fence around whitespace-only content carries no information and,
             // on a scanned / blank page (whose only spans are stray whitespace),
             // it would make the page's Markdown non-empty — masking the empty
@@ -4178,6 +4342,11 @@ impl<'a> Sizes<'a> {
         let apart = other || capitals && 2 * alike.small > alike.all;
         2 * alike.all > all && several && more && !apart
     }
+}
+
+/// Whether only the outline of its letters can make a run a title, neither its font nor its size.
+fn by_outline(run: &TextSpan, body: f32) -> bool {
+    run.font_weight == FontWeight::OUTLINED && run.font_size < 1.2 * body
 }
 
 /// The letters of the paragraphs that are smaller than `size`.

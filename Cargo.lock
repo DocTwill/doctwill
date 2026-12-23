@@ -266,6 +266,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
 
 [[package]]
+name = "bit_field"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb2907cc03d08cdb1c6724ad0670ce67c4a71e1c45a6d7635224011714cfc4b1"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -736,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "doctwill-chunking",
  "doctwill-core",
@@ -750,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-chunking"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "doctwill-core",
  "serde",
@@ -758,7 +764,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-cli"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "clap",
  "doctwill",
@@ -769,18 +775,19 @@ dependencies = [
 
 [[package]]
 name = "doctwill-core"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "memchr",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "thiserror",
+ "unicode-normalization",
 ]
 
 [[package]]
 name = "doctwill-layout"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "doctwill-core",
  "regex",
@@ -788,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-parsers"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "acadrust",
  "aes 0.9.4",
@@ -808,6 +815,7 @@ dependencies = [
  "doctwill-pdf",
  "doctwill-renderers",
  "encoding_rs",
+ "exr",
  "flate2",
  "foldhash",
  "fontdb",
@@ -822,6 +830,7 @@ dependencies = [
  "jxl-oxide",
  "libc",
  "libdeflater",
+ "lzma-rust2",
  "mail-parser",
  "md-5 0.11.0",
  "memchr",
@@ -834,9 +843,11 @@ dependencies = [
  "regex",
  "resvg",
  "roxmltree",
+ "ruzstd",
  "serde",
  "serde_json",
  "sha1",
+ "svgtypes",
  "tempfile",
  "tiff",
  "tiny-skia",
@@ -849,7 +860,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-pdf"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "aes 0.9.4",
  "brotli",
@@ -891,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-python"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "doctwill",
@@ -908,7 +919,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-renderers"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "doctwill-core",
  "foldhash",
@@ -985,6 +996,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "exr"
+version = "1.74.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb29d0be702adf92c645d9b2f93472906ba83d400e59f98adb3770ce5c18c2f6"
+dependencies = [
+ "bit_field",
+ "half",
+ "lebe",
+ "miniz_oxide 0.8.9",
+ "multiversion",
+ "smallvec",
+ "zune-inflate",
 ]
 
 [[package]]
@@ -1622,6 +1648,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c83bff1d572d6b9aeef67ddfc8448e4a3737909cb28e81f97c791b9018703e52"
 
 [[package]]
+name = "lebe"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
+
+[[package]]
 name = "libaom-sys"
 version = "0.17.2+libaom.3.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1724,6 +1756,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
 dependencies = [
  "hashbrown 0.16.1",
+]
+
+[[package]]
+name = "lzma-rust2"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
+dependencies = [
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -1834,6 +1875,28 @@ checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "multiversion"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb8a68be21d0755f83bfe47e79b896cc732687cf1903f0e50585e8d6ecc53076"
+dependencies = [
+ "multiversion-macros",
+ "target-features",
+]
+
+[[package]]
+name = "multiversion-macros"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a05e0c3c3e4edaa21d87c645852ed0b0c3663752bcc6ec43353bd6189dce35e1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "target-features",
 ]
 
 [[package]]
@@ -2377,6 +2440,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2628,6 +2697,12 @@ dependencies = [
  "libc",
  "xattr",
 ]
+
+[[package]]
+name = "target-features"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "target-lexicon"
@@ -3126,6 +3201,15 @@ name = "zune-core"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
+
+[[package]]
+name = "zune-inflate"
+version = "0.2.55"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "486bacec05a987e052652dcf937e695b83e3920e19c02e01836b2d2dc561eac9"
+dependencies = [
+ "simd-adler32",
+]
 
 [[package]]
 name = "zune-jpeg"

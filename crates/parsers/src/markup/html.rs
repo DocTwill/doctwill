@@ -1,7 +1,9 @@
 //! HTML as Markdown blocks. Tables leave the converter as numbered slots and
 //! come back through the shared grid renderer.
 use super::{
-    Node, Plan, citations, elements, lists,
+    Node, Plan, citations, elements,
+    lifted::{self, Lifted},
+    lists,
     unseen::{self, Unseen},
     xhtml,
 };
@@ -31,6 +33,8 @@ type Tables = (usize, Vec<Option<Result<Plan>>>);
 /// Pictures written into a page as `data:` addresses: their Base64 data,
 /// and the number of pictures it shows from other addresses.
 type Written = Arc<Mutex<Pictures>>;
+/// What a page writes at the place of each of its pictures.
+type Said = Arc<Mutex<Vec<String>>>;
 
 #[derive(Default)]
 struct Pictures {
@@ -39,11 +43,47 @@ struct Pictures {
     /// Finish the surrounding link, emphasis or heading before inserting
     /// the separate paragraphs with its picture readings.
     defer: bool,
+    /// The caller gets the pictures and nobody reads them: a sign stands in the line of each.
+    signs: Option<Signs>,
 }
 
 struct InlineImage {
     data: String,
     alternative: Option<String>,
+    /// It has a place of its own in the text. Any other one has its sign in the line, or none.
+    slot: bool,
+}
+
+/// How a picture gets its sign while the page is converted.
+#[derive(Clone)]
+struct Signs {
+    limits: Limits,
+    /// Also the small ones.
+    all: bool,
+    /// Whether the caller gets the pictures, and not only gives what is read in them.
+    shown: bool,
+    readings: Option<Arc<HashMap<String, crate::Answer>>>,
+}
+
+/// What stands in the text for a picture of a page.
+enum Shown {
+    Sign(String),
+    /// A place of its own for the text that the caller gives.
+    Slot,
+    Nothing,
+}
+
+impl Signs {
+    fn of(&self, base64: &str) -> Shown {
+        let bytes = crate::media::unpacked(base64);
+        let named = bytes.and_then(|b| crate::handed::named(&b, &self.limits, self.all));
+        let known = |id: &String| self.readings.as_ref().is_some_and(|r| r.contains_key(id));
+        match named {
+            Some((id, _)) if known(&id) => Shown::Slot,
+            Some((id, true)) if self.shown => Shown::Sign(id),
+            _ => Shown::Nothing,
+        }
+    }
 }
 
 /// The Base64 data of a `data:` address of a picture. Nothing else is
@@ -94,7 +134,29 @@ fn slot(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<Handle
     } else {
         None
     };
-    found.images.push(InlineImage { data, alternative });
+    if let Some(signs) = &found.signs {
+        let shown = match el.context.literal {
+            true => Shown::Nothing,
+            false => signs.of(&data),
+        };
+        let words = elements::label(alternative.as_deref().unwrap_or_default());
+        let slot = matches!(shown, Shown::Slot);
+        found.images.push(InlineImage {
+            data,
+            alternative,
+            slot,
+        });
+        return match shown {
+            Shown::Sign(id) => Some(format!("![{words}]({id}.png)").into()),
+            Shown::Slot => Some(marker(found.images.len() - 1).into()),
+            Shown::Nothing => elements::image(handlers, el),
+        };
+    }
+    found.images.push(InlineImage {
+        data,
+        alternative,
+        slot: true,
+    });
     if found.defer {
         return Some(" ".into());
     }
@@ -170,19 +232,27 @@ fn wrapper(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<Han
 /// Keep that value and put any written pictures after the intact table.
 fn cell_pictures(node: &Node, found: &Written, slots: &mut String) {
     if node.hidden() || node.copy() {
-        return;
+        let lit = node.lit();
+        return lit
+            .iter()
+            .for_each(|part| cell_pictures(part, found, slots));
     }
     if let Node::Html(img) = node
         && node.tag() == "img"
         && let Some(data) = img.attr("src").as_deref().and_then(written)
         && let Ok(mut pictures) = found.lock()
     {
-        if !pictures.defer {
+        let shown = pictures.signs.as_ref().map(|signs| signs.of(&data));
+        let slot = matches!(shown, None | Some(Shown::Slot));
+        if let Some(Shown::Sign(id)) = shown {
+            slots.push_str(&format!("\n\n![]({id}.png)\n\n"));
+        } else if slot && !pictures.defer {
             slots.push_str(&marker(pictures.images.len()));
         }
         pictures.images.push(InlineImage {
             data,
             alternative: None,
+            slot,
         });
     }
     for child in node.children() {
@@ -190,38 +260,40 @@ fn cell_pictures(node: &Node, found: &Written, slots: &mut String) {
     }
 }
 
-/// One converter for a document, or for every HTML value inside of one.
-pub(super) struct Reader {
-    converter: HtmlToMarkdown,
-    limits: Limits,
-    tables: Arc<Mutex<Tables>>,
-    /// The pictures shown in the page being converted.
-    pictures: Arc<AtomicUsize>,
-    /// With OCR, the pictures written into the page.
-    written: Option<Written>,
-}
+/// The readers of pages that no document needs at the moment. To make one takes as long as to read a
+/// short page.
+static IDLE: Mutex<Vec<Kit>> = Mutex::new(Vec::new());
+
+/// More threads than that rarely read pages at the same time.
+const MOST_IDLE: usize = 8;
+
+/// Reads the pages of one document: the document itself, or every HTML value inside of one. It keeps
+/// nothing of a page, and what it needs goes on to the next document.
+pub(super) struct Reader(Option<Kit>);
 
 impl Reader {
     pub(super) fn new(limits: Limits) -> Self {
-        Self::build(limits, None)
+        let kit = IDLE.try_lock().ok().and_then(|mut idle| {
+            let at = idle.iter().rposition(|kit| kit.limits == limits)?;
+            Some(idle.swap_remove(at))
+        });
+        Self(Some(kit.unwrap_or_else(|| Kit::build(limits, None))))
     }
 
     /// With OCR: the pictures written into the page are read where they stand.
     pub(super) fn reading(limits: Limits) -> Self {
-        Self::build(limits, Some(Written::default()))
+        Self(Some(Kit::build(limits, Some(Written::default()))))
     }
 
-    fn build(limits: Limits, written: Option<Written>) -> Self {
-        let tables = Arc::new(Mutex::new((0, Vec::new())));
-        let pictures = Arc::new(AtomicUsize::new(0));
-        let converter = converter(limits, &tables, &pictures, &written, &[]);
-        Self {
-            converter,
-            limits,
-            tables,
-            pictures,
-            written,
-        }
+    /// For a caller who gets the pictures: each of them has its sign in the text.
+    fn signing(signs: Signs) -> Self {
+        let limits = signs.limits;
+        let written = Pictures {
+            signs: Some(signs),
+            ..Pictures::default()
+        };
+        let written = Arc::new(Mutex::new(written));
+        Self(Some(Kit::build(limits, Some(written))))
     }
 
     /// Convert one document or fragment. `left` is the number of table cells
@@ -231,13 +303,78 @@ impl Reader {
         text: &str,
         limits: Limits,
         left: &mut usize,
+        links: Option<&mut citations::Html>,
+    ) -> Result<Page> {
+        let kit = self.0.as_ref().ok_or_else(|| invalid("pages"))?;
+        kit.read(text, limits, left, links)
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let Some(kit) = self.0.take().filter(|kit| kit.written.is_none()) else {
+            return;
+        };
+        // A page that stopped at a limit leaves its tables. After a panic nothing is sure.
+        match kit.tables.lock() {
+            Ok(mut tables) if !std::thread::panicking() => *tables = (0, Vec::new()),
+            _ => return,
+        }
+        if let Ok(mut idle) = IDLE.try_lock() {
+            if idle.len() == MOST_IDLE {
+                idle.remove(0);
+            }
+            idle.push(kit);
+        }
+    }
+}
+
+/// A converter with the places where it leaves what it finds.
+struct Kit {
+    converter: HtmlToMarkdown,
+    limits: Limits,
+    tables: Arc<Mutex<Tables>>,
+    /// The pictures shown in the page being converted, and what stands for each of them.
+    pictures: Arc<AtomicUsize>,
+    said: Said,
+    /// With OCR, the pictures written into the page.
+    written: Option<Written>,
+}
+
+impl Kit {
+    fn build(limits: Limits, written: Option<Written>) -> Self {
+        let tables = Arc::new(Mutex::new((0, Vec::new())));
+        let pictures = Arc::new(AtomicUsize::new(0));
+        let said = Said::default();
+        let converter = converter(limits, &tables, (&pictures, &said), &written, &[], &[]);
+        Self {
+            converter,
+            limits,
+            tables,
+            pictures,
+            said,
+            written,
+        }
+    }
+
+    fn read(
+        &self,
+        text: &str,
+        limits: Limits,
+        left: &mut usize,
         mut links: Option<&mut citations::Html>,
     ) -> Result<Page> {
         let (text, changes) = super::shallow::prepare(text);
+        let text = match changes.buttons {
+            true => elements::parted(text),
+            false => text,
+        };
         let tree = self.converter.html_to_tree(&text)?;
         // What nothing on the page can show is left out of all that reads it.
         let mut unseen = Unseen::find(&tree.root(), changes.styled.then_some(&*text));
         let _page = unseen.enter();
+        let mut lifted = Lifted::find(&tree.root(), &text);
+        let _lifts = lifted.enter();
         walk(tree.root(), |node| match &mut links {
             Some(links) => links.visit(node, limits.max_blocks),
             None => Ok(()),
@@ -252,21 +389,26 @@ impl Reader {
             .replace('\n', " ");
         self.lock()?.0 = *left;
         self.pictures.store(0, Ordering::Relaxed);
+        self.said()?.clear();
         let skipping;
-        let converter = if unseen.tags.is_empty() {
+        let converter = if unseen.tags.is_empty() && lifted.tags.is_empty() {
             &self.converter
         } else {
             skipping = converter(
                 self.limits,
                 &self.tables,
-                &self.pictures,
+                (&self.pictures, &self.said),
                 &self.written,
+                &lifted.tags,
                 &unseen.tags,
             );
             &skipping
         };
         let text = converter.convert(&tree)?;
         let mut text = scripts::tagged(&text).into_owned();
+        if changes.beside {
+            text = elements::joined(text);
+        }
         // A hint where a word may break is not part of the word.
         if text.contains('\u{ad}') {
             text = text.replace('\u{ad}', "");
@@ -284,6 +426,7 @@ impl Reader {
             text,
             tables,
             pictures: self.pictures.load(Ordering::Relaxed),
+            said: std::mem::take(&mut *self.said()?),
             written: pictures.images,
             linked: pictures.linked,
             unseen: std::mem::take(&mut unseen.counts),
@@ -295,6 +438,11 @@ impl Reader {
         self.tables
             .lock()
             .map_err(|_| invalid("invalid table collector"))
+    }
+
+    fn said(&self) -> Result<std::sync::MutexGuard<'_, Vec<String>>> {
+        let said = self.said.lock();
+        said.map_err(|_| invalid("invalid picture collector"))
     }
 }
 
@@ -374,17 +522,19 @@ fn stated(head: &htmd::node::Node) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// The converter of a reader, which passes over the elements of the tags `skipped` that nothing on
-/// the page being read can show.
+/// The converter of a reader, which raises and lowers the text of elements of the tags `lifted`, and
+/// passes over those of the tags `skipped` that nothing on the page being read can show.
 fn converter(
     limits: Limits,
     tables: &Arc<Mutex<Tables>>,
-    pictures: &Arc<AtomicUsize>,
+    (pictures, said): (&Arc<AtomicUsize>, &Said),
     written: &Option<Written>,
+    lifted: &[&'static str],
     skipped: &[String],
 ) -> HtmlToMarkdown {
     let store = tables.clone();
     let shown = pictures.clone();
+    let said = said.clone();
     let found = written.clone();
     let in_table = written.clone();
     let mut builder = elements::register(HtmlToMarkdown::builder())
@@ -395,6 +545,13 @@ fn converter(
                 Some(found) => slot(found, handlers, el),
                 None => elements::image(handlers, el),
             };
+            // With OCR a slot stands at the place of a picture, and no words.
+            let slots = |found: &Written| found.lock().is_ok_and(|found| found.signs.is_none());
+            if !found.as_ref().is_some_and(slots)
+                && let (Some(picture), Ok(mut said)) = (&picture, said.lock())
+            {
+                said.push(picture.content.trim().to_owned());
+            }
             if picture.is_some() {
                 shown.fetch_add(1, Ordering::Relaxed);
             }
@@ -436,7 +593,8 @@ fn converter(
                 Some(slots.into())
             },
         );
-    if let Some(found) = written.clone() {
+    let apart = |found: &Written| found.lock().is_ok_and(|found| found.signs.is_none());
+    if let Some(found) = written.clone().filter(apart) {
         builder = builder.add_handler(
             vec![
                 "a", "em", "strong", "i", "b", "s", "del", "strike", "h1", "h2", "h3", "h4", "h5",
@@ -444,6 +602,9 @@ fn converter(
             ],
             move |handlers: &dyn Handlers, el: &Element| wrapper(&found, handlers, el),
         );
+    }
+    if !lifted.is_empty() {
+        builder = builder.add_handler(lifted.to_vec(), elements::lift);
     }
     if !skipped.is_empty() {
         // What nothing on the page can show is passed over, whatever its tag.
@@ -517,6 +678,8 @@ pub(super) struct Page {
     text: String,
     tables: Vec<Option<Result<Plan>>>,
     pictures: usize,
+    /// Without OCR, what the page writes at the place of each picture.
+    said: Vec<String>,
     /// With OCR, the pictures written into the page, by slot, and the
     /// number of pictures it shows from other addresses.
     written: Vec<InlineImage>,
@@ -533,6 +696,8 @@ pub(crate) enum Shows {
     Words,
     /// Pictures without words, and nothing else.
     Pictures,
+    /// Pictures, and nothing but what somebody wrote about them, which shows on no page.
+    Described,
     Nothing,
 }
 
@@ -555,6 +720,11 @@ impl Page {
         }
         rest.push_str(text);
         match (crate::without_text::silent(&rest), self.pictures > 0) {
+            (false, true)
+                if crate::without_text::described(std::iter::once(&*self.text), &self.said) =>
+            {
+                Shows::Described
+            }
             (false, _) => Shows::Words,
             (true, true) => Shows::Pictures,
             (true, false) => Shows::Nothing,
@@ -621,18 +791,22 @@ impl Page {
                             },
                         };
                         let index = out.doc.readings.len();
+                        pictures.session.handed.words = image.alternative.clone();
                         pictures.inline(out, &image.data, source.clone())?;
+                        let said = pictures.session.handed.words.take().is_none();
                         // An alternative belongs to the page. Preserve it
                         // if the picture produced no reading of its own. One
                         // placeholder often stands for many pictures: what
                         // counts for a repeat is what the first one gave.
                         let readings = &out.doc.readings;
-                        let read = readings[index..].iter().any(|r| {
-                            let first = r.same_as.and_then(|i| readings.get(i)).unwrap_or(r);
-                            matches!(first.status, doctwill_core::ReadStatus::Read)
-                        });
+                        let read = pictures.session.ocr()
+                            && readings[index..].iter().any(|r| {
+                                let first = r.same_as.and_then(|i| readings.get(i)).unwrap_or(r);
+                                matches!(first.status, doctwill_core::ReadStatus::Read)
+                            });
                         if let Some(alt) = &image.alternative
                             && !read
+                            && !said
                         {
                             out.prose(alt, Kind::Text, source, None)?;
                         }
@@ -783,7 +957,9 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
     }
     let mut drops: Vec<usize> = vec![];
     let mut runs: Vec<Run> = vec![];
-    let mut brackets: Vec<(usize, bool)> = vec![];
+    // Brackets that are open: where each stands, whether it begins a line and whether it is one of the
+    // page. The others begin a link or a picture.
+    let mut brackets: Vec<(usize, bool, bool)> = vec![];
     // False once no code span or no link ends in the rest of the text.
     let (mut spans, mut links) = (true, true);
     // The marks that are open here, and whether one was at the start of the line. An item of a list
@@ -809,6 +985,10 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
             ']' if links && rest[1..].starts_with('(') => {
                 let length = rest.find(')').map(|end| end + 1);
                 links = length.is_some();
+                if links {
+                    // A bracket of the page that stays open inside of a link needs its backslash.
+                    while brackets.pop().is_some_and(|(_, _, typed)| typed) {}
+                }
                 length
             }
             _ => None,
@@ -857,6 +1037,13 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
             at = end;
             continue;
         }
+        match sign {
+            '[' if !escaped => brackets.push((at, first, false)),
+            ']' if !escaped => {
+                brackets.pop_if(|(_, _, typed)| !*typed);
+            }
+            _ => {}
+        }
         if escaped {
             let after = &rest[2..];
             let next = after.chars().next();
@@ -864,17 +1051,22 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
                 '\\' => next.is_none_or(|c| c == '\n' || c.is_ascii_punctuation()),
                 '&' => reference(after),
                 '[' => {
-                    brackets.push((at, first));
+                    brackets.push((at, first, true));
                     true
                 }
                 ']' => match brackets.pop() {
-                    Some((_, first))
+                    // It would end the link around it.
+                    Some(link @ (_, _, false)) => {
+                        brackets.push(link);
+                        true
+                    }
+                    Some((_, first, _))
                         if matches!(next, Some('(' | '[')) || first && next == Some(':') =>
                     {
                         true
                     }
                     opened => {
-                        drops.extend(opened.map(|(at, _)| at));
+                        drops.extend(opened.map(|(at, ..)| at));
                         false
                     }
                 },
@@ -914,7 +1106,8 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
         last = Some(sign);
         at += width.max(sign.len_utf8());
     }
-    drops.extend(brackets.into_iter().map(|(at, _)| at));
+    let open = brackets.into_iter().filter(|(_, _, typed)| *typed);
+    drops.extend(open.map(|(at, ..)| at));
     for sign in ['*', '_', '~', '`'] {
         let mut open = false;
         for run in runs.iter_mut().filter(|run| run.sign == sign) {
@@ -1091,6 +1284,9 @@ struct Told {
     words: HashSet<String>,
     /// Whether a table in it tells by the places of its values what they are.
     table: bool,
+    /// The numbers with a raised or lowered one right behind them, as a text without the difference
+    /// has them: `103` for `10³`.
+    joined: HashSet<String>,
 }
 
 /// Compares the HTML versions of a message with the plain ones. A version can hold others, so each
@@ -1116,12 +1312,14 @@ impl Versions {
     }
 
     /// Whether the HTML version, these numbered parts, says more than the plain one, `said`: a table in
-    /// it tells by the places of its values what they are, and few words are missing. In plain text the
-    /// cells of a table are just words one after the other. Gives the number of words that are missing.
+    /// it tells by the places of its values what they are, or it raises a figure that the plain one
+    /// joins to the number before it, and few words are missing. In plain text the cells of a table are
+    /// just words one after the other. Gives the number of words that are missing.
     pub(super) fn tell_more(&mut self, pages: &[(usize, &str)], said: &str) -> Option<usize> {
         let mut may = false;
         for &(id, page) in pages {
-            may |= *self.places.entry(id).or_insert_with(|| may_place(page));
+            let more = || may_place(page) || lifted::may(page);
+            may |= *self.places.entry(id).or_insert_with(more);
         }
         if !may {
             return None;
@@ -1142,25 +1340,57 @@ impl Versions {
         }
         let missing = wanted.iter().filter(|word| !found.contains(word)).count();
         let few = missing * 10 <= wanted.len() || wanted.len() * 2 <= found.len();
-        (few && told.iter().any(|told| told.table)).then_some(missing)
+        let mut numbers = said.split_whitespace().map(number);
+        let joins = numbers.any(|number| told.iter().any(|told| told.joined.contains(number)));
+        (few && (joins || told.iter().any(|told| told.table))).then_some(missing)
     }
 
     fn read(&mut self, page: &str) -> Option<Told> {
         let reader = (self.reader).get_or_insert_with(|| Reader::new(self.limits));
         let page = reader.read(&markup(page), self.limits, &mut self.left, None);
         let page = page.ok()?;
-        let (mut found, mut table) = (HashSet::new(), false);
-        words(&page.text, &mut found);
+        let mut told = Told {
+            words: HashSet::new(),
+            table: false,
+            joined: HashSet::new(),
+        };
+        told.add(&scripts::untagged(&page.text));
         for plan in page.tables.into_iter().flatten() {
             let plan = plan.ok()?;
-            table |= plan.places();
-            plan.texts(&mut |text| words(text, &mut found));
+            told.table |= plan.places();
+            plan.texts(&mut |text| told.add(text));
         }
-        Some(Told {
-            words: found,
-            table,
-        })
+        Some(told)
     }
+}
+
+impl Told {
+    /// Add a text of the page, with marks around its raised and lowered parts.
+    fn add(&mut self, text: &str) {
+        words(text, &mut self.words);
+        if !scripts::marked(text) {
+            return;
+        }
+        let figure = |c: char| c.is_ascii_digit();
+        for word in scripts::words(text).filter(|word| scripts::marked(word)) {
+            let raised = scripts::parts(word).zip(scripts::parts(word).skip(1));
+            let joined = raised.into_iter().any(|((_, before), (script, part))| {
+                let part = part.trim_start_matches(['+', '-', '−', '–']);
+                script.is_some() && before.ends_with(figure) && part.starts_with(figure)
+            });
+            // What the plain version has for it is no word that is missing here.
+            let bare = scripts::bare(word);
+            words(&bare, &mut self.words);
+            if joined {
+                self.joined.insert(number(&bare).to_owned());
+            }
+        }
+    }
+}
+
+/// A word without the signs around it, such as brackets, stars and the end of a sentence.
+fn number(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
 }
 
 /// Collects the words of a text in small letters, and each sign of a script without spaces.
@@ -1184,6 +1414,23 @@ pub(crate) fn html(out: &mut Builder, text: &str) -> Result<Shows> {
     html_reading(out, None, text)
 }
 
+/// Gives the pictures that are written into a page to the caller. Their signs stand in the text already.
+fn give(out: &mut Builder, session: &mut Session, written: Vec<InlineImage>) -> Result<()> {
+    let element = out.doc.blocks.len().max(1);
+    for image in written {
+        session.handed.words = image.alternative;
+        session.handed.aside = Some(Vec::new());
+        let mut pictures = crate::media::Pictures {
+            session,
+            parts: &mut |name: &str| Err(format!("the picture {name} is not in the file")),
+        };
+        pictures.inline(out, &image.data, Source::Element { element })?;
+        session.handed.words = None;
+        session.handed.aside = None;
+    }
+    Ok(())
+}
+
 /// HTML; with OCR, the pictures written into it as `data:` addresses are
 /// read where they stand. A picture that is only linked is never fetched.
 pub(crate) fn html_reading(
@@ -1192,18 +1439,27 @@ pub(crate) fn html_reading(
     text: &str,
 ) -> Result<Shows> {
     let mut text = markup(text);
-    let session = session.filter(|s| s.ocr());
+    let mut session = session.filter(|s| s.media());
     if session.is_some() && text.contains('\u{1}') {
         // U+0001 marks the place of a picture here; a page never shows it.
         text = Cow::Owned(text.replace('\u{1}', ""));
     }
     let mut left = out.limits.max_cells;
     let mut links = text.contains('#').then(citations::Html::default);
-    let reader = match session {
-        Some(_) => Reader::reading(out.limits),
-        None => Reader::new(out.limits),
+    let signs = session.as_ref().filter(|session| !session.ocr());
+    let signs = signs.map(|session| Signs {
+        limits: out.limits,
+        all: session.wants_all(),
+        shown: session.options.extract_images,
+        readings: session.services.readings.clone(),
+    });
+    let signing = signs.is_some();
+    let reader = match (&session, signs) {
+        (_, Some(signs)) => Reader::signing(signs),
+        (Some(_), None) => Reader::reading(out.limits),
+        (None, None) => Reader::new(out.limits),
     };
-    let page = reader.read(&text, out.limits, &mut left, links.as_mut())?;
+    let mut page = reader.read(&text, out.limits, &mut left, links.as_mut())?;
     page.note_unseen(out);
     // The subject of a message stands above a title inside of it.
     let mail = out.doc.metadata.format == Format::Eml;
@@ -1227,15 +1483,81 @@ pub(crate) fn html_reading(
     // is a slot, so such a page only shows pictures from other addresses,
     // which are never fetched: OCR counts them.
     if shows == Shows::Pictures && !mail {
-        match session {
-            Some(session) => session.linked(page.linked),
-            None => crate::without_text::pictures(out, "the document"),
+        match &mut session {
+            Some(session) if session.ocr() => session.linked(page.linked),
+            _ => crate::without_text::pictures(out, "the document"),
         }
-        return Ok(shows);
+        let stands = page.text.contains('\u{1}') || page.text.contains("](img-");
+        if !signing || !stands {
+            return Ok(shows);
+        }
     }
-    page.write_reading(out, session)?;
+    let ocr = session.as_ref().is_some_and(|session| session.ocr());
+    let mut rest = Vec::new();
+    if signing {
+        for image in &mut page.written {
+            if !image.slot {
+                let data = std::mem::take(&mut image.data);
+                let alternative = image.alternative.take();
+                rest.push(InlineImage {
+                    data,
+                    alternative,
+                    slot: false,
+                });
+            }
+        }
+    }
+    page.write_reading(out, session.as_deref_mut())?;
+    if let Some(session) = session {
+        give(out, session, rest)?;
+    }
     if let Some(links) = links {
         links.finish(out);
     }
+    if shows == Shows::Described && !mail && !ocr {
+        crate::without_text::pictures(out, "the document");
+    }
     Ok(shows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(page: &str, limits: Limits) -> Result<doctwill_core::Document> {
+        let path = std::path::Path::new("a.html");
+        let mut out = Builder::new(path, Format::Html, page.as_bytes(), limits)?;
+        html(&mut out, page)?;
+        Ok(out.doc)
+    }
+
+    #[test]
+    fn a_reader_takes_nothing_from_one_document_to_the_next() {
+        let limits = Limits::default();
+        let few = Limits {
+            max_cells: 3,
+            ..limits
+        };
+        let table = "<p>One</p><table><tr><th>a<th>b<tr><td>1<td>2</table><img src=a.png alt=Pump>";
+        let fresh = |page: &str, limits| {
+            // More pages at once than there are idle readers.
+            let busy: Vec<Reader> = (0..=MOST_IDLE).map(|_| Reader::new(limits)).collect();
+            let told = read(page, limits).map(|doc| doc.content);
+            drop(busy);
+            told
+        };
+        let first = fresh(table, limits).unwrap();
+        assert!(first.contains("Pump"), "{first}");
+        for _ in 0..3 {
+            assert_eq!(read(table, limits).unwrap().content, first);
+            // The table does not fit, and what was read of it goes.
+            assert!(read(&format!("{table}{table}"), few).is_err());
+            assert_eq!(
+                read("<p>Two</p>", few).unwrap().content,
+                fresh("<p>Two</p>", few).unwrap()
+            );
+        }
+        let idle = IDLE.lock().unwrap();
+        assert!(!idle.is_empty() && idle.len() <= MOST_IDLE);
+    }
 }

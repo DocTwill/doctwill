@@ -276,6 +276,156 @@ def test_a_second_head_begins_another_table(tmp_path, note):
     assert len(content.tables) == 2
 
 
+LOANS = [("Loans", "1,500", "327", "77"), ("Paid", "640", "81", "12"), ("Left", "860", "246", "65")]
+CATCH = [("Herring", "318", "290", "271"), ("Cod", "57", "64", "80"), ("Eel", "9", "11", "15")]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "font"),
+    [
+        (["Dues", "Spring", "Summer", "Autumn"], ["Catch", "Spring", "Summer", "Autumn"], "Helvetica"),
+        (["Dues", "Quay", "Ice", "Boats"], ["Catch", "Town", "Island", "Guests"], "Helvetica-Bold"),
+        (["Dues", "Quay", "Ice", "Boats"], ["Catch in tons", "2019", "2018", "2017"], "Helvetica"),
+    ],
+)
+def test_a_head_with_a_name_for_the_labels_begins_another_table(tmp_path, first, second, font):
+    path = tmp_path / "heads.pdf"
+    page = canvas(path)
+    data = [first, *map(list, LOANS), second, *map(list, CATCH)]
+    for i, row in enumerate(data):
+        page.setFont(font if row in (first, second) else "Helvetica", 10)
+        fields(page, 700 - 14 * i, row, [330, 410, 485])
+    page.save()
+    document = doctwill.load(path)
+    assert rows(document.content) == data
+    assert [table["headers"] for table in document.tables] == [first, second]
+
+
+def test_years_among_the_values_begin_no_other_table(tmp_path):
+    path = tmp_path / "loans.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    data = [("", "Quay", "Ice house", "Boats"), *LOANS, ("Last year", "2029", "2038", "2029"), *CATCH]
+    for i, row in enumerate(data):
+        fields(page, 700 - 14 * i, row, [330, 410, 485])
+    page.save()
+    document = doctwill.load(path)
+    assert [tuple(row) for row in rows(document.content)] == data
+    assert len(document.tables) == 1
+
+
+PLATES = [("At 1 kHz", "6.03", "6.03"), ("At 8 GHz", "5.67", "5.67")]
+RODS = [("Strength of plates", "9.4 kV/mm", "785 V/mil"), ("Strength of rods", "62.4 kV/mm", "5,206 V/mil")]
+
+
+def test_rows_go_on_in_their_columns_behind_a_line_above_the_next_head(tmp_path):
+    path = tmp_path / "ceramics.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 9)
+    head = ("", "Metric", "Imperial")
+    solid = [("Density", "2.52", "157"), ("Porosity", "0%", "0%"), ("Hardness", "250", "250")]
+    lines = [
+        head,
+        ("Constant",),
+        *PLATES,
+        ("At 25 degrees",),
+        *RODS,
+        ("Mechanical properties",),
+        head,
+        *solid,
+    ]
+    for i, (name, *amounts) in enumerate(lines):
+        page.drawString(72, 700 - 14 * i, name)
+        for x, amount in zip([380, 470], amounts):
+            page.drawCentredString(x, 700 - 14 * i, amount)
+    page.save()
+    text = doctwill.load(path).content
+    found = [tuple(row) for row in rows(text)]
+    assert all(row in found for row in [*PLATES, *RODS, *solid])
+    assert "Mechanical properties" in text and not any("Mechanical" in row[0] for row in found)
+
+
+def test_the_second_line_of_the_last_row_stays_above_the_next_head(tmp_path):
+    path = tmp_path / "race.pdf"
+    page = canvas(path)
+    head = ("Place", "Boat", "Crew", "Miles", "Speed")
+    first = [
+        ("1", "Herring", "R. Summer", "2,954", "123.0"),
+        ("", "", "L. Kinney", "", ""),
+        ("2", "Cod", "Cortes", "2,927", "121.9"),
+        ("", "", "Guido", "", ""),
+        ("3", "Eel", "Lewis", "2,441", "101.7"),
+        ("", "", "Rose", "", ""),
+    ]
+    late = [("A", "Perch", "Cairns", "428", "88.1"), ("B", "Pike", "Vernon", "497", "85.2")]
+    for i, row in enumerate([head, *first, ("Did not arrive",), head, *late]):
+        page.setFont("Helvetica-Bold" if row == head else "Helvetica", 10)
+        for x, text in zip([72, 140, 240, 360, 440], row):
+            page.drawString(x, 700 - 14 * i, text)
+    page.save()
+    document = doctwill.load(path)
+    assert [tuple(row) for row in rows(document.content)] == [head, *first, head, *late]
+    assert len(document.tables) == 2 and "Did not arrive" in document.content
+
+
+def test_a_part_without_the_names_of_the_groups_above_begins_no_other_table(tmp_path):
+    path = tmp_path / "groups.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica-Bold", 10)
+    for x, name in ((285, "Members"), (415, "Guests")):
+        page.drawString(x, 714, name)
+    head = ("Before", "After", "Before", "After")
+    data = [("A", *head), *((*row, "4") for row in LOANS), ("B", *head), *((*row, "4") for row in CATCH)]
+    for i, row in enumerate(data):
+        page.setFont("Helvetica-Bold" if head == row[1:] else "Helvetica", 10)
+        fields(page, 700 - 14 * i, row, [300, 360, 430, 490])
+    page.save()
+    document = doctwill.load(path)
+    assert [tuple(row) for row in rows(document.content)][1:] == data
+    assert len(document.tables) == 1
+
+
+@pytest.mark.parametrize("shift", [0, 15])
+def test_the_names_of_groups_above_another_table_take_nothing_from_it(tmp_path, shift):
+    """They stand over the first column of each group (0) or over its middle (15)."""
+    debts = [
+        ("Debt", "Maturity", "Notional", "Fixed Rate", "Variable Rate"),
+        ("(crowns)", "Date", "Amount", "Paid", "Received"),
+        ("1994 Series A", "2014", "$55", "6.09%", "bond rate"),
+        ("Loans of the quay", "2008", "$67", "6.68%", "LIBOR"),
+    ]
+    gains = [
+        ("Twelve months", "Members", "Guests"),
+        ("(crowns)", "2003", "2002", "2003", "2002"),
+        ("net of taxes", "$2", "$(9)", "$3", "$(4)"),
+        ("net income", "(1)", "(4)", "1", "(1)"),
+        ("for the period", "$3", "$(5)", "$2", "$(3)"),
+    ]
+    path = tmp_path / "gains.pdf"
+    page = canvas(path)
+    y = 700
+    for row in debts + gains:
+        head = row in debts[:2] + gains[:2]
+        # The labels of the values go over three lines.
+        for text in [] if head else ["Gains and losses of the", "loans for the ships and"]:
+            page.setFont("Helvetica", 7.5)
+            page.drawString(72, y, text)
+            y -= 9.5
+        page.setFont("Helvetica-Bold" if head else "Helvetica", 7.5)
+        page.drawString(72, y, row[0])
+        ends = [280 + shift, 345 + shift] if len(row) == 3 else [250, 285, 320, 355]
+        for x, text in zip(ends, row[1:]):
+            right(page, x, y, text, 7.5)
+        y -= 9.5
+    page.save()
+    document = doctwill.load(path)
+    table = document.tables[-1]
+    years = [name.split(" / ")[-1] for name in table["headers"]]
+    assert years == list(gains[1])
+    found = [tuple(row) for row in rows(document.content)]
+    assert [row for row in gains[2:] if row in found] == gains[2:]
+
+
 def test_new_names_for_some_of_the_columns_begin_no_other_table(tmp_path):
     dues = [
         ("Dues of all boats", "$ 2,147.9", "22.0%", "$ (22.1)", "1.0%"),
@@ -527,3 +677,31 @@ def test_the_years_painted_after_the_page_stand_above_their_columns(tmp_path):
         assert found[0] == ["", "Year ended"]
         assert found[1] == ["", str(2019 - i), str(2018 - i)]
         assert [tuple(row) for row in found[2:]] == ACCOUNT
+
+
+@pytest.mark.parametrize(("lines", "gap", "group"), [(2, 0, False), (1, 14, False), (2, 14, True)])
+def test_the_amounts_of_a_table_are_no_table_of_their_own(tmp_path, lines, gap, group):
+    path = tmp_path / "prices.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    names = [("", "Highest", "Lowest"), ("", "price", "price")][-lines:]
+    weeks = [
+        ("First week", "31.06", "18.40"),
+        ("Second week", "23.46", "18.35"),
+        ("Third week", "22.37", "15.92"),
+        ("Fourth week", "17.61", "11.40"),
+    ]
+    summer, winter = (([(year, "", "")] if group else []) + weeks for year in ("2017", "2016"))
+    winter = [(name, "—", "—") if name == "First week" else (name, *rest) for name, *rest in winter]
+    y = 700
+    for part in (names, summer, winter):
+        for label, high, low in part:
+            page.drawString(72, y, label)
+            right(page, 400, y, high)
+            right(page, 470, y, low)
+            y -= 12
+        y -= gap if part is summer else 0
+    page.save()
+    text = doctwill.load(path).content
+    assert [tuple(row) for row in rows(text)] == [*names, *summer, *winter]
+    assert text.count("---") == 3

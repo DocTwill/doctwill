@@ -3,7 +3,7 @@
 //! structure the blocks record, and JSON is the whole document model.
 use crate::inline::{Span, plain};
 use crate::outline::{self, Cell, Entry, Grid, Item, Part, Place, Role};
-use doctwill_core::{Document, Error, Reading, Result};
+use doctwill_core::{Document, Error, Format, Reading, Result, plain::is_sign};
 use serde_json::Value;
 use std::str::FromStr;
 
@@ -58,8 +58,8 @@ fn output(doc: &Document, to: Output, limit: usize) -> Result<String> {
         Output::Markdown => doc.content.clone(),
         Output::Json => serde_json::to_string(doc).map_err(doctwill_core::invalid)?,
         Output::Text => {
-            let mut w = Writer::new(limit, doc.content.len());
-            outline::walk(doc, |part| text_part(&mut w, &part))?;
+            let mut w = Writer::new(doc, limit);
+            outline::walk(doc, false, |part| text_part(&mut w, &part))?;
             while w.buf.ends_with('\n') {
                 w.buf.pop();
             }
@@ -80,13 +80,17 @@ fn output(doc: &Document, to: Output, limit: usize) -> Result<String> {
 struct Writer {
     buf: String,
     limit: usize,
+    /// Whether the end of a line of the text only wraps it, as in a Markdown file.
+    wraps: bool,
 }
 
 impl Writer {
-    fn new(limit: usize, hint: usize) -> Self {
+    fn new(doc: &Document, limit: usize) -> Self {
+        let hint = doc.content.len();
         Self {
             buf: String::with_capacity(hint.saturating_add(hint / 4).min(limit)),
             limit,
+            wraps: matches!(doc.metadata.format, Format::Md | Format::Xml),
         }
     }
     fn raw(&mut self, s: &str) {
@@ -117,6 +121,18 @@ impl Writer {
     }
     fn text(&mut self, s: &str) {
         self.escaped(s, false);
+    }
+    /// The text of a paragraph or a `cell`, with `mark` where one of its lines ends.
+    fn lines(&mut self, text: &str, cell: bool, mark: &str) {
+        if (self.wraps && !cell) || !text.contains('\n') {
+            return self.text(text);
+        }
+        for (i, line) in text.split('\n').enumerate() {
+            if i > 0 {
+                self.raw(mark);
+            }
+            self.text(line);
+        }
     }
     fn attribute(&mut self, name: &str, value: &str) {
         self.buf.push(' ');
@@ -192,10 +208,15 @@ fn format_name(doc: &Document) -> String {
         .unwrap_or_default()
 }
 
+/// A line break of a page and of XML. The end of a line behind it keeps two words apart for a reader that
+/// only drops the tags.
+const BREAK: &str = "<br>\n";
+const XML_BREAK: &str = "<br/>\n";
+
 // ---------------------------------------------------------------- XML
 
 fn xml(doc: &Document, limit: usize) -> Result<String> {
-    let mut w = Writer::new(limit, doc.content.len());
+    let mut w = Writer::new(doc, limit);
     w.raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<document");
     w.number("schema_version", doc.schema_version);
     w.attribute("file", &doc.metadata.filename);
@@ -212,7 +233,7 @@ fn xml(doc: &Document, limit: usize) -> Result<String> {
         xml_reading(&mut w, index, reading);
     }
     let mut sections = Vec::new();
-    outline::walk(doc, |part| xml_part(&mut w, &part, &mut sections))?;
+    outline::walk(doc, true, |part| xml_part(&mut w, &part, &mut sections))?;
     close_sections(&mut w, &mut sections, 0);
     w.raw("</document>\n");
     w.check()?;
@@ -246,6 +267,12 @@ fn xml_reading(w: &mut Writer, index: usize, reading: &Reading) {
     if let Some(same) = reading.same_as {
         w.number("same_as", same);
     }
+    let found = &reading.found;
+    for (name, value) in [("kind", &found.kind), ("legibility", &found.legibility)] {
+        if let Some(value) = value {
+            w.attribute(name, value);
+        }
+    }
     w.raw(">\n<source");
     if let Ok(Value::Object(fields)) = serde_json::to_value(&reading.source) {
         for (name, value) in &fields {
@@ -269,6 +296,35 @@ fn xml_reading(w: &mut Writer, index: usize, reading: &Reading) {
         w.raw("<reason>");
         w.text(reason);
         w.raw("</reason>\n");
+    }
+    // An element for each entry, with the names that the JSON has.
+    let mut entry = |name: &str, fields: &[(&str, &String)]| {
+        w.raw("<");
+        w.raw(name);
+        for (key, value) in fields.iter().filter(|(_, value)| !value.is_empty()) {
+            w.attribute(key, value);
+        }
+        w.raw("/>\n");
+    };
+    for d in &found.unsure {
+        let fields = [("read", &d.read), ("instead", &d.instead), ("why", &d.why)];
+        entry("unsure", &fields);
+    }
+    for v in &found.values {
+        let (label, value) = (("label", &v.label), ("value", &v.value));
+        entry(
+            "value",
+            &[label, value, ("unit", &v.unit), ("series", &v.series)],
+        );
+    }
+    for l in &found.links {
+        entry(
+            "link",
+            &[("from", &l.from), ("to", &l.to), ("words", &l.words)],
+        );
+    }
+    for b in &found.boxes {
+        entry("box", &[("label", &b.label), ("state", &b.state)]);
     }
     w.raw("</reading>\n");
 }
@@ -333,7 +389,7 @@ fn xml_item(w: &mut Writer, item: &Item<'_>) {
             w.raw("<heading");
             w.number("level", level);
             w.raw(">");
-            xml_spans(w, spans);
+            xml_spans(w, spans, false);
             w.raw("</heading>\n");
         }
         Item::Paragraph {
@@ -354,7 +410,7 @@ fn xml_item(w: &mut Writer, item: &Item<'_>) {
                 w.attribute("kind", kind);
             }
             w.raw(">");
-            xml_spans(w, spans);
+            xml_spans(w, spans, false);
             w.raw("</object>\n");
         }
         Item::Paragraph { role, spans, .. } => {
@@ -363,7 +419,7 @@ fn xml_item(w: &mut Writer, item: &Item<'_>) {
                 w.attribute("kind", kind);
             }
             w.raw(">");
-            xml_spans(w, spans);
+            xml_spans(w, spans, false);
             w.raw("</p>\n");
         }
         Item::List { ordered, entries } => xml_list(w, *ordered, entries),
@@ -384,6 +440,10 @@ fn xml_item(w: &mut Writer, item: &Item<'_>) {
             w.text(text);
             w.raw("</pre>\n");
         }
+        Item::Figure { spans, .. } if signed(spans) => {
+            xml_spans(w, spans, false);
+            w.raw("\n");
+        }
         Item::Figure { spans, size } => {
             w.raw("<figure");
             if let Some((width, height)) = size {
@@ -391,7 +451,7 @@ fn xml_item(w: &mut Writer, item: &Item<'_>) {
                 w.number("height", height);
             }
             w.raw(">");
-            xml_spans(w, spans);
+            xml_spans(w, spans, false);
             w.raw("</figure>\n");
         }
     }
@@ -409,12 +469,12 @@ fn xml_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
             w.number("number", number);
         }
         w.raw(">");
-        xml_spans(w, &entry.spans);
-        for list in &entry.lists {
-            if let Item::List { ordered, entries } = list {
+        xml_spans(w, &entry.spans, false);
+        for item in &entry.below {
+            if !w.buf.ends_with('\n') {
                 w.raw("\n");
-                xml_list(w, *ordered, entries);
             }
+            xml_item(w, item);
         }
         w.raw("</item>\n");
     }
@@ -468,7 +528,11 @@ fn xml_cell(w: &mut Writer, cell: &Cell<'_>) {
         w.attribute("formula", formula);
     }
     w.raw(">");
-    xml_spans(w, &cell.spans);
+    xml_spans(w, &cell.spans, true);
+    if !cell.items.is_empty() {
+        w.raw("\n");
+        cell.items.iter().for_each(|item| xml_item(w, item));
+    }
     w.raw("</cell>");
 }
 
@@ -479,23 +543,23 @@ fn titled(w: &mut Writer, title: &str) {
     }
 }
 
-fn xml_spans(w: &mut Writer, spans: &[Span<'_>]) {
+fn xml_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
     for span in spans {
         match span {
-            Span::Text(t) => w.text(t),
+            Span::Text(t) => w.lines(t, cell, XML_BREAK),
             Span::Strong(inner) => {
                 w.raw("<strong>");
-                xml_spans(w, inner);
+                xml_spans(w, inner, cell);
                 w.raw("</strong>");
             }
             Span::Emphasis(inner) => {
                 w.raw("<em>");
-                xml_spans(w, inner);
+                xml_spans(w, inner, cell);
                 w.raw("</em>");
             }
             Span::Struck(inner) => {
                 w.raw("<del>");
-                xml_spans(w, inner);
+                xml_spans(w, inner, cell);
                 w.raw("</del>");
             }
             Span::Code(t) => {
@@ -508,7 +572,7 @@ fn xml_spans(w: &mut Writer, spans: &[Span<'_>]) {
                 w.attribute("href", href);
                 titled(w, title);
                 w.raw(">");
-                xml_spans(w, text);
+                xml_spans(w, text, cell);
                 w.raw("</link>");
             }
             Span::Image { alt, src, title } => {
@@ -521,12 +585,17 @@ fn xml_spans(w: &mut Writer, spans: &[Span<'_>]) {
             }
             Span::Script { raised, text } => {
                 w.raw(if *raised { "<sup>" } else { "<sub>" });
-                xml_spans(w, text);
+                xml_spans(w, text, cell);
                 w.raw(if *raised { "</sup>" } else { "</sub>" });
             }
-            Span::Break => w.raw("<br/>"),
+            Span::Break => w.raw(XML_BREAK),
         }
     }
+}
+
+/// Whether a figure is nothing but the sign of a picture that the caller gets.
+fn signed(spans: &[Span<'_>]) -> bool {
+    matches!(spans, [Span::Image { src, .. }] if is_sign(src))
 }
 
 // ---------------------------------------------------------------- HTML
@@ -538,10 +607,15 @@ section.page,section.sheet,section.slide,section.layout{border-top:1px solid #cc
 aside{background:#fff8e0;border:1px solid #e0b000;padding:.2em 1em}p.caption{font-style:italic}";
 
 fn html(doc: &Document, limit: usize) -> Result<String> {
-    let mut w = Writer::new(limit, doc.content.len());
+    let mut w = Writer::new(doc, limit);
     w.raw("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
-    // The page loads nothing and runs nothing, whatever the document says.
-    w.raw("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n");
+    // The page loads nothing and runs nothing, whatever the document says. Only the pictures that its
+    // caller asked for can stand beside it.
+    w.raw("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; ");
+    if !doc.images.is_empty() {
+        w.raw("img-src 'self' file:; ");
+    }
+    w.raw("style-src 'unsafe-inline'\">\n");
     w.raw("<meta name=\"generator\" content=\"DocTwill\">\n<title>");
     w.text(&doc.metadata.filename);
     w.raw("</title>\n<style>");
@@ -556,7 +630,7 @@ fn html(doc: &Document, limit: usize) -> Result<String> {
         }
         w.raw("</aside>\n");
     }
-    outline::walk(doc, |part| html_part(&mut w, &part))?;
+    outline::walk(doc, true, |part| html_part(&mut w, &part))?;
     if !doc.readings.is_empty() {
         // What OCR was given; the elements read from a picture name it in data-reading.
         w.raw("<aside class=\"readings\">\n<ol start=\"0\">\n");
@@ -649,30 +723,7 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
             w.raw("</p>\n");
         }
         Item::List { ordered, entries } => html_list(w, *ordered, entries),
-        Item::Table(grid) => {
-            w.raw("<table>\n");
-            for row in &grid.rows {
-                w.raw("<tr>");
-                for cell in &row.cells {
-                    let tag = if row.header { "th" } else { "td" };
-                    w.raw("<");
-                    w.raw(tag);
-                    if cell.rowspan > 1 {
-                        w.number("rowspan", cell.rowspan);
-                    }
-                    if cell.colspan > 1 {
-                        w.number("colspan", cell.colspan);
-                    }
-                    w.raw(">");
-                    html_spans(w, &cell.spans, true);
-                    w.raw("</");
-                    w.raw(tag);
-                    w.raw(">");
-                }
-                w.raw("</tr>\n");
-            }
-            w.raw("</table>\n");
-        }
+        Item::Table(grid) => html_table(w, grid),
         Item::Code { text, .. } => {
             w.raw("<pre><code>");
             w.text(text);
@@ -680,7 +731,9 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
         }
         Item::Figure { spans, .. } => {
             w.raw("<figure>");
-            if !spans.is_empty() {
+            if signed(spans) {
+                html_spans(w, spans, false);
+            } else if !spans.is_empty() {
                 w.raw("<figcaption>");
                 html_spans(w, spans, false);
                 w.raw("</figcaption>");
@@ -688,6 +741,35 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
             w.raw("</figure>\n");
         }
     }
+}
+
+fn html_table(w: &mut Writer, grid: &Grid<'_>) {
+    w.raw("<table>\n");
+    for row in &grid.rows {
+        w.raw("<tr>");
+        for cell in &row.cells {
+            let tag = if row.header { "th" } else { "td" };
+            w.raw("<");
+            w.raw(tag);
+            if cell.rowspan > 1 {
+                w.number("rowspan", cell.rowspan);
+            }
+            if cell.colspan > 1 {
+                w.number("colspan", cell.colspan);
+            }
+            w.raw(">");
+            html_spans(w, &cell.spans, true);
+            if !cell.items.is_empty() {
+                w.raw("\n");
+                cell.items.iter().for_each(|item| html_item(w, item));
+            }
+            w.raw("</");
+            w.raw(tag);
+            w.raw(">");
+        }
+        w.raw("</tr>\n");
+    }
+    w.raw("</table>\n");
 }
 
 fn html_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
@@ -702,11 +784,11 @@ fn html_list(w: &mut Writer, ordered: bool, entries: &[Entry<'_>]) {
         }
         w.raw(">");
         html_spans(w, &entry.spans, false);
-        for list in &entry.lists {
-            if let Item::List { ordered, entries } = list {
+        for item in &entry.below {
+            if !w.buf.ends_with('\n') {
                 w.raw("\n");
-                html_list(w, *ordered, entries);
             }
+            html_item(w, item);
         }
         w.raw("</li>\n");
     }
@@ -727,15 +809,7 @@ fn safe(href: &str) -> bool {
 fn html_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
     for span in spans {
         match span {
-            Span::Text(t) if cell && t.contains('\n') => {
-                for (i, line) in t.split('\n').enumerate() {
-                    if i > 0 {
-                        w.raw("<br>");
-                    }
-                    w.text(line);
-                }
-            }
-            Span::Text(t) => w.text(t),
+            Span::Text(t) => w.lines(t, cell, BREAK),
             Span::Strong(inner) => {
                 w.raw("<strong>");
                 html_spans(w, inner, cell);
@@ -765,6 +839,12 @@ fn html_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 w.raw("</a>");
             }
             Span::Link { text, .. } => html_spans(w, text, cell),
+            Span::Image { alt, src, .. } if is_sign(src) => {
+                w.raw("<img");
+                w.attribute("src", src);
+                w.attribute("alt", alt);
+                w.raw(">");
+            }
             Span::Image { alt, title, .. } => {
                 w.raw("<span class=\"image\"");
                 titled(w, title);
@@ -777,7 +857,7 @@ fn html_spans(w: &mut Writer, spans: &[Span<'_>], cell: bool) {
                 html_spans(w, text, cell);
                 w.raw(if *raised { "</sup>" } else { "</sub>" });
             }
-            Span::Break => w.raw("<br>"),
+            Span::Break => w.raw(BREAK),
         }
     }
 }
@@ -807,28 +887,42 @@ fn text_item(w: &mut Writer, item: &Item<'_>, depth: usize) {
                 if !w.buf.ends_with(' ') {
                     w.raw(&"  ".repeat(depth));
                 }
-                let (digits, sign) = entry
-                    .number
-                    .map_or(("-", ""), |(_, digits, sign)| (digits, sign));
-                w.raw(digits);
-                w.raw(sign);
-                w.raw(" ");
+                match &entry.number {
+                    Some((_, digits, sign)) => w.raw(&format!("{digits}{sign} ")),
+                    None => w.raw("- "),
+                }
                 let body = plain(&entry.spans);
-                let indent = format!("\n{}", "  ".repeat(depth + 1));
-                w.raw(&body.trim_end().replace('\n', &indent));
+                let indent = "  ".repeat(depth + 1);
+                w.raw(&body.trim_end().replace('\n', &format!("\n{indent}")));
                 // The list that an item begins with stands on its line: `- - one`.
-                if !body.trim_end().is_empty() || entry.lists.is_empty() {
+                if !body.trim_end().is_empty() || entry.below.is_empty() {
                     w.raw("\n");
                 }
-                for list in &entry.lists {
-                    text_item(w, list, depth + 1);
-                    // A nested list ends with a blank line of its own.
-                    if w.buf.ends_with("\n\n") {
-                        w.buf.pop();
+                for item in &entry.below {
+                    if let Item::List { .. } = item {
+                        text_item(w, item, depth + 1);
+                        continue;
                     }
+                    // Anything else has a blank line above and below it.
+                    let mut part = Writer {
+                        buf: String::new(),
+                        ..*w
+                    };
+                    text_item(&mut part, item, 0);
+                    if !w.buf.ends_with("\n\n") {
+                        w.raw("\n");
+                    }
+                    for line in part.buf.trim_end().split('\n') {
+                        if !line.is_empty() {
+                            w.raw(&indent);
+                            w.raw(line);
+                        }
+                        w.raw("\n");
+                    }
+                    w.raw("\n");
                 }
             }
-            if depth == 0 {
+            if depth == 0 && !w.buf.ends_with("\n\n") {
                 w.raw("\n");
             }
         }
@@ -970,7 +1064,7 @@ mod tests {
             "<list ordered=\"true\">\n<item number=\"1\">first</item>\n<item number=\"2\">second</item>",
             "</section>\n</page>\n<page number=\"2\">",
             "<row><cell column=\"1\" colspan=\"2\">Cost</cell></row>",
-            "<cell column=\"1\">Valve | x</cell><cell column=\"2\">a\nb</cell>",
+            "<cell column=\"1\">Valve | x</cell><cell column=\"2\">a<br/>\nb</cell>",
             "<pre language=\"rust\">fn main() {}</pre>",
             "<figure width=\"640\" height=\"480\">[Image 640 × 480]</figure>",
         ] {
@@ -1002,7 +1096,7 @@ mod tests {
     fn html_shows_spans_and_runs_nothing() {
         let html = render(&report(), Output::Html, usize::MAX).unwrap();
         assert!(html.contains("<td colspan=\"2\">Cost</td>"), "{html}");
-        assert!(html.contains("<td>a<br>b</td>"), "{html}");
+        assert!(html.contains("<td>a<br>\nb</td>"), "{html}");
         assert!(html.contains(
             "<a href=\"https://example.com\" rel=\"noopener noreferrer nofollow\">a link</a>"
         ));
@@ -1011,6 +1105,74 @@ mod tests {
         assert!(html.contains("<ol>\n<li value=\"1\">first</li>"), "{html}");
         assert!(html.contains("m<sup>2</sup>, H<sub>2</sub>O."), "{html}");
         assert!(!html.contains("<script"));
+    }
+
+    #[test]
+    fn a_line_break_is_an_element() {
+        let shown = |format, blocks: &[&str]| {
+            let path = Path::new("a");
+            let mut out = Builder::new(path, format, b"x", Limits::default()).unwrap();
+            for text in blocks {
+                out.append(if text.starts_with('\n') { "  " } else { "" })
+                    .unwrap();
+                let (gap, text) = text.split_at(usize::from(text.starts_with('\n')));
+                out.append(gap).unwrap();
+                let start = out.start_block().unwrap();
+                out.append(text).unwrap();
+                out.finish_block(start, Kind::Text, Source::Document, None)
+                    .unwrap();
+            }
+            let part = |to, open: &str, close: &str| {
+                let page = render(&out.doc, to, usize::MAX).unwrap();
+                let (_, page) = page.split_once(open).unwrap();
+                page.rsplit_once(close).unwrap().0.trim().to_owned()
+            };
+            let text = render(&out.doc, Output::Text, usize::MAX).unwrap();
+            let xml = part(Output::Xml, "\">\n", "</document>").replace("<br/>", "<br>");
+            let html = part(Output::Html, "<body>", "</body>");
+            (html, xml, text.trim_end().to_owned())
+        };
+        for (format, blocks, html, text) in [
+            (
+                Format::Docx,
+                &["Kind regards  \n**Eva  \nLind**"][..],
+                "<p>Kind regards<br>\n<strong>Eva<br>\nLind</strong></p>",
+                "Kind regards\nEva\nLind",
+            ),
+            // Each line of an HTML file is a block.
+            (
+                Format::Html,
+                &["**Kind regards", "\n1\\. Eva**", "\nLind"],
+                "<p><strong>Kind regards<br>\n1. Eva</strong><br>\nLind</p>",
+                "Kind regards\n1. Eva\nLind",
+            ),
+            (
+                Format::Pdf,
+                &["12 Mill Lane\nYork"],
+                "<p>12 Mill Lane<br>\nYork</p>",
+                "12 Mill Lane\nYork",
+            ),
+            (
+                Format::Txt,
+                &["a < b\nc"],
+                "<p>a &lt; b<br>\nc</p>",
+                "a < b\nc",
+            ),
+            // The end of a line in these files only wraps it, but for the breaks of Markdown.
+            (
+                Format::Md,
+                &["one\ntwo  \n   three\\\nfour \\\\\nfive"],
+                "<p>one\ntwo<br>\n   three<br>\nfour \\\nfive</p>",
+                "one\ntwo\n   three\nfour \\\nfive",
+            ),
+            (Format::Xml, &["one\ntwo"], "<p>one\ntwo</p>", "one\ntwo"),
+        ] {
+            let same = |shown: String| shown.replace("strong>", "b>");
+            let (page, xml, plain) = shown(format, blocks);
+            assert_eq!(same(page), same(html.to_owned()), "{format:?}");
+            assert_eq!(same(xml), same(html.to_owned()), "{format:?}");
+            assert_eq!(plain, text, "{format:?}");
+        }
     }
 
     #[test]
@@ -1096,6 +1258,15 @@ mod tests {
             frame: None,
             same_as: None,
             reason: reason.map(Into::into),
+            found: doctwill_core::Found {
+                kind: Some("form".into()),
+                unsure: vec![doctwill_core::Doubt {
+                    read: "1504".into(),
+                    instead: "1564 & on".into(),
+                    why: String::new(),
+                }],
+                ..Default::default()
+            },
         };
         out.doc.readings.push(reading(ReadStatus::Read, None));
         out.doc.readings.push(reading(
@@ -1114,6 +1285,8 @@ mod tests {
             "<source type=\"page\" page=\"1\"/>",
             "<reading index=\"1\" object=\"picture\" status=\"failed\"",
             "<reason>it is an EMF drawing, which is not rendered</reason>",
+            " kind=\"form\">\n<source",
+            "<unsure read=\"1504\" instead=\"1564 &amp; on\"/>",
             "<p>Typed before the picture.</p>",
             "<section level=\"1\">\n<heading level=\"1\" reading=\"0\">INVOICE 78421</heading>",
             "<p reading=\"0\">Total due: 1,200</p>",

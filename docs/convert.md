@@ -32,11 +32,12 @@ A part that the text can do without costs only what it held, with a warning that
 
 | Input | Format names |
 | --- | --- |
-| Documents and spreadsheets | PDF, DOCX, DOC, PPTX, PPT, PPS, XLSX, XLSM, XLS, ODT, ODP, ODS, RTF |
+| Documents and spreadsheets | PDF, DOCX, DOC, PPTX, PPT, PPS, XLSX, XLSM, XLS, SLK, DIF, Gnumeric, ODT, ODP, ODS, RTF |
 | Text, records, markup and mail | TXT, MD, CSV, TSV, JSON, JSONL, HTML, XML, EML |
 | Power BI | PBIX, PBIT, PBIP with its report and model folders, PBIR, BIM, TMDL ([guide](powerbi.md)) |
 | CAD drawings | DXF (text or binary), DWG |
-| Image files | PNG, JPEG, BMP, WebP, TIFF, GIF, HEIC, AVIF, DIB, ICO, PNM, TGA, PCX, PSD, PICT, JPEG 2000, JPEG XL, JPEG XR |
+| Image files | PNG, JPEG, BMP, WebP, TIFF, GIF, HEIC, AVIF, DIB, ICO, CUR, PNM, PFM, TGA, PCX, DCX, PSD, PSB, PICT, JPEG 2000, JPEG XL, JPEG XR, JPEG-LS, QOI |
+| Images of cameras, scanners, games and older systems | HDR, EXR, DPX, Cineon, FITS, DICOM, DDS, JBIG2, CALS, SGI, Sun raster, XBM, XPM, XWD, WBMP, IFF, GEM, PIX, PGX, PC Paint, Photo CD, MNG, JNG ([what is read](ocr.md#image-formats)) |
 | Images with limited support | EPS (embedded preview), EMF, WMF, static SVG and the compressed forms EMZ, WMZ and SVGZ |
 
 Templates, add-ins and flat XML files count as the documents that they hold:
@@ -61,11 +62,15 @@ Aliases such as `.jpg`, `.tif`, `.heif`, `.ndjson`, `.markdown` and `.xhtml` sha
 
 In Markdown a sign of the file that a reader would take for a mark has a backslash: `(12)\*(13)\*(14)`, `\# 5`, `\<draft>`. Every other sign stays as it is, as in `5 * 3`, `snake_case`, `R&D` and `p < 0.05`. A viewer counts the items of a list by itself, so it would show the item `5.` behind `2.` as 3. Such a number has a backslash too, `5\. five`, and stands in a paragraph of its own. A comment in a Markdown file, `<!-- so -->`, stays in its Markdown, and the page, the plain text and the XML leave it out. So do the lines `[label]: https://example.org` that only give a link `[words][label]` its address.
 
+A line that ends in the document ends with `<br>` in HTML and `<br/>` in XML too, as in an address or below a greeting. Where the end of a line only wraps the text, in the source of a Markdown or XML file, the text goes on.
+
+`math="latex"` writes the formulas of a PDF as LaTeX in Markdown and in passages, `$x_i \leq 5$`, where the reader is sure of them. By default, and in every other output, they are text. [Formulas in PDF files](formulas.md)
+
 Raised and lowered text has tags in Markdown, HTML and XML and in passages: `10<sup>3</sup>`, `H<sub>2</sub>O`. Plain text has the signs of Unicode, `10³` and `H₂O`, or `x^(ab)` and `y_(max)` where there are none. The search text of a passage has `10^3` and `H2O`.
 
 Text that is crossed out is `<del>` in HTML and XML. In Markdown, passages and plain text it is `~~40~~ 35`, because without the signs both prices would read as valid.
 
-XML turns on workbook formulas. JSON also turns on structured table cells and workflow facts. Plain text, HTML and XML render the Markdown's words in order, removing layout marks such as heading hashes and table pipes. Plain text writes raised and lowered text as `10³`, `CO₂` or `56^(a)`. Plain text displays `A & B`. HTML and XML escape it in their markup. Links, code languages and ordered-list numbers can be represented in HTML and XML attributes. Plain text writes a link target after its label, as in `text (https://...)`, when the label does not already show it. Adjacent links to one target name it once.
+XML turns on workbook formulas. JSON also turns on structured table cells and workflow facts. Plain text, HTML and XML render the Markdown's words in order, removing layout marks such as heading hashes and table pipes. HTML and XML put a table that stands in a cell of another one into that cell. Markdown and plain text give it behind the table around it. Plain text writes raised and lowered text as `10³`, `CO₂` or `56^(a)`. Plain text displays `A & B`. HTML and XML escape it in their markup. Links, code languages and ordered-list numbers can be represented in HTML and XML attributes. Plain text writes a link target after its label, as in `text (https://...)`, when the label does not already show it. Adjacent links to one target name it once.
 
 ## Chunks
 
@@ -83,7 +88,7 @@ Each chunk is a plain dictionary that `json.dumps` takes.
 
 `size` counts ordinary o200k tokens, as `chunk_size` does for `ingest()`. The default is 4,096 and the minimum is 4, enough for any one character. A row, section or slide can end a passage early. `size` and `layers` apply to chunks. `convert(..., to="chunks")` and `ingest()` give the same passages.
 
-Without `layers`, `embed` holds the passage's search units from `ChunkPacket.units`. A small passage usually has one `content` unit. A longer passage, a large worksheet or macro passage with short index text or a passage spanning slides can have several `detail` units. A unit stays within one slide. `span` locates the hit in the passage's `text`, using `[start, end)` Python string offsets. Give the model `excerpt`, which adds any necessary headings or column names before `lead` and uses `excerpt_span` to identify the wider stretch behind the hit. Cite the excerpt by `excerpt_source_ids`. [Search units](ingestion.md#search-units)
+Without `layers`, `embed` holds the passage's search units from `ChunkPacket.units`. A small passage usually has one `content` unit. A longer passage, a large worksheet or macro passage with short index text or a passage spanning slides can have several `detail` units. A unit stays within one slide. `span` locates the hit in the passage's `text`, using `[start, end)` Python string offsets. Give the model `excerpt`, which adds any necessary headings or column names before `lead` and uses `excerpt_span` to identify the wider stretch behind the hit. Cite the excerpt by `excerpt_source_ids`. A unit that is part of a long table of contents or index has `contents` set to `True`, so that a search can rank it behind the others. [Search units](ingestion.md#search-units)
 
 Only chunk output accepts a custom `size` or `layers`. Pass a single layer name or a nonempty iterable to select from these views.
 
@@ -118,6 +123,8 @@ DocTwill can read PDFs that only restrict printing or copying. It can open suppo
 OCR is off unless asked. For a standalone image file without OCR, `convert` suggests `ocr="tesseract"` and `convert_all` reports `needs_ocr`. `ocr` means what it means for `doctwill.Loader`, and is handed to it unchanged: `True` or `"tesseract"` (`"tesseract:eng+chi_tra"` for other languages) for local Tesseract, a hosted provider as `"name"` or `"name:model"` (`openai`, `openai-compatible`, `gemini`, `anthropic`, `vertex-gemini`, `vertex-anthropic`), `doctwill.OCR(...)` for every setting of one, an `OCRAgent`, or an object with a `recognize()` method. A setting that cannot work, such as an unknown provider, a missing extra or a missing key, raises `doctwill.OCRSettingError` before any file is read, also in `convert_all`. An API key in the environment never starts a provider by itself. A hosted provider receives the images it reads. [OCR](ocr.md) says more.
 
 All outputs include recognized text. Structured outputs also identify the source picture. The JSON lists picture readings under `readings` (where it stands, the provider and model, the status, the confidence, what was sent and why it was not read), and each block of its text has `reading`, the index of its entry. The XML writes the same entries as `<reading>` elements and gives each element of picture text a `reading` attribute. The HTML marks those elements with `data-reading` and lists the readings at the end of the page. A chunk names them in `source.readings`. Text read from pictures has the kinds of any other text: headings, paragraphs, tables and code.
+
+Without OCR, `extract_images=True` gives the pictures themselves, for `json` under `images` and for `chunks` as the attribute `images` of the list. Each chunk names its pictures in `packet["images"]`. [Pictures without OCR](ocr.md#pictures-without-ocr) says what an entry holds.
 
 ## Embedded recordings
 
@@ -214,10 +221,10 @@ This abridged example uses a separate [test workbook](../bindings/python/tests/t
 | `p` | `kind`: `caption` or `quote` | A paragraph |
 | `object` | `entity`, `layer`, `handle`, `block` | Text of one drawing entity |
 | `list` | `ordered` | `item` elements |
-| `item` | `number` | Entry text, then nested lists |
+| `item` | `number` | Entry text, then what belongs to it below: nested lists, further paragraphs, code, tables |
 | `table` | `columns`, `range`; `entity`, `layer`, `handle` for a drawing table | `row` elements |
 | `row` | `number` (sheet or file row), `header` for a row that names the columns and for a title right above it | `cell` elements |
-| `cell` | `column`, `address`, `rowspan`, `colspan`, `formula` | Cell text. A position that a span covers has no cell. |
+| `cell` | `column`, `address`, `rowspan`, `colspan`, `formula` | Cell text, then the tables in the cell, each below its caption. A position that a span covers has no cell. |
 | `pre` | `language`, `line` | Code or a data record, verbatim |
 | `figure` | `width`, `height`, `src`, `title` | A picture's placeholder or alternative text, or nothing for a picture that is not read and that nobody described |
 | `strong`, `em`, `del`, `code`, `link` (`href`, `title`), `sup`, `sub`, `br` | | Inline marks |

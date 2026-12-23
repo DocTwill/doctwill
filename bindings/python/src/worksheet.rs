@@ -53,6 +53,11 @@ impl SheetReader {
     fn across(&mut self) -> Vec<Across> {
         std::mem::take(&mut self.0.across)
     }
+    /// How many cells of the rows read so far the file states again further on, where they count.
+    #[getter]
+    fn again(&self) -> usize {
+        self.0.again
+    }
     fn scan(
         &mut self,
         py: Python<'_>,
@@ -143,6 +148,13 @@ pub(crate) fn unseen(
 ) -> PyResult<std::collections::BTreeMap<String, [Vec<String>; 2]>> {
     py.detach(|| doctwill::reading("workbook visibility", || doctwill::unseen(data)))
         .map_err(super::exception)
+}
+
+/// A name for each sheet of a list that no other has, and a warning about the new ones. `sheets` are
+/// the names and the states in the list. All readers of a workbook give the same names.
+#[pyfunction]
+pub(crate) fn sheet_names(sheets: Vec<(String, String)>) -> (Vec<String>, Option<String>) {
+    doctwill::sheet_names(sheets)
 }
 
 use doctwill::biff;
@@ -276,6 +288,9 @@ pub(crate) fn text_package(
     let format = match format {
         "xml" => doctwill::Format::Xml,
         "eml" => doctwill::Format::Eml,
+        "slk" => doctwill::Format::Slk,
+        "dif" => doctwill::Format::Dif,
+        "gnumeric" => doctwill::Format::Gnumeric,
         _ => doctwill::Format::Html,
     };
     package(py, || {

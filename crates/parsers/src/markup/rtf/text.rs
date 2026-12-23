@@ -1,9 +1,10 @@
 //! Characters and runs of RTF text: code pages, symbol fonts, field
 //! instructions and the marks of a run.
+use crate::mac_pages;
 use doctwill_core::{
     emphasis::{self, Part},
     marks,
-    scripts::Script,
+    scripts::{self, Script},
 };
 use std::borrow::Cow;
 
@@ -86,7 +87,16 @@ pub(super) fn sign(font: Signs, byte: u8) -> char {
 pub(super) fn charset(value: i32) -> Option<u16> {
     Some(match value {
         0 => 1252,
+        // The Macintosh numbers its own sets.
         77 => 10000,
+        78 => 10001,
+        79 => 10003,
+        80 => 10008,
+        81 => 10002,
+        85 => 10006,
+        86 => 10081,
+        88 => 10029,
+        89 => 10007,
         128 => 932,
         129 => 949,
         130 => 1361,
@@ -114,6 +124,10 @@ pub(super) fn decode(page: u16, raw: &[u8]) -> (String, Option<String>) {
         let (text, bad) = encoding.decode_without_bom_handling(raw);
         let problem = bad.then(|| format!("Some bytes are not valid in code page {page}"));
         return (text.into_owned(), problem);
+    }
+    if let Some((text, bad)) = mac_pages::decode(page, raw) {
+        let problem = bad.then(|| format!("Some bytes are not valid in code page {page}"));
+        return (text, problem);
     }
     if let Some(table) = oem_cp::code_table::DECODING_TABLE_CP_MAP.get(&page) {
         return (table.decode_string_lossy(raw), None);
@@ -199,6 +213,8 @@ pub(super) struct Look {
     pub(super) hidden: bool,
     pub(super) deleted: bool,
     pub(super) script: Option<Script>,
+    /// How far the text is moved up, if no word says that it is raised or lowered ([`settle`])
+    pub(super) moved: Option<Script>,
     /// The number of the link the text belongs to.
     pub(super) link: Option<usize>,
 }
@@ -221,6 +237,41 @@ impl Run {
             _ => self.text.as_str().into(),
         }
     }
+}
+
+/// Settle which texts of a paragraph are raised or lowered, of those that are only moved off their line.
+/// Other programs than Word write exponents so, and any of them moves a text to its place on a form.
+pub(super) fn settle(runs: &mut Vec<Run>) {
+    if runs.iter().all(|run| run.look.moved.is_none()) {
+        return;
+    }
+    let mut at = 0;
+    while let Some(first) = runs.get(at) {
+        let moved = first.look.moved;
+        let rest = runs[at..].iter().take_while(|run| run.look.moved == moved);
+        let end = at + rest.count();
+        if moved.is_some() {
+            let text: String = runs[at..end].iter().map(|run| run.text.as_str()).collect();
+            let before = runs[..at]
+                .last()
+                .and_then(|run| run.text.chars().next_back());
+            let after = runs.get(end).and_then(|run| run.text.chars().next());
+            let script = moved.filter(|_| scripts::attached(&text, before, after));
+            for run in &mut runs[at..end] {
+                (run.look.script, run.look.moved) = (script, None);
+            }
+        }
+        at = end;
+    }
+    // A text that stays on its line is no run of its own.
+    let mut one = Vec::<Run>::with_capacity(runs.len());
+    for run in runs.drain(..) {
+        match one.last_mut() {
+            Some(last) if last.look == run.look => last.text += &run.text,
+            _ => one.push(run),
+        }
+    }
+    *runs = one;
 }
 
 /// The text of runs without emphasis, as a cell or heading holds it. Raised and lowered text has the
@@ -249,7 +300,7 @@ pub(super) fn prose(runs: &[Run], links: &[String], room: usize) -> Option<Strin
     marked(runs, links, room, true)
 }
 
-/// The text of a heading, which needs no emphasis.
+/// The text of a heading or of a cell with links, which needs no emphasis.
 pub(super) fn titled(runs: &[Run], links: &[String], room: usize) -> Option<String> {
     marked(runs, links, room, false)
 }
@@ -257,7 +308,12 @@ pub(super) fn titled(runs: &[Run], links: &[String], room: usize) -> Option<Stri
 fn marked(runs: &[Run], links: &[String], room: usize, emphasis: bool) -> Option<String> {
     let mut parts = Vec::with_capacity(runs.len());
     let (mut at, mut size) = (0, 0);
-    for group in runs.chunk_by(|one, two| one.look.link == two.look.link) {
+    // Programs cut a link in pieces, also in the middle of a word.
+    let address = |run: &Run| run.look.link.and_then(|link| links.get(link));
+    let same = |one: &Run, two: &Run| {
+        one.look.link == two.look.link || address(one).is_some() && address(one) == address(two)
+    };
+    for group in runs.chunk_by(same) {
         let from = parts.len();
         for (i, run) in group.iter().enumerate() {
             size += run.text.len();

@@ -22,6 +22,8 @@ pub(crate) mod ccitt;
 mod dct;
 mod flate;
 mod jbig2;
+mod jpeg_points;
+pub(crate) use jpeg_points::JpegPoints;
 pub(crate) mod jpx;
 mod lzw;
 mod picture_limits;
@@ -31,7 +33,7 @@ pub(crate) use picture_limits::SCAN_PIXELS;
 mod predictor;
 pub(crate) mod raster_limits;
 #[doc(hidden)]
-pub use raster_limits::{jpeg_dimensions, jpeg_ends_early};
+pub use raster_limits::{jpeg_dimensions, jpeg_ends_early, Jbig2File};
 mod runlength;
 
 pub use ascii85::Ascii85Decoder;
@@ -39,6 +41,7 @@ pub use ascii_hex::AsciiHexDecoder;
 pub use brotli::BrotliDecoder;
 pub use ccitt::CcittFaxDecoder;
 pub use dct::DctDecoder;
+pub(crate) use flate::met_damage;
 pub use flate::FlateDecoder;
 pub use jbig2::Jbig2Decoder;
 pub use lzw::LzwDecoder;

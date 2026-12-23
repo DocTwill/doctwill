@@ -23,16 +23,27 @@ pub(crate) enum Shows {
 
 /// The page or slide numbers found for each kind.
 #[derive(Default)]
-pub(crate) struct WithoutText(BTreeMap<Shows, Vec<usize>>);
+pub(crate) struct WithoutText {
+    kinds: BTreeMap<Shows, Vec<usize>>,
+    /// Those with a text that they do not show, and whether they may show
+    /// something else.
+    unseen: BTreeMap<bool, Vec<usize>>,
+}
 
 impl WithoutText {
     pub(crate) fn add(&mut self, number: usize, shows: Shows) {
-        self.0.entry(shows).or_default().push(number);
+        self.kinds.entry(shows).or_default().push(number);
+    }
+
+    /// Like `add`, where all text was left out because nobody sees it.
+    pub(crate) fn add_unseen(&mut self, number: usize, shows: Shows) {
+        let more = shows != Shows::Nothing;
+        self.unseen.entry(more).or_default().push(number);
     }
 
     /// The numbers counted as one kind.
     pub(crate) fn of(&self, shows: Shows) -> &[usize] {
-        self.0.get(&shows).map_or(&[], Vec::as_slice)
+        self.kinds.get(&shows).map_or(&[], Vec::as_slice)
     }
 
     /// Count these numbers as another kind.
@@ -42,13 +53,13 @@ impl WithoutText {
         }
         let mut numbers = numbers.to_vec();
         numbers.sort_unstable();
-        if let Some(list) = self.0.get_mut(&from) {
+        if let Some(list) = self.kinds.get_mut(&from) {
             list.retain(|n| numbers.binary_search(n).is_err());
             if list.is_empty() {
-                self.0.remove(&from);
+                self.kinds.remove(&from);
             }
         }
-        let list = self.0.entry(to).or_default();
+        let list = self.kinds.entry(to).or_default();
         list.extend_from_slice(&numbers);
         list.sort_unstable();
         list.dedup();
@@ -60,7 +71,15 @@ impl WithoutText {
     pub(crate) fn report(&self, out: &mut Builder, place: &str, unit: &str, ocr: bool) {
         let hint = if ocr { " OCR may be required." } else { "" };
         let silent = silent(&out.doc.content);
-        for (shows, numbers) in &self.0 {
+        for (more, numbers) in &self.unseen {
+            let hint = if *more { hint } else { "" };
+            let plural = if numbers.len() > 1 { "s" } else { "" };
+            let at = format!("{unit}{plural} {}", ranges(numbers));
+            out.warn(format!(
+                "No visible text on {at}: the text layer there does not show and was left out.{hint}"
+            ));
+        }
+        for (shows, numbers) in &self.kinds {
             let plural = if numbers.len() > 1 { "s" } else { "" };
             let at = format!("{unit}{plural} {}", ranges(numbers));
             out.warn(match shows {
@@ -110,11 +129,32 @@ pub(crate) fn ranges(numbers: &[usize]) -> String {
     text
 }
 
-/// Nothing but space and the frame of empty tables.
+/// Nothing but space, breaks of a line and the frame of empty tables.
 pub(crate) fn silent(content: &str) -> bool {
-    content
-        .chars()
-        .all(|c| c.is_whitespace() || matches!(c, '|' | '-' | ':'))
+    content.chars().all(frame)
+}
+
+fn frame(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '|' | '-' | ':' | '\\')
+}
+
+/// Whether these texts say nothing but what somebody wrote about the pictures between them: `said` has
+/// each description as it was written, in the order of the texts. No page shows such words.
+pub(crate) fn described<'a>(texts: impl Iterator<Item = &'a str>, said: &[String]) -> bool {
+    let mut said = said.iter().map(|words| words.trim_start_matches(frame));
+    let mut found = false;
+    for text in texts {
+        let mut rest = text.trim_start_matches(frame);
+        while !rest.is_empty() {
+            let next = said.by_ref().filter(|words| !words.is_empty());
+            let Some(after) = next.into_iter().find_map(|words| rest.strip_prefix(words)) else {
+                return false;
+            };
+            rest = after.trim_start_matches(frame);
+            found = true;
+        }
+    }
+    found
 }
 
 /// What a PDF page without text shows.
@@ -169,6 +209,17 @@ fn paints(content: &[u8]) -> bool {
                     | b"b*"
             )
         })
+}
+
+/// A document whose text, or at least that of its body, says nothing, but which shows pictures. `ocr`
+/// says whether the caller could still ask for OCR.
+pub(crate) fn only_pictures(out: &mut Builder, body: bool, ocr: bool) {
+    let place = match body {
+        true => "The body of the document has no text,",
+        false => "No text in the document:",
+    };
+    let hint = if ocr { " OCR may be required." } else { "" };
+    out.warn(format!("{place} only pictures.{hint}"));
 }
 
 /// A page, document or message that shows pictures and nothing else, as a
@@ -251,9 +302,52 @@ mod tests {
     }
 
     #[test]
+    fn pages_whose_text_was_left_out_say_so() {
+        let mut pages = WithoutText::default();
+        pages.add(1, Shows::Pictures);
+        for page in [2, 3, 5] {
+            pages.add_unseen(page, Shows::Pictures);
+        }
+        pages.add_unseen(9, Shows::Nothing);
+        let mut out = builder();
+        pages.report(&mut out, "layer on", "page", true);
+        assert_eq!(
+            out.doc.warnings,
+            [
+                "No visible text on page 9: the text layer there does not show and was left out.",
+                "No visible text on pages 2-3, 5: the text layer there does not show and was left out. \
+                 OCR may be required.",
+                "No text layer on page 1: only pictures. OCR may be required.",
+            ]
+        );
+    }
+
+    #[test]
     fn an_empty_grid_is_not_text() {
-        assert!(silent("") && silent(" \n\n| | |\n| --- | :-: |\n"));
+        assert!(silent("") && silent(" \n\n| | |\n| --- | :-: |\n") && silent("\\\n"));
         assert!(!silent("| | 0 |") && !silent("\u{2026}"));
+    }
+
+    #[test]
+    fn a_description_is_no_text_of_a_page() {
+        let said = |all: &[&str]| all.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let only = |texts: &[&str], all: &[&str]| described(texts.iter().copied(), &said(all));
+        assert!(only(
+            &["*1*", "", "*A mill*\\\n*2*"],
+            &["*1*", "*A mill*", "*2*"]
+        ));
+        assert!(only(
+            &["| *1* | *2* |\n| --- | --- |"],
+            &["*logo*", "*1*", "*2*"]
+        ));
+        assert!(only(
+            &["![one](cid:a) ![](b)"],
+            &["![one](cid:a)", "![](b)"]
+        ));
+        // A word beside a picture, one word too many, and pictures that nobody described.
+        assert!(!only(&["*1*", "Fig. 1"], &["*1*"]));
+        assert!(!only(&["*1*", "*1*"], &["*1*"]));
+        assert!(!only(&["", "\\"], &["*1*"]) && !only(&[], &[]));
     }
 
     #[test]

@@ -10,7 +10,10 @@ use crate::{
     visibility::Hidden,
 };
 use calamine::{DataRef, Dimensions, ExcelDateTimeType, HorizontalAlignment, Style};
-use doctwill_core::scripts;
+use doctwill_core::{
+    scripts,
+    silent::{clear, cleared as cleared_of},
+};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
@@ -332,6 +335,8 @@ pub(crate) struct Book {
     pub dropped: usize,
     /// Whether a cell has raised or lowered text, so that there are tags in the texts.
     pub tagged: bool,
+    /// How many signs of the cells no viewer shows.
+    pub silent: usize,
 }
 
 impl Book {
@@ -362,7 +367,8 @@ impl Book {
         for hidden in self.hidden.values() {
             bytes += hidden.rest.capacity()
                 + hidden.arrays.capacity() * size_of::<[(u32, u32); 2]>()
-                + (hidden.rows.capacity() + hidden.columns.capacity()) * size_of::<u32>();
+                + hidden.rows.capacity() * size_of::<u32>()
+                + hidden.columns.size();
         }
         bytes
     }
@@ -497,6 +503,9 @@ impl Book {
             DataRef::SharedString(text) => Some(*text),
             _ => None,
         };
+        let cleared = clear(shown, |_| self.silent += 1);
+        let shown = cleared.as_deref().unwrap_or(shown);
+        let raw = raw.map(cleared_of);
         let text = match raw {
             Some(_) => scripts::tagged(shown),
             None => shown.into(),
@@ -518,7 +527,7 @@ impl Book {
         self.tagged |= plain.is_some();
         let sheet = self.open();
         if let Some(raw) = raw.filter(|raw| *raw != shown) {
-            let raw = scripts::plain(raw).into_owned();
+            let raw = scripts::plain(&raw).into_owned();
             sheet.stored.insert(sheet.cells.len(), raw);
         }
         if let Some(plain) = plain {

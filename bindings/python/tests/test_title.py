@@ -80,10 +80,11 @@ def test_two_thirds_of_a_stated_title_may_stand_in_any_blocks(monkeypatch):
     ):
         graph = _graph(*(("text", text) for text in texts))
         assert (title(_doc("Water Use Report"), graph) == "Water Use Report") is found, texts
-    # The blocks after those that show the title are not read.
+    # The blocks after those that show the title are not read. A look at a text with a link takes the link out.
     read = []
     monkeypatch.setattr("doctwill._title._plain", lambda text: read.append(text) or text)
-    graph = _graph(("heading", "Water Use Report"), *(("text", f"Line {n}") for n in range(150)))
+    lines = (("text", f"[Line {n}](lines.html)") for n in range(150))
+    graph = _graph(("heading", "Water Use [Report](report.html)"), *lines)
     assert title(_doc("Water Use Report"), graph) == "Water Use Report" and len(read) == 2
 
 
@@ -273,10 +274,50 @@ TABLE = ("table", "| Pump | Seal |\n| --- | --- |\n| A | B |")
 )
 def test_the_first_lines_of_a_letter_or_a_report_name_it(blocks, name):
     blocks = [block if isinstance(block, tuple) else ("text", block) for block in blocks]
-    for form in ("odt", "rtf"):
+    for form in ("odt", "rtf", "pdf"):
         assert title(SimpleNamespace(metadata={"format": form}), _graph(*blocks)) == name
+    # The paragraphs of a PDF have a kind of their own.
+    blocks = [("normal" if kind == "text" else kind, text) for kind, text in blocks]
+    assert title(SimpleNamespace(metadata={"format": "pdf"}), _graph(*blocks)) == name
     if blocks[-1][0] != "heading":
-        assert title(SimpleNamespace(metadata={"format": "pdf"}), _graph(*blocks)) == ""
+        assert title(SimpleNamespace(metadata={"format": "docx"}), _graph(*blocks)) == ""
+
+
+@pytest.mark.parametrize(
+    ("blocks", "name"),
+    [
+        # The name of a journal, a firm or a kind of text stands above the title in smaller letters.
+        (["## Journal of Pumps", "Volume 3", "# Care of old pumps"], "Care of old pumps"),
+        (["### Research article", "# Care of old pumps", "## Oil and water"], "Care of old pumps"),
+        # Without one the first heading is the title as before.
+        (["# Care of old pumps", "Ann Lee", "# Oil and water"], "Care of old pumps"),
+        (["## Care of old pumps", "Ann Lee", "## Oil and water"], "Care of old pumps"),
+        # A wrapped title can be two headings, but not a title and the first part of its text.
+        (["# Care of old pumps", "# in the mill", "Ann Lee"], "Care of old pumps in the mill"),
+        (["# Care of old pumps", "## Oil and water", "Ann Lee"], "Care of old pumps"),
+        (["# Care of old pumps", "# " + "in the mill " * 20], "Care of old pumps"),
+        # One word names a part, and so does a heading far down the page or on a later one.
+        (["### Contents", "Oil", "## Care of old pumps"], "Care of old pumps"),
+        (["# Contents", "Oil", "## Care of old pumps"], ""),
+        (["## Care of old pumps", "Oil the shaft. " * 60, "# Oil and water"], "Care of old pumps"),
+        (["Oil the shaft. " * 60, "# Oil and water"], ""),
+        (["## Care of old pumps", 2, "# Oil and water"], "Care of old pumps"),
+        (["Ann Lee", 2, "# Oil and water"], ""),
+    ],
+)
+def test_the_highest_heading_at_the_top_of_a_pdf_names_it(blocks, name):
+    graph, page, above = DocumentGraph("report.pdf", "d"), 1, []
+    for block in blocks:
+        if isinstance(block, int):
+            page = block
+            continue
+        signs, _, words = block.rpartition("# ")
+        level = len(signs) + 1 if words != block else 0
+        above = [head for head in above if head[0] < level] if level else above
+        kind, given = ("heading", {"level": level}) if level else ("normal", {})
+        node = graph.add(kind, words, {"page": page}, above[-1][1] if above else None, **given)
+        above += [(level, node)] if level else []
+    assert title(SimpleNamespace(metadata={"format": "pdf"}), graph) == name
 
 
 def test_ingest_names_a_report_whose_title_is_only_typed(tmp_path):
@@ -309,3 +350,20 @@ def test_ingest_names_a_report_whose_title_is_only_typed(tmp_path):
     (item,) = doctwill.ingest([rtf], chunk_size=512)
     assert all(chunk["document"]["title"] == "Care of Pumps Minutes of 3 May 2023" for chunk in item.chunks)
     assert all(chunk["text"].startswith("# Care of Pumps Minutes of 3 May 2023\n") for chunk in item.chunks)
+
+
+def test_a_title_has_no_address_of_a_link():
+    for text, name in (
+        ("[Water use](https://example.org/a_(b)) of the plant", "Water use of the plant"),
+        # A label with brackets of its own, as a number in a list of references
+        (
+            "Water use [[12,](https://example.org/12) [13]](https://example.org/13) here",
+            "Water use [12, [13]] here",
+        ),
+        ("Water use [[12]](https://example.org/12)", "Water use [[12]]"),
+        ("Water use [4] (new)", "Water use [4] (new)"),
+    ):
+        assert _plain(text) == name
+    start = time.perf_counter()
+    _plain("[a](" * 20_000 + "](" * 20_000)
+    assert time.perf_counter() - start < 1

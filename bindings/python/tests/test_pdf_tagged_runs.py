@@ -1,5 +1,9 @@
 """A column cut must not detach the ends of lines within a tagged paragraph."""
 
+import itertools
+import random
+import re
+
 import doctwill
 import pytest
 from test_pdf_characters import array, codes, stream, to_unicode, write
@@ -7,7 +11,7 @@ from test_pdf_mapping import composite
 from test_pdf_order import FONTS, key, t, width
 
 
-def tagged_page(path, data, order, fonts=FONTS):
+def tagged_page(path, data, order, fonts=FONTS, roles=None):
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R/MarkInfo<</Marked true>>>>",
         2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
@@ -17,7 +21,8 @@ def tagged_page(path, data, order, fonts=FONTS):
         **fonts,
     }
     for i in order:
-        objects[8 + i] = b"<</Type/StructElem/S/P/P 7 0 R/Pg 3 0 R/K %d>>" % i
+        role = (roles or {}).get(i, b"P")
+        objects[8 + i] = b"<</Type/StructElem/S/%s/P 7 0 R/Pg 3 0 R/K %d>>" % (role, i)
     objects[4] = stream(data)
     return write(path, dict(sorted(objects.items())))
 
@@ -122,3 +127,102 @@ def test_a_number_inside_a_line_does_not_move_indented_lines_ahead_of_it(tmp_pat
     assert key(doc.content) == key("".join(expected))
     if footer:
         assert doc.metadata["page_furniture"] == [{"page": 1, "place": "footer", "text": "9842"}]
+
+
+@pytest.mark.parametrize("sign", ["$", "£"])
+@pytest.mark.parametrize("gap", [2, 60, 250])
+def test_the_sign_of_a_price_stays_in_its_tagged_row(tmp_path, sign, gap):
+    """A sign in a type of its own. Its loss called for a reading of the page that has no headings."""
+    data = b"/P <</MCID 0>> BDC " + t(72, 60, "Soups and starters", 20) + b"EMC "
+    rows = [
+        ("Tomato soup", "5.00"),
+        ("Onion soup", "5.50"),
+        ("Fried shrimps", "13.50"),
+        ("Garlic bread", "4.00"),
+    ]
+    for i, (name, price) in enumerate(rows, 1):
+        top, x = 70 + 40 * i, 72 + width("Fried shrimps", 10) + gap
+        data += b"/P <</MCID %d>> BDC " % i + t(72, top, name, 10)
+        data += t(x, top, sign, 10, b"F2") + t(x + width(sign, 10), top, price, 10)
+        data += t(72, top + 12, "with bread and butter", 10) + b"EMC "
+    path = tagged_page(tmp_path / "menu.pdf", data, range(5))
+    text = doctwill.load(path).content.replace("\\", "").replace("*", "")
+    assert "# Soups and starters\n" in text
+    for name, price in rows:
+        at = text.index(name)
+        assert at < text.index(sign + price) < text.index("bread and butter", at), text
+
+
+LEFT = """The bus leaves at eight in the
+morning from the square before
+the town hall. Bring your card
+and a warm coat, since the wind
+on the pier is cold in spring.
+The first stop is the old port
+with its market, where there is
+time for a cup of coffee."""
+RIGHT = """The second stop is the tower at
+the end of the pier. Those who
+climb it see the whole bay and
+the islands behind it. The last
+stop is the museum of ships at
+the river. It closes at five in
+the evening, and the bus goes
+home at a quarter past five."""
+
+
+@pytest.mark.parametrize("title", ["", "The journey to the coast"])
+def test_one_tag_around_a_page_tells_nothing_of_its_columns(tmp_path, title):
+    """Some programs put all of a page into one paragraph. Its lines were read across the columns."""
+    data = b"/P <</MCID 0>> BDC " + t(72, 60, title, 20)
+    for x, words in ((72, LEFT), (320, RIGHT)):
+        data += b"".join(t(x, 100 + 12 * i, a, 10) for i, a in enumerate(words.split("\n")))
+    text = doctwill.load(tagged_page(tmp_path / "columns.pdf", data + b"EMC", [0])).content
+    assert key(text.replace("#", "")) == key(f"{title} {LEFT} {RIGHT}")
+    assert text.startswith("# " + title if title else "The bus"), text
+
+
+def test_one_tag_around_a_page_tells_nothing_of_its_boxes(tmp_path):
+    lines = ["Donation:", "$40", "Casino", "playing", "discount:", "$25"]
+    data = b"/P <</MCID 0>> BDC "
+    for x in (60, 480):
+        data += b"".join(t(x, 200 + 20 * i, a, 12) for i, a in enumerate(lines))
+    notice = ["The charm of the famous pier and", "the shops around it are just too", "good to be missed!"]
+    data += b"".join(t(180, 200 + 14 * i, a, 11) for i, a in enumerate(notice)) + b"EMC"
+    one = doctwill.load(tagged_page(tmp_path / "one.pdf", data, [0])).content
+    none = doctwill.load(tagged_page(tmp_path / "none.pdf", data, [])).content
+    assert one == none and "Casino" in one
+
+
+SYLLABLES = re.findall(
+    "[a-z]+", "ky ri e e lei son chri ste do mi ne je su rex coe les tis de us pa ter om ni po tens"
+)
+
+
+@pytest.mark.parametrize("seed", [3, 51, 73, 85, 122])
+def test_the_rows_of_a_chant_in_one_tag_stay_whole(tmp_path, seed):
+    """Signs of music are drawn over each syllable, and the syllables of a word stand far apart. The layout cut the rows
+    into pieces and read them in another order."""
+    draw = random.Random(seed)
+    many, lead, signs = draw.choice((4, 6, 8, 11)), draw.choice((40, 50, 60)), draw.choice((1, 2, 3))
+    gaps, end = draw.choice(((0.6, 1.2, 1.8), (1.2, 2.6, 4), (0.8, 3, 6))), draw.choice((330, 430, 520))
+    data, rows, syllables = b"/P <</MCID 0>> BDC ", [], itertools.cycle(SYLLABLES)
+    for top in range(90, 90 + lead * many, lead):
+        x, row = 60, []
+        while x < end:
+            row.append(next(syllables))
+            for i in range(signs):
+                data += t(x + 2 + 6 * i, top - 14 - draw.choice((0, 3, 7, 12)), "~", 18)
+            data += t(x, top, row[-1], 14)
+            x += 7 * len(row[-1]) + 14 * draw.choice(gaps)
+        rows.append(" ".join(row))
+    text = doctwill.load(tagged_page(tmp_path / "chant.pdf", data + b"EMC", [0])).content
+    text = " ".join(re.sub(r"[~|#*\\-]", " ", text).split())
+    assert [row for row in rows if row not in text] == [], text
+
+
+def test_one_tag_around_a_page_can_name_its_heading(tmp_path):
+    data = b"/H1 <</MCID 0>> BDC " + t(72, 300, "Annual report", 10) + b"EMC"
+    path = tagged_page(tmp_path / "title.pdf", data, [0])
+    path.write_bytes(path.read_bytes().replace(b"/StructElem/S/P", b"/StructElem/S/H", 1))
+    assert doctwill.load(path).content.strip() == "# Annual report"

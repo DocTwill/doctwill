@@ -2,6 +2,7 @@
 //! /Height or the dimensions of a TIFF tile.
 use super::picture_limits::{check_scan, PIXELS, SCAN_PIXELS};
 use crate::error::{Error, Result};
+use std::array::from_fn;
 
 fn unsafe_header() -> Error {
     Error::Image("invalid or excessive compressed image header".into())
@@ -278,6 +279,65 @@ fn jbig2_limits(width: u32, height: u32) -> Result<jbig2_decoder::Limits> {
     Ok(limits)
 }
 
+/// The pages of a JBIG2 file that stands on its own.
+pub struct Jbig2File(jbig2_decoder::DecodedDocument);
+
+impl Jbig2File {
+    /// Reads all pages, if none has more than `pixels` and all together no more than a large scan.
+    pub fn open(bytes: &[u8], pixels: u64) -> Result<Self> {
+        // jbig2enc, which most programs use, names a page in the segment that ends the file.
+        let mended;
+        let last = bytes.len().saturating_sub(11);
+        let bytes = if matches!(bytes, [.., 0x33, 0, page, 0, 0, 0, 0] if *page != 0) {
+            mended = [&bytes[..last + 6], &[0; 5]].concat();
+            &mended
+        } else {
+            bytes
+        };
+        let failure = |e| Error::Image(format!("JBIG2 decode error: {e}"));
+        let mut limits = jbig2_decoder::Limits::default();
+        limits.max_width = u32::from(u16::MAX);
+        limits.max_height = u32::from(u16::MAX);
+        let said = jbig2_decoder::Decoder::new(limits)
+            .inspect(bytes)
+            .map_err(failure)?;
+        let pages = said.pages();
+        let wide = pages.iter().map(|page| page.width()).max().unwrap_or(0);
+        let high: u64 = pages.iter().map(|page| u64::from(page.height())).sum();
+        let large = |page: &jbig2_decoder::PageInfo| {
+            u64::from(page.width()) * u64::from(page.height()) > pixels
+        };
+        if pages.is_empty() || pages.iter().any(large) {
+            return Err(unsafe_header());
+        }
+        let mut limits = jbig2_limits(wide, u32::try_from(high).map_err(|_| unsafe_header())?)?;
+        limits.max_pages = pages.len() as _;
+        let decoder = jbig2_decoder::Decoder::new(limits);
+        decoder.decode(bytes).map(Self).map_err(failure)
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.pages().len()
+    }
+
+    /// Width, height and a byte for each pixel, white as 255.
+    pub fn page(&self, number: usize) -> (u32, u32, Vec<u8>) {
+        let map = self.0.pages()[number].bitmap();
+        let (w, h) = (map.width(), map.height());
+        let rows = map.bytes().chunks_exact(map.stride()).take(h as usize);
+        let dots = rows.flat_map(|row| {
+            (0..w as usize).map(|x| {
+                if row[x / 8] & (0x80 >> (x % 8)) == 0 {
+                    255
+                } else {
+                    0
+                }
+            })
+        });
+        (w, h, dots.collect())
+    }
+}
+
 /// JBIG2 dictionary symbol dimensions are entropy coded. Bound them
 /// *inside* the codec as they become known, including globals, retained
 /// references, halftone grids, cumulative bitmap bytes and decode work.
@@ -316,15 +376,18 @@ pub(crate) fn jbig2(
     if map.width() < width || map.height() < height {
         return Err(unsafe_header());
     }
+    // The eight pixels of a byte at once. A bit that is set is black.
+    let pixel = |byte: usize, bit: usize| if byte & (0x80 >> bit) == 0 { 255 } else { 0 };
+    let table: [[u8; 8]; 256] = from_fn(|byte| from_fn(|bit| pixel(byte, bit)));
+    let (whole, rest) = (width as usize / 8, width as usize % 8);
     let mut pixels = Vec::with_capacity(width as usize * height as usize);
     for row in map.bytes().chunks_exact(map.stride()).take(height as usize) {
-        pixels.extend((0..width as usize).map(|x| {
-            if row[x / 8] & (0x80 >> (x % 8)) == 0 {
-                255
-            } else {
-                0
-            }
-        }));
+        for byte in &row[..whole] {
+            pixels.extend_from_slice(&table[usize::from(*byte)]);
+        }
+        if rest > 0 {
+            pixels.extend_from_slice(&table[usize::from(row[whole])][..rest]);
+        }
     }
     Ok(pixels)
 }

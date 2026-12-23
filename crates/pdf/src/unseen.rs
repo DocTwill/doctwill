@@ -14,35 +14,41 @@
 //!
 //! What the drawing alone does not tell counts as shown: glyphs over a
 //! picture, a shading or a pattern. Glyphs that are not painted at all (render
-//! mode 3) are the text layer of a scan where one of these lies at their place,
-//! where letters are drawn as lines at the place of each, or where the page
-//! shows nothing else, as after its pictures were taken out. Elsewhere nothing
-//! shows them.
+//! mode 3), or that have no outline, are the text layer of a scan where a
+//! picture lies at their place that can show letters, or where letters are drawn
+//! as lines at the place of each. Elsewhere nothing shows them.
 //!
 //! Annotations are drawn over the content of the page. A black box laid over a
 //! name hides it, and the value of a field is as hidden as the glyphs of its
 //! appearance.
+//!
+//! The other way round, `told` finds text that shows as a picture only.
 use crate::content::graphics_state::{Matrix, Saved};
 use crate::document::PdfDocument;
-use crate::extractors::images::colours;
+use crate::extractors::images::{colours, Colours};
 use crate::extractors::text::spaced_script;
 use crate::extractors::TextExtractor;
+use crate::fonts::ink::{letters, KnownInk, Shows, FEW};
 use crate::fonts::known_texts::GlyphText;
 use crate::fonts::unicode_decode::TextCharIter;
-use crate::fonts::{FontInfo, FontSet, PageFont};
+use crate::fonts::{listed, of_state, FontInfo, FontSet, PageFont};
 use crate::object::{Held, Object, ObjectRef};
 use crate::optional_content::{
-    annotation_is_excluded, resolve_and_check_ocg_excluded, resolve_bdc_properties,
+    annotation_is_excluded, decode_pdf_text_string, resolve_and_check_ocg_excluded,
+    resolve_bdc_properties,
 };
 use crate::rendering::resolution::color::ColorResolver;
 use crate::rendering::resolution::{LogicalColor, ResolutionContext, ResolvedColor};
-use image::RgbImage;
+use crate::replacement::Glyphs;
+use fine::Strip;
+use light::{Blend, Mark, Shade};
+use masks::{Mask, Soft};
 use memchr::memmem;
 use notes::{drawings, Note};
-use scan::{all_numbers, before_string, name, numbers, one, pieces, Piece, Scan};
+use scan::{all_numbers, matrix_of, name, numbers, one, pieces, plain, Piece, Scan};
 use shape::{
-    bands, cells, corners, count_cells, on, outline, straight, Area, Begun, Clip, Grid, Point,
-    Shape,
+    bands, cells, corners, count_cells, has_lines, is_begun, on, outline, straight, Area, Begun,
+    Clip, Grid, Point, Shape,
 };
 use smallvec::SmallVec;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -51,14 +57,25 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use traced::Traced;
+use tiles::Tile;
+pub use told::TOLD_FONT;
+use told::{Shapes, Stencil, Told};
+use traced::{broad, Traced};
+use veils::Veil;
 
 mod alphabet;
+mod fine;
+mod light;
+mod masks;
 mod notes;
 mod pictures;
+mod rims;
 pub(crate) mod scan;
 mod shape;
+mod tiles;
+mod told;
 mod traced;
+mod veils;
 
 /// The largest difference in red, green or blue between two colours that look
 /// the same.
@@ -67,6 +84,9 @@ const SAME: f32 = 0.04;
 const SMALLEST: f32 = 1.0;
 /// How many of the nine points of a glyph must show.
 const ENOUGH: u32 = 3;
+/// How many of them must lie on the scan that shows a letter of its text layer. At
+/// the edge of a scan stand specks that were taken for letters.
+const MOST: usize = 5;
 /// All points of a glyph.
 const ALL: u16 = 0x1ff;
 /// Letters that say something without the rest of their word. Few words of any
@@ -75,6 +95,8 @@ const REST: usize = 16;
 /// Letters of a page of text. A title or the foot of a page that a photo covers
 /// has some tens of them, the text layer of a scan a thousand or more.
 const LAYER: usize = 200;
+/// How far from a letter its next part begins, against the height of the font.
+const NEXT: f32 = 0.3;
 /// The width in points of a line that text can lie on or under.
 const BAND: f32 = 3.0;
 /// Pixels in the height of a font below which a picture cannot show its letters.
@@ -85,8 +107,27 @@ const DEPTH: usize = 32;
 /// a second. Text that is not told from its ground by then is taken out. The
 /// largest page seen, of a printed magazine, needs 240 million of them.
 const PATIENCE: usize = 400_000_000;
+/// How many comparisons a form costs each time that it is drawn. The forms of a page are counted
+/// before it is read. Those of a note are not, and forms that draw each other have no end.
+const DRAWN: usize = 1 << 10;
+/// So many paths of a page are kept, to look for letters among them. A page with
+/// more is followed for a second time without this look.
+const PATHS: usize = 1 << 17;
+/// So many colours of a page are kept.
+const INKS: usize = 1 << 12;
+/// The pixels of pictures that are looked at in a document. Each page has the same share of them, as pages are
+/// read side by side, and at least those of a sheet of paper with 150 for each inch.
+const SHARP: usize = 1_000_000_000;
+const SHARP_PAGE: usize = 2_200_000;
 /// What it takes to find the nine points of a glyph, in comparisons.
 const GLYPH: usize = 40;
+/// Steps to look at the outline of a glyph, at most.
+const LOOK: usize = 1 << 14;
+/// The operators that paint something (8.2, table 50).
+const PAINTS: [&[u8]; 16] = [
+    b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"S", b"s", b"sh", b"Do", b"ID", b"Tj", b"TJ",
+    b"'", b"\"",
+];
 /// How many comparisons the decoding of one pixel costs.
 const PIXEL: usize = 8;
 /// How many bytes the decoding of a picture may take for a look at it, and what is
@@ -110,11 +151,26 @@ pub struct ShownPage {
     /// Annotations with hidden text: their places in the list of the page, in
     /// order, and their appearances without that text. None without one.
     pub notes: Vec<(usize, Option<ShownForm>)>,
-    /// How many strings were left out, in whole or in part.
+    /// A font for the text of pictures that the tags tell. The resources lack
+    /// it. Its codes are those of UTF-16, each half as wide as the font is high.
+    pub told: Option<String>,
+    /// Whether the tags tell a text for a picture that may not show it, or not all of it.
+    pub untold: bool,
+    /// Whether anything was left out, and how many strings, in whole or in part.
+    pub hides: bool,
     pub withheld: usize,
     /// The drawing is too large to tell which text shows. Text that may be
     /// hidden is left out.
     pub unclear: bool,
+    /// A string, an array or a dictionary has no end, which takes text with it.
+    pub torn: bool,
+}
+
+impl ShownPage {
+    /// Whether the page has to be written again.
+    pub fn is_new(&self) -> bool {
+        self.hides || self.told.is_some()
+    }
 }
 
 /// A form without the text that it does not show at one of its places.
@@ -129,8 +185,8 @@ pub struct ShownForm {
 }
 
 impl PdfDocument {
-    /// The page without the text that it does not show, or `None` when all of
-    /// its text shows.
+    /// The page without the text that it does not show, and with that of its
+    /// pictures. `None` when it stays as it is.
     pub fn shown_page(&self, page: usize) -> Option<ShownPage> {
         let content = self.cached_page_content(page).unwrap_or_default();
         let entries = self.get_page(page).ok()?;
@@ -145,12 +201,12 @@ impl PdfDocument {
         let area = Area([x0, y0, x1, y1]);
         let unit = entry(self, &entries, "UserUnit").as_ref().and_then(number);
         let unit = unit.filter(|unit| *unit > 0.0).unwrap_or(1.0);
-        let scope = Rc::new(Scope {
-            names: Rc::new(Names::of(&resources, self).unwrap_or_default()),
-            outer: None,
-        });
+        let inks = Rc::<RefCell<Inks>>::default();
+        let scope = Rc::new(Scope::of(&resources, self));
         let read = |traced: Option<Traced>| {
             let mut walk = Walk::new(self, area, unit);
+            walk.index = page as u32;
+            walk.inks = Rc::clone(&inks);
             walk.traced = traced;
             walk.frames.push(Frame {
                 content: Arc::clone(&content),
@@ -159,24 +215,29 @@ impl PdfDocument {
             });
             walk.read(0, State::new(area), 0);
             walk.annotate(&drawings);
+            walk.hide_finely();
             walk
         };
         let walk = read(None);
         let layers = walk.runs.iter();
         let scanned = layers.map(|run| run.layer.then(|| walk.scanned(run)));
         let scanned: Vec<_> = scanned.collect();
-        // Letters that no picture shows may be drawn as lines.
-        let traced = match scanned.iter().flatten().any(|read| read.contains(&false)) {
-            true => read(Some(Traced::new(&walk))).into_traced(),
-            false => None,
-        };
+        // Letters that no picture shows may be drawn as lines, and so may others.
+        let unread = scanned.iter().flatten().any(|read| read.contains(&false));
+        let asked = unread || walk.runs.iter().any(|run| walk.veiled(run));
+        let traced = asked.then(|| Traced::asked(&walk)).flatten();
+        let traced = traced.and_then(|traced| read(Some(traced)).into_traced());
         walk.finish(&scanned, traced.as_ref())
     }
 }
 
 type Dict = HashMap<String, Object>;
+/// The colours in spaces of their own: the space by its address, the numbers of the
+/// colour, and what it is.
+type Inks = HashMap<(*const Object, SmallVec<[u32; 8]>), (Rc<Object>, Ink)>;
 type Colour = [f32; 3];
 const WHITE: Colour = [1.0; 3];
+const BLACK: Ink = Ink::Colour([0.0; 3]);
 
 fn near(a: Colour, b: Colour) -> bool {
     (0..3).all(|i| (a[i] - b[i]).abs() <= SAME)
@@ -185,22 +246,13 @@ fn near(a: Colour, b: Colour) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ink {
     Colour(Colour),
+    /// The only colour of a pattern, which may leave places free.
+    Dots(Colour),
     /// A colour that the drawing alone does not tell: a picture, a shading, a
-    /// pattern, or a mix with what lies under it.
+    /// pattern of more colours, or a mix with what lies under it.
     Unknown,
     /// The colorant that marks nothing (8.6.6.4).
     Nothing,
-}
-
-/// An ink and its opacity.
-type Mark = (Ink, f32);
-
-fn stands_out((ink, alpha): Mark, under: Colour) -> bool {
-    match ink {
-        Ink::Colour(colour) => (0..3).any(|i| (colour[i] - under[i]).abs() * alpha > SAME),
-        Ink::Unknown => true,
-        Ink::Nothing => false,
-    }
 }
 
 fn gray(operands: &[u8]) -> Option<Ink> {
@@ -254,7 +306,7 @@ enum Source {
 /// The pixels of a picture, if they can be told, and how many were asked for from
 /// side to side and from top to bottom.
 struct Sight {
-    image: Option<RgbImage>,
+    image: Option<Colours>,
     size: [u32; 2],
 }
 
@@ -327,21 +379,31 @@ impl Paint {
 
     /// Whether a place under it may have a colour in the end.
     fn may_give(&self, colour: Colour) -> bool {
-        let (Ink::Colour(own), alpha) = self.mark else {
-            return false;
-        };
-        (0..3).all(|i| {
-            // What lies below can add this much light.
-            let least = own[i] * alpha;
-            (least - SAME..=least + 1.0 - alpha + SAME).contains(&colour[i])
-        })
+        let Mark {
+            ink, alpha, blend, ..
+        } = self.mark;
+        match (ink, blend) {
+            (Ink::Colour(own), Blend::Normal) => (0..3).all(|i| {
+                // What lies below can add this much light.
+                let least = own[i] * alpha;
+                (least - SAME..=least + 1.0 - alpha + SAME).contains(&colour[i])
+            }),
+            (Ink::Colour(_), blend) => blend != Blend::Unknown,
+            _ => false,
+        }
     }
 
     /// Its colour, if nothing shows through.
     fn opaque(&self) -> Option<Colour> {
-        match self.mark {
-            (Ink::Colour(colour), alpha) if alpha > 0.99 => Some(colour),
-            _ => None,
+        self.mark.colour()
+    }
+
+    /// How much of the light it lets through at most. What a picture hides is not
+    /// known.
+    fn through(&self) -> f32 {
+        match self.mark.is_told() {
+            true => self.mark.through(),
+            false => 1.0,
         }
     }
 }
@@ -351,74 +413,111 @@ enum Space {
     Gray,
     Rgb,
     Cmyk,
-    Pattern,
+    /// Patterns, and the colours of those that bring none.
+    Pattern(Option<Rc<Space>>),
     Other(Rc<Object>),
 }
 
-/// What is painted under a text, the last one first.
-struct Ground<'a>(Vec<(&'a Paint, Option<Paint>)>);
+/// What is painted under a text, the last one first, with its turn on the page.
+struct Ground<'a>(Vec<(usize, Near<'a>)>);
+
+/// A paint, or what there is of it near a text.
+enum Near<'a> {
+    Whole(&'a Paint),
+    Part(Box<Paint>),
+}
+
+impl<'a> Near<'a> {
+    fn of(paint: &'a Paint, area: &Area) -> Self {
+        paint.near(area).map_or(Self::Whole(paint), Self::part)
+    }
+
+    fn part(paint: Paint) -> Self {
+        Self::Part(Box::new(paint))
+    }
+
+    fn paint(&self) -> &Paint {
+        match self {
+            Self::Whole(paint) => paint,
+            Self::Part(paint) => paint,
+        }
+    }
+}
 
 impl Ground<'_> {
     fn paints(&self) -> impl Iterator<Item = &Paint> {
-        self.0
-            .iter()
-            .map(|(paint, near)| near.as_ref().unwrap_or(paint))
+        self.0.iter().map(|(_, near)| near.paint())
     }
 
-    /// The colour at a point, if the drawing tells it.
-    fn colour(&self, point: Point) -> Option<Colour> {
-        self.colour_with(point, |_| None)
+    /// The turn of a paint, and that of what is drawn after so many paints.
+    const fn turn(paint: usize) -> usize {
+        2 * paint + 1
+    }
+
+    const fn after(paints: usize) -> usize {
+        2 * paints
+    }
+
+    /// The colours that a point may have.
+    fn shade(&self, point: Point) -> Shade {
+        self.shade_with(point, |_| None)
+    }
+
+    /// The same over another colour than that of the paper.
+    fn shade_over(&self, paper: Shade, point: Point) -> Shade {
+        self.shade_by(paper, point, |_| None)
     }
 
     /// The same, where `known` may tell what a picture shows at the point.
-    fn colour_with(
+    fn shade_with(&self, point: Point, known: impl Fn(&Paint) -> Option<Colour>) -> Shade {
+        self.shade_by(Shade::PAPER, point, known)
+    }
+
+    fn shade_by(
         &self,
+        paper: Shade,
         point: Point,
         known: impl Fn(&Paint) -> Option<Colour>,
-    ) -> Option<Colour> {
-        let mut over: SmallVec<[(Colour, f32); 4]> = SmallVec::new();
-        let (mut base, mut light) = (WHITE, 1.0);
+    ) -> Shade {
+        let mut over: SmallVec<[Mark; 4]> = SmallVec::new();
+        let (mut shade, mut light) = (paper, 1.0);
         for paint in self.paints().filter(|paint| paint.holds(point)) {
-            match (paint.opaque().or_else(|| known(paint)), paint.mark) {
-                (Some(colour), _) => {
-                    base = colour;
-                    break;
-                }
-                (None, (Ink::Colour(colour), alpha)) => {
-                    over.push((colour, alpha));
-                    light *= 1.0 - alpha;
-                }
-                _ => return None,
+            let known = known(paint).map(Shade::of);
+            if let Some(alone) = known.or_else(|| paint.mark.alone()) {
+                shade = alone;
+                break;
             }
+            over.push(paint.mark);
+            light *= paint.mark.through();
             // What lies below makes no difference any more.
             if light < 0.01 {
                 break;
             }
         }
-        for (colour, alpha) in over.into_iter().rev() {
-            for (base, colour) in base.iter_mut().zip(colour) {
-                *base += (colour - *base) * alpha;
-            }
-        }
-        Some(base)
+        let over = over.iter().rev();
+        over.fold(shade, |shade, mark| shade.under(mark))
     }
 }
 
 /// What a graphics state dictionary changes.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Look {
     fill: Option<f32>,
     stroke: Option<f32>,
-    mixed: Option<bool>,
-    masked: Option<bool>,
+    blend: Option<Blend>,
+    /// Its soft mask, or that there is none any more.
+    mask: Option<Option<Rc<Soft>>>,
     width: Option<f32>,
+    /// Where its font has the empty name, and the size.
+    font: Option<(Rc<Scope>, f32)>,
 }
 
 /// What matters here of the properties of a marked sequence.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Property {
     hidden: bool,
-    replaced: bool,
+    /// The text that stands for its glyphs.
+    replaced: Option<Rc<str>>,
     id: Option<i64>,
 }
 
@@ -432,9 +531,24 @@ enum Widths {
 /// What the names in a content stream stand for: by its own resources, and for
 /// a font that these do not list, by those of what draws it.
 #[derive(Default)]
-struct Scope {
+pub(crate) struct Scope {
     names: Rc<Names>,
     outer: Option<Rc<Scope>>,
+}
+
+impl Scope {
+    /// What the names in the content of a page stand for.
+    pub(crate) fn of(resources: &Object, doc: &PdfDocument) -> Self {
+        Self {
+            names: Rc::new(Names::of(resources, doc).unwrap_or_default()),
+            outer: None,
+        }
+    }
+
+    /// Whether one of its fonts is of this kind.
+    pub(crate) fn any_font(&self, doc: &PdfDocument, kind: impl Fn(&FontInfo) -> bool) -> bool {
+        self.fonts(doc).list().values().any(|font| kind(font))
+    }
 }
 
 impl std::ops::Deref for Scope {
@@ -447,13 +561,14 @@ impl std::ops::Deref for Scope {
 
 /// The resources that names stand for. Forms can share them.
 #[derive(Default)]
-struct Names {
+pub(crate) struct Names {
     /// Where the resources stand, if they are an object of their own.
     place: Option<ObjectRef>,
     resources: Arc<Object>,
     parts: RefCell<HashMap<&'static str, Arc<Object>>>,
     fonts: OnceCell<FontSet>,
     widths: RefCell<HashMap<String, Option<Rc<Widths>>>>,
+    procedures: RefCell<HashMap<String, Rc<Object>>>,
     spaces: RefCell<HashMap<String, Space>>,
     looks: RefCell<HashMap<String, Look>>,
     properties: RefCell<HashMap<Vec<u8>, Property>>,
@@ -509,12 +624,33 @@ impl Names {
         found
     }
 
+    /// The content streams that draw the glyphs of a font (9.6.4).
+    fn procedures(&self, doc: &PdfDocument, name: &str) -> Rc<Object> {
+        if let Some(known) = self.procedures.borrow().get(name) {
+            return Rc::clone(known);
+        }
+        let font = entry(doc, &self.part(doc, "Font"), name);
+        let found = font.and_then(|font| entry(doc, &font, "CharProcs"));
+        let found = Rc::new(found.unwrap_or(Object::Null));
+        let mut known = self.procedures.borrow_mut();
+        known.insert(name.into(), Rc::clone(&found));
+        found
+    }
+
     fn drawn(&self, doc: &PdfDocument, name: &str) -> Option<ObjectRef> {
         let drawn = self.part(doc, "XObject");
         drawn.as_dict()?.get(name)?.as_reference()
     }
 
-    fn space(&self, doc: &PdfDocument, name: &str) -> Space {
+    /// Whether a name stands for a shading. Any other one paints nothing.
+    fn shades(&self, doc: &PdfDocument, name: &str) -> bool {
+        let shadings = self.part(doc, "Shading");
+        shadings
+            .as_dict()
+            .is_some_and(|shadings| shadings.contains_key(name))
+    }
+
+    fn space(&self, doc: &PdfDocument, name: &str, may: impl Fn(usize) -> bool) -> Space {
         if let Some(known) = self.spaces.borrow().get(name) {
             return known.clone();
         }
@@ -522,12 +658,12 @@ impl Names {
             "DeviceGray" | "CalGray" => Space::Gray,
             "DeviceRGB" | "CalRGB" => Space::Rgb,
             "DeviceCMYK" => Space::Cmyk,
-            "Pattern" => Space::Pattern,
+            "Pattern" => Space::Pattern(None),
             _ => {
                 let spaces = self.part(doc, "ColorSpace");
                 let given = spaces.as_dict().and_then(|spaces| spaces.get(name));
                 given
-                    .and_then(|given| space(doc, given))
+                    .and_then(|given| space(doc, given, &may))
                     .unwrap_or(Space::Gray)
             }
         };
@@ -535,24 +671,30 @@ impl Names {
         found
     }
 
+    fn pattern(&self, doc: &PdfDocument, name: &str) -> Option<ObjectRef> {
+        let patterns = self.part(doc, "Pattern");
+        patterns.as_dict()?.get(name)?.as_reference()
+    }
+
     fn look(&self, doc: &PdfDocument, name: &str) -> Look {
         if let Some(known) = self.looks.borrow().get(name) {
-            return *known;
+            return known.clone();
         }
         let state = entry(doc, &self.part(doc, "ExtGState"), name);
         let value = |key| entry(doc, state.as_ref()?, key);
-        let mode = value("BM").and_then(|mode| match mode {
-            Object::Array(modes) => modes.first()?.as_name().map(str::to_owned),
-            mode => mode.as_name().map(str::to_owned),
-        });
+        let font = value("Font").and_then(|font| of_state(&font));
         let look = Look {
             fill: value("ca").as_ref().and_then(number),
             stroke: value("CA").as_ref().and_then(number),
-            mixed: mode.map(|mode| !matches!(mode.as_str(), "Normal" | "Compatible")),
-            masked: value("SMask").map(|mask| mask.as_name() != Some("None")),
+            blend: value("BM").as_ref().map(Blend::of),
+            mask: value("SMask").map(|mask| Soft::of(doc, &mask)),
             width: value("LW").as_ref().and_then(number),
+            font: font.map(|(font, size)| {
+                let names = Rc::new(Names::of(&listed(font), doc).unwrap_or_default());
+                (Rc::new(Scope { names, outer: None }), size)
+            }),
         };
-        self.looks.borrow_mut().insert(name.into(), look);
+        self.looks.borrow_mut().insert(name.into(), look.clone());
         look
     }
 
@@ -560,11 +702,13 @@ impl Names {
     fn property(&self, doc: &PdfDocument, operands: &[u8]) -> Property {
         let layer = name(tag(operands)).as_deref() == Some("OC");
         let inline = memchr::memchr(b'<', operands);
-        if inline.is_some() && !layer && memmem::find(operands, b"ActualText").is_none() {
+        // A name can be written with the numbers of its letters.
+        let named = memmem::find(operands, b"ActualText").is_some() || operands.contains(&b'#');
+        if inline.is_some() && !layer && !named {
             return Property::default();
         }
         if let Some(known) = self.properties.borrow().get(operands) {
-            return *known;
+            return known.clone();
         }
         let list = match inline {
             Some(at) => crate::parser::parse_object(&operands[at..])
@@ -584,12 +728,15 @@ impl Names {
             let off = doc.default_off();
             Property {
                 hidden: layer && resolve_and_check_ocg_excluded(&list, resources, Some(doc), off),
-                replaced: dict.contains_key("ActualText"),
+                replaced: dict.get("ActualText").map(|text| {
+                    let text = text.as_string().map(decode_pdf_text_string);
+                    text.unwrap_or_default().into()
+                }),
                 id: dict.get("MCID").and_then(Object::as_integer),
             }
         });
         let key = operands.to_vec();
-        self.properties.borrow_mut().insert(key, found);
+        self.properties.borrow_mut().insert(key, found.clone());
         found
     }
 }
@@ -634,7 +781,7 @@ fn matrix(doc: &PdfDocument, form: &Object) -> Option<Matrix> {
     Some(Matrix { a, b, c, d, e, f })
 }
 
-fn space(doc: &PdfDocument, object: &Object) -> Option<Space> {
+fn space(doc: &PdfDocument, object: &Object, may: &dyn Fn(usize) -> bool) -> Option<Space> {
     let object = doc.resolve_object(object).ok()?;
     let part = |i: usize| object.as_array().and_then(|parts| parts.get(i));
     let family = part(0).unwrap_or(&object).as_name()?;
@@ -642,18 +789,77 @@ fn space(doc: &PdfDocument, object: &Object) -> Option<Space> {
         "DeviceGray" | "CalGray" => Space::Gray,
         "DeviceRGB" | "CalRGB" => Space::Rgb,
         "DeviceCMYK" => Space::Cmyk,
-        "Pattern" => Space::Pattern,
+        "Pattern" => {
+            // Its colours are no patterns (8.6.6.2).
+            let under = part(1).and_then(|under| doc.resolve_object(under).ok());
+            let family = |under: &Object| {
+                let first = under.as_array().and_then(|parts| parts.first());
+                first.unwrap_or(under).as_name() != Some("Pattern")
+            };
+            let under = under
+                .filter(family)
+                .and_then(|under| space(doc, &under, may));
+            Space::Pattern(under.map(Rc::new))
+        }
         // The profile gives its components a shade, not another colour.
         "ICCBased" => {
             let profile = doc.resolve_object(part(1)?).ok()?;
-            match profile.as_dict()?.get("N").and_then(Object::as_integer) {
+            match components(doc, &profile) {
                 Some(1) => Space::Gray,
                 Some(4) => Space::Cmyk,
-                _ => Space::Rgb,
+                _ => match with_lab(doc, &object, &may, 0) {
+                    Some(lab) => Space::Other(Rc::new(lab)),
+                    None => Space::Rgb,
+                },
             }
         }
-        _ => Space::Other(Rc::new(object)),
+        _ => Space::Other(Rc::new(with_lab(doc, &object, &may, 2).unwrap_or(object))),
     })
+}
+
+/// A space with the one for Lab in the place of a colour profile that says in its
+/// header that it is one (ICC.1, 7.2.8). Those of spot colours are, and their
+/// three numbers are no red, green and blue. The profile can be the space of a
+/// tint, and that one of a palette.
+fn with_lab(
+    doc: &PdfDocument,
+    space: &Object,
+    may: &impl Fn(usize) -> bool,
+    depth: usize,
+) -> Option<Object> {
+    let space = doc.resolve_object(space).ok()?;
+    let parts = space.as_array()?;
+    let inner = match parts.first()?.as_name()? {
+        "ICCBased" => {
+            let id = parts.get(1)?.as_reference()?;
+            let profile = doc.load_object(id).ok()?;
+            // Those with four numbers are for print and can hold half a megabyte.
+            if components(doc, &profile) != Some(3) {
+                return None;
+            }
+            let profile = form_content(doc, &profile, id)?;
+            if !may(profile.len()) || profile.get(16..20)? != b"Lab " {
+                return None;
+            }
+            let range = [-128, 127, -128, 127].map(Object::Integer).to_vec();
+            let entries = [("Range".to_owned(), Object::Array(range))];
+            let entries = Object::Dictionary(entries.into());
+            return Some(Object::Array(vec![Object::Name("Lab".to_owned()), entries]));
+        }
+        "Indexed" => 1,
+        "Separation" | "DeviceN" => 2,
+        _ => return None,
+    };
+    let lab = with_lab(doc, parts.get(inner)?, may, depth.checked_sub(1)?)?;
+    let mut parts = parts.clone();
+    parts[inner] = lab;
+    Some(Object::Array(parts))
+}
+
+/// How many numbers a colour by a profile has.
+fn components(doc: &PdfDocument, profile: &Object) -> Option<i32> {
+    let count = entry(doc, profile, "N")?;
+    number(&count).map(|count| count as i32)
 }
 
 /// The decoded content of a form.
@@ -676,21 +882,36 @@ fn form_content(doc: &PdfDocument, form: &Object, id: ObjectRef) -> Option<Arc<V
 
 /// The font and spacing of a text.
 #[derive(Clone)]
-struct Type {
-    font: Option<PageFont>,
+pub(crate) struct Type {
+    pub(crate) font: Option<PageFont>,
     widths: Option<Rc<Widths>>,
     /// Where a font is named that draws its glyphs (9.6.4).
     drawn: Option<Rc<(Rc<Scope>, String)>>,
-    size: f32,
+    pub(crate) size: f32,
     /// Added after each glyph, and after each space.
-    after: f32,
-    word: f32,
-    stretch: f32,
-    rise: f32,
+    pub(crate) after: f32,
+    pub(crate) word: f32,
+    pub(crate) stretch: f32,
+    pub(crate) rise: f32,
+}
+
+impl Default for Type {
+    fn default() -> Self {
+        Self {
+            font: None,
+            widths: None,
+            drawn: None,
+            size: 0.0,
+            after: 0.0,
+            word: 0.0,
+            stretch: 1.0,
+            rise: 0.0,
+        }
+    }
 }
 
 impl Type {
-    fn select(&mut self, doc: &PdfDocument, scope: &Rc<Scope>, name: &str) {
+    pub(crate) fn select(&mut self, doc: &PdfDocument, scope: &Rc<Scope>, name: &str) {
         let mut scope = Some(scope);
         (self.font, self.widths, self.drawn) = (None, None, None);
         while let Some(here) = scope {
@@ -706,7 +927,7 @@ impl Type {
         }
     }
 
-    fn vertical(&self) -> bool {
+    pub(crate) fn vertical(&self) -> bool {
         self.font.as_ref().is_some_and(|font| font.wmode == 1)
     }
 
@@ -714,8 +935,7 @@ impl Type {
     fn coloured(&self, doc: &PdfDocument) -> bool {
         let read = || {
             let (scope, name) = &**self.drawn.as_ref()?;
-            let font = entry(doc, &scope.part(doc, "Font"), name)?;
-            let glyphs = entry(doc, &font, "CharProcs")?;
+            let glyphs = scope.procedures(doc, name);
             let mut glyphs: Vec<_> = glyphs.as_dict()?.iter().collect();
             glyphs.sort_unstable_by_key(|(name, _)| *name);
             Some(glyphs.iter().take(8).any(|(_, glyph)| {
@@ -728,6 +948,32 @@ impl Type {
             }))
         };
         read().unwrap_or(false)
+    }
+
+    /// Whether the content stream for a glyph paints anything. One that is not
+    /// there does not.
+    fn paints(&self, doc: &PdfDocument, code: u16) -> Option<bool> {
+        let (scope, name) = &**self.drawn.as_ref()?;
+        let names = &self.font.as_ref()?.diff_glyph_names;
+        let glyphs = scope.procedures(doc, name);
+        let glyphs = glyphs.as_dict()?;
+        let Some(glyph) = names.get(&u8::try_from(code).ok()?) else {
+            // The encoding below the differences may name others.
+            let named = |glyph: &String| names.values().any(|name| name == glyph);
+            return glyphs.keys().all(named).then_some(false);
+        };
+        let content = || {
+            let id = glyphs.get(glyph)?.as_reference()?;
+            form_content(doc, &doc.load_object(id).ok()?, id)
+        };
+        let content = content().unwrap_or_default();
+        let mut scan = Scan::new(&content);
+        while let Some((op, _)) = scan.next() {
+            if PAINTS.contains(&op) {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// The characters of a glyph, if the font tells them.
@@ -756,6 +1002,7 @@ impl Type {
         let unit = self.size * font.map_or(0.001, |font| font.font_matrix_a);
         let mut found = Extent::default();
         let mut pen = 0.0;
+        let known = font.map(|font| &font.known_ink);
         for piece in pieces(operands) {
             match piece {
                 Piece::Shift(by) => pen -= by / 1000.0 * self.size,
@@ -765,13 +1012,15 @@ impl Type {
                     for &byte in &text[..] {
                         width += widths.map_or(500.0, |widths| widths[byte as usize]);
                         spaces += usize::from(byte == b' ');
+                        if let Some(known) = known {
+                            found.see(known, byte.into(), 1);
+                        }
                     }
                     let count = text.len();
                     width *= unit;
                     pen += width + count as f32 * self.after + spaces as f32 * self.word;
                     found.low = found.low.min(start).min(pen);
                     found.high = found.high.max(start).max(pen);
-                    found.wide += width.abs();
                     found.count += count;
                     found.inked |= spaces < count;
                 }
@@ -779,7 +1028,6 @@ impl Type {
         }
         found.low *= self.stretch;
         found.high *= self.stretch;
-        found.wide *= self.stretch.abs();
         found.end = pen * self.stretch;
         found
     }
@@ -798,15 +1046,30 @@ impl Type {
             let far = glyph.pen + if vertical { glyph.step } else { glyph.width };
             found.low = found.low.min(glyph.pen).min(far);
             found.high = found.high.max(glyph.pen).max(far);
-            found.wide += glyph.width.abs();
             found.count += 1;
             found.inked |= glyph.code != b" ";
+            if let Some(font) = font {
+                found.see(&font.known_ink, glyph.value, glyph.code.len());
+            }
         });
         found
     }
 
+    /// The height of a font that draws its glyphs. Its size says nothing about them. A
+    /// small letter is about as high as the letters are wide, and a Chinese one is as
+    /// wide as the font is high.
+    fn height(&self, operands: &[u8]) -> f32 {
+        let (mut sum, mut count) = (0.0, 0);
+        self.write(operands, |glyph| {
+            let broad = self.text(&glyph).is_some_and(|text| text.contains(broad));
+            sum += glyph.width.abs() * if broad { 1.0 } else { 2.0 };
+            count += 1;
+        });
+        sum / count.max(1) as f32
+    }
+
     /// Follow the pen over the text of an operator. Gives where it stops.
-    fn write(&self, operands: &[u8], mut each: impl FnMut(Glyph)) -> f32 {
+    pub(crate) fn write(&self, operands: &[u8], mut each: impl FnMut(Glyph)) -> f32 {
         let font = self.font.as_deref();
         let vertical = self.vertical();
         let stretch = if vertical { 1.0 } else { self.stretch };
@@ -894,11 +1157,25 @@ struct Extent {
     low: f32,
     high: f32,
     end: f32,
-    /// The sum of the widths of its glyphs, and their number.
-    wide: f32,
+    /// The number of its glyphs.
     count: usize,
     /// Whether there is anything but spaces.
     inked: bool,
+    /// Whether a glyph is known to show less than its text, and the codes of
+    /// those that nobody has looked at.
+    odd: bool,
+    new: SmallVec<[(u16, u8); 8]>,
+}
+
+impl Extent {
+    #[inline]
+    fn see(&mut self, known: &KnownInk, code: u16, width: usize) {
+        match known.get(code, width) {
+            Some(Shows::Text) => {}
+            Some(_) => self.odd = true,
+            None => self.new.push((code, width as u8)),
+        }
+    }
 }
 
 impl Default for Extent {
@@ -907,24 +1184,25 @@ impl Default for Extent {
             low: f32::MAX,
             high: f32::MIN,
             end: 0.0,
-            wide: 0.0,
             count: 0,
             inked: false,
+            odd: false,
+            new: SmallVec::new(),
         }
     }
 }
 
 /// One character code of a text.
-struct Glyph<'a> {
-    code: &'a [u8],
-    value: u16,
+pub(crate) struct Glyph<'a> {
+    pub(crate) code: &'a [u8],
+    pub(crate) value: u16,
     /// Whether it begins a string, and the shifts since the last glyph.
-    first: bool,
-    shift: f32,
+    pub(crate) first: bool,
+    pub(crate) shift: f32,
     /// Where the pen is, how long the glyph is, and the way to the next one.
-    pen: f32,
-    width: f32,
-    step: f32,
+    pub(crate) pen: f32,
+    pub(crate) width: f32,
+    pub(crate) step: f32,
 }
 
 #[derive(Clone)]
@@ -941,12 +1219,9 @@ struct State {
     stroke_space: Space,
     fill_alpha: f32,
     stroke_alpha: f32,
-    /// Another blend mode than the normal one, and a soft mask.
-    mixed: bool,
-    masked: bool,
-    /// The opacity of the groups around, and whether one of them is mixed.
-    group: f32,
-    mixed_group: bool,
+    blend: Blend,
+    mask: Option<Rc<Mask>>,
+    around: Around,
     width: f32,
     dashed: bool,
     clip: Clip,
@@ -956,33 +1231,22 @@ struct State {
 
 impl State {
     fn new(page: Area) -> Self {
-        let kind = Type {
-            font: None,
-            widths: None,
-            drawn: None,
-            size: 0.0,
-            after: 0.0,
-            word: 0.0,
-            stretch: 1.0,
-            rise: 0.0,
-        };
         Self {
             matrix: Matrix::identity(),
             text: Matrix::identity(),
             line: Matrix::identity(),
             leading: 0.0,
             mode: 0,
-            kind,
-            fill: Ink::Colour([0.0; 3]),
-            stroke: Ink::Colour([0.0; 3]),
+            kind: Type::default(),
+            fill: BLACK,
+            stroke: BLACK,
             fill_space: Space::Gray,
             stroke_space: Space::Gray,
             fill_alpha: 1.0,
             stroke_alpha: 1.0,
-            mixed: false,
-            masked: false,
-            group: 1.0,
-            mixed_group: false,
+            blend: Blend::Normal,
+            mask: None,
+            around: Around::default(),
             width: 1.0,
             dashed: false,
             clip: Clip::new(page),
@@ -997,21 +1261,51 @@ impl State {
 
     /// The marks of fills and of lines.
     fn marks(&self) -> [Mark; 2] {
+        let Around {
+            clear, mixed, any, ..
+        } = self.around;
+        let partly = self.mask.is_some() || !self.around.masks.is_empty();
+        let mark = |ink, alpha: f32| {
+            let (ink, dots) = match ink {
+                Ink::Dots(own) => (Ink::Colour(own), true),
+                ink => (ink, false),
+            };
+            Mark {
+                ink,
+                alpha: alpha * (1.0 - clear),
+                blend: if mixed { Blend::Unknown } else { self.blend },
+                partly: partly || dots,
+                apart: any,
+            }
+        };
         [
-            (self.fill, self.fill_alpha * self.group),
-            (self.stroke, self.stroke_alpha * self.group),
+            mark(self.fill, self.fill_alpha),
+            mark(self.stroke, self.stroke_alpha),
         ]
     }
 
-    /// A mark as it is painted, which a mix with its ground can change.
-    fn mix(&self, (ink, alpha): Mark) -> Mark {
-        match ink {
-            Ink::Colour(_) if self.mixed || self.masked || self.mixed_group => {
-                (Ink::Unknown, alpha)
-            }
-            _ => (ink, alpha),
-        }
+    /// All soft masks through which it paints.
+    fn masks(&self) -> SmallVec<[Rc<Mask>; 1]> {
+        let around = self.around.masks.iter();
+        around.chain(&self.mask).cloned().collect()
     }
+
+    /// What paints a picture, a shading or a pattern.
+    fn unknown(&self) -> Mark {
+        self.marks()[0].unknown()
+    }
+}
+
+/// The groups around what is painted, each of which is painted as a whole.
+#[derive(Clone, Default)]
+struct Around {
+    /// How much light they let through.
+    clear: f32,
+    /// Whether one of them has a blend mode.
+    mixed: bool,
+    masks: SmallVec<[Rc<Mask>; 1]>,
+    /// Whether there is any.
+    any: bool,
 }
 
 /// The place of a picture.
@@ -1025,6 +1319,21 @@ struct Frame {
     content: Arc<Vec<u8>>,
     scope: Rc<Scope>,
     drawn: Drawn,
+}
+
+/// How far a content stream was read, and what it has set by then.
+struct Reading {
+    at: usize,
+    /// Whether that place is in a text object.
+    text: bool,
+    /// Whether it has lost all that viewers skip.
+    is_plain: bool,
+    state: State,
+    saved: Saved<State>,
+    sequences: Vec<Sequence>,
+    /// Where the current path starts, and the rule by which it clips.
+    path: Option<usize>,
+    clip: Option<bool>,
 }
 
 /// What a content stream belongs to.
@@ -1068,8 +1377,9 @@ struct Letter {
 /// What one text-showing operator shows.
 struct Run {
     frame: usize,
-    /// The operands and the operator.
+    /// The operands and the operator, and where the string or the array begins.
     bytes: Range<usize>,
+    text: usize,
     show: Show,
     kind: Type,
     /// From text space to the page.
@@ -1080,13 +1390,23 @@ struct Run {
     core: Area,
     /// How many glyphs it has.
     count: usize,
-    /// What paints it.
-    mark: Option<Mark>,
+    /// What paints it: the areas of its glyphs, their outlines, or both.
+    marks: SmallVec<[Mark; 2]>,
+    fills: bool,
+    /// How many paints lie under it, and the clip if it cuts it.
+    above: usize,
+    clip: Option<Box<Clip>>,
+    /// How many strips lie under it.
+    strips: usize,
     /// Of each glyph, which of its nine points show. None for all.
     points: Option<Vec<u16>>,
+    /// What is painted over them and lets a part of the light through.
+    veil: Option<Box<Veil>>,
     /// The same as the clip leaves it, before words are made whole. None for
     /// text that no clip cuts.
     cut: Option<Vec<u16>>,
+    /// The glyphs whose text no reader sees, as those without an outline.
+    bare: Option<Vec<bool>>,
     /// Both for text in the colour of its ground, without that judgement. A
     /// picture that is painted over it takes the ground away.
     pale: Option<Pale>,
@@ -1110,6 +1430,17 @@ impl Run {
             true => self.points.as_deref(),
             false => self.cut.as_deref(),
         }
+    }
+
+    /// The same, or what is seen of a text that something else hides in part. On the
+    /// edge of a dark box a word can lie twice, in black under the box and in white
+    /// over it.
+    fn left_or_split(&self) -> Option<&[u16]> {
+        self.left().or_else(|| {
+            let points = self.points.as_deref().filter(|_| !self.layer)?;
+            let has = |part: fn(&u16) -> bool| points.iter().any(part);
+            (has(|points| *points != 0) && has(|points| *points != ALL)).then_some(points)
+        })
     }
 
     /// The height of the font on the page.
@@ -1252,13 +1583,26 @@ struct Replaced {
     /// The operands and the operator that open it.
     bytes: Range<usize>,
     id: Option<i64>,
+    text: Rc<str>,
     runs: Range<usize>,
+    /// The operators that show text, also blanks.
+    shows: Range<usize>,
+    /// The run of the operator before it, and where its own last one begins.
+    before: Option<usize>,
+    at: Point,
 }
 
 /// An open marked sequence.
 struct Sequence {
     hidden: bool,
     replaced: Option<Replaced>,
+    /// The operands of `BDC`, and how many runs there were.
+    operands: Range<usize>,
+    runs: usize,
+    /// The first of its pictures whose text the tags tell, and how many had been
+    /// judged before that one. Once a picture has asked for it, its number.
+    told: Option<(usize, usize)>,
+    number: Option<Option<u32>>,
 }
 
 /// What a clip leaves of each glyph, and which of its points show.
@@ -1283,24 +1627,55 @@ struct Walk<'d> {
     /// object with resources.
     scopes: HashMap<ObjectRef, Rc<Scope>>,
     names: HashMap<ObjectRef, Rc<Names>>,
+    inks: Rc<RefCell<Inks>>,
     paints: Vec<Paint>,
     /// Colours of text, the paints looked at for each, and whether one of
     /// these may give the colour.
     met: SmallVec<[(Colour, usize, bool); 8]>,
-    /// Strips too thin to be a paint.
-    strips: Vec<(Area, Mark)>,
+    /// Strips too thin to be a paint, and which lie in each cell of the page. They
+    /// come in when they are asked for, so many of them so far.
+    strips: Vec<Strip>,
+    hatched: Grid,
+    known_strips: usize,
     /// The last line that was drawn alone.
     line: Area,
+    /// The letters of some runs as paints, with the number of those under each,
+    /// and which of them are those of a run.
+    signs: Vec<(usize, Paint)>,
+    lettered: HashMap<usize, Range<usize>>,
     /// The paints and the runs that lie in each cell of the page. The runs come
     /// in when they are asked for, `known` of them so far.
     painted: Grid,
     written: Grid,
     runs: Vec<Run>,
     known: usize,
+    /// How many operators showed a text so far, where the last one begins, and its
+    /// run if it is not blank.
+    shows: usize,
+    said: (Point, Option<usize>),
     replaced: Vec<Replaced>,
     /// Where the reading of a frame stopped. What follows is left out.
     ends: Vec<(usize, usize)>,
+    /// The frames that have lost what viewers skip, how many strings that was, and
+    /// whether a string, an array or a dictionary had no end.
+    plain: Vec<usize>,
+    unread: usize,
+    torn: bool,
     notes: Vec<Note>,
+    /// The number of the page, its pictures that can show letters, the text that
+    /// was told last, and what the objects behind the pictures are like.
+    index: u32,
+    told: Vec<Told>,
+    given: Option<Arc<str>>,
+    untold: Cell<bool>,
+    stencils: HashMap<ObjectRef, Option<Stencil>>,
+    /// How many of these pictures were judged, and those in sequences that show letters
+    /// as well.
+    judged: usize,
+    mixed: Vec<Range<usize>>,
+    /// What masks show in so many pixels at most, and how many may still be read.
+    shapes: HashMap<(ObjectRef, [u32; 2]), Option<Shapes>>,
+    masks: usize,
     /// What a shape as large as the page hid, as it was before, and the part of
     /// the page that pictures have covered since then.
     sheet: Vec<Hidden>,
@@ -1316,6 +1691,12 @@ struct Walk<'d> {
     /// Whether there is any picture, and what those are like that text lies on.
     pictured: bool,
     pixels: RefCell<HashMap<Source, Pixels>>,
+    /// What the patterns paint, and how many bytes of their contents may still be read.
+    tiles: RefCell<HashMap<ObjectRef, Tile>>,
+    tiled: Cell<usize>,
+    /// The soft masks so far, by what tells them and their matrix, and whether this follows one.
+    soft_masks: HashMap<(*const Soft, [u32; 6]), Rc<Mask>>,
+    in_mask: bool,
     /// What the pictures show that are seen through letters or lie under them.
     shown: RefCell<HashMap<ObjectRef, Sight>>,
     /// The bytes that are left for more of them.
@@ -1324,10 +1705,17 @@ struct Walk<'d> {
     last: Option<usize>,
     /// Open sequences of layers that are off.
     off: usize,
+    /// Open sequences whose glyphs have a replacement text.
+    replacing: usize,
+    /// The paths that are drawn or clip: their frames, their places in the content
+    /// and their matrices.
+    paths: Vec<(usize, Range<usize>, Matrix)>,
     /// Lines that may be letters, if they are asked for. Then no text is noted.
     traced: Option<Traced>,
     /// The place and the number of the strokes of each path that can be seen, if this is asked for.
     strokes: Option<Vec<(Area, usize)>>,
+    /// Pixels of pictures that may still be looked at.
+    sharp: Cell<usize>,
     /// Comparisons that are left, and the place of what is painted after them.
     patience: Cell<usize>,
     unclear: Area,
@@ -1342,17 +1730,36 @@ impl<'d> Walk<'d> {
             frames: Vec::new(),
             scopes: HashMap::new(),
             names: HashMap::new(),
+            inks: Rc::default(),
             paints: Vec::new(),
             met: SmallVec::new(),
             strips: Vec::new(),
+            hatched: Grid::default(),
+            known_strips: 0,
             line: Area::NONE,
+            signs: Vec::new(),
+            lettered: HashMap::new(),
             painted: Grid::default(),
             written: Grid::default(),
             runs: Vec::new(),
             known: 0,
+            shows: 0,
+            said: ([0.0; 2], None),
             replaced: Vec::new(),
             ends: Vec::new(),
+            plain: Vec::new(),
+            unread: 0,
+            torn: false,
             notes: Vec::new(),
+            index: 0,
+            told: Vec::new(),
+            judged: 0,
+            mixed: Vec::new(),
+            given: None,
+            untold: Cell::new(false),
+            stencils: HashMap::new(),
+            shapes: HashMap::new(),
+            masks: told::share(doc.page_count().unwrap_or(1)),
             sheet: Vec::new(),
             scan: Area::NONE,
             began: 0,
@@ -1364,12 +1771,19 @@ impl<'d> Walk<'d> {
             absent: HashMap::new(),
             pictured: false,
             pixels: RefCell::default(),
+            tiles: RefCell::default(),
+            tiled: Cell::new(tiles::MOST),
+            soft_masks: HashMap::new(),
+            in_mask: false,
             shown: RefCell::default(),
             room: Cell::new(ROOM),
             last: None,
             off: 0,
+            replacing: 0,
+            paths: Vec::new(),
             traced: None,
             strokes: None,
+            sharp: Cell::new((SHARP / doc.page_count().unwrap_or(1).max(1)).max(SHARP_PAGE)),
             patience: Cell::new(PATIENCE),
             unclear: Area::NONE,
         }
@@ -1382,18 +1796,57 @@ impl<'d> Walk<'d> {
         left > 0
     }
 
-    fn read(&mut self, frame: usize, mut state: State, depth: usize) {
+    fn read(&mut self, frame: usize, state: State, depth: usize) {
+        let mut reading = Reading {
+            at: 0,
+            text: false,
+            is_plain: false,
+            state,
+            saved: Saved::default(),
+            sequences: Vec::new(),
+            path: None,
+            clip: None,
+        };
+        while let Some(rest) = self.follow(frame, reading, depth) {
+            // The next reader gets the stream without this, and without a doubt about it.
+            let content = &self.frames[frame].content;
+            let plain = plain(content, rest.at, rest.text, self.patience.get_mut());
+            self.frames[frame].content = Arc::new(plain.content);
+            self.plain.push(frame);
+            self.unread += plain.strings;
+            self.torn |= plain.torn;
+            reading = Reading {
+                is_plain: true,
+                ..rest
+            };
+        }
+    }
+
+    /// Follow a stream up to its end, or up to something that viewers skip.
+    fn follow(&mut self, frame: usize, reading: Reading, depth: usize) -> Option<Reading> {
         let doc = self.doc;
+        let Reading {
+            at,
+            text,
+            is_plain,
+            mut state,
+            mut saved,
+            mut sequences,
+            mut path,
+            mut clip,
+        } = reading;
         let content = Arc::clone(&self.frames[frame].content);
         let scope = Rc::clone(&self.frames[frame].scope);
         let data = &content[..];
-        let mut scan = Scan::new(data);
-        let mut saved = Saved::default();
-        let mut sequences: Vec<Sequence> = Vec::new();
-        // Where the current path starts, and the rule by which it clips.
-        let (mut path, mut clip) = (None, None);
+        let mut scan = Scan::behind(data, at, text);
+        // A stream that was cleaned has only pictures with an end.
+        let budget = self.patience.get();
+        scan.room = (!is_plain).then_some(budget);
         let mut before: &[u8] = b"";
         while let Some((op, operands)) = scan.next() {
+            if scan.odd && !is_plain {
+                break;
+            }
             let args = &data[operands.clone()];
             let bytes = operands.start..scan.at;
             let same = std::mem::replace(&mut before, op) == b"q";
@@ -1410,47 +1863,58 @@ impl<'d> Walk<'d> {
                 b"q" => saved.save(&state, same),
                 b"Q" => state = saved.restore().unwrap_or(state),
                 b"cm" => {
-                    if let Some([a, b, c, d, e, f]) = numbers(args) {
-                        state.matrix = Matrix { a, b, c, d, e, f }.multiply(&state.matrix);
-                    }
+                    state.matrix = matrix_of(args).multiply(&state.matrix);
                 }
                 b"W" => clip = Some(false),
                 b"W*" => clip = Some(true),
                 b"n" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" => {
                     if let Some(start) = path.take() {
-                        self.path(&data[start..operands.start], op, clip, &mut state);
+                        let bytes = start..operands.start;
+                        let used = self.off == 0 && (op != b"n" || clip.is_some());
+                        if used && self.traced.is_none() && self.paths.len() < PATHS {
+                            self.paths.push((frame, bytes.clone(), state.matrix));
+                        }
+                        self.path(&data[bytes], op, clip, &mut state);
                     }
                     clip = None;
                 }
-                b"sh" => {
+                b"sh" if scope.shades(doc, &name(args).unwrap_or_default()) => {
                     let area = vec![corners(state.clip.area)];
-                    let mark = (Ink::Unknown, state.marks()[0].1);
-                    self.paint(Shape::new(area, false), mark, &state);
+                    self.paint(Shape::new(area, false), state.unknown(), &state);
                     self.painted();
                 }
-                b"g" => state.fill = gray(args).unwrap_or(state.fill),
-                b"G" => state.stroke = gray(args).unwrap_or(state.stroke),
+                // A number that is not there is 0 to a viewer that goes on.
+                b"g" => state.fill = gray(args).unwrap_or(BLACK),
+                b"G" => state.stroke = gray(args).unwrap_or(BLACK),
                 b"rg" => state.fill = rgb(args).unwrap_or(state.fill),
                 b"RG" => state.stroke = rgb(args).unwrap_or(state.stroke),
                 b"k" => state.fill = cmyk(args).unwrap_or(state.fill),
                 b"K" => state.stroke = cmyk(args).unwrap_or(state.stroke),
                 b"cs" => {
-                    state.fill_space = scope.space(doc, &name(args).unwrap_or_default());
+                    let may = |count| self.may(count);
+                    state.fill_space = scope.space(doc, &name(args).unwrap_or_default(), may);
                     state.fill = self.first_ink(&state.fill_space);
                 }
                 b"CS" => {
-                    state.stroke_space = scope.space(doc, &name(args).unwrap_or_default());
+                    let may = |count| self.may(count);
+                    state.stroke_space = scope.space(doc, &name(args).unwrap_or_default(), may);
                     state.stroke = self.first_ink(&state.stroke_space);
                 }
-                b"sc" | b"scn" => state.fill = self.ink(&state.fill_space, args),
-                b"SC" | b"SCN" => state.stroke = self.ink(&state.stroke_space, args),
+                b"sc" | b"scn" => state.fill = self.brush(&scope, &state.fill_space, args),
+                b"SC" | b"SCN" => state.stroke = self.brush(&scope, &state.stroke_space, args),
                 b"gs" => {
                     let look = scope.look(doc, &name(args).unwrap_or_default());
                     state.fill_alpha = look.fill.unwrap_or(state.fill_alpha);
                     state.stroke_alpha = look.stroke.unwrap_or(state.stroke_alpha);
-                    state.mixed = look.mixed.unwrap_or(state.mixed);
-                    state.masked = look.masked.unwrap_or(state.masked);
+                    state.blend = look.blend.unwrap_or(state.blend);
+                    if let Some(mask) = look.mask {
+                        state.mask = mask.map(|soft| self.mask(&soft, &state.matrix));
+                    }
                     state.width = look.width.unwrap_or(state.width);
+                    if let Some((scope, size)) = look.font {
+                        state.kind.select(doc, &scope, "");
+                        state.kind.size = size;
+                    }
                 }
                 b"w" => state.width = one(args).unwrap_or(state.width),
                 b"d" => state.dashed = all_numbers(args).len() > 1,
@@ -1459,17 +1923,24 @@ impl<'d> Walk<'d> {
                     self.last = None;
                 }
                 b"Tf" => {
-                    if let (Some(name), Some(size)) = (name(args), one(args)) {
-                        state.kind.select(doc, &scope, &name);
-                        state.kind.size = size;
+                    state
+                        .kind
+                        .select(doc, &scope, &name(args).unwrap_or_default());
+                    // Without a size, nothing shows.
+                    state.kind.size = one(args).unwrap_or(0.0);
+                }
+                b"Tc" => state.kind.after = one(args).unwrap_or(0.0),
+                b"Tw" => state.kind.word = one(args).unwrap_or(0.0),
+                b"Tz" => state.kind.stretch = one(args).map_or(state.kind.stretch, |v| v / 100.0),
+                b"TL" => state.leading = one(args).unwrap_or(0.0),
+                b"Ts" => state.kind.rise = one(args).unwrap_or(0.0),
+                b"Tr" => {
+                    // Other numbers are no modes and change nothing.
+                    let mode = one(args).unwrap_or(0.0) as i32;
+                    if (0..=7).contains(&mode) {
+                        state.mode = mode;
                     }
                 }
-                b"Tc" => state.kind.after = one(args).unwrap_or(state.kind.after),
-                b"Tw" => state.kind.word = one(args).unwrap_or(state.kind.word),
-                b"Tz" => state.kind.stretch = one(args).map_or(state.kind.stretch, |v| v / 100.0),
-                b"TL" => state.leading = one(args).unwrap_or(state.leading),
-                b"Ts" => state.kind.rise = one(args).unwrap_or(state.kind.rise),
-                b"Tr" => state.mode = one(args).map_or(state.mode, |v| v as i32),
                 b"Td" | b"TD" => {
                     if let Some([x, y]) = numbers(args) {
                         if op == b"TD" {
@@ -1480,49 +1951,66 @@ impl<'d> Walk<'d> {
                     self.last = None;
                 }
                 b"Tm" => {
-                    if let Some([a, b, c, d, e, f]) = numbers(args) {
-                        state.line = Matrix { a, b, c, d, e, f };
-                        state.text = state.line;
-                    }
+                    state.line = matrix_of(args);
+                    state.text = state.line;
                     self.last = None;
                 }
                 b"T*" => {
                     state.next_line(0.0, -state.leading);
                     self.last = None;
                 }
-                b"Tj" | b"TJ" => self.show(frame, &mut state, Show::Here, bytes),
+                b"Tj" | b"TJ" => self.show(frame, &mut state, Show::Here, bytes, scan.shown),
                 b"'" => {
                     state.next_line(0.0, -state.leading);
                     self.last = None;
-                    self.show(frame, &mut state, Show::NextLine, bytes);
+                    self.show(frame, &mut state, Show::NextLine, bytes, scan.shown);
                 }
                 b"\"" => {
-                    if let Some([word, after]) = numbers(before_string(args)) {
+                    if let Some([word, after]) = numbers(&data[operands.start..scan.shown]) {
                         (state.kind.word, state.kind.after) = (word, after);
                     }
                     state.next_line(0.0, -state.leading);
                     self.last = None;
                     let show = Show::Spaced(state.kind.word, state.kind.after);
-                    self.show(frame, &mut state, show, bytes);
+                    self.show(frame, &mut state, show, bytes, scan.shown);
                 }
-                b"Do" => self.draw(frame, &state, operands, depth),
-                b"BI" => self.picture(&state, Source::Inline(frame, scan.at)),
+                b"Do" => {
+                    let judges = self.traced.is_none() && self.off == 0 && self.replacing == 0;
+                    if frame == 0 && !sequences.is_empty() && judges {
+                        self.tell(&state, &mut sequences, operands.clone(), scan.at);
+                    }
+                    self.draw(frame, &state, operands, depth);
+                }
+                b"ID" => self.picture(&state, Source::Inline(frame, operands.start)),
                 b"BMC" => sequences.push(Sequence {
                     hidden: false,
                     replaced: None,
+                    operands: 0..0,
+                    runs: self.runs.len(),
+                    told: None,
+                    number: None,
                 }),
                 b"BDC" => {
                     let found = scope.property(doc, args);
                     self.off += usize::from(found.hidden);
-                    let runs = self.runs.len()..self.runs.len();
+                    self.replacing += usize::from(found.replaced.is_some());
+                    let (runs, shows) = (self.runs.len(), self.shows);
                     sequences.push(Sequence {
                         hidden: found.hidden,
-                        replaced: found.replaced.then_some(Replaced {
+                        replaced: found.replaced.map(|text| Replaced {
                             frame,
                             bytes,
                             id: found.id,
-                            runs,
+                            text,
+                            runs: runs..runs,
+                            shows: shows..shows,
+                            before: self.said.1,
+                            at: [0.0; 2],
                         }),
+                        operands,
+                        runs: self.runs.len(),
+                        told: None,
+                        number: None,
                     });
                 }
                 b"EMC" => {
@@ -1533,14 +2021,33 @@ impl<'d> Walk<'d> {
                 _ => {}
             }
         }
+        if let Some(room) = scan.room {
+            self.may(budget - room);
+        }
+        if scan.odd && !is_plain {
+            return Some(Reading {
+                at: scan.from,
+                text: scan.text,
+                is_plain,
+                state,
+                saved,
+                sequences,
+                path,
+                clip,
+            });
+        }
         // The end of a stream closes what it left open.
         sequences.into_iter().for_each(|open| self.close(open));
+        None
     }
 
     fn close(&mut self, sequence: Sequence) {
         self.off -= usize::from(sequence.hidden);
+        self.end_told(&sequence);
         if let Some(mut replaced) = sequence.replaced {
-            replaced.runs.end = self.runs.len();
+            self.replacing -= 1;
+            (replaced.runs.end, replaced.shows.end) = (self.runs.len(), self.shows);
+            replaced.at = self.said.0;
             self.replaced.push(replaced);
         }
     }
@@ -1549,8 +2056,8 @@ impl<'d> Walk<'d> {
     fn first_ink(&self, space: &Space) -> Ink {
         let Space::Other(object) = space else {
             return match space {
-                Space::Pattern => Ink::Unknown,
-                _ => Ink::Colour([0.0; 3]),
+                Space::Pattern(_) => Ink::Unknown,
+                _ => BLACK,
             };
         };
         let part = |i: usize| object.as_array().and_then(|parts| parts.get(i));
@@ -1566,6 +2073,22 @@ impl<'d> Walk<'d> {
         self.mixed_ink(object, SmallVec::from_elem(value, count))
     }
 
+    /// What paints after operands were given: a colour or a pattern.
+    fn brush(&self, scope: &Scope, space: &Space, operands: &[u8]) -> Ink {
+        let Space::Pattern(under) = space else {
+            return self.ink(space, operands);
+        };
+        let pattern = name(operands).and_then(|name| scope.pattern(self.doc, &name));
+        match pattern.map_or(Tile::UNKNOWN, |id| self.tile(id)) {
+            Tile::Own(ink) => ink,
+            Tile::Given => match under.as_deref().map(|under| self.ink(under, operands)) {
+                Some(Ink::Colour(own)) => Ink::Dots(own),
+                Some(Ink::Nothing) => Ink::Nothing,
+                _ => Ink::Unknown,
+            },
+        }
+    }
+
     fn ink(&self, space: &Space, operands: &[u8]) -> Ink {
         let parts = all_numbers(operands);
         let part = |i: usize| parts[i].clamp(0.0, 1.0);
@@ -1579,7 +2102,24 @@ impl<'d> Walk<'d> {
     }
 
     /// A colour in a space of its own, such as the tint of a spot colour.
-    fn mixed_ink(&self, space: &Object, components: SmallVec<[f32; 8]>) -> Ink {
+    /// The table of its tints can be long, so each colour is looked up once.
+    fn mixed_ink(&self, space: &Rc<Object>, components: SmallVec<[f32; 8]>) -> Ink {
+        let bits = components.iter().map(|part| part.to_bits()).collect();
+        let key = (Rc::as_ptr(space), bits);
+        if let Some((_, ink)) = self.inks.borrow().get(&key) {
+            return *ink;
+        }
+        let ink = self.resolved(space, components);
+        let mut known = self.inks.borrow_mut();
+        if known.len() == INKS {
+            known.clear();
+        }
+        // The space stays as long as its address stands for it.
+        known.insert(key, (Rc::clone(space), ink));
+        ink
+    }
+
+    fn resolved(&self, space: &Object, components: SmallVec<[f32; 8]>) -> Ink {
         let none = |name: &Object| name.as_name() == Some("None");
         let names = space.as_array().and_then(|parts| parts.get(1));
         if names.is_some_and(|names| match names.as_array() {
@@ -1620,7 +2160,6 @@ impl<'d> Walk<'d> {
             });
             if self.traced.is_some() && (fills || strokes) && state.letters.is_empty() {
                 let lines = outline(path, &matrix);
-                let marks = marks.map(|mark| state.mix(mark));
                 let marks = &marks[usize::from(!fills)..=usize::from(strokes)];
                 let lines = lines.iter().map(|line| &line[..]);
                 self.trace(lines, marks, !fills, &state.clip);
@@ -1635,14 +2174,20 @@ impl<'d> Walk<'d> {
                         line.push(line[0]);
                     }
                 }
-                let mark = match state.dashed {
-                    true => (Ink::Unknown, marks[1].1),
-                    false => marks[1],
+                let mark = Mark {
+                    partly: state.dashed || marks[1].partly,
+                    ..marks[1]
                 };
                 self.paint(Shape::new(bands(&lines, width), false), mark, state);
             } else if strokes && !state.dashed && path.len() < 80 {
                 if let Some(line) = straight(path, &matrix) {
                     self.hatch(line, width, marks[1], state);
+                }
+            } else if strokes && !state.dashed && has_lines(path) && self.may(path.len()) {
+                for line in outline(path, &matrix) {
+                    if let [a, b] = line[..] {
+                        self.hatch([a, b], width, marks[1], state);
+                    }
                 }
             }
             if let (Some(all), Some(Some(new))) = (&mut self.strokes, seen) {
@@ -1650,7 +2195,7 @@ impl<'d> Walk<'d> {
             }
             self.painted();
         }
-        if let Some(even_odd) = clip {
+        if let Some(even_odd) = clip.filter(|_| is_begun(path)) {
             state.clip.add(inside(even_odd));
         }
     }
@@ -1661,15 +2206,10 @@ impl<'d> Walk<'d> {
             source,
             place: *at,
             sides: [at.a.hypot(at.b), at.c.hypot(at.d)],
-            mixed: state.mixed || state.masked || state.mixed_group,
+            mixed: state.unknown().is_mixed(),
         };
         let shape = Shape::new(vec![on_square(at)], false);
-        self.put(
-            shape,
-            (Ink::Unknown, state.marks()[0].1),
-            Some(picture),
-            state,
-        );
+        self.put(shape, state.unknown(), Some(picture), state);
         self.painted();
     }
 
@@ -1680,15 +2220,14 @@ impl<'d> Walk<'d> {
             sides: [0.0; 2],
             mixed: true,
         };
-        self.put(shape, mark, state.masked.then_some(picture), state);
+        self.put(shape, mark, state.mask.is_some().then_some(picture), state);
     }
 
     fn put(&mut self, mut shape: Shape, mark: Mark, picture: Option<Picture>, state: &State) {
-        if self.off > 0 || mark.1 <= 0.0 || mark.0 == Ink::Nothing {
+        if self.off > 0 || !mark.paints() {
             return;
         }
-        let mark = state.mix(mark);
-        shape.thicken(|strip| self.strips.push((strip.common(&state.clip.area), mark)));
+        shape.thicken(|strip| self.strip(strip, mark, &state.clip));
         let area = shape.area.common(&state.clip.area);
         if !area.spans(1.0) {
             return;
@@ -1715,12 +2254,13 @@ impl<'d> Walk<'d> {
             }
         }
         let hides = paint.opaque().is_some();
-        if hides && goes_on {
+        let through = paint.through();
+        if goes_on && through <= SAME {
             self.hide(&paint);
         }
         if !self.may(0) {
             // It may cover text, and text may have its colour.
-            if mark.0 != Ink::Unknown {
+            if mark.ink != Ink::Unknown {
                 self.unclear = self.unclear.join(&area);
             }
             return;
@@ -1733,6 +2273,9 @@ impl<'d> Walk<'d> {
             self.painted.add(cell, self.paints.len());
         }
         self.paints.push(paint);
+        if through > SAME && through < 1.0 {
+            self.veil(self.paints.len() - 1, through);
+        }
     }
 
     /// The picture of a paint, if nothing shines through it and it is not too large
@@ -1742,8 +2285,8 @@ impl<'d> Walk<'d> {
         let Source::Object(id) = picture.source else {
             return None;
         };
-        let Pixels { count, masked } = self.pixels(picture.source);
-        let [wide, high] = count.filter(|_| !masked && !picture.mixed && paint.mark.1 > 0.99)?;
+        let count = self.pixels(picture.source).count;
+        let [wide, high] = count.filter(|_| self.is_dense(paint))?;
         ((wide * high) as usize <= ROOM / 2).then_some((id, picture))
     }
 
@@ -1764,21 +2307,23 @@ impl<'d> Walk<'d> {
     }
 
     /// The pixels of a picture. Those of earlier ones go when it needs their room.
-    fn look(&self, id: ObjectRef, picture: &Picture) -> Option<RgbImage> {
+    fn look(&self, id: ObjectRef, picture: &Picture) -> Option<Colours> {
         let [wide, high] = self.pixels(picture.source).count?;
-        let cost = (wide * high) as usize * PIXEL;
-        if cost > self.patience.get() / 2 || !self.may(cost) {
+        let count = (wide * high) as usize;
+        let cost = count * PIXEL;
+        if count > self.sharp.get() || cost > self.patience.get() / 2 || !self.may(cost) {
             return None;
         }
+        self.sharp.set(self.sharp.get() - count);
         let image = colours(self.doc, id, Self::kept(picture), ROOM).ok()?;
-        let bytes = image.as_raw().len();
+        let bytes = image.bytes();
         if self.room.get() < bytes {
             let mut shown = self.shown.borrow_mut();
             shown.retain(|_, sight| sight.image.is_none());
             self.room.set(ROOM);
         }
         self.room.set(self.room.get().saturating_sub(bytes));
-        (!image.is_empty()).then_some(image)
+        (!image.size.contains(&0)).then_some(image)
     }
 
     /// What such a picture shows at a point of the page.
@@ -1793,9 +2338,9 @@ impl<'d> Walk<'d> {
         let [x, y] = in_unit_square(&picture.place, point);
         // The first row of a picture is the upper one.
         let pick = |along: f32, count: u32| (along * count as f32).clamp(0.0, count as f32 - 1.0);
-        let (wide, high) = image.dimensions();
-        let pixel = image.get_pixel(pick(x, wide) as u32, pick(1.0 - y, high) as u32);
-        Some(pixel.0.map(|part| f32::from(part) / 255.0))
+        let [wide, high] = image.size;
+        let pixel = image.at(self.doc, pick(x, wide) as u32, pick(1.0 - y, high) as u32)?;
+        Some(pixel.map(|part| f32::from(part) / 255.0))
     }
 
     /// Letters that clip what is painted show where it stands out. A picture
@@ -1815,9 +2360,7 @@ impl<'d> Walk<'d> {
             let (spots, ground) = (self.spots(index), self.ground(&run.core));
             self.may(spots.len() * 9 * near.points());
             let work: usize = ground.paints().map(|below| 1 + below.points()).sum();
-            let differ =
-                |own: Colour, under: Colour| (0..3).any(|i| (own[i] - under[i]).abs() > ALIKE);
-            let known = paint.mark.0 != Ink::Unknown;
+            let known = paint.mark.is_told();
             let own = self.picture_of(paint);
             // The same picture at the same place is alike without a look at it.
             let again = |spot| {
@@ -1838,11 +2381,14 @@ impl<'d> Walk<'d> {
                 if !self.may(work) || again(spot) {
                     return false;
                 }
-                let under = ground.colour_with(spot, |paint| self.pixel(paint, spot));
-                under.is_none_or(|under| match known {
-                    true => stands_out(paint.mark, under),
-                    false => self.pixel(paint, spot).is_none_or(|own| differ(own, under)),
-                })
+                let under = ground.shade_with(spot, |paint| self.pixel(paint, spot));
+                match known {
+                    true => under.shows(&paint.mark),
+                    false => {
+                        let own = self.pixel(paint, spot);
+                        own.is_none_or(|own| under.is_far(own, ALIKE))
+                    }
+                }
             };
             let shines: Vec<_> = spots.iter().map(|spots| bits(spots, shines)).collect();
             if let Some(points) = &mut self.runs[index].points {
@@ -1861,36 +2407,47 @@ impl<'d> Walk<'d> {
         spots
     }
 
+    /// What a run shows, up to the end of its operator.
     fn operands(&self, run: &Run) -> &[u8] {
-        &self.frames[run.frame].content[run.bytes.clone()]
+        &self.frames[run.frame].content[run.text..run.bytes.end]
     }
 
     /// Bring the runs since the last call into the grid.
     fn note_runs(&mut self) {
         for (index, run) in self.runs.iter().enumerate().skip(self.known) {
+            let area = run.place();
             // Text that is not painted cannot be covered.
-            let count = || count_cells(self.page, run.core);
+            let count = || count_cells(self.page, area);
             if !run.layer && self.may(count().saturating_sub(16)) {
-                cells(self.page, run.core).for_each(|(cell, _)| self.written.add(cell, index));
+                cells(self.page, area).for_each(|(cell, _)| self.written.add(cell, index));
             }
         }
         self.known = self.runs.len();
+    }
+
+    /// The runs that lie under a paint.
+    fn runs_under(&self, paint: &Paint) -> Vec<usize> {
+        let mut under: Vec<usize> = Vec::new();
+        for (cell, _) in cells(self.page, paint.area) {
+            under.extend(self.written.at(cell));
+        }
+        if !self.may(under.len()) {
+            return Vec::new();
+        }
+        under.retain(|run| self.runs[*run].core.meets(&paint.area));
+        under.sort_unstable();
+        under.dedup();
+        under
     }
 
     /// Take away the points of earlier text that a paint covers.
     fn hide(&mut self, paint: &Paint) {
         self.hide_strokes(paint);
         self.note_runs();
-        let mut under: Vec<usize> = Vec::new();
-        for (cell, _) in cells(self.page, paint.area) {
-            under.extend(self.written.at(cell));
-        }
-        if !self.may(under.len()) {
+        let under = self.runs_under(paint);
+        if !self.may(0) {
             return;
         }
-        under.retain(|run| self.runs[*run].core.meets(&paint.area));
-        under.sort_unstable();
-        under.dedup();
         let sheet = paint.covers(&self.most());
         if sheet {
             self.scan = Area::NONE;
@@ -1919,20 +2476,25 @@ impl<'d> Walk<'d> {
                 let free = |spots| bits(spots, |spot| !near.holds(spot));
                 spots.iter().map(free).collect()
             };
-            let run = &mut self.runs[index];
-            let points = run.points.get_or_insert_with(|| vec![ALL; free.len()]);
-            let pale = run.pale.iter_mut().map(|pale| &mut **pale);
-            let pale = pale.flat_map(|(cut, points)| cut.iter_mut().chain([points]));
-            for points in run.cut.iter_mut().chain([&mut *points]).chain(pale) {
-                let pairs = points.iter_mut().zip(&free);
-                pairs.for_each(|(points, free)| *points &= free);
-            }
-            let pale = run.pale.iter().map(|pale| &pale.1);
-            let mut left = run.cut.iter().chain([&*points]).chain(pale).flatten();
-            if left.all(|points| *points == 0) {
-                // Nothing more can happen to it.
-                run.core = Area::NONE;
-            }
+            self.leave(index, &free);
+        }
+    }
+
+    /// Leave only some of the points of a run.
+    fn leave(&mut self, index: usize, free: &[u16]) {
+        let run = &mut self.runs[index];
+        let points = run.points.get_or_insert_with(|| vec![ALL; free.len()]);
+        let pale = run.pale.iter_mut().map(|pale| &mut **pale);
+        let pale = pale.flat_map(|(cut, points)| cut.iter_mut().chain([points]));
+        for points in run.cut.iter_mut().chain([&mut *points]).chain(pale) {
+            let pairs = points.iter_mut().zip(free);
+            pairs.for_each(|(points, free)| *points &= free);
+        }
+        let pale = run.pale.iter().map(|pale| &pale.1);
+        let mut left = run.cut.iter().chain([&*points]).chain(pale).flatten();
+        if left.all(|points| *points == 0) {
+            // Nothing more can happen to it.
+            run.core = Area::NONE;
         }
     }
 
@@ -1955,18 +2517,27 @@ impl<'d> Walk<'d> {
         }
         found.sort_unstable_by(|a, b| b.cmp(a));
         found.dedup();
-        let paints = found.into_iter().map(|index| &self.paints[index]);
-        let paints = paints.take_while(|paint| self.may(paint.points() + 1));
-        Ground(paints.map(|paint| (paint, paint.near(area))).collect())
+        let paints = found.into_iter().map(|index| (index, &self.paints[index]));
+        let paints = paints.take_while(|(_, paint)| self.may(paint.points() + 1));
+        let near = paints.map(|(index, paint)| (Ground::turn(index), Near::of(paint, area)));
+        Ground(near.collect())
     }
 
-    fn show(&mut self, frame: usize, state: &mut State, show: Show, bytes: Range<usize>) {
+    /// `text` is where the string or the array begins in the content.
+    fn show(
+        &mut self,
+        frame: usize,
+        state: &mut State,
+        show: Show,
+        bytes: Range<usize>,
+        text: usize,
+    ) {
         // What is taken away before this text must leave its room.
         if let Some(last) = self.last {
             self.runs[last].continued = true;
         }
         let content = Arc::clone(&self.frames[frame].content);
-        let operands = &content[bytes.clone()];
+        let operands = &content[text..bytes.end];
         let kind = &state.kind;
         let vertical = kind.vertical();
         let extent = kind.extent(operands);
@@ -1974,14 +2545,19 @@ impl<'d> Walk<'d> {
             low,
             high,
             end,
-            wide,
             count,
             inked,
+            ..
         } = extent;
         let matrix = state.text.multiply(&state.matrix);
         let (x, y) = if vertical { (0.0, end) } else { (end, 0.0) };
         state.text = Matrix::translation(x, y).multiply(&state.text);
-        if !inked || self.off > 0 {
+        if self.off > 0 {
+            return;
+        }
+        self.shows += 1;
+        self.said = (on(&matrix, [0.0; 2]), inked.then_some(self.runs.len()));
+        if !inked {
             return;
         }
         if self.traced.is_some() {
@@ -1990,10 +2566,8 @@ impl<'d> Walk<'d> {
             }
             return;
         }
-        // The size of a font that draws its glyphs says nothing about them.
-        // A small letter is about as high as the letters are wide.
         let em = match kind.drawn {
-            Some(_) => 2.0 * wide / count as f32,
+            Some(_) => kind.height(operands),
             None => kind.size,
         };
         let [x0, y0, x1, y1] = match vertical {
@@ -2013,24 +2587,40 @@ impl<'d> Walk<'d> {
             2 | 6 => SmallVec::from_slice(&[fill, stroke]),
             _ => SmallVec::new(),
         };
-        marks.retain(|(ink, alpha)| *ink != Ink::Nothing && *alpha > 0.0);
-        if state.mixed || state.mixed_group {
-            marks.iter_mut().for_each(|mark| mark.0 = Ink::Unknown);
+        marks.retain(|mark| mark.paints());
+        // The outlines of a text layer do not matter. Text that is painted and
+        // draws nothing is one too.
+        let layer = state.mode < 4 && marks.is_empty();
+        let odd = !layer && (extent.odd || !extent.new.is_empty() && self.odd(kind, &extent.new));
+        let mut bare = match odd {
+            true => self.bare(kind, operands),
+            false => None,
+        };
+        if state.mode < 4 && bare.as_ref().is_some_and(|bare| !bare.contains(&false)) {
+            marks.clear();
+            bare = None;
         }
         let clips = state.mode >= 4;
         let index = self.runs.len();
         let run = Run {
             frame,
             bytes,
+            text,
             show,
             kind: kind.clone(),
             matrix,
             em,
             core,
             count,
-            mark: marks.first().copied(),
+            marks: marks.clone(),
+            fills: state.mode % 4 != 1,
+            above: self.paints.len(),
+            clip: None,
+            strips: self.strips.len(),
             points: None,
+            veil: None,
             cut: None,
+            bare,
             pale: None,
             under: false,
             copy: false,
@@ -2038,15 +2628,18 @@ impl<'d> Walk<'d> {
             clips,
             continued: false,
         };
+        let mut clip = None;
         let (points, cut, pale) = if self.too_small(&run) || clips && marks.is_empty() {
             (Some(vec![0; count]), None, None)
         } else {
             let inside = self.may(state.clip.points) && state.clip.covers(&core);
-            let clip = (!inside).then_some(&state.clip);
+            clip = (!inside).then(|| Box::new(state.clip.clone()));
+            let clip = clip.as_deref();
             let faint =
                 !marks.is_empty() && self.faint(&marks, &core) && !run.kind.coloured(self.doc);
-            let compare = clip.is_some() || faint;
-            let found = compare.then(|| self.compare(&run, operands, clip, &marks, faint));
+            let masks = state.masks();
+            let compare = clip.is_some() || faint || !masks.is_empty();
+            let found = compare.then(|| self.compare(&run, operands, clip, &masks, &marks, faint));
             found.map_or((None, None, None), |(points, cut, pale)| {
                 (Some(points), cut, pale)
             })
@@ -2058,6 +2651,7 @@ impl<'d> Walk<'d> {
             points,
             cut,
             pale,
+            clip,
             ..run
         });
         self.last = Some(index);
@@ -2068,6 +2662,65 @@ impl<'d> Walk<'d> {
             };
             state.letters = first..index + 1;
         }
+    }
+
+    /// What a reader sees of the text of a glyph. One that takes too long to look
+    /// at shows nothing.
+    fn drawn_by(&self, kind: &Type, font: &FontInfo, code: u16, width: usize) -> Shows {
+        match font.known_ink.get(code, width) {
+            Some(known) => known,
+            None if !self.may(LOOK) => Shows::Nothing,
+            None => font.shows(code, width, || kind.paints(self.doc, code)),
+        }
+    }
+
+    /// Whether one of these glyphs shows less than its text.
+    fn odd(&self, kind: &Type, glyphs: &[(u16, u8)]) -> bool {
+        kind.font.as_deref().is_some_and(|font| {
+            let mut glyphs = glyphs.iter();
+            glyphs
+                .any(|&(code, width)| self.drawn_by(kind, font, code, width.into()) != Shows::Text)
+        })
+    }
+
+    /// The glyphs whose text no reader sees, if there are any: they draw nothing,
+    /// or are too small for what they say. Up to `FEW` letters can be one ligature,
+    /// of which only the first glyph draws. No digit is in one, and no sign. Blanks
+    /// are as the glyphs before them.
+    fn bare(&self, kind: &Type, operands: &[u8]) -> Option<Vec<bool>> {
+        let font = kind.font.as_deref()?;
+        let mut found = Vec::new();
+        // How many letters the last glyph that draws stands for.
+        let mut drawn: Option<usize> = None;
+        kind.write(operands, |glyph| {
+            let shows = self.drawn_by(kind, font, glyph.value, glyph.code.len());
+            let text = kind.text(&glyph);
+            let count = text.as_ref().map_or(1, |text| letters(text));
+            let digit = text.is_some_and(|text| text.contains(char::is_numeric));
+            let blank = kind.blank(&glyph);
+            // Signs alone say nothing, and many of them stand for a blank.
+            if blank || shows == Shows::Nothing && count == 0 {
+                drawn = drawn.filter(|_| !blank);
+                found.push(None);
+                return;
+            }
+            let rest = drawn.filter(|_| shows == Shows::Nothing && !digit);
+            let rest = rest.map(|before| before + count);
+            drawn = match shows {
+                Shows::Text => Some(count),
+                _ => rest.filter(|count| *count <= FEW),
+            };
+            found.push(Some(drawn.is_none()));
+            drawn = drawn.filter(|_| count > 0 && !digit);
+        });
+        let first = found.iter().flatten().next().copied()?;
+        let mut last = first;
+        let found = found.into_iter().map(|bare| {
+            last = bare.unwrap_or(last);
+            last
+        });
+        let found: Vec<bool> = found.collect();
+        found.contains(&true).then_some(found)
     }
 
     /// Letters no larger than dots, or flat as a line.
@@ -2087,11 +2740,12 @@ impl<'d> Walk<'d> {
 
     /// Whether text may have the colour of what lies under it.
     fn faint(&mut self, marks: &[Mark], core: &Area) -> bool {
-        marks.iter().all(|&(ink, alpha)| {
-            let Ink::Colour(colour) = ink else {
-                return false;
+        marks.iter().all(|mark| {
+            let colour = match mark.ink {
+                Ink::Colour(colour) if mark.is_told() => colour,
+                _ => return false,
             };
-            if alpha < 0.99 || near(colour, WHITE) {
+            if mark.alpha < 0.99 || mark.blend != Blend::Normal || near(colour, WHITE) {
                 return true;
             }
             self.met(colour)
@@ -2131,6 +2785,7 @@ impl<'d> Walk<'d> {
         run: &Run,
         operands: &[u8],
         clip: Option<&Clip>,
+        masks: &[Rc<Mask>],
         marks: &[Mark],
         faint: bool,
     ) -> (Vec<u16>, Option<Vec<u16>>, Option<Pale>) {
@@ -2143,36 +2798,39 @@ impl<'d> Walk<'d> {
         let mut spots = Vec::with_capacity(run.count);
         run.kind
             .write(operands, |glyph| spots.push(run.spots(&glyph)));
-        if let Some(clip) = clip {
-            let near = clip.near(&run.core);
-            if self.may(run.count * 9 * near.points) {
-                let holds = |spots| bits(spots, |spot| near.holds(spot));
-                found = spots.iter().map(holds).collect();
-                let whole = run.clips || found.iter().all(|points| *points == ALL);
-                cut = (!whole).then(|| found.clone());
-                run.complete(operands, &mut found, true);
-            }
+        let near = clip.map(|clip| clip.near(&run.core));
+        if let Some(near) = near.filter(|near| self.may(run.count * 9 * near.points)) {
+            let holds = |spots| bits(spots, |spot| near.holds(spot));
+            found = spots.iter().map(holds).collect();
+        }
+        if let Some(lit) = self.lit(masks, &run.core, &spots) {
+            let pairs = found.iter_mut().zip(lit);
+            pairs.for_each(|(points, lit)| *points &= lit);
+        }
+        if found.iter().any(|points| *points != ALL) {
+            cut = (!run.clips).then(|| found.clone());
+            run.complete(operands, &mut found, true);
         }
         if faint {
             let ground = self.ground(&run.core);
-            let shows = |under: Option<Colour>| {
-                under.is_none_or(|under| marks.iter().any(|mark| stands_out(*mark, under)))
-            };
+            let shows = |under: Shade| marks.iter().any(|mark| under.shows(mark));
             let points: usize = ground.paints().map(|paint| 1 + paint.points()).sum();
             let top = ground.paints().next();
-            let stand_out: Vec<_> = match top.filter(|top| top.covers(&run.core)) {
+            let top = top.filter(|top| top.covers(&run.core));
+            let mut stand_out: Vec<_> = match top.and_then(|top| top.mark.alone()) {
                 // One paint under all of the text decides for all of it.
-                Some(top) if top.opaque().is_some() || top.mark.0 == Ink::Unknown => {
-                    vec![if shows(top.opaque()) { ALL } else { 0 }; run.count]
-                }
-                _ if self.may(run.count * 9 * points) => {
-                    let shows = |spots| bits(spots, |spot| shows(ground.colour(spot)));
+                Some(under) => vec![if shows(under) { ALL } else { 0 }; run.count],
+                None if self.may(run.count * 9 * points) => {
+                    let shows = |spots| bits(spots, |spot| shows(ground.shade(spot)));
                     spots.iter().map(shows).collect()
                 }
-                _ => Vec::new(),
+                None => Vec::new(),
             };
-            let all = stand_out.iter().all(|points| *points == ALL);
-            if !(all || self.striped(&run.core, marks) || self.on_sign(&run.core, marks)) {
+            let all = |points: &[u16]| points.iter().all(|points| *points == ALL);
+            if !all(&stand_out) {
+                stand_out = self.look_again(run, &spots, marks, stand_out);
+            }
+            if !all(&stand_out) {
                 pale = (!run.clips).then(|| Box::new((cut.clone(), found.clone())));
                 for points in cut.iter_mut().chain([&mut found]) {
                     let pairs = points.iter_mut().zip(&stand_out);
@@ -2185,23 +2843,6 @@ impl<'d> Walk<'d> {
             (cut, pale) = (None, None);
         }
         (found, cut, pale)
-    }
-
-    /// Whether text stands out from a larger sign, such as the triangle of a
-    /// warning in a font of symbols.
-    fn on_sign(&mut self, core: &Area, marks: &[Mark]) -> bool {
-        self.note_runs();
-        let near = cells(self.page, *core).flat_map(|(cell, _)| self.written.at(cell));
-        let mut signs = near.take_while(|_| self.may(1)).map(|run| &self.runs[run]);
-        signs.any(|sign| {
-            sign.core.covers(core)
-                && match sign.mark {
-                    Some((Ink::Colour(under), _)) => {
-                        marks.iter().any(|mark| stands_out(*mark, under))
-                    }
-                    mark => mark.is_some(),
-                }
-        })
     }
 
     /// Lines that lie side by side from one height to another, or from one side
@@ -2218,7 +2859,7 @@ impl<'d> Walk<'d> {
         let near = |i: usize| (area.0[i] - last.0[i]).abs();
         let moved = near(across);
         if near(1 - across) < 1.0 && near(3 - across) < 1.0 && moved > 0.0 && moved <= width + 0.1 {
-            self.strips.push((area.common(&state.clip.area), mark));
+            self.strip(area, mark, &state.clip);
         }
     }
 
@@ -2234,9 +2875,9 @@ impl<'d> Walk<'d> {
     /// producers write it in white, also under the scan of a cutting that fills
     /// most of its page. The colour of so many letters then says nothing.
     fn uncover(&mut self, state: &State, id: ObjectRef) {
-        let through = state.mixed || state.masked || state.mixed_group;
         let none = self.sheet.is_empty() && self.pale.is_empty();
-        if none || self.off > 0 || through || state.marks()[0].1 < 1.0 {
+        let mark = state.unknown();
+        if none || self.off > 0 || mark.is_mixed() || mark.alpha < 1.0 {
             return;
         }
         let shape = Shape::new(vec![on_square(&state.matrix)], false);
@@ -2257,6 +2898,7 @@ impl<'d> Walk<'d> {
             for (index, cut, points, pale, core) in std::mem::take(&mut self.sheet) {
                 let run = &mut self.runs[index];
                 (run.cut, run.points, run.pale, run.core) = (cut, points, pale, core);
+                run.veil = None;
             }
         }
         if !self.may(self.pale.len()) {
@@ -2283,18 +2925,6 @@ impl<'d> Walk<'d> {
                 (run.cut, run.points) = (cut.clone(), Some(points.clone()));
             }
         }
-    }
-
-    /// Whether text stands out from strips that cover most of its place. Old
-    /// printer drivers draw a shading in this way.
-    fn striped(&self, core: &Area, marks: &[Mark]) -> bool {
-        let strips = self.strips.iter().take_while(|_| self.may(1));
-        let strips = strips.filter(|(_, under)| match under.0 {
-            Ink::Colour(under) => marks.iter().any(|mark| stands_out(*mark, under)),
-            _ => true,
-        });
-        let under = strips.map(|(strip, _)| strip.common(core).size());
-        under.sum::<f32>() * 2.0 > core.size()
     }
 
     fn draw(&mut self, frame: usize, state: &State, operands: Range<usize>, depth: usize) {
@@ -2356,7 +2986,12 @@ impl<'d> Walk<'d> {
         let (Some(dict), Some(content)) = (form.as_dict(), form_content(doc, form, id)) else {
             return;
         };
-        if self.strokes.is_some() && !self.may(content.len()) {
+        let work = if self.strokes.is_some() {
+            content.len()
+        } else {
+            0
+        };
+        if !self.may(DRAWN + work) {
             return;
         }
         if let Some(own) = matrix(doc, form) {
@@ -2370,10 +3005,13 @@ impl<'d> Walk<'d> {
         }
         // A group is painted as a whole, in the way set around it (11.6.6).
         if dict.contains_key("Group") {
-            inner.group *= inner.fill_alpha;
-            inner.mixed_group |= inner.mixed || inner.masked;
+            let around = &mut inner.around;
+            around.clear = 1.0 - (1.0 - around.clear) * inner.fill_alpha;
+            around.mixed |= inner.blend != Blend::Normal;
+            around.masks.extend(inner.mask.take());
+            around.any = true;
             (inner.fill_alpha, inner.stroke_alpha) = (1.0, 1.0);
-            (inner.mixed, inner.masked) = (false, false);
+            inner.blend = Blend::Normal;
         }
         // A form that was drawn before has the same resources at each place.
         let known = self.scopes.get(&id).map(Rc::clone);
@@ -2429,17 +3067,24 @@ impl<'d> Walk<'d> {
         *known.or_insert_with(|| new().unwrap_or_default())
     }
 
+    /// Whether nothing shows through a paint: a colour, or a picture without a mask.
+    fn is_dense(&self, paint: &Paint) -> bool {
+        let dense = |picture: &Picture| !picture.mixed && !self.pixels(picture.source).masked;
+        let picture = paint.picture.as_ref().filter(|_| paint.mark.alpha > 0.99);
+        paint.opaque().is_some() || picture.is_some_and(dense)
+    }
+
     /// What a paint is over letters of a size, or nothing if what lies under it
     /// may show through.
     fn over(&self, paint: &Paint, size: f32) -> Option<Seen> {
         let Some(picture) = &paint.picture else {
             return paint.opaque().map(|_| Seen::Cover);
         };
-        let Pixels { count, masked } = self.pixels(picture.source);
+        let count = self.pixels(picture.source).count;
         let fine = |count: [f32; 2]| (0..2).all(|i| picture.sides[i] * PIXELS <= size * count[i]);
         match count.is_none_or(fine) {
-            true => (paint.mark.1 > SAME).then_some(Seen::Picture),
-            false => (!masked && !picture.mixed && paint.mark.1 > 0.99).then_some(Seen::Cover),
+            true => (paint.mark.alpha > SAME).then_some(Seen::Picture),
+            false => self.is_dense(paint).then_some(Seen::Cover),
         }
     }
 
@@ -2495,11 +3140,17 @@ impl<'d> Walk<'d> {
                 _ => Seen::Nothing,
             }
         };
+        // The ink of a dash or a rule lies in one row of the points.
+        let flat = |glyph: &Glyph| {
+            let dashes = |text: GlyphText| text.chars().all(|c| matches!(c, '-' | '_' | '–' | '—'));
+            run.kind.text(glyph).is_some_and(dashes)
+        };
         let (mut letters, mut pictured, mut next) = (0, 0, 0);
         run.kind.write(self.operands(run), |glyph| {
             let seen = run.spots(&glyph).map(at);
             let count = |what| seen.iter().filter(|seen| **seen == what).count();
-            let shows = count(Seen::Picture) >= ENOUGH as usize;
+            let most = count(Seen::Picture);
+            let shows = most >= MOST || most >= ENOUGH as usize && flat(&glyph);
             let hidden = !shows && count(Seen::Cover) > 0;
             if !hidden && !run.kind.blank(&glyph) {
                 letters += 1;
@@ -2527,35 +3178,59 @@ impl<'d> Walk<'d> {
         scanned: &[Option<Vec<bool>>],
         traced: Option<&Traced>,
     ) -> Vec<Option<Vec<bool>>> {
-        let asked = scanned.iter().enumerate();
-        let asked = asked.filter_map(|(run, read)| read.as_ref()?.contains(&false).then_some(run));
-        let drawn = traced
-            .map(|traced| traced.read(self, asked))
-            .unwrap_or_default();
+        let unread = |read: &Option<Vec<bool>>| read.as_ref().is_some_and(|r| r.contains(&false));
+        let unread = (0..scanned.len()).filter(|run| unread(&scanned[*run]));
+        let veiled = (0..self.runs.len()).filter(|run| self.veiled(&self.runs[*run]));
+        let drawn = traced.map(|traced| {
+            let mut drawn = traced.read(self, unread);
+            drawn.extend(traced.rims(self, veiled));
+            drawn
+        });
+        let drawn = drawn.unwrap_or_default();
         let missing = self.runs.iter().zip(scanned).enumerate();
         let missing = missing.map(|(index, (run, scanned))| {
-            let read = |glyph: usize| {
-                scanned.as_ref().is_none_or(|read| read[glyph])
-                    || drawn.get(&index).is_some_and(|drawn| drawn[glyph])
-            };
-            if run.points.is_none() && (0..run.count).all(read) {
+            let all = scanned.as_ref().is_none_or(|read| !read.contains(&false));
+            if all && run.points.is_none() && run.bare.is_none() {
                 return None;
             }
-            self.gone(run, read)
+            let drawn = drawn.get(&index);
+            let read = |glyph: usize| {
+                scanned.as_ref().is_none_or(|read| read[glyph])
+                    || drawn.is_some_and(|drawn| drawn[glyph])
+            };
+            self.gone(run, read, drawn.filter(|_| !run.layer))
         });
         missing.collect()
     }
 
+    /// Whether a text is painted, and some of its letters have the colour of their
+    /// ground or lie under something. Their shapes may be drawn there as lines.
+    fn veiled(&self, run: &Run) -> bool {
+        let hidden = |points: &Vec<u16>| points.iter().any(|points| points.count_ones() < ENOUGH);
+        !run.layer
+            && !run.clips
+            && run.cut.is_none()
+            && run.points.as_ref().is_some_and(hidden)
+            && !self.too_small(run)
+    }
+
     /// The glyphs of a run that do not show, if there are any. Spaces go with
-    /// the word before them.
-    fn gone(&self, run: &Run, read: impl Fn(usize) -> bool) -> Option<Vec<bool>> {
+    /// the word before them. `drawn` are the painted ones whose shapes show.
+    fn gone(
+        &self,
+        run: &Run,
+        read: impl Fn(usize) -> bool,
+        drawn: Option<&Vec<bool>>,
+    ) -> Option<Vec<bool>> {
         let mut blank = Vec::with_capacity(run.count);
         run.kind.write(self.operands(run), |glyph| {
             blank.push(run.kind.blank(&glyph));
         });
         let shows = |i: usize| {
             let points = run.points.as_ref().map_or(ALL, |points| points[i]);
-            read(i) && points.count_ones() >= ENOUGH
+            let bare = run.bare.as_ref().is_some_and(|bare| bare[i]);
+            let drawn = drawn.is_some_and(|drawn| drawn[i]);
+            drawn || read(i) && !bare && points.count_ones() >= ENOUGH
         };
         let first = blank.iter().position(|blank| !blank)?;
         let mut last = !shows(first);
@@ -2597,7 +3272,7 @@ impl<'d> Walk<'d> {
     /// whole: a later paint may hide the rest of them.
     fn join_copies(&mut self) {
         let shows = |points: u16| points.count_ones() >= ENOUGH;
-        let left = self.runs.iter().filter_map(Run::left);
+        let left = self.runs.iter().filter_map(Run::left_or_split);
         if left.flatten().all(|points| *points == 0) {
             return;
         }
@@ -2608,7 +3283,7 @@ impl<'d> Walk<'d> {
         let mut texts = Vec::new();
         for (index, run) in self.runs.iter().enumerate() {
             // A window that nothing is seen through has no letters to give.
-            let left = run.left();
+            let left = run.left_or_split();
             let left = left.filter(|left| !run.clips || left.iter().any(|points| shows(*points)));
             let Some(cut) = left else {
                 continue;
@@ -2681,8 +3356,9 @@ impl<'d> Walk<'d> {
         for (run, text) in &texts {
             let run = &self.runs[*run];
             let mut points: Vec<u16> = text.iter().map(|letter| letters[*letter].cut).collect();
-            let own = run.left().unwrap_or_default().iter();
-            parts.push(run.clips || own.zip(&points).any(|(own, all)| own != all));
+            let own = run.left_or_split().unwrap_or_default().iter();
+            let part = run.clips || own.zip(&points).any(|(own, all)| own != all);
+            parts.push(part);
             run.complete(self.operands(run), &mut points, false);
             let own = run.points.iter().flatten();
             for ((letter, points), own) in text.iter().zip(points).zip(own) {
@@ -2717,14 +3393,120 @@ impl<'d> Walk<'d> {
                 }
             }
         }
-        for (run, text) in &texts {
+        for ((run, text), part) in texts.iter().zip(&parts) {
+            let run = &mut self.runs[*run];
+            // What another copy shows is not looked for once more.
+            if *part && !run.clips && run.cut.is_none() {
+                run.cut.clone_from(&run.points);
+            }
             let mut text = text.iter().map(|letter| &letters[*letter]);
             let given = |letter: &Letter| {
                 let blank = |text: &GlyphText| text.chars().all(char::is_whitespace);
                 shows(letter.shown) || letter.text.as_ref().is_some_and(blank)
             };
-            self.runs[*run].copy = text.all(given);
+            run.copy = text.all(given);
         }
+    }
+
+    /// Whether the replacement text of a marked sequence says more than its glyphs
+    /// show. One without glyphs is not read.
+    fn says_more(
+        &self,
+        mark: &Replaced,
+        missing: &[Option<Vec<bool>>],
+        borne: &mut ((usize, usize), usize),
+    ) -> bool {
+        if mark.shows.is_empty() {
+            return false;
+        }
+        // Many marks can have one text, and stand within each other.
+        if !self.may(mark.text.len()) {
+            return true;
+        }
+        let said = letters(&mark.text);
+        if said == 0 {
+            return false;
+        }
+        if said < FEW && mark.shows.len() == 1 && self.goes_on(mark, said, missing, borne) {
+            return false;
+        }
+        let glyphs = self.glyphs(&self.runs[mark.runs.clone()]);
+        glyphs.is_none_or(|glyphs| glyphs.say_less_than(&mark.text))
+    }
+
+    /// What some runs show, if that can be told.
+    fn glyphs(&self, runs: &[Run]) -> Option<Glyphs> {
+        let count = || runs.iter().map(|run| run.count).sum();
+        if !self.may(runs.len()) || !self.may(count()) {
+            return None;
+        }
+        let mut glyphs = Glyphs::default();
+        for run in runs {
+            run.kind.write(self.operands(run), |glyph| {
+                let text = run.kind.text(&glyph);
+                let (code, width) = (glyph.value, glyph.code.len());
+                if text.as_ref().is_some_and(|text| letters(text) > 0) {
+                    glyphs.count += 1;
+                } else if run.kind.font.as_ref().is_none_or(|font| {
+                    self.may(LOOK)
+                        && font.has_shape(code, width, || run.kind.paints(self.doc, code))
+                }) {
+                    glyphs.count += 1;
+                    glyphs.other += 1;
+                }
+                glyphs
+                    .text
+                    .extend(text.iter().flat_map(|text| text.chars()));
+            });
+        }
+        Some(glyphs)
+    }
+
+    /// Whether a mark stands at the letter that is drawn before it, as the rest of a
+    /// ligature does, and the dot of a letter. Signs that are no letter may stand
+    /// between them, as the stroke that joins two Arabic letters does. A letter
+    /// and all that it has `borne` say no more than a ligature can.
+    fn goes_on(
+        &self,
+        mark: &Replaced,
+        said: usize,
+        missing: &[Option<Vec<bool>>],
+        borne: &mut ((usize, usize), usize),
+    ) -> bool {
+        let before = mark.before.into_iter().flat_map(|last| (0..=last).rev());
+        for index in before.take(FEW) {
+            let run = &self.runs[index];
+            if !self.may(run.count) {
+                return false;
+            }
+            let gone = missing[index].as_ref();
+            let (mut last, mut next) = (None, 0);
+            run.kind.write(self.operands(run), |glyph| {
+                let count = run.kind.text(&glyph).map_or(0, |text| letters(&text));
+                if count > 0 {
+                    let seen = gone.is_none_or(|gone| gone.get(next) == Some(&false));
+                    last = Some((next, count, seen.then(|| run.spots(&glyph))));
+                }
+                next += 1;
+            });
+            let Some((place, count, spots)) = last else {
+                continue;
+            };
+            let letter = (index, place);
+            let said = said + if borne.0 == letter { borne.1 } else { 0 };
+            let near = run.em.abs() * NEXT;
+            let near = near * (run.matrix.c.powi(2) + run.matrix.d.powi(2)).sqrt();
+            let goes_on = spots.is_some_and(|spots| {
+                let Area([x0, y0, x1, y1]) = Area::around(spots);
+                let area = Area([x0 - near, y0 - near, x1 + near, y1 + near]);
+                count + said <= FEW && area.holds(mark.at)
+            });
+            if goes_on {
+                *borne = (letter, said);
+            }
+            return goes_on;
+        }
+        false
     }
 
     fn finish(
@@ -2748,14 +3530,32 @@ impl<'d> Walk<'d> {
                 missing.fill(None);
             }
         }
-        if missing.iter().flatten().count() == 0 && self.ends.is_empty() {
+        let (told, written) = self.written(&mut missing).unzip();
+        // A replacement text would still say what its glyphs did.
+        let mut borne = ((0, 0), 0);
+        let marks = self.replaced.iter().filter_map(|mark| {
+            let gone = missing[mark.runs.clone()].iter().any(Option::is_some);
+            (gone || self.says_more(mark, &missing, &mut borne)).then_some((mark, gone))
+        });
+        let marks: Vec<_> = marks.collect();
+        let gone = |note: &Note| missing[note.runs.clone()].iter().any(Option::is_some);
+        let apart = self.notes.iter().filter(|note| note.apart && !gone(note));
+        let apart = apart.count();
+        let whole = self.ends.is_empty() && self.plain.is_empty();
+        let whole = whole && missing.iter().flatten().count() == 0;
+        let hides = !(marks.is_empty() && apart == 0 && whole);
+        let untold = self.untold.get();
+        if !hides && told.is_none() && !untold {
             return None;
         }
         let pairs = self.runs.iter().zip(&missing);
         let withheld = pairs.filter(|(run, gone)| gone.is_some() && !run.copy);
-        let withheld = withheld.count();
+        let withheld = withheld.count() + marks.iter().filter(|(_, gone)| !gone).count();
+        let withheld = withheld + apart + self.unread;
         // What to write in place of parts of each frame.
         let mut cuts: Vec<Vec<(Range<usize>, Vec<u8>)>> = vec![Vec::new(); self.frames.len()];
+        // Before a change that begins at the same place.
+        cuts[0].extend(written.into_iter().flatten());
         for (run, gone) in self.runs.iter().zip(&missing) {
             if let Some(gone) = gone {
                 let text = run.without(self.operands(run), gone);
@@ -2765,28 +3565,29 @@ impl<'d> Walk<'d> {
         for (frame, end) in &self.ends {
             cuts[*frame].push((*end..self.frames[*frame].content.len(), Vec::new()));
         }
-        // A replacement text would still say what the glyphs did.
-        for mark in &self.replaced {
-            if missing[mark.runs.clone()].iter().any(Option::is_some) {
-                let content = &self.frames[mark.frame].content;
-                let mut text = tag(&content[mark.bytes.clone()]).to_vec();
-                text.extend(match mark.id {
-                    Some(id) => format!(" <</MCID {id}>> BDC").into_bytes(),
-                    None => b" BMC".to_vec(),
-                });
-                cuts[mark.frame].push((mark.bytes.clone(), text));
-            }
+        // These are written as they are now.
+        for frame in &self.plain {
+            cuts[*frame].push((0..0, Vec::new()));
+        }
+        for (mark, _) in marks {
+            let content = &self.frames[mark.frame].content;
+            let mut text = tag(&content[mark.bytes.clone()]).to_vec();
+            text.extend(match mark.id {
+                Some(id) => format!(" <</MCID {id}>> BDC").into_bytes(),
+                None => b" BMC".to_vec(),
+            });
+            cuts[mark.frame].push((mark.bytes.clone(), text));
         }
         // A form can have any number of notes, and each of them a frame.
-        let mut ended = vec![false; self.frames.len()];
-        for &(frame, _) in &self.ends {
-            ended[frame] = true;
+        let mut changed = vec![false; self.frames.len()];
+        let ends = self.ends.iter().map(|end| end.0);
+        for frame in ends.chain(self.plain.iter().copied()) {
+            changed[frame] = true;
         }
-        let hidden = |note: &&Note| {
-            missing[note.runs.clone()].iter().any(Option::is_some)
-                || note.frame.is_some_and(|frame| ended[frame])
-        };
-        let notes = Vec::from_iter(self.notes.iter().filter(hidden));
+        let cut = |note: &Note| note.frame.is_some_and(|frame| changed[frame]);
+        let notes = self.notes.iter();
+        let notes = notes.filter(|note| note.apart || gone(note) || cut(note));
+        let notes = Vec::from_iter(notes);
         let mut whole = vec![false; self.frames.len()];
         for frame in notes.iter().filter_map(|note| note.frame) {
             whole[frame] = true;
@@ -2832,10 +3633,14 @@ impl<'d> Walk<'d> {
                         content,
                         forms: inner,
                         notes: notes.collect(),
+                        told,
+                        untold,
+                        hides,
                         withheld,
                         unclear: !self.may(0)
                             || !self.ends.is_empty()
                             || traced.is_some_and(|traced| traced.unclear),
+                        torn: self.torn,
                     });
                 }
             };

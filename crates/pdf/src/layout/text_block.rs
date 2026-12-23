@@ -259,6 +259,15 @@ impl Default for TextSpan {
 }
 
 impl TextSpan {
+    /// Modified by DocTwill: whether its letters are those of a typewriter, all as wide as each other. Many
+    /// a font claims a single width and has none such.
+    pub fn typewritten(&self) -> bool {
+        let widths = self.text.chars().zip(&self.char_widths);
+        let widths = widths.filter(|(c, _)| c.is_alphanumeric()).map(|w| *w.1);
+        let (least, most) = widths.fold((f32::MAX, 0f32), |(a, b), w| (a.min(w), b.max(w)));
+        self.is_monospace && most - least < 0.05 * self.font_size
+    }
+
     /// Where the run physically sits on the page.
     ///
     /// [`Self::bbox`] carries the run's own extents: `width` is the advance
@@ -551,6 +560,9 @@ impl FontWeight {
     pub fn is_bold(&self) -> bool {
         *self as u16 >= 600
     }
+
+    /// The weight of letters that only an outline makes bold, not their font.
+    pub(crate) const OUTLINED: Self = Self::ExtraBold;
 
     /// Create FontWeight from PDF numeric value.
     ///

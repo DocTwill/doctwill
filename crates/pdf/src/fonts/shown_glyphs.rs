@@ -5,6 +5,7 @@ use super::font_dict::{CIDToGIDMap, FontInfo};
 use super::glyph_likeness::Form;
 use super::glyph_order::LEAST;
 use super::outline_edges::{Outlines, Path, LOOK};
+use super::tex::slot_of;
 use crate::{document::PdfDocument, object::Object};
 use std::collections::{BTreeMap, HashMap};
 use ttf_parser::{cff, Face, GlyphId};
@@ -93,6 +94,40 @@ pub(super) fn drawn_forms(
     if names.values().filter(|name| is_numbered(name)).count() < LEAST {
         return HashMap::new();
     }
+    forms(doc, dict, names.iter().collect(), widths, first)
+}
+
+/// Whether a Type 3 font that names its glyphs by their slots holds TeX's letters for formulas: a dot
+/// or a comma stands on the line in the slot of the colon or of the semicolon. Both signs of a text
+/// are higher than wide, and a font of symbols has a broad sign or a large one there.
+pub(super) fn is_of_formulas(
+    doc: &PdfDocument,
+    dict: &HashMap<String, Object>,
+    names: &HashMap<u8, String>,
+    widths: &Option<Vec<f32>>,
+    first: Option<u32>,
+) -> bool {
+    let marks = names
+        .iter()
+        .filter(|(_, name)| matches!(slot_of(name), Some(b':' | b';')));
+    let forms = forms(doc, dict, marks.collect(), widths, first);
+    forms.values().any(|form| {
+        let is_low = |width: f32| form.high < 0.7 * width && form.low > -width;
+        form.width.is_some_and(is_low) && form.slim < 1.5
+    })
+}
+
+/// The boxes that the procedures of these glyphs tell.
+fn forms(
+    doc: &PdfDocument,
+    dict: &HashMap<String, Object>,
+    mut names: Vec<(&u8, &String)>,
+    widths: &Option<Vec<f32>>,
+    first: Option<u32>,
+) -> HashMap<u8, Form> {
+    if names.is_empty() {
+        return HashMap::new();
+    }
     let resolve = |object: &Object| match object.as_reference() {
         Some(id) => doc.load_object(id).ok(),
         None => Some(object.clone()),
@@ -138,7 +173,6 @@ pub(super) fn drawn_forms(
         })
     };
     // In the order of the codes, so that the steps end at the same glyph every time.
-    let mut names: Vec<_> = names.iter().collect();
     names.sort_unstable();
     names
         .into_iter()
@@ -154,13 +188,13 @@ struct Found {
     name: Option<String>,
 }
 
-/// The glyphs with ink that a font shows, each with its form and its numbers.
-pub(super) fn shown_glyphs(font: &FontInfo) -> Option<Vec<Shown>> {
-    let program = font.embedded_font_data.as_deref().map(Vec::as_slice);
-    let outlines = program.and_then(|program| Outlines::new(program, &font.glyph_steps));
+/// The glyphs with ink that a font shows, each with its form and its numbers. `all` are
+/// also those for codes that only the font program knows.
+pub(super) fn shown_glyphs(font: &FontInfo, all: bool) -> Option<Vec<Shown>> {
+    let outlines = Outlines::of(font);
     let found = match font.subtype == "Type0" {
         true => of_cids(font, outlines?),
-        false => of_bytes(font, outlines),
+        false => of_bytes(font, outlines, all),
     };
     let names: Vec<Option<&str>> = found.iter().map(|glyph| glyph.name.as_deref()).collect();
     let decimal = common_numbers(&names, 10);
@@ -186,12 +220,12 @@ pub(super) fn shown_glyphs(font: &FontInfo) -> Option<Vec<Shown>> {
 }
 
 /// The glyphs of a font with codes of one byte.
-fn of_bytes(font: &FontInfo, mut outlines: Option<Outlines>) -> Vec<Found> {
+fn of_bytes(font: &FontInfo, mut outlines: Option<Outlines>, all: bool) -> Vec<Found> {
     let program = font.embedded_font_data.as_deref().map(Vec::as_slice);
     let face = program.and_then(|program| Face::parse(program, 0).ok());
     let names = program.and_then(cff_table).and_then(cff::Table::parse);
     let found = (0..=u8::MAX)
-        .filter(|byte| font.lists_width(*byte))
+        .filter(|byte| font.lists_width(*byte) && (all || !font.program_codes.contains(byte)))
         .filter_map(|byte| {
             let key = u16::from(byte);
             let name = font.diff_glyph_names.get(&byte).cloned();
@@ -261,25 +295,29 @@ impl FontInfo {
 
     /// The closed lines of the glyph of a CID or a byte and its width, both in em.
     pub(super) fn path_of(&self, key: u16, outlines: &mut Outlines) -> Option<(Path, f32)> {
-        let (place, width) = if self.subtype == "Type0" {
-            let place = self.glyph_place(key).filter(|place| *place != 0)?;
-            (
-                place,
-                self.told_width(key).or_else(|| outlines.width(place))?,
-            )
+        let place = self.place_of(key)?;
+        let width = if self.subtype == "Type0" {
+            self.told_width(key).or_else(|| outlines.width(place))?
         } else {
-            let byte = u8::try_from(key).ok()?;
-            // The program is opened again only where no table tells the place.
-            let place = self.place_of_byte(byte, None).or_else(|| {
-                if self.cff_gid_map.is_some() {
-                    return None;
-                }
-                let face = Face::parse(self.embedded_font_data.as_deref()?, 0).ok()?;
-                self.place_of_byte(byte, Some(&face))
-            })?;
-            (place, self.width_for_code(key, 1))
+            self.width_for_code(key, 1)
         };
         Some((outlines.path(place)?, width / 1000.))
+    }
+
+    /// The place of the glyph of a CID or a byte in the font program.
+    pub(super) fn place_of(&self, key: u16) -> Option<u16> {
+        if self.subtype == "Type0" {
+            return self.glyph_place(key).filter(|place| *place != 0);
+        }
+        let byte = u8::try_from(key).ok()?;
+        // The program is opened again only where no table tells the place.
+        self.place_of_byte(byte, None).or_else(|| {
+            if self.cff_gid_map.is_some() {
+                return None;
+            }
+            let face = Face::parse(self.embedded_font_data.as_deref()?, 0).ok()?;
+            self.place_of_byte(byte, Some(&face))
+        })
     }
 
     /// The CIDs or the bytes that can show a glyph of the font program.

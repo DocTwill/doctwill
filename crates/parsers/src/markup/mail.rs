@@ -39,8 +39,9 @@ pub(crate) fn mail(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Re
     }
     let mut reader = Reader {
         out,
-        // Pictures in a message are read only when OCR is asked for.
-        session: session.ocr().then_some(session),
+        // Pictures in a message are looked at only for OCR, or for a caller who gets them.
+        ocr: session.ocr(),
+        session: session.media().then_some(session),
         cut,
         deep: false,
         unread: 0,
@@ -52,7 +53,7 @@ pub(crate) fn mail(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Re
         reader.out.field("attachments", names);
     }
     // With OCR its pictures were read, and their readings say what they gave.
-    if reader.pictures && !reader.words && reader.session.is_none() {
+    if reader.pictures && !reader.words && !reader.ocr {
         crate::without_text::pictures(reader.out, "the body of the message");
     }
     if reader.unread > 0 {
@@ -102,8 +103,9 @@ pub(super) fn archived(bytes: &[u8], limits: Limits) -> Result<(Vec<Part>, bool)
 
 struct Reader<'a, 's> {
     out: &'a mut Builder,
-    /// With OCR, what reads the pictures shown in or attached to a message.
+    /// What reads the pictures shown in or attached to a message, or gives them to the caller.
     session: Option<&'a mut Session<'s>>,
+    ocr: bool,
     /// A part ended without its boundary.
     cut: bool,
     /// A message was attached too deep to be written.
@@ -262,7 +264,7 @@ impl Reader<'_, '_> {
             let start = self.out.doc.blocks.len();
             match html_reading(self.out, self.session.as_deref_mut(), raw)? {
                 html::Shows::Words => self.words = true,
-                html::Shows::Pictures => self.pictures = true,
+                html::Shows::Pictures | html::Shows::Described => self.pictures = true,
                 html::Shows::Nothing => {}
             }
             // An HTML heading inside an attachment belongs under its file
@@ -947,10 +949,9 @@ fn pictures(message: &Message) -> HashSet<String> {
 fn addresses_in(text: &str, found: &mut HashSet<String>) {
     let bytes = text.as_bytes();
     let mut at = 0;
-    while let Some(start) = bytes[at..]
-        .windows(4)
-        .position(|sign| sign.eq_ignore_ascii_case(b"cid:"))
-        .map(|offset| at + offset + 4)
+    while let Some(start) = memchr::memchr_iter(b':', &bytes[at..])
+        .map(|colon| at + colon + 1)
+        .find(|&start| start >= at + 4 && bytes[start - 4..start].eq_ignore_ascii_case(b"cid:"))
     {
         let end = bytes[start..]
             .iter()
@@ -1531,6 +1532,21 @@ mod tests {
         );
         assert_eq!(unflow("日本 \n語", true), "日本語");
         assert_eq!(unflow(" From here", false), "From here");
+    }
+
+    #[test]
+    fn pictures_are_found_by_their_addresses() {
+        let text = "CID:a:b cid:cid: acid:no <img src=\"cid:p%20q\"> :cid:x\ncid:";
+        let mut found = HashSet::new();
+        addresses_in(text, &mut found);
+        let mut found: Vec<String> = found.into_iter().collect();
+        found.sort();
+        assert_eq!(found, ["a:b", "cid:", "p q", "x"]);
+        for text in ["", ":", "id:x", "cid:", "cid"] {
+            let mut found = HashSet::new();
+            addresses_in(text, &mut found);
+            assert!(found.is_empty(), "{text}");
+        }
     }
 
     #[test]

@@ -18,13 +18,13 @@ SPACES += ' xmlns:dc="http://purl.org/dc/elements/1.1/"'
 XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
 
 
-def package(fmt, body, styles="", common=None):
+def package(fmt, body, styles="", common=None, faces=""):
     root = "office:document-content"
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
         archive.writestr(
             "content.xml",
-            f"<{root} {SPACES}><office:automatic-styles>{styles}</office:automatic-styles>"
+            f"<{root} {SPACES}>{faces}<office:automatic-styles>{styles}</office:automatic-styles>"
             f"<office:body><office:{PARTS[fmt]}>{body}</office:{PARTS[fmt]}></office:body></{root}>",
         )
         if common:
@@ -34,8 +34,8 @@ def package(fmt, body, styles="", common=None):
     return data.getvalue()
 
 
-def load(fmt, body, styles="", common=None, **options):
-    return doctwill.load_bytes(f"file.{fmt}", package(fmt, body, styles, common), **options)
+def load(fmt, body, styles="", common=None, faces="", **options):
+    return doctwill.load_bytes(f"file.{fmt}", package(fmt, body, styles, common, faces), **options)
 
 
 def tag(name, content="", /, **attributes):
@@ -167,7 +167,7 @@ LISTS = "".join(
                 entry("stop"),
                 style="Steps",
             ),
-            "1. open\n    a) seal\n    b) dial\n        (i) deep\n2. start\n\n    and wait\n\n3. stop",
+            "1. open\n    - a) seal\n    - b) dial\n        - (i) deep\n2. start\n\n    and wait\n\n3. stop",
         ),
         (
             entries(entry("one", entries(entry("two"))), entry("three"), style="Dots"),
@@ -178,14 +178,14 @@ LISTS = "".join(
             entries(
                 entry("a", entries(entry("b"), entry("c"))), entry("d", entries(entry("e"))), style="Clauses"
             ),
-            "1 a\n    1.1. b\n    1.2. c\n2 d\n    2.1. e",
+            "- 1 a\n    - 1.1. b\n    - 1.2. c\n- 2 d\n    - 2.1. e",
         ),
         (
             entries(entry("a", entries(entry("b"))), entry("c"), style="Rules"),
-            "Rule 1: a\n    1-A b\nRule 2: c",
+            "- Rule 1: a\n    - 1-A b\n- Rule 2: c",
         ),
         # Levels that hold only a deeper list show no label and count as begun.
-        (entries(entry(entries(entry("deep"))), entry("top"), style="Clauses"), "1.1. deep\n2 top"),
+        (entries(entry(entries(entry("deep"))), entry("top"), style="Clauses"), "- 1.1. deep\n- 2 top"),
         # A list goes on where another one stopped, if it says so and looks the same.
         (
             entries(entry("a"), entry("b"), style="Steps")
@@ -200,7 +200,7 @@ LISTS = "".join(
             entries(entry("a"), style="Steps").replace("<text:list ", '<text:list xml:id="x" ')
             + entries(entry("b"), style="Clauses")
             + entries(entry("c"), style="Steps", continue_list="x"),
-            "1. a\n1 b\n2. c",
+            "1. a\n- 1 b\n2. c",
         ),
         (
             entries(entry("a", start_value=5), entry("b"), entry("c", start_value=9), style="Steps")
@@ -213,14 +213,17 @@ LISTS = "".join(
                 entry("a", entries(entry("b"), entry("<text:p/>"), entry("c")), entries(entry("d"))),
                 style="Steps",
             ),
-            "1. a\n    a) b\n    c) c\n    a) d",
+            "1. a\n    - a) b\n    - c) c\n    - a) d",
         ),
         (
             entries(entry("y", start_value=26), entry("z"), entry("y"), style="Letters")
             + entries(entry("y", start_value=26), entry("z"), entry("y"), style="Doubled"),
-            "z. y\naa. z\nab. y\nZ. y\nAA. z\nBB. y",
+            "- z. y\n- aa. z\n- ab. y\n- Z. y\n- AA. z\n- BB. y",
         ),
-        (entries(entry("甲方", start_value=11), entry("乙方"), style="Counted"), "十一、 甲方\n十二、 乙方"),
+        (
+            entries(entry("甲方", start_value=11), entry("乙方"), style="Counted"),
+            "- 十一、 甲方\n- 十二、 乙方",
+        ),
         (entries(entry("a"), entry("b"), style="Dashes"), "- a\n- b"),
         # An entry can have a look of its own. It counts with the others, and a list in it looks as before.
         (
@@ -230,7 +233,7 @@ LISTS = "".join(
                 entry("d"),
                 style="Steps",
             ),
-            "1. a\n2 b\n    a) c\n\n3\\. d",
+            "1. a\n- 2 b\n    - a) c\n3. d",
         ),
         (entries(entry("a", entries(entry("b"))), style="Plain"), "a\n\nb"),
         (
@@ -249,7 +252,7 @@ LISTS = "".join(
         # What stands between two entries ends the list, and code would begin four spaces in.
         (
             entries(entry("a", table(row("k")), entries(entry("b")), "c"), entry("d"), style="Steps"),
-            "1. a\n\n| k |\n| --- |\n\na) b\n\n    c\n\n2. d",
+            "1. a\n\n| k |\n| --- |\n\n- a) b\n\n    c\n\n2. d",
         ),
     ],
 )
@@ -321,7 +324,7 @@ def test_passages_keep_the_depth_of_a_list(tmp_path):
             f"<office:body><office:text>{body}</office:text></office:body></office:document-content>",
         )
     (item,) = doctwill.ingest([path])
-    assert item.chunks[0]["text"] == "1. one\n    a) two\n        (i) three\n2. four"
+    assert item.chunks[0]["text"] == "1. one\n    - a) two\n        - (i) three\n2. four"
 
 
 def test_what_stands_beside_a_paragraph_is_read_once():
@@ -333,11 +336,7 @@ def test_what_stands_beside_a_paragraph_is_read_once():
         + p("deleted")
         + "</text:deletion></text:changed-region></text:tracked-changes>"
         + p("In 2019" + note.format(p("Source: audit")) + " costs rose")
-        + p(
-            "Frame<draw:frame><draw:text-box>"
-            + p("boxed")
-            + "</draw:text-box><svg:title>name</svg:title></draw:frame> here"
-        )
+        + p("Frame<draw:frame><draw:text-box>" + p("boxed") + "</draw:text-box></draw:frame> here")
         + p(
             "Text<office:annotation><dc:creator>Kim</dc:creator><dc:date>2024-01-01</dc:date>"
             + p("check")
@@ -345,7 +344,7 @@ def test_what_stands_beside_a_paragraph_is_read_once():
         )
     )
     assert load("odt", body).content == (
-        "In 2019[^1] costs rose\n\n[^1]: Source: audit\n\nFrame here\n\nboxed\n\nname\n\nText end\n\n**Comment (Kim):** check"
+        "In 2019[^1] costs rose\n\n[^1]: Source: audit\n\nFrame here\n\nboxed\n\nText end\n\n**Comment (Kim):** check"
     )
 
 
@@ -381,6 +380,54 @@ def test_visible_drawings_keep_written_descriptions_and_their_place(fmt):
     )
     if fmt == "odt":
         assert doc.content == "Here today\n\n河口\n\nFlood stages & gates\n\nNext"
+
+
+@pytest.mark.parametrize("fmt", ["odt", "odp", "ods"])
+def test_what_is_said_about_a_text_box_stays_out(fmt):
+    """The program that marks a file as secret writes a note for itself there. No page shows it, and DOCX files do not
+    give it either."""
+    note = "<svg:desc>{&quot;HashCode&quot;:-1264847310,&quot;Height&quot;:841.0}</svg:desc>"
+
+    def frame(inside):
+        return f"<draw:frame>{inside}<svg:title>MSIPCM</svg:title>{note}</draw:frame>"
+
+    boxes = frame("<draw:text-box/>") + frame(f"<draw:text-box>{p('Official')}</draw:text-box>")
+    # A box can stand for a picture where a program cannot show that.
+    both = (
+        frame("<draw:image/><draw:text-box/>").replace("HashCode", "Pump").replace("MSIPCM", "The new pump")
+    )
+    body = {
+        "odt": p("Here " + boxes + both) + table(row(tag("table-cell", p("Cell" + boxes)))),
+        "odp": f"<draw:page>{boxes}{both}</draw:page>",
+        "ods": table(row("First"), row(tag("table-cell", boxes + both))),
+    }[fmt]
+    content = load(fmt, body).content
+    assert "Hash" not in content and "MSIPCM" not in content
+    assert content.count("Official") == (2 if fmt == "odt" else 1)
+    assert content.count("The new pump") == 1
+
+
+@pytest.mark.parametrize("times", [0, -3])
+@pytest.mark.parametrize("fmt", ["odt", "ods"])
+def test_a_span_or_a_repetition_of_nought_or_less_counts_as_one(fmt, times):
+    """LibreOffice reads it so. The whole file was refused."""
+    first = row(
+        cell("Pier", number_columns_spanned=times, number_rows_spanned=times),
+        cell("Boats", number_columns_repeated=times),
+    )
+    rows = first + row("North", "4", number_rows_repeated=times)
+    column = tag("table-column", number_columns_repeated=times) * 2
+    doc = load(fmt, table(column, rows), include_table_cells=True)
+    cells = [(c["row"], c["column"], c["rowspan"], c["colspan"], c["text"]) for c in doc.tables[0]["cells"]]
+    assert cells == [(1, 1, 1, 1, "Pier"), (1, 2, 1, 1, "Boats"), (2, 1, 1, 1, "North"), (2, 2, 1, 1, "4")]
+
+
+@pytest.mark.parametrize("times", [2**40, 10**20 - 1])
+def test_a_row_that_is_said_to_come_back_without_end_is_shown_once(times):
+    rows = row("Pier", number_rows_repeated=times) + row("Boats")
+    doc = load("ods", table(rows) + table(row("Crew"), name="Last"))
+    assert [doc.content.count(word) for word in ("Pier", "Boats", "Crew")] == [1, 1, 1]
+    assert any("beyond the supported grid" in warning for warning in doc.warnings)
 
 
 def test_descriptions_in_a_table_and_title_fields_have_distinct_roles():
@@ -642,7 +689,7 @@ def test_notes_have_a_mark_where_the_text_names_them():
         "Empty note, hidden[^3] note",
         "See [the plan](https://example.org/)[^5].",
         "[^5]: Draft",
-        "1. one[^*-2]\n    a) two\n- three[^iv]",
+        "1. one[^*-2]\n    - a) two\n- three[^iv]",
         "[^*-2]: - First",
         "**Comment:** check",
         "[^iv]: Third",
@@ -1343,3 +1390,41 @@ def test_odp_master_page_respects_hidden_layers_styles_and_sections():
     assert "SEENslide1" in by_slide[1] and "SEENmaster" in by_slide[1]
     assert by_slide[2] == ["SEENslide2"]
     assert "LEAK" not in doc.content
+
+
+def test_letters_of_symbol_fonts_are_the_signs_that_the_page_shows():
+    names = {"W": "Wingdings", "W2": "'Wingdings 2'", "S": "Symbol", "Own": "Own", "A": "Arial, Symbol"}
+    names["list"] = "Wingdings, Symbol"
+    sets = {"Own": ' style:font-charset="x-symbol"'}
+    faces = "".join(
+        f'<style:font-face style:name="{name}" svg:font-family="{family}"{sets.get(name, "")}/>'
+        for name, family in names.items()
+    )
+    faces = f"<office:font-face-decls>{faces}</office:font-face-decls>"
+
+    def style(name, family="text", more=""):
+        letters = f'<style:text-properties style:font-name="{name}"/>'
+        return f'<style:style style:name="{name}{more}" style:family="{family}">{letters}</style:style>'
+
+    styles = "".join(map(style, names)) + style("S", "paragraph", "p")
+    # A style takes the font of its parent.
+    styles += '<style:style style:name="child" style:family="text" style:parent-style-name="W"/>'
+
+    def span(name, text):
+        return f'<text:span text:style-name="{name}">{text}</text:span>'
+
+    lines = {
+        span("W", "\uf0fc") + " done, " + span("child", "ü") + " too": "✓ done, ✓ too",
+        span("W2", "\uf0a3") + " no " + span("W2", "\uf052") + " yes": "□ no ☑ yes",
+        "5 " + span("S", "m") + "g and " + span("S", "\uf061\uf020\uf062"): "5 μg and α β",
+        # No text stands in a font that nobody has listed or named.
+        span("Own", "\uf0fc") + " x " + span("A", "\uf0fc") + " y \uf0fc": "\uf0fc x \uf0fc y \uf0fc",
+        span("W", "ü" + span("A", " for ") + "ü"): "✓ for ✓",
+        span("list", "(") + " work": "☎ work",
+    }
+    body = "".join(map(p, lines)) + f'<text:p text:style-name="Sp">a {span("A", "for")} b</text:p>'
+    doc = load("odt", body, styles, faces=faces)
+    assert doc.content.split("\n\n") == [*lines.values(), "α for β"]
+    # The style can stand among those that all parts of the file share.
+    shared = f"{faces}<office:styles>{styles}</office:styles>"
+    assert load("odt", p(span("W", "\uf0fc") + " done"), common=shared).content == "✓ done"

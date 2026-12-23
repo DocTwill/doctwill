@@ -27,6 +27,8 @@ const SAMPLE: usize = 8;
 #[derive(Debug, Default)]
 pub(crate) struct Sheets {
     titles: Vec<Vec<String>>,
+    /// The first column of each of these titles.
+    from: Vec<usize>,
     /// The titles for a table, and how many of them it has.
     of: HashMap<usize, (usize, usize)>,
 }
@@ -53,7 +55,8 @@ impl Sheets {
     /// `Income` in one table is above `Expenses` in the next one too. If the first table has a text
     /// in its first rows below that title, those of the others stand below it as well, such as
     /// `Durham` and `Kent` below `Offences by police force area`. Rows that go on with another table
-    /// have the title of that one, whatever stands between the two.
+    /// have the title of that one, whatever stands between the two. A title that begins in the right
+    /// half of a table further down is none of it.
     pub fn read(doc: &Document) -> Self {
         let mut sheets = Self::default();
         let mut state = State::Above;
@@ -108,6 +111,7 @@ impl Sheets {
                     titles.extend(more(inner));
                     let now = titles.len();
                     sheets.titles.push(titles);
+                    sheets.from.push(apart.from);
                     first = Some(at);
                     let inner = own.is_some();
                     State::Below { inner, outer, now }
@@ -124,7 +128,9 @@ impl Sheets {
                     let last = sheets.titles.len() - 1;
                     let titles = &sheets.titles[last][..count];
                     let mut said = apart.titles.iter().chain(&own);
-                    if count > 0 && !said.any(|title| titles.contains(title)) {
+                    let over =
+                        columns(table).is_some_and(|under| left_half(sheets.from[last], &under));
+                    if count > 0 && over && !said.any(|title| titles.contains(title)) {
                         sheets.of.insert(at, (last, count));
                     }
                     match count {
@@ -201,6 +207,8 @@ pub(crate) struct Apart {
     pub blocks: Range<usize>,
     /// So many of the titles stand above those that are nearest to the table.
     outer: usize,
+    /// The first column with one of them.
+    from: usize,
     /// Whether each row has one text alone.
     single: bool,
 }
@@ -216,6 +224,7 @@ impl Apart {
             titles: Vec::new(),
             blocks: start..start,
             outer: 0,
+            from: usize::MAX,
             single: true,
         };
         let Some(under) = columns(table) else {
@@ -231,9 +240,8 @@ impl Apart {
                 break;
             };
             let further = next < start;
-            let left_half = || over.from.saturating_sub(under.start) <= under.len() / 2;
             let near = || small.rows <= left && gap(doc, next) <= GAP;
-            if further && !(over.single && near() && left_half()) {
+            if further && !(over.single && near() && left_half(over.from, &under)) {
                 break;
             }
             if apart.blocks.start == next {
@@ -243,6 +251,7 @@ impl Apart {
                 apart.outer += over.titles.len();
             }
             apart.titles.splice(..0, over.titles);
+            apart.from = apart.from.min(over.from);
             apart.single &= over.single;
             left = left.saturating_sub(small.rows);
             next = small.start_block;
@@ -260,6 +269,11 @@ fn first(doc: &Document, at: usize) -> bool {
     let mut above = above.take_while(|table| same_area(&table.source, &doc.tables[at].source));
     let near = (above.by_ref().take(ABOVE)).all(|table| Look::read(doc, table).several < 2);
     near && above.next().is_none()
+}
+
+/// Whether a text begins in the left half of these columns, or before them.
+fn left_half(from: usize, under: &Range<usize>) -> bool {
+    from.saturating_sub(under.start) <= under.len() / 2
 }
 
 /// The empty rows of the sheet above a block.

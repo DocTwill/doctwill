@@ -89,7 +89,7 @@ READ_BY_PLACE = {
     ),
     "a title is the first, wherever it stands": (
         [text("Above", HEAD), text("Title", LEFT, TITLE)],
-        ["# Title", "Above"],
+        ["## Title", "Above"],
     ),
     # The lower member of the group stands above the text on the right only in the space of the group.
     "a group is one shape with a space of its own": (

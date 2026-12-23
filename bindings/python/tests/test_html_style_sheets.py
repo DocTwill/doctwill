@@ -1,5 +1,7 @@
 """What the style sheets in a web page or a mail take off the screen stays out of the text."""
 
+import time
+
 import doctwill
 import pytest
 
@@ -71,6 +73,18 @@ def read(name, html):
             '<p class="off">LEAK</p>',
         ),
         (".a{color:red; &:hover{color:blue}} .off{display:none}", '<p class="off">LEAK</p>'),
+        # Elements side by side that look the same
+        (".off{display:none}", "SEEN<b class=off>LEAK</b><b class=off>LEAK</b><b class=off>LEAK</b> SEEN"),
+        ("", "SEEN<span style='display:none'>LEAK</span><span style='display:none'>LEAK</span>"),
+        (
+            "",
+            "SEEN<sup hidden>LEAK</sup><sup hidden>LEAK</sup> <i hidden>LEAK</i><em hidden>LEAK</em><i>SEEN</i>",
+        ),
+        ('[class="off b"]{display:none}', '<b class="b off">SEEN</b><b class="off b">LEAK</b>'),
+        (
+            ".off{display:none}",
+            "<b>SEEN</b><i class=off><b>LEAK</b></i><b>SEEN</b><b class=off>LEAK</b><b>SEEN</b>",
+        ),
         # The line for the list of an inbox without `display`: from Outlook and from all others
         ("", '<div style="max-height:0; overflow:hidden; mso-hide:all;" aria-hidden="true">LEAK</div>'),
         (
@@ -122,6 +136,7 @@ def test_what_a_rule_hides_stays_out(name, css, body, tmp_path):
         # The page's own program handles it.
         (".a{display:none}", '<b class="more a">SEEN</b><script>$("p .a, .b").show()</script>'),
         (".a{display:none}", '<b class="a">SEEN</b><button data-bs-target=".a">SEEN</button>'),
+        (".a{display:none}", '<b class="a">SEEN</b><b class="a">SEEN</b><i data-target=".a">SEEN</i>'),
         # Elements that no rule names
         (".a{display:none}", '<b class="A">SEEN</b><b class="aa">SEEN</b><i id="a">SEEN</i>'),
         ("ul > .a{display:none} p .a{display:none}", '<ul><li><b class="a">SEEN</b></li></ul>'),
@@ -176,3 +191,18 @@ def test_many_rules_and_elements_take_little_time():
     doc = read("page.html", page(f"{rules}.off{{display:none}}", f'<b class="off">LEAK</b><p>SEEN</p>{body}'))
     assert "LEAK" not in doc.content
     assert doc.content.count("SEEN") >= 2
+
+
+def test_a_rule_that_wins_spares_the_weaker_ones():
+    """Each of 30,000 elements went through 60,000 rules that could not win any more."""
+
+    def seconds(name):
+        rules = ".a{display:none!important}" + f".{name}{{display:none}}" * 60_000
+        html = page(rules, "<p>SEEN</p>" + '<p class="a">LEAK</p>' * 30_000)
+        start = time.process_time()
+        content = read("page.html", html).content
+        assert "SEEN" in content and "LEAK" not in content
+        return time.process_time() - start
+
+    other, same = seconds("c"), seconds("a")
+    assert same < 3 * other + 1, (other, same)

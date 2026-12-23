@@ -5,7 +5,8 @@
 //! A glyph can call others, and those others again. Two bytes can stand for 256
 //! points, and a thousand fonts can share one program. A few bytes would then keep
 //! us busy without end, so the work has a limit for one font and for all of them.
-use super::cff_encoding::{cff_outlines, CffOutlines};
+use super::cff_encoding::{CffOutlines, Index};
+use super::font_dict::FontInfo;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use ttf_parser::{glyf, hmtx, loca, Face, GlyphId, OutlineBuilder, RawFace, Tag};
@@ -44,6 +45,13 @@ const NUMBERS: usize = 48;
 /// Closed lines of a glyph that are told apart. A letter with its accent has at
 /// most five.
 const LINES: usize = 12;
+
+/// The most points of a glyph whose path is asked for. A Chinese letter with
+/// many strokes has some hundreds.
+const POINTS: usize = 4096;
+
+/// The points of the closed lines of a glyph, line by line.
+pub(crate) type Outline = Vec<Vec<[f32; 2]>>;
 
 /// The ink of a glyph, in the units of its font.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -202,6 +210,14 @@ impl Drawing {
             is_up: true,
             is_full: false,
             path: None,
+        }
+    }
+
+    /// One that keeps its points.
+    fn with_path(em: f32) -> Self {
+        Self {
+            path: Some(Vec::new()),
+            ..Self::new(em)
         }
     }
 
@@ -369,11 +385,11 @@ struct TrueType<'a> {
 }
 
 impl<'a> Outlines<'a> {
-    pub fn new(program: &'a [u8], allowance: &'a Allowance) -> Option<Self> {
+    pub fn of(font: &'a FontInfo) -> Option<Self> {
         Some(Self {
-            program: Program::new(program)?,
+            program: Program::of(font)?,
             steps: STEPS,
-            allowance,
+            allowance: &font.glyph_steps,
         })
     }
 
@@ -417,13 +433,9 @@ impl<'a> Outlines<'a> {
     pub fn path(&mut self, glyph: u16) -> Option<Path> {
         self.allowance.take(1)?;
         let before = self.steps;
-        let new = |em| Drawing {
-            path: Some(Vec::new()),
-            ..Drawing::new(em)
-        };
         let (em, drawn) = match &self.program {
             Program::TrueType(font) => {
-                let mut drawing = new(font.em);
+                let mut drawing = Drawing::with_path(font.em);
                 let is_whole = *font.bytes(GlyphId(glyph))?.first()? < 0x80;
                 let drawn = if is_whole {
                     font.draw(GlyphId(glyph), &mut drawing, &mut self.steps)
@@ -433,7 +445,8 @@ impl<'a> Outlines<'a> {
                 (font.em, drawn.map(|()| drawing))
             }
             Program::Cff(outlines) => {
-                let drawn = draw_cff(outlines, glyph, new(1000.), &mut self.steps);
+                let drawing = Drawing::with_path(1000.);
+                let drawn = draw_cff(outlines, glyph, drawing, &mut self.steps);
                 (1000., drawn)
             }
         };
@@ -464,8 +477,9 @@ fn draw_cff(
 }
 
 impl<'a> Program<'a> {
-    fn new(program: &'a [u8]) -> Option<Self> {
-        if let Some(outlines) = cff_outlines(program) {
+    fn of(font: &'a FontInfo) -> Option<Self> {
+        let program = font.embedded_font_data.as_deref()?;
+        if let Some(outlines) = CffOutlines::new(program, &font.known_ink.sound) {
             return Some(Self::Cff(outlines));
         }
         let face = Face::parse(program, 0).ok()?;
@@ -484,6 +498,52 @@ impl<'a> Program<'a> {
             em: tables.head.units_per_em.into(),
         }))
     }
+
+    /// Draw one glyph. The caller counts how often it asks.
+    fn draw(&self, glyph: u16, new: impl Fn(f32) -> Drawing) -> Option<Drawing> {
+        let mut steps = STEPS;
+        let font = match self {
+            Self::TrueType(font) => font,
+            Self::Cff(outlines) => return draw_cff(outlines, glyph, new(1000.), &mut steps),
+        };
+        let (glyph, mut drawing) = (GlyphId(glyph), new(font.em));
+        match *font.bytes(glyph)?.first()? {
+            0..0x80 => font.draw(glyph, &mut drawing, &mut steps)?,
+            _ => font.draw_parts(glyph, &mut drawing, &mut steps, 2)?,
+        }
+        Some(drawing)
+    }
+}
+
+/// The closed lines that a glyph of an embedded program draws, in the units of its font.
+/// `None` if they cannot be read, or are more than those of a letter.
+pub(super) fn outline(font: &FontInfo, glyph: u16) -> Option<Outline> {
+    let path = Program::of(font)?.draw(glyph, Drawing::with_path)?.path;
+    let path = path.filter(|path| path.len() < POINTS)?;
+    let lines = path.chunk_by(|_, &(_, _, begins)| !begins);
+    let points = |line: &[(f32, f32, bool)]| line.iter().map(|&(x, y, _)| [x, y]).collect();
+    Some(lines.map(points).collect())
+}
+
+/// The width and the height of what a glyph of an embedded program draws, in the units of
+/// its font. `None` if it cannot be read.
+pub(super) fn size(font: &FontInfo, glyph: u16) -> Option<[f32; 2]> {
+    let program = Program::of(font)?;
+    if let Program::TrueType(font) = &program {
+        let glyph = GlyphId(glyph);
+        if *font.bytes(glyph)?.first()? >= 0x80 {
+            let around = font.glyphs.bbox(glyph)?;
+            let side = |low: i16, high: i16| f32::from(high) - f32::from(low);
+            let wide = side(around.x_min, around.x_max);
+            return Some([wide, side(around.y_min, around.y_max)]);
+        }
+    }
+    let mut lines = program.draw(glyph, Drawing::new)?.lines.into_iter();
+    let Some(mut all) = lines.next() else {
+        return Some([0., 0.]);
+    };
+    lines.for_each(|line| all.join(&line, 0.));
+    Some([all.right - all.left, all.high.y - all.low.y])
 }
 
 /// How many points a glyph has that is not made of others (OpenType 1.9, "Simple
@@ -592,7 +652,7 @@ impl TrueType<'_> {
 /// A glyph of a CFF program (Technical Note 5177).
 struct Charstring<'a, 'b> {
     outlines: &'b CffOutlines<'a>,
-    local: &'b [&'a [u8]],
+    local: Option<Index<'a>>,
     steps: &'b mut u32,
     numbers: Vec<f32>,
     stems: usize,
@@ -631,15 +691,15 @@ impl Charstring<'_, '_> {
                         10 | 29 => {
                             let list = match byte {
                                 10 => self.local,
-                                _ => &self.outlines.global,
+                                _ => Some(self.outlines.global),
                             };
-                            let bias = match list.len() {
+                            let bias = match list.map_or(0, |list| list.len()) {
                                 0..1240 => 107,
                                 1240..33900 => 1131,
                                 _ => 32768,
                             };
                             let index = self.numbers.pop()? as i32 + bias;
-                            let inner = list.get(usize::try_from(index).ok()?)?;
+                            let inner = list?.get(usize::try_from(index).ok()?)?;
                             if depth == DEEPEST {
                                 return None;
                             }

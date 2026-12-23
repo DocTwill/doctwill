@@ -14,8 +14,9 @@ use crate::{
     picture_signs::{File, LEAST, Picture},
     pictures,
     sheet_media::links,
+    slide_heads,
     slide_order::{self, Letters, Node, Order, Side, Thing},
-    slide_titles::{self, Text},
+    slide_titles::{self, Line, Text},
     threads::{Table, lock},
 };
 use doctwill_core::{Format, Limits};
@@ -24,6 +25,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
+    ops::Range,
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -169,6 +171,9 @@ impl Spot {
         self.space.spot(place)
     }
 }
+
+/// The size of letters that nothing is said of, in hundredths of a point.
+const USUAL: f64 = 1800.0;
 
 /// How much room the words of a shape need at least.
 #[derive(Default)]
@@ -345,6 +350,16 @@ pub(super) struct Look {
     pub order: Option<Order>,
     /// The title, if no placeholder says so, or if it is only the first lines of one.
     pub title: Option<Title>,
+    /// The headings below it.
+    pub heads: Vec<Head>,
+}
+
+/// A heading within a slide.
+pub(super) struct Head {
+    /// Where its lines begin, each a paragraph or a break within one.
+    pub lines: Vec<usize>,
+    /// The same of the line below them in their text, if there is one.
+    pub below: Option<usize>,
 }
 
 /// The title of a slide.
@@ -380,12 +395,50 @@ impl Texts {
         let cut = below.map(|line| (start + from, start + line.at));
         Some(Title { at, cut })
     }
+
+    /// The headings below the title, each with its shape and the one that it names.
+    fn heads(
+        &self,
+        shapes: &[Shape],
+        title: Option<Title>,
+        shows: &[[f64; 4]],
+        height: f64,
+        opens: impl FnOnce() -> bool,
+    ) -> Vec<slide_heads::Head> {
+        let titled = self.all.iter().zip(&self.from).map(|(text, (at, _))| {
+            let title = title.filter(|title| title.at == *at);
+            match title.map(|title| title.cut) {
+                Some(Some((_, below))) => {
+                    let below = below - shapes[*at].span.start;
+                    text.lines.partition_point(|line| line.at < below)
+                }
+                Some(None) => text.lines.len(),
+                None if shapes[*at].titled() => slide_titles::within(&text.lines),
+                None => 0,
+            }
+        });
+        let titled: Vec<usize> = titled.collect();
+        slide_heads::heads(&self.all, &titled, shows, height, opens)
+    }
+
+    /// Where a heading stands in the markup.
+    fn place(&self, shapes: &[Shape], head: &slide_heads::Head) -> Head {
+        let start = shapes[self.from[head.text].0].span.start;
+        let lines = &self.all[head.text].lines;
+        let place = |line: &Line| start + line.at;
+        Head {
+            lines: lines[head.lines.clone()].iter().map(place).collect(),
+            below: lines.get(head.lines.end).map(place),
+        }
+    }
 }
 
 /// What the slides of a deck share, also those that several threads read.
 pub(super) struct Shared {
     /// The width and the height of the slides, and what holds for the letters of all texts.
     deck: OnceLock<(Option<[f64; 2]>, Style)>,
+    /// The slide that is the title page.
+    page: OnceLock<Option<String>>,
     /// The placeholders of the layouts, and of the masters as such, that were read.
     holders: Table<(String, bool), Arc<Holders>>,
     /// Whether a picture lets nothing through, and its pixels.
@@ -403,6 +456,7 @@ impl Shared {
     pub fn new(limits: Limits) -> Self {
         Self {
             deck: OnceLock::new(),
+            page: OnceLock::new(),
             holders: Table::default(),
             seen: Table::default(),
             opaque: Table::default(),
@@ -418,6 +472,7 @@ impl Shared {
         let left = *lock(&self.pixels);
         (left == 0).then(|| Self {
             deck: self.deck,
+            page: self.page,
             holders: self.holders,
             seen: self.seen,
             ..Self::new(self.limits)
@@ -426,6 +481,16 @@ impl Shared {
 
     fn deck(&self, package: &mut Package<'_>) -> (Option<[f64; 2]>, Style) {
         *self.deck.get_or_init(|| deck(package))
+    }
+
+    /// Whether a slide is the title page of the deck.
+    fn opens(&self, package: &mut Package<'_>, part: &str) -> bool {
+        let page = self.page.get_or_init(|| {
+            let (_, slides) = super::silent::slide_parts(&mut package.zip)?;
+            let many = slides.len() > slide_heads::SLIDES;
+            slides.into_iter().next().filter(|_| many)
+        });
+        page.as_deref() == Some(part)
     }
 
     fn hides(&self, package: &mut Package<'_>, file: String) -> bool {
@@ -573,7 +638,7 @@ impl<'a> Scene<'a> {
             // Nobody can tell what lies beside a slide of an unknown size, but its shapes have an order.
             let size = reach(&spots);
             let look = (&*spots, &BTreeSet::new(), &Texts::default(), None);
-            let order = self.order(package, xml, shapes, look, size);
+            let order = self.order(package, xml, shapes, look, &[], size);
             return Look {
                 order,
                 ..Look::default()
@@ -596,15 +661,43 @@ impl<'a> Scene<'a> {
                 filled.push(at);
             }
             let file = self.file(package, shape);
-            pictures.push(Picture { id, share, file });
+            pictures.push(Picture {
+                id,
+                share,
+                file,
+                dark: false,
+            });
         }
         if !pictures.is_empty() {
             self.pictures.insert(self.part.clone(), pictures);
         }
         let texts = self.texts(package, xml, shapes, &spots, &gone, size);
-        let title = texts.title(shapes, size[1]);
+        let holder = |at: usize| shapes[at].titled() && !gone.contains(&at);
+        let title = match (0..shapes.len()).any(holder) {
+            true => None,
+            false => texts.title(shapes, size[1]),
+        };
+        let shows = shapes.iter().zip(&spots).enumerate();
+        let shows = shows.filter_map(|(at, (shape, spot))| {
+            let shows = matches!(shape.kind, Kind::Picture | Kind::Other) && !shape.table;
+            let spot = spot.filter(|spot| shows && !gone.contains(&at) && !spot.beside(size));
+            Some(spot?.sides)
+        });
+        let shows: Vec<[f64; 4]> = shows.collect();
+        let opens = || self.shared.opens(package, &self.part);
+        let heads = texts.heads(shapes, title, &shows, size[1], opens);
         let look = (&*spots, &gone, &texts, title);
-        let mut order = self.order(package, xml, shapes, look, size);
+        let (mut order, heads) = slide_heads::settle(
+            &texts.all,
+            |text| texts.from[text].0,
+            heads,
+            |pairs| {
+                let order = self.order(package, xml, shapes, look, pairs, size);
+                let read = order.as_ref().map(slide_order::flat);
+                let read = read.unwrap_or_else(|| (0..shapes.len()).collect());
+                (order, read)
+            },
+        );
         let title = title.or_else(|| {
             let read = order.iter().flat_map(Order::values).flatten().copied();
             let shown = |at: &usize| shapes[*at].titled() && !gone.contains(at);
@@ -621,10 +714,11 @@ impl<'a> Scene<'a> {
             filled,
             order,
             title,
+            heads: heads.iter().map(|head| texts.place(shapes, head)).collect(),
         }
     }
 
-    /// The texts that one sees on a slide without words in a placeholder for its title.
+    /// The texts that one sees on a slide.
     fn texts(
         &mut self,
         package: &mut Package<'_>,
@@ -635,9 +729,6 @@ impl<'a> Scene<'a> {
         size: [f64; 2],
     ) -> Texts {
         let mut texts = Texts::default();
-        if (0..shapes.len()).any(|at| shapes[at].titled() && !gone.contains(&at)) {
-            return texts;
-        }
         for (at, (shape, spot)) in shapes.iter().zip(spots).enumerate() {
             let shows = |spot: &Spot| !gone.contains(&at) && !spot.beside(size);
             let Some(spot) = spot.filter(shows) else {
@@ -658,7 +749,7 @@ impl<'a> Scene<'a> {
                 lines: said.lines,
                 seen,
                 level: spot.level() && !said.down,
-                listed: shape.holder.is_some(),
+                body: shape.holder.is_some(),
             });
         }
         texts
@@ -707,6 +798,7 @@ impl<'a> Scene<'a> {
         xml: &str,
         shapes: &[Shape],
         (spots, gone, texts, title): (&[Option<Spot>], &BTreeSet<usize>, &Texts, Option<Title>),
+        heads: &[(usize, usize)],
         size: [f64; 2],
     ) -> Option<Order> {
         let nodes = nodes(shapes);
@@ -730,7 +822,7 @@ impl<'a> Scene<'a> {
             let markup = &xml[shape.span.clone()];
             Some(letters::seen(markup, &usual, spot.sides))
         };
-        slide_order::order(&nodes, size, side, single, letters)
+        slide_order::order(&nodes, size, side, heads, single, letters)
     }
 
     /// The file of the picture in a shape.
@@ -772,7 +864,7 @@ impl<'a> Scene<'a> {
             use Family::{Date, Foot, Head, Number};
             let shape = &shapes[at];
             let foot = matches!(shape.holder, Some((Head | Foot | Date | Number, _)));
-            let usual = if foot { 1200.0 } else { 1800.0 };
+            let usual = if foot { 1200.0 } else { USUAL };
             spot.reach(&Words::count(&xml[shape.span.clone()], usual))
         };
         let mut gone = vec![false; shapes.len()];
@@ -835,34 +927,7 @@ impl<'a> Scene<'a> {
     }
 
     fn spots(&mut self, package: &mut Package<'_>, shapes: &[Shape]) -> Vec<Option<Spot>> {
-        let mut spots = Vec::with_capacity(shapes.len());
-        let mut spaces: Vec<Space> = Vec::with_capacity(shapes.len());
-        for shape in shapes {
-            let around = shape.owner.and_then(|owner| spaces.get(owner));
-            let around = around.copied().unwrap_or(Space::SLIDE);
-            let (place, turn) = match (shape.place, shape.holder) {
-                (None, Some(own)) => {
-                    let holder = self.holder(package, own);
-                    let turn = holder.as_ref().map_or(shape.turn, |holder| holder.turn);
-                    (holder.and_then(|holder| holder.place), turn)
-                }
-                (place, _) => (place, shape.turn),
-            };
-            // Words hang out of a frame that has no height, and nobody knows how far.
-            let roomy = |[_, _, width, height]: &[i64; 4]| *width > 0 && *height > 0;
-            let place = place.filter(|place| shape.kind != Kind::Text || roomy(place));
-            let place = place.map(|place| place.map(|side| side as f64));
-            let own = place.map(|place| around.after(Space::turned(turn, place)));
-            spots.push(place.zip(own).map(|(place, own)| own.spot(place)));
-            spaces.push(match (shape.kind, place, own) {
-                (Kind::Group, Some(place), Some(own)) => {
-                    let inner = shape.inner.map(|inner| inner.map(|side| side as f64));
-                    own.after(Space::group(place, inner.unwrap_or(place)))
-                }
-                _ => around,
-            });
-        }
-        spots
+        spots(shapes, |own| self.holder(package, own))
     }
 
     /// Whether the outline of a shape is a rectangle. A placeholder can take it from its layout. A
@@ -1010,6 +1075,11 @@ fn deck(package: &mut Package<'_>) -> (Option<[f64; 2]>, Style) {
     (slide_size(&xml), styles(&xml, "defaultTextStyle"))
 }
 
+/// The width and the height of the slides of a deck.
+pub(super) fn size(package: &mut Package<'_>) -> Option<[f64; 2]> {
+    slide_size(&crate::tree::text(&mut package.zip, "ppt/presentation.xml").ok()?)
+}
+
 fn slide_size(xml: &str) -> Option<[f64; 2]> {
     let mut tags = Tags::new(xml, false);
     loop {
@@ -1025,6 +1095,75 @@ fn slide_size(xml: &str) -> Option<[f64; 2]> {
             _ => {}
         }
     }
+}
+
+/// Where each shape shows. `holder` gives what a placeholder takes from the one that it stands for.
+fn spots(
+    shapes: &[Shape],
+    mut holder: impl FnMut((Family, Option<u32>)) -> Option<Holder>,
+) -> Vec<Option<Spot>> {
+    let mut spots = Vec::with_capacity(shapes.len());
+    let mut spaces: Vec<Space> = Vec::with_capacity(shapes.len());
+    for shape in shapes {
+        let around = shape.owner.and_then(|owner| spaces.get(owner));
+        let around = around.copied().unwrap_or(Space::SLIDE);
+        let (place, turn) = match (shape.place, shape.holder) {
+            (None, Some(own)) => {
+                let holder = holder(own);
+                let turn = holder.as_ref().map_or(shape.turn, |holder| holder.turn);
+                (holder.and_then(|holder| holder.place), turn)
+            }
+            (place, _) => (place, shape.turn),
+        };
+        // Words hang out of a frame that has no height, and nobody knows how far.
+        let roomy = |[_, _, width, height]: &[i64; 4]| *width > 0 && *height > 0;
+        let place = place.filter(|place| shape.kind != Kind::Text || roomy(place));
+        let place = place.map(|place| place.map(|side| side as f64));
+        let own = place.map(|place| around.after(Space::turned(turn, place)));
+        spots.push(place.zip(own).map(|(place, own)| own.spot(place)));
+        spaces.push(match (shape.kind, place, own) {
+            (Kind::Group, Some(place), Some(own)) => {
+                let inner = shape.inner.map(|inner| inner.map(|side| side as f64));
+                own.after(Space::group(place, inner.unwrap_or(place)))
+            }
+            _ => around,
+        });
+    }
+    spots
+}
+
+/// Whether a frame in this markup reaches out of slides of this size. If none does, nothing stands beside
+/// them.
+pub(super) fn reaches_out(xml: &str, [width, height]: [f64; 2]) -> bool {
+    let side = |tag: &str, name: &str| -> Option<f64> {
+        let value = &tag[tag.find(name)? + name.len()..];
+        value.split(['"', '\'']).nth(1)?.trim().parse().ok()
+    };
+    memchr::memmem::find_iter(xml.as_bytes(), "off ").any(|at| {
+        let mut tags = xml[at..].splitn(3, '>');
+        let (place, size) = (tags.next().unwrap_or(""), tags.next().unwrap_or(""));
+        let Some((x, y)) = side(place, " x=").zip(side(place, " y=")) else {
+            return false;
+        };
+        let end = |from: f64, name: &str| from + side(size, name).unwrap_or(f64::INFINITY);
+        x < 0.0 || y < 0.0 || end(x, " cx=") > width || end(y, " cy=") > height
+    })
+}
+
+/// Where the shapes of a layout or a master stand whose words are wholly beside the slides. People keep
+/// there what they tell the next author. A placeholder has none, and what an animation names can come to
+/// show.
+pub(super) fn aside(xml: &str, shapes: &[Shape], size: [f64; 2]) -> Vec<Range<usize>> {
+    let moving = moving(xml, shapes).unwrap_or_else(|| vec![true; shapes.len()]);
+    let spots = spots(shapes, |_| None);
+    let aside = |((shape, spot), moves): ((&Shape, Option<Spot>), bool)| {
+        let says = shape.kind == Kind::Text && shape.filled && shape.holder.is_none();
+        let spot = spot.filter(|spot| says && !moves && spot.beside(size))?;
+        let words = Words::count(&xml[shape.span.clone()], USUAL);
+        (spot.reach(&words).beside(size)).then(|| shape.span.clone())
+    };
+    let shapes = shapes.iter().zip(spots).zip(moving);
+    shapes.filter_map(aside).collect()
 }
 
 /// Which shapes an animation names, by themselves or by a group around them. `None` when it names one

@@ -183,7 +183,20 @@ fn read<F: Read + Seek>(file: &mut cfb::CompoundFile<F>, path: &str) -> Option<V
 
 type Held = cfb::CompoundFile<Cursor<Vec<u8>>>;
 
-fn write(file: &mut Held, path: &str, data: &[u8]) -> Option<()> {
+/// Streams below this size stand in one of their own, whose size the root entry of the file tells.
+const SHORT: usize = 4096;
+
+/// Whether a short stream of a compound file with so many bytes can grow. The library that writes such
+/// files fills this one up to the size that its root entry states, which can be gigabytes in a damaged one.
+pub(crate) fn grows<F>(file: &cfb::CompoundFile<F>, bytes: usize) -> bool {
+    file.root_entry().len() <= bytes as u64
+}
+
+/// Give a stream other data. `grows` says whether a short one can take it.
+fn write(file: &mut Held, path: &str, data: &[u8], grows: bool) -> Option<()> {
+    if data.len() < SHORT && !grows {
+        return None;
+    }
     let mut stream = file.open_stream(path).ok()?;
     // The directory of a damaged file can give the stream more bytes than its sectors hold. Empty,
     // it gets new sectors, and nothing depends on that number.
@@ -192,9 +205,11 @@ fn write(file: &mut Held, path: &str, data: &[u8]) -> Option<()> {
     stream.flush().ok()
 }
 
-/// A copy of the deck, and the paths of its main stream and of its `Current User`.
-fn open(bytes: &[u8]) -> Option<(Held, [&'static str; 2])> {
+/// A copy of the deck, the paths of its main stream and of its `Current User`, and whether its short
+/// streams can grow.
+fn open(bytes: &[u8]) -> Option<(Held, [&'static str; 2], bool)> {
     let file = Held::open(Cursor::new(bytes.to_vec())).ok()?;
+    let grows = grows(&file, bytes.len());
     let paths = if file.is_stream("/PP97_DUALSTORAGE/PowerPoint Document") {
         [
             "/PP97_DUALSTORAGE/PowerPoint Document",
@@ -203,7 +218,7 @@ fn open(bytes: &[u8]) -> Option<(Held, [&'static str; 2])> {
     } else {
         ["/PowerPoint Document", "/Current User"]
     };
-    Some((file, paths))
+    Some((file, paths, grows))
 }
 
 /// What `work` makes of a copy of the deck. The library that writes compound files may panic over a
@@ -216,8 +231,8 @@ fn rewritten(work: impl FnOnce() -> Option<Held>) -> Option<Vec<u8>> {
 /// A copy of the deck with another main stream, or `None` when the file cannot be rewritten safely.
 pub(crate) fn replaced(bytes: &[u8], stream: &[u8]) -> Option<Vec<u8>> {
     rewritten(|| {
-        let (mut file, [main, _]) = open(bytes)?;
-        write(&mut file, main, stream)?;
+        let (mut file, [main, _], grows) = open(bytes)?;
+        write(&mut file, main, stream, grows)?;
         file.flush().ok()?;
         Some(file)
     })
@@ -233,7 +248,7 @@ pub(crate) fn pad(bytes: &[u8], stream: &[u8]) -> Option<Vec<u8>> {
 
 /// The deck with this main stream, in which everything behind each of `slots` has moved.
 fn with_slots(bytes: &[u8], stream: &[u8], slots: &[usize]) -> Option<Held> {
-    let (mut file, [main, user]) = open(bytes)?;
+    let (mut file, [main, user], grows) = open(bytes)?;
     // The offset of the current edit is moved only in the CurrentUserAtom of a clear file; without
     // one the shared reader looks for the last edit itself, which the new atoms do not hide.
     let current = read(&mut file, user)
@@ -243,11 +258,11 @@ fn with_slots(bytes: &[u8], stream: &[u8], slots: &[usize]) -> Option<Held> {
         return None;
     }
     let current = current.filter(|_| token == Some(CLEAR));
-    write(&mut file, main, stream)?;
+    write(&mut file, main, stream, grows)?;
     if let Some(mut data) = current {
         let offset = moved(slots, long(&data, 16)?)?;
         put(&mut data, 16, offset);
-        write(&mut file, user, &data)?;
+        write(&mut file, user, &data, grows)?;
     }
     file.flush().ok()?;
     Some(file)
@@ -345,6 +360,42 @@ mod tests {
         assert!(padded(&stream).is_none());
         let empty = holder(DOCUMENT, &[]);
         assert!(padded(&empty).is_none());
+    }
+
+    /// A deck whose `Current User` is a short stream. Its root entry states the size `stated` for all short
+    /// streams, if there is one.
+    fn held(stream: &[u8], edit: u32, stated: Option<u64>) -> Vec<u8> {
+        let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        let user = [0x14, CLEAR, edit, 0, 0].map(u32::to_le_bytes).concat();
+        let streams = [
+            ("/PowerPoint Document", stream.to_vec()),
+            ("/Current User", record(CURRENT_USER, &user, 0)),
+        ];
+        for (name, data) in streams {
+            file.create_stream(name).unwrap().write_all(&data).unwrap();
+        }
+        file.flush().unwrap();
+        let mut bytes = file.into_inner().into_inner();
+        if let Some(stated) = stated {
+            let shift = u16::from_le_bytes([bytes[30], bytes[31]]);
+            let root = (long(&bytes, 48).unwrap() as usize + 1) << shift;
+            bytes[root + 120..root + 128].copy_from_slice(&stated.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_short_stream_does_not_grow_in_a_file_that_states_a_wrong_size_for_it() {
+        let (mut stream, [.., edit]) = deck(&[header(0), header(1), chars("Body words")]);
+        stream.extend(record(0, &[0; 2 * SHORT], 0));
+        assert!(pad(&held(&stream, edit, None), &stream).is_some());
+        // The library would fill the file up to that size, here with four gigabytes.
+        let damaged = held(&stream, edit, Some(0xFF00_0200));
+        assert!(pad(&damaged, &stream).is_none());
+        // A long stream stands apart from the short ones.
+        stream[4 * HEADER] ^= 1;
+        assert!(replaced(&damaged, &stream).is_some());
+        assert!(replaced(&damaged, &stream[..SHORT / 2]).is_none());
     }
 
     #[test]

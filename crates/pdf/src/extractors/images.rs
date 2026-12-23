@@ -25,7 +25,7 @@ pub(crate) fn scan_area(width: u32, height: u32) -> Result<usize> {
     Ok(area as usize)
 }
 mod paint;
-pub(crate) use paint::{colours, fax_rows, soft_mask};
+pub(crate) use paint::{colours, fax_rows, soft_mask, Colours};
 
 /// A PDF image with metadata and pixel data.
 ///
@@ -825,6 +825,14 @@ fn samples_to_decoded_bytes(
                 .collect(),
         );
     }
+    if ncomp == 1 {
+        // Modified by DocTwill: all samples of a byte at once.
+        return Some(match bpc {
+            1 => spread::<8>(data, samples_per_row, total, &lut[0]),
+            2 => spread::<4>(data, samples_per_row, total, &lut[0]),
+            _ => spread::<2>(data, samples_per_row, total, &lut[0]),
+        });
+    }
     let mask = (1u32 << bpc) - 1;
     let mut out = Vec::with_capacity(total);
     for row in 0..height as usize {
@@ -842,6 +850,35 @@ fn samples_to_decoded_bytes(
         }
     }
     Some(out)
+}
+
+/// The value of each of `total` samples of one colour, of which `N` lie in a byte and
+/// `wide` in a row. Each row begins with a byte. Samples behind the end of the data
+/// count as zero.
+///
+/// Added by DocTwill.
+fn spread<const N: usize>(data: &[u8], wide: usize, total: usize, values: &[u8; 256]) -> Vec<u8> {
+    let mut out = vec![values[0]; total];
+    if total == 0 {
+        return out;
+    }
+    let (bits, mut table) = (8 / N, [[0; N]; 256]);
+    for (byte, samples) in table.iter_mut().enumerate() {
+        for (n, sample) in samples.iter_mut().enumerate() {
+            *sample = values[byte >> (8 - bits - n * bits) & ((1 << bits) - 1)];
+        }
+    }
+    let rows = data.chunks(wide.div_ceil(N));
+    for (row, out) in rows.zip(out.chunks_exact_mut(wide)) {
+        let (whole, rest) = out.as_chunks_mut::<N>();
+        for (byte, out) in row.iter().zip(&mut *whole) {
+            *out = table[usize::from(*byte)];
+        }
+        if let Some(byte) = row.get(whole.len()) {
+            rest.copy_from_slice(&table[usize::from(*byte)][..rest.len()]);
+        }
+    }
+    out
 }
 
 /// Extract an image from an XObject stream.
@@ -1062,7 +1099,9 @@ pub fn extract_image_from_xobject_at(
     // its own, fall back to the document's `/OutputIntents` CMYK
     // profile if one exists — the standard PDF/X assumption per
     // ISO 32000-1:2008 §14.11.5.
-    let direct_icc_profile = if matches!(color_space, ColorSpace::ICCBased(_)) {
+    let direct_icc_profile = if !crate::color::has_backend() {
+        None
+    } else if matches!(color_space, ColorSpace::ICCBased(_)) {
         resolve_icc_profile_from_obj(doc, &resolved_color_space)
     } else if color_space == ColorSpace::DeviceCMYK {
         doc.and_then(|d| d.output_intent_cmyk_profile())
@@ -1454,7 +1493,7 @@ pub(crate) fn resolve_icc_profile_from_obj(
     let Object::Array(arr) = cs_obj else {
         return None;
     };
-    if arr.len() < 2 || arr[0].as_name() != Some("ICCBased") {
+    if !crate::color::has_backend() || arr.len() < 2 || arr[0].as_name() != Some("ICCBased") {
         return None;
     }
 
@@ -2005,7 +2044,7 @@ pub fn decode_cmyk_jpeg_to_rgb_with_profile(
     Ok(cmyk_to_rgb_with_transform(&cmyk, transform))
 }
 
-fn cmyk_jpeg_samples(jpeg_data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn cmyk_jpeg_samples(jpeg_data: &[u8]) -> Result<Vec<u8>> {
     let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(jpeg_data));
     let cmyk = decoder
         .decode()
@@ -3035,5 +3074,30 @@ mod handle_tests {
         };
         assert!(shared(0, 3) && shared(0, 4) && shared(0, 5) && shared(1, 2));
         assert!(!shared(0, 1));
+    }
+
+    #[test]
+    fn samples_that_share_a_byte_are_read_together() {
+        let data: Vec<u8> = (0..60_u8).map(|n| n.wrapping_mul(37) ^ 11).collect();
+        for (bits, turned) in [1_u32, 2, 4]
+            .map(|bits| [(bits, false), (bits, true)])
+            .concat()
+        {
+            for wide in 1..40 {
+                let most = (1 << bits) - 1;
+                let ranges = turned.then_some(&[(1.0, 0.0)][..]);
+                let read = super::samples_to_decoded_bytes(&data, wide, 9, 1, bits as u8, ranges);
+                let read = read.unwrap();
+                assert_eq!(read.len() as u32, 9 * wide);
+                for (n, value) in (0..).zip(read) {
+                    // One by one. Behind the end of the data there are zeros.
+                    let (row, bit) = (n / wide * (wide * bits).div_ceil(8), n % wide * bits);
+                    let byte = data.get((row + bit / 8) as usize).copied().unwrap_or(0);
+                    let sample = u32::from(byte) >> (8 - bits - bit % 8) & most;
+                    let sample = if turned { most - sample } else { sample };
+                    assert_eq!(u32::from(value), 255 / most * sample, "{bits} {wide} {n}");
+                }
+            }
+        }
     }
 }

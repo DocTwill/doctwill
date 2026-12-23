@@ -13,7 +13,7 @@ pub(crate) const MAX_COLUMNS: u32 = 1 << 14;
 const ROW_ROOM: usize = 64;
 
 /// How the cells of one style look.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Look {
     /// The code of its number format. Without one it is the usual one.
     pub format: Option<String>,
@@ -21,6 +21,7 @@ pub(crate) struct Look {
     pub secret: bool,
     /// The text goes on over the blank cells after it.
     pub centered: bool,
+    pub bold: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -89,6 +90,19 @@ fn count(so_far: &mut usize, name: &'static str, most: usize) -> Result<()> {
     Ok(())
 }
 
+/// Areas that a file names in any order and more than once, each column in one of them.
+fn joined(areas: &mut [(u32, u32)]) -> Vec<(u32, u32)> {
+    areas.sort_unstable();
+    let mut list: Vec<(u32, u32)> = Vec::new();
+    for &(first, last) in areas.iter() {
+        match list.last_mut() {
+            Some(area) if first <= area.1 + 1 => area.1 = area.1.max(last),
+            _ => list.push((first, last)),
+        }
+    }
+    list
+}
+
 impl Sheets {
     pub fn new(caps: Caps) -> Self {
         Self {
@@ -150,7 +164,7 @@ impl Sheets {
         if self.stage == Stage::Head {
             if !self.around.hidden.is_empty() {
                 self.parts.raw(b"<cols>");
-                for (first, last) in &self.around.hidden {
+                for (first, last) in joined(&mut self.around.hidden) {
                     let (first, last) = (first + 1, last + 1);
                     self.parts.write(format_args!(
                         "<col min=\"{first}\" max=\"{last}\" width=\"0\" hidden=\"1\"/>"
@@ -317,11 +331,12 @@ impl Sheets {
                 parts.raw(b"\"/>");
             }
         }
-        parts.raw(b"</numFmts><cellXfs>");
+        parts.raw(b"</numFmts><fonts><font/><font><b/></font></fonts><cellXfs>");
         for (look, number) in looks.iter().zip(first..) {
             let number = if look.format.is_some() { number } else { 0 };
+            let font = u8::from(look.bold);
             parts.write(format_args!(
-                "<xf numFmtId=\"{number}\" applyNumberFormat=\"1\" applyAlignment=\"1\" applyProtection=\"1\">"
+                "<xf numFmtId=\"{number}\" fontId=\"{font}\" applyNumberFormat=\"1\" applyFont=\"1\" applyAlignment=\"1\" applyProtection=\"1\">"
             ));
             if look.centered {
                 parts.raw(b"<alignment horizontal=\"centerContinuous\"/>");
@@ -342,7 +357,12 @@ impl Sheets {
             return Err(invalid("the workbook holds no sheet that can be read"));
         }
         self.styles(looks)?;
-        tell_apart(self.list.iter_mut().map(|(name, _)| name));
+        let names = self.list.iter_mut();
+        tell_apart(
+            names
+                .map(|(name, state)| (name, *state == "visible"))
+                .collect(),
+        );
         let sheets = self.list.iter();
         let frame = Frame {
             date1904,

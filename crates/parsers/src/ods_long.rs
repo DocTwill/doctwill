@@ -10,7 +10,7 @@
 //! and gives rows back when something behind it needs them.
 use crate::{
     long_sheets::{END, ROW, SEARCHED, Steps, end as marked},
-    odf::Element,
+    odf::{Element, times},
     office::encoding::needs_conversion,
     room::{End, Limit},
     tree::{self, MAX_NODES},
@@ -383,11 +383,6 @@ impl Copy {
     }
 }
 
-/// How many rows or cells an element stands for.
-fn count(text: &str) -> Option<usize> {
-    text.parse().ok().filter(|n| *n > 0)
-}
-
 /// The row before a cell that may hold nothing.
 struct Before {
     bytes: usize,
@@ -420,7 +415,7 @@ impl Line {
     /// False if the row does not say how many it stands for.
     fn begin(&mut self, tag: &BytesStart<'_>) -> bool {
         let equal = Raw::of(tag).find(|(name, _)| local(name) == "number-rows-repeated");
-        let Some(equal) = equal.map_or(Some(1), |(_, value)| count(value)) else {
+        let Some(equal) = equal.map_or(Some(1), |(_, value)| times(value)) else {
             return false;
         };
         self.at = self.next;
@@ -446,7 +441,7 @@ impl Line {
         let (mut equal, mut blank) = (1, true);
         for (name, value) in Raw::of(tag) {
             match local(name) {
-                "number-columns-repeated" => match count(value) {
+                "number-columns-repeated" => match times(value) {
                     Some(n) => equal = n,
                     None => return Ok(false),
                 },
@@ -706,7 +701,7 @@ mod tests {
 
     fn copy(xml: &str, nodes: usize, bytes: usize) -> Option<String> {
         let copy = shorten(xml.as_bytes(), room(nodes, bytes)).unwrap()?;
-        let used = roxmltree::Document::parse(&copy).unwrap();
+        let used = crate::tree::Document::parse(&copy).unwrap();
         assert!(used.descendants().count() <= nodes && copy.len() <= bytes);
         Some(copy)
     }
@@ -715,7 +710,7 @@ mod tests {
     type Rows = (Vec<String>, Option<(End, bool)>);
 
     fn rows(copy: &str) -> Vec<Rows> {
-        let tree = roxmltree::Document::parse(copy).unwrap();
+        let tree = crate::tree::Document::parse(copy).unwrap();
         let sheets = (tree.descendants()).filter(|n| n.tag_name().name() == "table");
         let words = |sheet: Element<'_>| {
             let rows = (sheet.descendants()).filter(|n| n.tag_name().name() == "table-row");
@@ -746,7 +741,7 @@ mod tests {
         );
         let xml = format!("<?xml version=\"1.0\"?>\n{}\n", body(&sheet));
         let whole = copy(&xml, 1000, 10_000).unwrap();
-        let tree = roxmltree::Document::parse(&whole).unwrap();
+        let tree = crate::tree::Document::parse(&whole).unwrap();
         let nodes = tree.descendants().count();
         assert_eq!(copy(&xml, nodes, whole.len()).as_deref(), Some(&*whole));
         let end = |copy: Option<String>| rows(&copy.unwrap())[0].1;
@@ -827,7 +822,7 @@ mod tests {
         let sheets = part("A", 40) + &part("B", 2) + &part("C", 60) + &part("D", 9);
         let xml = body(&(sheets + "<t:named-expressions/>"));
         let whole = copy(&xml, 10_000, 1 << 20).unwrap();
-        let nodes = roxmltree::Document::parse(&whole).unwrap();
+        let nodes = crate::tree::Document::parse(&whole).unwrap();
         let (nodes, all) = (nodes.descendants().count(), rows(&whole));
         let check = |nodes: usize, bytes: usize| {
             let Some(found) = copy(&xml, nodes, bytes) else {
@@ -882,7 +877,7 @@ mod tests {
         for bad in [
             good.replace(
                 "<t:table-row>",
-                "<t:table-row t:number-rows-repeated=\"0\">",
+                "<t:table-row t:number-rows-repeated=\"many\">",
             ),
             good.replace(
                 "<t:table-cell>",

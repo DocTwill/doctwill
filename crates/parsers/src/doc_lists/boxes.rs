@@ -7,7 +7,7 @@ use super::{
     pictures::escher_complete,
     records::{Part, State, long, part, word},
 };
-use crate::ppt_pictures::{FLAGS, FSP, GROUP, HIDDEN, PROPERTIES, SHAPE, properties, records};
+use crate::ppt_pictures::{FLAGS, FSP, GROUP, HIDDEN, SHAPE, properties, records, tables};
 use doctwill_core::Builder;
 use office_oxide::{DocumentIR, ir::Element};
 use std::collections::HashMap;
@@ -110,8 +110,10 @@ fn read(
     let (mut ids, mut numbers) = (HashMap::new(), HashMap::new());
     for (id, number, state) in shapes {
         worst(&mut ids, id, state);
-        // Boxes that continue the text of another one have its number.
-        worst(&mut numbers, number, state);
+        // Boxes that continue the text of another one have its number. So has the same box in the
+        // header of a first page or of the even pages, also where Word does not use that header.
+        let known = numbers.entry(number).or_insert(state);
+        *known = together(*known, state);
     }
     let count = texts.len().checked_sub(4)? / 26;
     let states = (0..count).map(|i| {
@@ -120,10 +122,22 @@ fn read(
         if i + 1 == count || word(entry, 8)? != 0 {
             return Some(State::Deleted);
         }
-        let state = ids.get(&long(entry, 14)?).max(numbers.get(&(i as u32 + 1)));
-        Some(state.copied().unwrap_or_default())
+        let own = ids.get(&long(entry, 14)?).copied();
+        let state = match numbers.get(&(i as u32 + 1)) {
+            Some(&state) => own.map_or(state, |own| together(own, state)),
+            None => own.unwrap_or_default(),
+        };
+        Some(state)
     });
     states.collect()
+}
+
+/// What Word does with a text that two boxes have. One that is not there takes nothing from the other.
+fn together(one: State, other: State) -> State {
+    match (one, other) {
+        (State::Deleted, state) | (state, State::Deleted) => state,
+        _ => one.max(other),
+    }
 }
 
 fn worst(states: &mut HashMap<u32, State>, key: u32, state: State) {
@@ -189,7 +203,7 @@ fn shape(body: &[u8]) -> Option<(u32, u32, State)> {
     let deleted = long(about, 4)? & DELETED != 0;
     let mut state = [State::Shown, State::Deleted][usize::from(deleted)];
     let mut number = 0;
-    let tables = || records(body).filter(|record| PROPERTIES.contains(&record.2));
+    let tables = || tables(body);
     // What is missing may hide the shape.
     if !escher_complete(body) || tables().any(|table| table.3.len() < 6 * usize::from(table.1)) {
         return None;

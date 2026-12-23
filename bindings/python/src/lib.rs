@@ -18,15 +18,17 @@ use doctwill::{
     Answer, BatchOptions, Document, Error, Loader, Recognizer, Records, Rows, Tesseract,
 };
 use loaded::Loaded;
-use pyo3::types::{PyBytes, PyList, PyString};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 use pyo3::{
     create_exception,
-    exceptions::{PyOSError, PyValueError},
+    exceptions::{PyBaseException, PyOSError, PyValueError},
+    intern,
     prelude::*,
 };
 use std::{
     borrow::Cow,
     cell::Cell,
+    collections::HashMap,
     fs::File,
     io::Take,
     path::PathBuf,
@@ -45,6 +47,8 @@ struct Agent {
     model: String,
     markdown: bool,
     client_video: bool,
+    /// How many of its calls may be under way at the same time, as its `max_concurrency` says.
+    at_once: usize,
 }
 impl Agent {
     fn new(py: Python<'_>, obj: Py<PyAny>) -> Self {
@@ -68,7 +72,17 @@ impl Agent {
             .and_then(|v| v.extract::<bool>(py).ok())
             .unwrap_or(true);
         let client_video = text("_execution").as_deref() == Some("client");
+        let at_once = obj
+            .getattr(py, "max_concurrency")
+            .ok()
+            .and_then(|v| v.extract::<usize>(py).ok())
+            // A recognizer that takes a list decides itself how many calls it makes.
+            .unwrap_or_else(|| {
+                let many = obj.getattr(py, "recognize_many");
+                1 + usize::from(many.is_ok_and(|many| many.bind(py).is_callable()))
+            });
         Self {
+            at_once,
             client_video,
             obj,
             identity,
@@ -103,45 +117,117 @@ impl Recognizer for Agent {
                     .obj
                     .bind(py)
                     .call_method1("recognize", (PyBytes::new(py, picture), pages))?;
-                if let Ok(text) = response.extract::<String>() {
-                    return Ok(Answer {
-                        text,
-                        ..Default::default()
-                    });
-                }
-                pythonize::depythonize(&response).map_err(|e| {
-                    let error = PyErr::from(e);
-                    if error.is_instance_of::<pyo3::exceptions::PyException>(py) {
-                        PyValueError::new_err(error.to_string())
-                    } else {
-                        error
-                    }
-                })
+                answered(&response)
             };
-            answer().map_err(|error| {
-                if !error.is_instance_of::<pyo3::exceptions::PyException>(py) {
-                    return doctwill::stop_batch(interrupt(error));
-                }
-                // A wrong setting stops the read with its own sentence; any
-                // other failure is named by its kind only, since provider
-                // messages can carry request details.
-                let value = error.value(py);
-                let setting = value
-                    .getattr("setting")
-                    .and_then(|v| v.is_truthy())
-                    .unwrap_or(false);
-                if setting {
-                    return Error::Option(value.to_string());
-                }
-                let kind = value
-                    .get_type()
-                    .name()
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|_| "an error".into());
-                Error::Invalid(format!("the OCR provider raised {kind}"))
-            })
+            answer().map_err(|error| failed(py, error))
         })
     }
+    fn at_once(&self) -> usize {
+        self.at_once
+    }
+    fn recognize_many(
+        &self,
+        pictures: &[doctwill::PictureRequest],
+    ) -> Vec<Option<doctwill::Result<Answer>>> {
+        // An error that belongs to no picture belongs to the first: its reader ends there.
+        doctwill::before_ocr().map_or_else(
+            |error| vec![Some(Err(error))],
+            |()| {
+                Python::attach(|py| {
+                    if let Err(error) = doctwill::start_ocr() {
+                        return vec![Some(Err(error))];
+                    }
+                    let ask = || -> PyResult<Vec<Bound<'_, PyAny>>> {
+                        py.check_signals()?;
+                        let shown = PyList::empty(py);
+                        for picture in pictures {
+                            let beside = picture.neighbors.iter().map(|v| PyBytes::new(py, v));
+                            let beside = PyList::new(py, beside)?;
+                            shown.append((PyBytes::new(py, picture.picture), beside))?;
+                        }
+                        let together = py.import("doctwill.ocr.together")?;
+                        let answers = together.call_method1("ask", (self.obj.bind(py), shown))?;
+                        answers.try_iter()?.collect()
+                    };
+                    match ask() {
+                        Err(error) => vec![Some(Err(failed(py, error)))],
+                        Ok(answers) => (answers.iter())
+                            .map(|answer| match answer {
+                                none if none.is_none() => None,
+                                error if error.is_instance_of::<PyBaseException>() => {
+                                    Some(Err(failed(py, PyErr::from_value(error.clone()))))
+                                }
+                                answer => Some(answered(answer).map_err(|error| failed(py, error))),
+                            })
+                            .collect(),
+                    }
+                })
+            },
+        )
+    }
+}
+
+/// What a recognizer returned: a text, or a dictionary with `text`.
+fn answered(response: &Bound<'_, PyAny>) -> PyResult<Answer> {
+    if let Ok(text) = response.extract::<String>() {
+        return Ok(Answer {
+            text,
+            ..Default::default()
+        });
+    }
+    pythonize::depythonize(response).map_err(|e| {
+        let error = PyErr::from(e);
+        if error.is_instance_of::<pyo3::exceptions::PyException>(response.py()) {
+            PyValueError::new_err(error.to_string())
+        } else {
+            error
+        }
+    })
+}
+
+/// The texts that a caller gives for pictures, by the id of each.
+fn read_by_caller(texts: &Bound<'_, PyDict>) -> PyResult<HashMap<String, Answer>> {
+    let mut readings = HashMap::with_capacity(texts.len());
+    for (id, text) in texts {
+        let name = id.extract::<String>().unwrap_or_default();
+        // The text of a document names the picture by its file.
+        let name = name.strip_suffix(".png").unwrap_or(&name);
+        if !doctwill::is_picture(name) {
+            return Err(PyValueError::new_err(format!(
+                "readings takes the id of a picture, such as img-3f9c2a81b04d, for each text, not {}.",
+                id.repr()?
+            )));
+        }
+        let answer = answered(&text).map_err(|_| {
+            PyValueError::new_err(format!(
+                "readings takes a string or a dictionary with `text` for {name}."
+            ))
+        })?;
+        readings.insert(name.to_owned(), answer);
+    }
+    Ok(readings)
+}
+
+/// What a recognizer raised. A wrong setting stops the read with its own sentence; any other failure is
+/// named by its kind only, since provider messages can carry request details.
+fn failed(py: Python<'_>, error: PyErr) -> Error {
+    if !error.is_instance_of::<pyo3::exceptions::PyException>(py) {
+        return doctwill::stop_batch(interrupt(error));
+    }
+    let value = error.value(py);
+    let setting = value
+        .getattr("setting")
+        .and_then(|v| v.is_truthy())
+        .unwrap_or(false);
+    if setting {
+        return Error::Option(value.to_string());
+    }
+    let kind = value
+        .get_type()
+        .name()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|_| "an error".into());
+    Error::Invalid(format!("the OCR provider raised {kind}"))
 }
 // A control-flow exception must retain its identity and traceback across the
 // detached Rust parser, including when the callback interrupts an HTTP call.
@@ -317,6 +403,7 @@ type TablePassage = (
     Option<(usize, usize)>,
     Option<(usize, usize)>,
     Option<Vec<(usize, usize)>>,
+    Option<usize>,
 );
 
 /// A parsed file. The Markdown in content and the block offsets refer to the same rendering.
@@ -461,25 +548,49 @@ impl PyDocument {
             .collect();
         view(py, &layout)
     }
-    /// The first block of each table or picture that has a title, with the block of the title and that
-    /// of a short line between the title and its table.
-    fn _titles(&self) -> Vec<(usize, usize, Option<usize>)> {
+    /// The first block of each table or picture that has a title, with the block of the title and those
+    /// of the short lines between the title and its table.
+    fn _titles(&self) -> Vec<(usize, usize, Vec<usize>)> {
+        let lines = |pair: &doctwill::Pair| pair.lines.into_iter().flatten().collect();
         let pairs = self.titles().pairs.iter();
         pairs
-            .map(|pair| (pair.shown, pair.title, pair.line))
+            .map(|pair| (pair.shown, pair.title, lines(pair)))
             .collect()
     }
     /// The block of each picture on a PDF page that has a title, with the block of the title.
     fn _picture_titles(&self, py: Python<'_>) -> Vec<(usize, usize)> {
         py.detach(|| doctwill::picture_titles(&self.0))
     }
-    fn _table_cells(&self, py: Python<'_>, index: usize) -> PyResult<Py<PyAny>> {
-        let table = self
-            .0
-            .tables
-            .get(index)
+    /// The cells of one table, as `tables` gives them. A packet cites each of them, and there are many: the names
+    /// of their fields are made once for all.
+    fn _table_cells(&self, py: Python<'_>, index: usize) -> PyResult<Option<Py<PyList>>> {
+        let table = (self.0.tables.get(index))
             .ok_or_else(|| pyo3::exceptions::PyIndexError::new_err("invalid table index"))?;
-        view(py, &table.cells)
+        let Some(cells) = &table.cells else {
+            return Ok(None);
+        };
+        let given = PyList::empty(py);
+        for cell in cells {
+            let doctwill::TableCell {
+                row,
+                column,
+                rowspan,
+                colspan,
+                text,
+                value,
+            } = cell;
+            let fields = PyDict::new(py);
+            fields.set_item(intern!(py, "row"), row)?;
+            fields.set_item(intern!(py, "column"), column)?;
+            fields.set_item(intern!(py, "rowspan"), rowspan)?;
+            fields.set_item(intern!(py, "colspan"), colspan)?;
+            fields.set_item(intern!(py, "text"), text)?;
+            if let Some(value) = value {
+                fields.set_item(intern!(py, "value"), value)?;
+            }
+            given.append(fields)?;
+        }
+        Ok(Some(given.unbind()))
     }
     /// Structured drawing data, or None. The native inventory can include invisible definitions.
     #[getter]
@@ -552,8 +663,9 @@ impl PyDocument {
     /// Passages of whole rows of one table, with at most `size` tokens, or units of `measure`.
     /// Each comes with the blocks beside the table that it shows, and with its first and last row:
     /// those of the table, and those of the sheet or file. The first and last columns of each range
-    /// that it shows follow, where these are not all columns. With `unit`, the groups of columns of a
-    /// wide table fit in search units of that size. `caption` holds the blocks of the caption and
+    /// that it shows follow, where these are not all columns, and then how many titles and labels stand
+    /// above the text of a part of one row. With `unit`, the groups of columns of a wide table fit in
+    /// search units of that size. `caption` holds the blocks of the caption and
     /// `names` the names of the columns, where the caller knows them. With `lines`, each title above
     /// the rows has a line of its own.
     #[pyo3(signature=(table, size, lead, measure=None, counter=None, *, unit=0, caption=None, names=None, lines=false))]
@@ -634,7 +746,7 @@ impl PyDocument {
                 let ends = ranges.into_iter().map(|range| (range.start + 1, range.end));
                 ends.collect()
             });
-            (piece.text, above, rows, source, columns)
+            (piece.text, above, rows, source, columns, piece.above)
         };
         Ok(pieces.into_iter().map(passage).collect())
     }
@@ -674,7 +786,7 @@ fn options(workers: usize, max_batch_bytes: Option<usize>) -> BatchOptions {
 #[pymethods]
 impl PyLoader {
     #[new]
-    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_workflows=false,include_macro_source=false,include_table_cells=false,ocr=None,video=None,max_video_seconds=None,max_video_calls=32,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
+    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,readings=None,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_workflows=false,include_macro_source=false,include_table_cells=false,ocr=None,video=None,max_video_seconds=None,max_video_calls=32,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html",math="text"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         delimiter: Option<char>,
@@ -688,6 +800,7 @@ impl PyLoader {
         max_media_bytes: Option<usize>,
         max_pixels: Option<u64>,
         extract_images: bool,
+        readings: Option<Bound<'_, PyDict>>,
         image_references: bool,
         estimate_ocr: bool,
         location_markers: bool,
@@ -707,6 +820,7 @@ impl PyLoader {
         timeout: u64,
         encoding: Option<String>,
         table_style: &str,
+        math: &str,
         py: Python<'_>,
     ) -> PyResult<Self> {
         let mut loader = Loader::default();
@@ -716,6 +830,7 @@ impl PyLoader {
             ));
         }
         loader.options.table_style = table_style.parse().map_err(exception)?;
+        loader.options.math = math.parse().map_err(exception)?;
         loader.services.context_pages = context_pages;
         loader.services.cache_dir = cache_dir;
         loader.services.encoding = encoding;
@@ -735,6 +850,9 @@ impl PyLoader {
             } else if !reader.is_none(py) {
                 loader.services.ocr = Some(Arc::new(Agent::new(py, reader)));
             }
+        }
+        if let Some(texts) = readings {
+            loader.services.readings = Some(Arc::new(read_by_caller(&texts)?));
         }
         if let Some(obj) = video {
             let reader = py
@@ -823,25 +941,28 @@ impl PyLoader {
     /// Read bytes with a name hint. A recognized signature takes precedence over the extension.
     fn load_bytes(&self, py: Python<'_>, name: PathBuf, data: &[u8]) -> PyResult<PyDocument> {
         self._admit(data.len())?;
-        py.detach(move || self.0.load_bytes(name, data.to_vec()))
-            .map(PyDocument::new)
+        py.detach(move || self.0.begin_bytes(name, data.to_vec()))
+            .map(|(doc, digest)| PyDocument::new(Loaded::new(doc, digest)))
             .map_err(exception)
     }
     /// The document of a PPTX, PPT or PPS deck or an XLS workbook, and the notes that it leaves
     /// out: those of each shown slide by its number from one, or those of each cell that shows by
-    /// the names of its sheet and of itself.
+    /// the names of its sheet and of itself. Read so, the links on the cells of an XLS or ODS sheet
+    /// give their words alone, as passages have them, also without `notes`.
+    #[pyo3(signature=(name, data, notes=true))]
     #[allow(clippy::type_complexity)]
     fn _noted(
         &self,
         py: Python<'_>,
         name: PathBuf,
         data: &[u8],
+        notes: bool,
     ) -> PyResult<(PyDocument, Vec<(parsed::Place, String)>)> {
         self._admit(data.len())?;
         py.detach(move || {
             self.0
                 .services
-                .noted(&name, data.to_vec().into(), self.0.options)
+                .noted(&name, data.to_vec().into(), self.0.options, notes)
         })
         .map(|(doc, _, notes)| (PyDocument::new(doc), parsed::places(notes)))
         .map_err(exception)
@@ -1212,26 +1333,53 @@ fn _plain_marks<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyStrin
     project(text, doctwill::plain_marks)
 }
 
-/// The same as people type them, `10^3` and `m2`: the form of the text for a search.
+/// The same as people type them, `10^3` and `m2`, also for the characters `³` and `²`: the form of the
+/// text for a search.
 #[pyfunction]
 fn _typed_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
     project(text, doctwill::typed_scripts)
 }
 
-/// The same for a title, where the figures are `³` and `²` already. With `brackets` also for `x^(a)`, to
-/// compare it with a text that may show it.
+/// The same for the characters alone, where a tag is what the file says.
 #[pyfunction]
-fn _typed_title<'py>(
-    text: &Bound<'py, PyString>,
-    brackets: bool,
-) -> PyResult<Bound<'py, PyString>> {
-    project(
-        text,
-        match brackets {
-            true => |text| doctwill::typed_title(text, true),
-            false => |text| doctwill::typed_title(text, false),
-        },
-    )
+fn _typed_signs<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::typed_signs)
+}
+
+/// How many characters of a text take more room typed than as they stand, such as `㎡` for `m2`.
+#[pyfunction]
+fn _costly_signs(text: &str) -> usize {
+    doctwill::costly_signs(text)
+}
+
+/// The text with all of these but the first ones out of the sight of any reader of it.
+#[pyfunction]
+fn _held_signs(text: &str, first: usize) -> String {
+    doctwill::held_signs(text, first)
+}
+
+/// The text with the characters that `_held_signs` took out of sight.
+#[pyfunction]
+fn _released_signs(text: &str) -> String {
+    doctwill::released_signs(text)
+}
+
+/// The same for a title, also for `x^(a)` in it, to compare it with a text that may show it.
+#[pyfunction]
+fn _typed_title<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::typed_title)
+}
+
+/// A text without the signs that no viewer shows, as the native reader leaves them out.
+#[pyfunction]
+fn _cleared<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::cleared)
+}
+
+/// Whether a line names contents, such as `Table of contents`, `Inhalt`, `目次` or `List of figures`.
+#[pyfunction]
+fn _names_contents(line: &str) -> bool {
+    doctwill::names_contents(line)
 }
 
 /// Use the Office reader's alternative text rule on worksheet drawings.
@@ -1386,7 +1534,13 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_plain_scripts, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_marks, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_scripts, m)?)?;
+    m.add_function(wrap_pyfunction!(_typed_signs, m)?)?;
+    m.add_function(wrap_pyfunction!(_costly_signs, m)?)?;
+    m.add_function(wrap_pyfunction!(_held_signs, m)?)?;
+    m.add_function(wrap_pyfunction!(_released_signs, m)?)?;
+    m.add_function(wrap_pyfunction!(_cleared, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_title, m)?)?;
+    m.add_function(wrap_pyfunction!(_names_contents, m)?)?;
     m.add_function(wrap_pyfunction!(written_description, m)?)?;
     m.add_function(wrap_pyfunction!(index_text, m)?)?;
     m.add_function(wrap_pyfunction!(index_rows, m)?)?;
@@ -1406,6 +1560,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(worksheet::xls_package, m)?)?;
     m.add_function(wrap_pyfunction!(worksheet::text_package, m)?)?;
     m.add_function(wrap_pyfunction!(worksheet::unseen, m)?)?;
+    m.add_function(wrap_pyfunction!(worksheet::sheet_names, m)?)?;
     m.add_class::<PyDocument>()?;
     m.add_class::<PyRows>()?;
     m.add_class::<PyRecords>()?;

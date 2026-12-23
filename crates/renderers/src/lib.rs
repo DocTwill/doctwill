@@ -99,10 +99,13 @@ pub fn table_row<'a>(
 
 mod header;
 mod look;
-pub use header::{Beside, Header, counts_item, names_beside};
+pub use header::{
+    Behind, Beside, Head, Header, are_digits, counts_item, fields_beside, form_above, groups_above,
+    heads_above, names_beside, numbers_above,
+};
 pub use look::{Look, Looks, shows};
 
-use doctwill_core::{Document, Error, Merge, Shown, Table, TableStyle, invalid};
+use doctwill_core::{Document, Error, Merge, Shown, Table, TableStyle, invalid, is_amount};
 use std::{borrow::Cow, ops::RangeInclusive};
 
 /// A shared renderer for Office, ruled PDF and worksheet grids. A span may
@@ -187,7 +190,12 @@ impl Grid {
             true => scripts::settled(text).trim().to_owned(),
             false => text.clone(),
         };
-        let fields: Vec<_> = fields.iter().map(settled).collect();
+        // A table of statistics can have a link on each amount, and its address says nothing about that.
+        let named = |text: String| match text.contains("](") {
+            true if is_amount(&marks::words(&text), false) => marks::wordy(&text).into_owned(),
+            _ => text,
+        };
+        let fields: Vec<_> = fields.iter().map(settled).map(named).collect();
         let plain = (fields.iter()).map(|text| marks::words(text).into_owned());
         self.write(out, &fields, &plain.collect::<Vec<_>>(), source)
     }

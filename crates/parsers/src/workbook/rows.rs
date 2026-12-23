@@ -17,7 +17,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     iter, mem,
     ops::Range,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 mod beside;
@@ -344,6 +344,8 @@ struct Frame<'a> {
     /// What the name of each column takes of the limit, and the name of the sheet.
     costs: Vec<usize>,
     cost: usize,
+    /// The names of the columns as they stand with the words to search for, each made once.
+    sought: Vec<OnceLock<String>>,
     /// Whether each value has the name of its column.
     paired: bool,
     /// The merged values that stand in each of their columns.
@@ -434,7 +436,10 @@ pub(super) fn passages<'a, 'm>(
             .map(|i| maker.count(&book.untagged(table.name(i, NAME))) + 1)
             .collect(),
         cost: maker.count(name),
-        paired: !table.headers().is_empty() && table.columns.len() > BY_PLACE,
+        sought: vec![OnceLock::new(); table.columns.len()],
+        paired: !table.headers().is_empty()
+            && table.columns.len() > BY_PLACE
+            && table.body < table.lines.len(),
         placed: match table.headers().is_empty() {
             true if is_grid(table) => Some(0),
             true => spread.merges.first().map(|&(row, _)| row),
@@ -596,9 +601,11 @@ pub(super) fn heading(
     table: &Table<'_>,
     say: fn(&str, usize) -> String,
 ) -> (String, Vec<String>) {
-    let mut titles = Vec::new();
+    let mut titles: Vec<String> = Vec::new();
     let mut head = clip(&table.sheet.name, TITLE);
-    for cell in &table.titles {
+    let mut said: Option<&Cell> = None;
+    for &cell in &table.titles {
+        let label = said.take().filter(|label| label.row == cell.row);
         let title = say(table.sheet.shown(cell), TITLE);
         if title.is_empty() || titles.contains(&title) || head == title {
             continue;
@@ -609,9 +616,21 @@ pub(super) fn heading(
             break;
         }
         // A label and its value stand in one row.
+        let number = label.is_some() && cell.kind == Kind::Number;
+        let label = titles
+            .last_mut()
+            .filter(|label| number && !label.ends_with(':'));
+        if let Some(label) = label {
+            for text in [&mut head, label] {
+                text.push_str(": ");
+                text.push_str(&title);
+            }
+            continue;
+        }
         head.push_str(if head.ends_with(':') { " " } else { " › " });
         head.push_str(&title);
         titles.push(title);
+        said = Some(cell).filter(|cell| cell.kind == Kind::Text);
     }
     (head, titles)
 }
@@ -1239,9 +1258,10 @@ impl<'a> Frame<'a> {
             let about = self.about(&rows[0], under);
             return self.long(maker, group, &about, &rows[0], top);
         }
-        let mut text = match (rows.first(), rows.last()) {
-            (Some(upper), Some(lower)) => self.placed(above, group, upper.row, lower.row),
-            _ => above.to_owned(),
+        let shown = rows.first().zip(rows.last()).map(|(a, b)| (a.row, b.row));
+        let mut text = match shown.or_else(|| self.unfilled()) {
+            Some((upper, lower)) => self.placed(above, group, upper, lower),
+            None => above.to_owned(),
         };
         // Where each row starts.
         let mut starts = Vec::with_capacity(rows.len());
@@ -1366,6 +1386,15 @@ impl<'a> Frame<'a> {
             })
             .collect();
         packet.program = Some(json!({"mode": "static", "executed": false, "formulas": formulas}));
+    }
+
+    /// The first and the last row of the names in a table that nobody has filled in yet.
+    fn unfilled(&self) -> Option<(u32, u32)> {
+        let (header, lines) = (&self.table.header, &self.table.lines);
+        let names = &lines[header.clone()];
+        let ends = names.first().zip(names.last());
+        ends.map(|(a, b)| (a.row, b.row))
+            .filter(|_| header.end == lines.len())
     }
 
     /// The cells stand in the text, so that an answer can name them.
@@ -1542,6 +1571,12 @@ impl<'a> Frame<'a> {
                 place["columns"] = json!(columns);
             }
             evidence.push(place);
+        } else if let Some((upper, lower)) = self.unfilled() {
+            let [first, last] = self.area(group, upper, lower);
+            evidence.push(
+                json!({"id": maker.id(), "sheet": sheet, "range": range(first, last),
+                "table": self.range, "header_rows": header}),
+            );
         }
         let titles = if top.titles {
             table.titles.as_slice()

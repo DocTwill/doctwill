@@ -535,13 +535,16 @@ pub(super) struct Scene {
     pub(super) beside: Option<plus::Beside>,
     /// The height that letters need to be read.
     least: f32,
+    /// The drawing surely stands on a dark ground.
+    dark: bool,
 }
 
 impl Scene {
-    /// Of a drawing that shows a part of this size.
-    pub(super) fn sized(shown: Point) -> Self {
+    /// Of a drawing that shows a part of this size, on a ground that is surely dark or not.
+    pub(super) fn new(shown: Point, dark: bool) -> Self {
         Self {
             least: SMALL * shown.x.max(shown.y),
+            dark,
             ..Self::default()
         }
     }
@@ -574,7 +577,7 @@ impl Scene {
         let mut pieces = Vec::new();
         for run in self.runs {
             // Looking at an area takes little, so a hostile file cannot keep this busy.
-            if visible(&run, &self.areas, &mut budget) == Some(true) {
+            if visible(&run, &self.areas, self.dark, &mut budget) == Some(true) {
                 pieces.push(run.piece);
             } else {
                 hidden.push(run.piece.text);
@@ -589,7 +592,7 @@ impl Scene {
 
 /// Whether every letter of the run stands on another colour and nothing is painted over it.
 /// `None` when the drawing has more areas than can be looked at.
-fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
+fn visible(run: &Run, areas: &[Area], dark: bool, budget: &mut u64) -> Option<bool> {
     let cells = run.body.cells();
     let all = run.body.points(cells, |p| within(ALL, p));
     *budget = budget.checked_sub(areas.len() as u64)?;
@@ -620,8 +623,8 @@ fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
                 break;
             }
         }
-        // White letters do not show on the bare page.
-        if run.ink.iter().all(|v| *v >= 60) {
+        // White letters do not show on the bare page, unless the document puts them on a dark ground.
+        if !dark && run.ink.iter().all(|v| *v >= 60) {
             same = same.or(open.less(other));
         }
         if same.letter() {
@@ -689,6 +692,11 @@ impl Drawing<'_> {
         let Some(colour) = self.brushed() else {
             return;
         };
+        if self.dc.mix != 11 {
+            let whole = |span| self.dc.shows.shows(span) && self.dc.meta.shows(span);
+            self.cuts |= self.clipped && !most.is_some_and(whole);
+            self.filled += 1;
+        }
         match self.dc.mix {
             11 => (),
             1 => self.painted(most, least, Some([0; 3])),
@@ -844,7 +852,7 @@ impl Drawing<'_> {
     fn look_emf(&mut self, k: u32, r: Record<'_>) -> Result<()> {
         match k {
             26 => {
-                self.doubt = true;
+                self.clipped = true;
                 self.shift_clip(r.pair(8)?)?;
             }
             28 => {
@@ -855,7 +863,7 @@ impl Drawing<'_> {
             75 => {
                 let (size, mode) = (r.dword(8)? as usize, r.dword(12)?);
                 if size == 0 {
-                    self.doubt |= mode != 5;
+                    self.clipped |= mode != 5;
                     self.dc.shows = if mode == 5 {
                         Sight::default()
                     } else {
@@ -869,7 +877,7 @@ impl Drawing<'_> {
                             bounds(region.pair(32)?, region.pair(40)?).ok(),
                             Some(self.device),
                         );
-                    self.doubt |= !whole;
+                    self.clipped |= !whole;
                     self.region(region, mode)?;
                 }
             }
@@ -912,10 +920,14 @@ impl Drawing<'_> {
                 }
             }
             67 => {
-                self.doubt = true;
+                let mode = r.dword(8)?;
                 let trace = self.scene.as_mut().map(|s| s.take(None));
-                let (area, hole) = trace.unwrap_or_default().clip();
-                self.dc.shows = self.dc.shows.combined(r.dword(8)?, area, hole);
+                let trace = trace.unwrap_or_default();
+                let rectangle = trace.rectangle().filter(|_| matches!(mode, 1 | 2 | 5));
+                let rectangle = rectangle.and_then(|[l, t, r, b]| Rect::from_ltrb(l, t, r, b));
+                self.clipped |= !self.covers(rectangle, Some(Transform::identity()));
+                let (area, hole) = trace.clip();
+                self.dc.shows = self.dc.shows.combined(mode, area, hole);
             }
             27 => {
                 let to = self.mapped(r.pair(8)?)?;
@@ -1032,7 +1044,7 @@ impl Drawing<'_> {
     fn look_wmf(&mut self, k: u32, r: Record<'_>) -> Result<()> {
         match k {
             0x0220 => {
-                self.doubt = true;
+                self.clipped = true;
                 self.shift_clip(r.reverse(0)?)?;
             }
             0x0149 if r.word(0)? != 0 => self.mirrored(),
@@ -1041,7 +1053,7 @@ impl Drawing<'_> {
                 // Object 0 stands for no region, unless the first object is one.
                 let id = u32::from(r.word(0)?);
                 let none = id == 0 && !matches!(self.objects.get(&0), Some(Object::Region));
-                self.doubt |= !none;
+                self.clipped |= !none;
                 self.dc.shows = if none {
                     Sight::default()
                 } else {
@@ -1119,7 +1131,7 @@ impl Drawing<'_> {
     fn clip_box(&mut self, p: Point, q: Point, hole: bool) -> Result<()> {
         let t = self.matrix()?;
         let whole = !hole && self.covers(bounds(p, q).ok(), Some(t));
-        self.doubt |= !whole;
+        self.clipped |= !whole;
         let found = placed(t, p, q);
         self.dc.shows = if hole {
             self.dc.shows.without(found)
@@ -1493,6 +1505,7 @@ mod tests {
                 along: body.along,
                 length: body.length,
                 height: body.size,
+                exact: true,
             },
             span: body.span().unwrap(),
             body,
@@ -1502,7 +1515,7 @@ mod tests {
             above: before.len(),
         };
         let areas: Vec<Area> = before.into_iter().chain(after).collect();
-        visible(&run, &areas, &mut 1_000_000).unwrap()
+        visible(&run, &areas, false, &mut 1_000_000).unwrap()
     }
 
     fn area(span: Span, colour: [u8; 3]) -> Area {

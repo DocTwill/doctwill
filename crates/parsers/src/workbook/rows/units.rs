@@ -32,45 +32,100 @@ struct Piece {
     column: usize,
 }
 
+/// What a search compares of a row.
+struct Said {
+    /// The words alone, and with the names of their columns where these were asked for.
+    words: [String; 2],
+    /// The filled columns, and whether the words say what they hold.
+    columns: Vec<(usize, bool)>,
+}
+
+/// Adds a cell to the words of a row: the name of its column, if it has one, and its text, if that says
+/// something.
+fn put(words: &mut String, name: &str, text: Option<&str>) {
+    if !words.is_empty() {
+        words.push_str(" | ");
+    }
+    words.push_str(name);
+    if let Some(text) = text {
+        words.push_str(if name.is_empty() { "" } else { ": " });
+        words.push_str(text);
+    }
+}
+
 impl<'a> Frame<'a> {
     /// What a search should compare: titles, column names, labels and words. Plain amounts say
     /// nothing about the subject of a passage, and many of them drown the words that do. Neither do
     /// errors. Years, dates and numbers with a unit stay, as in the tables of other files.
-    fn words(&self, row: &Row<'a>, named: bool) -> String {
-        let mut words = String::new();
+    fn words(&self, row: &Row<'a>, named: bool) -> Said {
+        let mut said = Said {
+            words: Default::default(),
+            columns: Vec::new(),
+        };
         for &(i, cell) in &row.cells {
-            let named = named && i >= self.table.labels && !row.loose;
-            self.say(&mut words, i, cell, named, false);
+            let shown = self.table.sheet.shown(cell);
+            if shown.is_empty() {
+                continue;
+            }
+            let speaks = self.speaks(i, cell);
+            if named {
+                said.columns.push((i, speaks));
+            }
+            if !speaks {
+                continue;
+            }
+            let text = flat(shown);
+            put(&mut said.words[0], "", Some(&text));
+            if named {
+                let beside = i >= self.table.labels && !row.loose;
+                let name = if beside { self.sought(i) } else { "" };
+                put(&mut said.words[1], name, Some(&text));
+            }
         }
-        words
+        said
     }
 
-    /// Adds what one cell says, with the name of its column. With `amounts`, the name of a column
-    /// stands also where its value does not.
-    fn say(&self, words: &mut String, i: usize, cell: &Cell, named: bool, amounts: bool) {
-        let table = self.table;
-        let shown = table.sheet.shown(cell);
+    /// The name of a column beside the words to search for.
+    fn sought(&self, i: usize) -> &str {
+        self.sought[i].get_or_init(|| self.book.typed(self.table.name(i, NAME)))
+    }
+
+    /// Whether the words of a row say what a cell holds. They do for labels, and for all that is no
+    /// amount and no error.
+    fn speaks(&self, i: usize, cell: &Cell) -> bool {
         let amount = match cell.kind {
             Kind::Error | Kind::Missing => true,
-            _ => is_amount(shown, i == 0),
+            _ => is_amount(self.table.sheet.shown(cell), i == 0),
         };
-        let speaks = !amount || i == 0 || i < table.labels;
-        let name = if named {
-            self.book.typed(table.name(i, NAME))
-        } else {
-            String::new()
-        };
-        if shown.is_empty() || !speaks && (!amounts || name.is_empty()) {
-            return;
+        !amount || i == 0 || i < self.table.labels
+    }
+
+    /// The names of the columns that these rows fill, side by side, or of those alone that no words with
+    /// their name beside them come from.
+    fn named(&self, rows: &[(&Row<'a>, &Said)], all: bool) -> String {
+        let mut names = vec![None; self.table.columns.len()];
+        let rows = rows.iter().filter(|(row, _)| !row.loose);
+        for &(i, speaks) in rows.flat_map(|(_, said)| &said.columns) {
+            names[i] = Some(names[i].unwrap_or(false) || speaks && !all);
         }
-        if !words.is_empty() {
-            words.push_str(" | ");
+        let names = names.into_iter().enumerate();
+        let names = names.filter(|&(_, said)| said == Some(false));
+        let names = names
+            .map(|(i, _)| self.sought(i))
+            .filter(|name| !name.is_empty());
+        names.collect::<Vec<_>>().join(" | ")
+    }
+
+    /// What one cell says, with the name of its column. The name stands also where the value does not.
+    fn say(&self, i: usize, cell: &Cell, named: bool) -> String {
+        let mut words = String::new();
+        let shown = self.table.sheet.shown(cell);
+        if !shown.is_empty() {
+            let text = self.speaks(i, cell).then(|| flat(shown));
+            let name = if named { self.sought(i) } else { "" };
+            put(&mut words, name, text.as_deref());
         }
-        words.push_str(&name);
-        if speaks {
-            words.push_str(if name.is_empty() { "" } else { ": " });
-            words.push_str(&flat(shown));
-        }
+        words
     }
 
     /// What a row stands under: the titles, and the labels that are merged down to it and that its words
@@ -188,34 +243,44 @@ impl<'a> Frame<'a> {
             units = maker.units(text, &self.head, &[(text[place.clone()].to_owned(), place)]);
             lead = None;
         }
-        let end = |open: Open, rows: &[Row<'a>]| {
-            let area = self.area(group, rows[0].row, rows[rows.len() - 1].row);
+        let mut said = Vec::with_capacity(rows.len());
+        for row in rows {
+            let own = self.words(row, brief.is_none());
+            let [plain, named] = &own.words;
+            if !plain.is_empty() {
+                index.push('\n');
+                index.push_str(plain);
+            }
+            let words = if brief.is_some() { plain } else { named };
+            let cost = [maker.line(words), row.cost];
+            said.push((own, cost));
+        }
+        let named = |from: usize, upto: usize, all: bool| {
+            let said = said[from..upto].iter().map(|(own, _)| own);
+            let rows: Vec<_> = rows[from..upto].iter().zip(said).collect();
+            self.named(&rows, all)
+        };
+        // Where no line above its rows names the columns, a unit says the names of its amounts as well.
+        let end = |mut open: Open, from: usize, upto: usize| {
+            if brief.is_none() {
+                maker.name(&mut open, &named(from, upto, false));
+            }
+            let area = self.area(group, rows[from].row, rows[upto - 1].row);
             Some(Unit {
                 area: Some(area),
                 ..open.end()?
             })
         };
-        let mut said = Vec::with_capacity(rows.len());
-        for row in rows {
-            let plain = self.words(row, false);
-            if !plain.is_empty() {
-                index.push('\n');
-                index.push_str(&plain);
-            }
-            let words = match brief {
-                Some(_) => plain,
-                None => self.words(row, true),
-            };
-            let cost = [maker.line(&words), row.cost];
-            said.push((words, cost));
+        if self.paired && names != self.names(group) {
+            maker.add_names(&mut index, &named(0, rows.len(), true), usize::MAX);
         }
         // The unit at hand and its first row.
         let mut open: Option<(Open, usize)> = None;
         // The end of the rows that go together, as a question and its answers do.
         let mut together = 0;
         for (n, (row, &start)) in rows.iter().zip(starts).enumerate() {
-            let (words, cost) = &said[n];
-            let cost = *cost;
+            let (own, cost) = &said[n];
+            let (words, cost) = (&own.words[usize::from(brief.is_none())], *cost);
             let mut all = cost;
             if n >= together {
                 together = self.together(rows, n, under);
@@ -224,7 +289,7 @@ impl<'a> Frame<'a> {
             }
             let full = |open: &Open| !maker.takes(open, cost) || maker.stops(open, all);
             if let Some((open, from)) = open.take_if(|(open, _)| full(open)) {
-                units.extend(end(open, &rows[from..n]));
+                units.extend(end(open, from, n));
             }
             let lead = lead.take();
             let (unit, _) = open.get_or_insert_with(|| {
@@ -247,7 +312,7 @@ impl<'a> Frame<'a> {
             }
         }
         if let Some((open, from)) = open {
-            units.extend(end(open, &rows[from..]));
+            units.extend(end(open, from, rows.len()));
         }
         (index, units)
     }
@@ -357,7 +422,7 @@ impl<'a> Frame<'a> {
             if let Ok(at) = row.cells.binary_search_by_key(&column, |&(i, _)| i) {
                 let cell = row.cells[at].1;
                 if column >= labels || table.sheet.plain(cell).len() > REPEAT {
-                    self.say(&mut words, column, cell, !row.loose, true);
+                    words = self.say(column, cell, !row.loose);
                 }
             }
             let span = place.start..end;

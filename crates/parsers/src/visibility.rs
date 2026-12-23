@@ -1,17 +1,17 @@
 //! Calamine exposes cell values but not hidden row and column flags.
 //! Resolve worksheet parts by relationship id, then stream the visibility attributes.
+use crate::tree::Node;
 use crate::{
     bands::{DIGIT, LINE, MAX_COLUMNS},
     spreadsheet::{area, position},
     usual::{self, Group, Kind, Miss, Window},
 };
 use calamine::Dimensions;
-use doctwill_core::{Builder, Result, invalid, scripts::Script};
+use doctwill_core::{Builder, Document, Result, invalid, scripts::Script};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
 };
-use roxmltree::Node;
 use std::{
     collections::{HashMap, HashSet},
     io::{BufRead, Cursor, Read, Seek},
@@ -48,6 +48,64 @@ impl Objects {
     }
 }
 
+/// Columns of a sheet, a bit for each. An entry of a few letters can name all of them.
+#[derive(Default)]
+pub(crate) struct Columns(Vec<u64>);
+
+impl Columns {
+    fn add(&mut self, columns: std::ops::Range<u32>) {
+        let end = columns.end.min(MAX_COLUMNS) as usize;
+        let start = columns.start as usize;
+        if start >= end {
+            return;
+        }
+        let words = start / 64..(end - 1) / 64 + 1;
+        if self.0.len() < words.end {
+            self.0.resize(words.end, 0);
+        }
+        for word in words {
+            // The columns of this word in front of the first one and behind the last one stay.
+            let (from, to) = (start.max(64 * word), end.min(64 * word + 64));
+            self.0[word] |= u64::MAX >> (64 - (to - from)) << (from - 64 * word);
+        }
+    }
+
+    /// All that these are not.
+    fn others(&self) -> Self {
+        let words = self.0.iter().map(|word| !word);
+        let words = words.chain(std::iter::repeat(u64::MAX));
+        Self(words.take(MAX_COLUMNS.div_ceil(64) as usize).collect())
+    }
+
+    fn join(&mut self, others: &Self) {
+        if self.0.len() < others.0.len() {
+            self.0.resize(others.0.len(), 0);
+        }
+        self.0.iter_mut().zip(&others.0).for_each(|(a, b)| *a |= b);
+    }
+
+    pub fn contains(&self, column: u32) -> bool {
+        let word = self.0.get(column as usize / 64);
+        word.is_some_and(|word| word >> (column % 64) & 1 == 1)
+    }
+
+    /// In ascending order.
+    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        let words = (0..).step_by(64).zip(&self.0);
+        words
+            .filter(|(_, word)| **word != 0)
+            .flat_map(|(from, word)| {
+                let set = (0..64).filter(move |bit| word >> bit & 1 == 1);
+                set.map(move |bit| from + bit)
+            })
+    }
+
+    /// The bytes that they take.
+    pub fn size(&self) -> usize {
+        self.0.capacity() * size_of::<u64>()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Hidden {
     pub part: String,
@@ -55,9 +113,11 @@ pub(crate) struct Hidden {
     pub code_name: Option<String>,
     pub rich: Vec<(usize, u32, u32)>,
     pub rows: HashSet<u32>,
-    pub columns: HashSet<u32>,
+    pub columns: Columns,
     /// How many columns the entries of the hidden ones have named in all.
     named: u32,
+    /// The columns of the entries that show.
+    open: Vec<std::ops::Range<u32>>,
     /// Rows and columns that show and are thinner than `bands::LINE`, in points.
     low: HashMap<u32, f32>,
     narrow: HashMap<u32, f32>,
@@ -85,6 +145,8 @@ pub(crate) struct Hidden {
     pub frozen: u32,
     /// The part after the cells: filters, validation, controls and links to other parts.
     pub rest: String,
+    /// The relations of a sheet that has links in that part
+    pub relations: String,
     /// What follows the cells is too long to keep.
     pub cut: bool,
     /// The member ended with an unfinished worksheet, or the tail
@@ -118,9 +180,24 @@ impl Hidden {
     pub(super) fn hide_columns(&mut self, columns: std::ops::Range<u32>) {
         self.named = self.named.saturating_add(columns.end - columns.start);
         match self.named <= 64 * MAX_COLUMNS {
-            true => self.columns.extend(columns),
+            true => self.columns.add(columns),
             false => self.unclear = true,
         }
+    }
+
+    /// Keeps the columns of one entry that shows. A sound file has no more entries than columns.
+    pub(super) fn show_columns(&mut self, columns: std::ops::Range<u32>) {
+        let known = !columns.is_empty() && columns.end <= MAX_COLUMNS;
+        if known && self.open.len() < MAX_COLUMNS as usize {
+            self.open.push(columns);
+        }
+    }
+
+    /// Hides each column without an entry that shows, in a sheet whose usual width is none.
+    pub(super) fn hide_other_columns(&mut self) {
+        let mut open = Columns::default();
+        self.open.drain(..).for_each(|columns| open.add(columns));
+        self.columns.join(&open.others());
     }
 
     /// Takes in what a cell of the usual form says. `row` is the number of the row that it stands in,
@@ -152,11 +229,9 @@ impl Hidden {
     }
     /// Hidden rows and hidden columns, each in ascending order.
     pub fn sorted(&self) -> [Vec<u32>; 2] {
-        [&self.rows, &self.columns].map(|lines| {
-            let mut lines: Vec<_> = lines.iter().copied().collect();
-            lines.sort_unstable();
-            lines
-        })
+        let mut rows: Vec<_> = self.rows.iter().copied().collect();
+        rows.sort_unstable();
+        [rows, self.columns.iter().collect()]
     }
     /// The row behind the absent ones that this one is among.
     fn absent(&self, row: u32) -> Option<u32> {
@@ -165,7 +240,7 @@ impl Hidden {
         (from <= row).then_some(end)
     }
     pub fn contains(&self, row: u32, col: u32) -> bool {
-        self.away(row) || self.columns.contains(&col)
+        self.away(row) || self.columns.contains(col)
     }
 
     /// Whether a row is hidden, or nothing tells that it is not.
@@ -250,7 +325,7 @@ impl super::bands::Hiding for Hidden {
         self.away(row) || self.absent(row).is_some()
     }
     fn column(&self, column: u32) -> bool {
-        self.unclear || self.columns.contains(&column)
+        self.unclear || self.columns.contains(column)
     }
     fn behind(&self, row: u32) -> u32 {
         match self.unclear || self.end.is_some_and(|end| row >= end) {
@@ -842,6 +917,8 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
     let mut before = 0u32;
     let mut inside = false;
     let mut folded = false;
+    // A column without an entry of its own has the usual width, and that is none.
+    let mut bare = false;
     let mut value = Value::default();
     // The cell that has begun, unless its row is hidden: its place and its style.
     let mut begun = None;
@@ -1021,24 +1098,33 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                         }
                         _ => hidden.unclear = true,
                     }
-                } else if let Some(size) = line.size {
+                } else if !is_row || line.size.is_some() {
                     let room = MAX_COLUMNS as usize - hidden.narrow.len();
                     match (first, number(line.last)) {
-                        _ if is_row && size < LINE && row > 0 => {
-                            hidden.low.insert(row - 1, size);
+                        _ if is_row => {
+                            if let Some(size) = line.size.filter(|size| *size < LINE && row > 0) {
+                                hidden.low.insert(row - 1, size);
+                            }
                         }
-                        (Some(min), Some(max)) if !is_row && size * DIGIT < LINE => {
-                            let columns = (min.max(1) - 1..max.min(MAX_COLUMNS)).take(room);
-                            hidden.narrow.extend(columns.map(|c| (c, size * DIGIT)));
+                        (Some(min), Some(max)) if min <= max => {
+                            let columns = min.max(1) - 1..max.min(MAX_COLUMNS);
+                            let points = line.size.map(|size| size * DIGIT);
+                            if let Some(points) = points.filter(|points| *points < LINE) {
+                                let columns = columns.clone().take(room);
+                                hidden.narrow.extend(columns.map(|c| (c, points)));
+                            }
+                            hidden.show_columns(columns);
                         }
                         _ => (),
                     }
                 }
             }
-            // Then a row without an entry of its own does not show.
+            // Then a row or a column without an entry of its own does not show.
             "sheetFormatPr" => {
                 let zero = tag.try_get_attribute("zeroHeight").map_err(invalid)?;
                 folded = zero.is_some_and(|a| truth(&a.value) == Some(true));
+                let width = tag.try_get_attribute("defaultColWidth").map_err(invalid)?;
+                bare = width.is_some_and(|a| a.value.trim().parse::<f64>() == Ok(0.0));
             }
             // The bounds of a sheet are a hint. Each cell says itself where it stands, so bounds
             // that cannot be read, such as `A:C` or none at all, cost nothing.
@@ -1078,6 +1164,10 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
             }
         }
     }
+    if bare {
+        hidden.hide_other_columns();
+    }
+    hidden.open = Vec::new();
     hidden.frames.end_row();
     let end = xml.buffer_position() as usize + mark;
     hidden.cells = cells.map(|(begin, prefix)| Usual {
@@ -1174,6 +1264,10 @@ pub(super) struct WorksheetIndex {
     pub shared_part: Option<String>,
     /// Visible sheets whose complete stream did not match the directory.
     pub damaged: Vec<String>,
+    /// Visible sheets whose cells are those of one before them.
+    pub again: Vec<String>,
+    /// The list of a workbook in which some sheets have no name of their own.
+    pub names: Option<Names>,
     pub repaired: Option<Vec<u8>>,
     /// Whether workbook sheet visibility flags or worksheet dimensions were normalized.
     pub metadata_repaired: bool,
@@ -1185,15 +1279,90 @@ pub(super) struct WorksheetIndex {
     pub unsure: bool,
 }
 
+/// The list of a workbook with a name of its own for each sheet.
+pub(super) struct Names {
+    main: String,
+    /// The new names of sheets that show.
+    new: Vec<String>,
+}
+
+impl Names {
+    /// The workbook with this list.
+    pub fn copy<R: Read + Seek>(&self, zip: ZipArchive<R>) -> Result<Vec<u8>> {
+        let as_it_is = |_: &str, part: String| Ok(part);
+        rewrite(zip, Some(&self.main), &HashSet::new(), as_it_is)
+    }
+    pub fn warning(&self) -> Option<String> {
+        named_anew(&self.new)
+    }
+}
+
+fn named_anew(names: &[String]) -> Option<String> {
+    let first = names.first()?;
+    Some(match names.len() {
+        1 => {
+            format!("Gave a sheet the name {first}, because the workbook gives it none of its own.")
+        }
+        n => format!(
+            "Gave {n} sheets names such as {first}, because the workbook gives them none of their own."
+        ),
+    })
+}
+
+/// Gives each sheet a name that no other has, by which all passes find what it holds and hides. None
+/// is empty. Those that show keep theirs before the hidden ones.
+pub(crate) fn tell_apart(mut sheets: Vec<(&mut String, bool)>) {
+    // Excel compares names without regard to capitals.
+    let taken = sheets.iter().map(|(name, _)| name.to_lowercase());
+    let taken: HashSet<_> = taken.collect();
+    let mut order: Vec<_> = (0..sheets.len()).collect();
+    order.sort_by_key(|&at| !sheets[at].1);
+    let mut used = HashSet::new();
+    let mut next: HashMap<String, usize> = HashMap::new();
+    for at in order {
+        let name = &mut *sheets[at].0;
+        if name.is_empty() {
+            *name = format!("Sheet{}", at + 1);
+        } else if used.insert(name.to_lowercase()) {
+            continue;
+        }
+        let base = name.clone();
+        let more = next.entry(base.to_lowercase()).or_insert(2);
+        while taken.contains(&name.to_lowercase()) || !used.insert(name.to_lowercase()) {
+            *name = format!("{base}_{more}");
+            *more += 1;
+        }
+    }
+}
+
+/// The same for a reader with a list of its own: the names, and a warning about the new ones.
+/// `sheets` are the names and the states in the list.
+pub fn sheet_names(sheets: Vec<(String, String)>) -> (Vec<String>, Option<String>) {
+    let shows = |state: &String| !away(Some(state));
+    let (mut names, states): (Vec<_>, Vec<_>) = sheets.into_iter().unzip();
+    let old = names.clone();
+    tell_apart(names.iter_mut().zip(states.iter().map(shows)).collect());
+    let new = names.iter().zip(&old).zip(&states);
+    let new = new.filter(|((new, old), state)| new != old && shows(state));
+    let new: Vec<_> = new.map(|((new, _), _)| new.clone()).collect();
+    let warning = named_anew(&new);
+    (names, warning)
+}
+
 /// Count content that the file hides and the reader leaves out, in the
 /// metadata field `hidden_content`, by kind: sheets, rows, columns, cells,
-/// formulas, slides, shapes, tables or text. It holds counts only, never a
-/// name or a value of what is hidden, and it is absent when nothing is.
+/// formulas, slides, shapes, tables, text or characters. It holds counts only,
+/// never a name or a value of what is hidden, and it is absent when nothing is.
 pub(crate) fn left_out(out: &mut Builder, kind: &str, count: usize) {
+    withheld(&mut out.doc, kind, count);
+}
+
+/// The same for a document that is written already.
+pub(crate) fn withheld(doc: &mut Document, kind: &str, count: usize) {
     if count == 0 {
         return;
     }
-    let fields = &mut out.doc.metadata.fields;
+    let fields = &mut doc.metadata.fields;
     let field = fields
         .entry("hidden_content".to_owned())
         .or_insert_with(|| serde_json::Value::Object(Default::default()));
@@ -1202,6 +1371,17 @@ pub(crate) fn left_out(out: &mut Builder, kind: &str, count: usize) {
         let sum = before.unwrap_or(0).saturating_add(count as u64);
         counts.insert(kind.to_owned(), sum.into());
     }
+}
+
+/// A text with others in these places of it.
+fn spliced(text: &str, edits: &[(std::ops::Range<usize>, String)]) -> String {
+    let (mut all, mut from) = (String::with_capacity(text.len()), 0);
+    for (place, new) in edits {
+        all.push_str(&text[from..place.start]);
+        all.push_str(new);
+        from = place.end;
+    }
+    all + &text[from..]
 }
 
 /// The index of a workbook. One whose index is beyond the bounds of a tree is
@@ -1245,13 +1425,24 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
     let mut dimensions = HashMap::new();
     let mut damaged = Vec::new();
     let (mut hidden, mut kept, mut guessed) = (0, 0, false);
-    let mut names = HashSet::new();
-    let mut twice = HashSet::new();
-    for sheet in doc.descendants().filter(|n| n.tag_name().name() == "sheet") {
-        if let Some(name) = sheet.attribute("name")
-            && !names.insert(name)
-        {
-            twice.insert(name);
+    let sheets: Vec<_> = doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "sheet")
+        .collect();
+    let own = |sheet: &Node| sheet.attribute("name").unwrap_or_default().to_owned();
+    let mut names: Vec<_> = sheets.iter().map(own).collect();
+    let shows = sheets.iter().map(|sheet| !away(sheet.attribute("state")));
+    tell_apart(names.iter_mut().zip(shows).collect());
+    let (mut name_edits, mut anew) = (Vec::new(), Vec::new());
+    // A part is one sheet, however many entries name it. A small file could name a large one so often
+    // that nobody could wait for the end.
+    let (mut read, mut again) = (HashSet::new(), Vec::new());
+    for (sheet, name) in sheets.into_iter().zip(names) {
+        let own = sheet.attribute_node("name");
+        let renamed = own.filter(|own| own.value() != name);
+        if let Some(own) = renamed {
+            let new = quick_xml::escape::escape(&name).into_owned();
+            name_edits.push((own.range_value(), new));
         }
         let state = sheet.attribute_node("state");
         let away = away(state.map(|state| state.value()));
@@ -1260,15 +1451,15 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
         {
             guessed |= away;
             let known = if away { "hidden" } else { "visible" };
-            state_edits.push((state.range_value(), known));
+            state_edits.push((state.range_value(), known.to_owned()));
         }
         if away {
             hidden += 1;
             continue;
         }
-        let name = sheet
-            .attribute("name")
-            .ok_or_else(|| invalid("sheet without name"))?;
+        if own.is_none() {
+            return Err(invalid("sheet without name"));
+        }
         let Some(id) = crate::office::names::relationship(sheet, "id").filter(|id| !id.is_empty())
         else {
             // Keep its original index. Only the private copy used by
@@ -1282,6 +1473,13 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
             Some(full) => full.to_owned(),
             None => format!("xl/{}", path.trim_start_matches("./")),
         };
+        if !read.insert(part.to_ascii_lowercase()) {
+            again.push(name);
+            continue;
+        }
+        if renamed.is_some() {
+            anew.push(name.clone());
+        }
         // ZIP checks the CRC on the read after the last byte. A Take of
         // exactly the declared length reports EOF without that final read,
         // letting a corrupt but syntactically valid number reach the reader.
@@ -1300,7 +1498,7 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
         }) {
             Ok(info) => info,
             Err(doctwill_core::Error::Io(_)) => {
-                damaged.push(name.to_owned());
+                damaged.push(name);
                 continue;
             }
             Err(error) => return Err(error),
@@ -1319,13 +1517,19 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
             .filter(|rels_part| crate::sheet_media::find(&archive, rels_part).is_some())
             .is_some_and(
                 |rels_part| match crate::tree::text(&mut archive, &rels_part) {
-                    Ok(xml) => xml.contains("/comments") || xml.contains("/threadedComment"),
+                    Ok(xml) => {
+                        let notes = xml.contains("/comments") || xml.contains("/threadedComment");
+                        if crate::sheet_links::names_links(&info.rest) {
+                            info.relations = xml;
+                        }
+                        notes
+                    }
                     Err(_) => info.cut || info.rest.contains("legacyDrawing"),
                 },
             );
         info.part = part;
         info.objects = objects;
-        result.insert(name.to_owned(), info);
+        result.insert(name, info);
     }
     if !damaged.is_empty() && result.is_empty() {
         return Err(invalid(
@@ -1347,19 +1551,7 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
     let repaired = if !metadata_repaired && rich_parts.is_empty() {
         None
     } else {
-        let wb_xml = if state_edits.is_empty() {
-            None
-        } else {
-            let mut xml = String::new();
-            let mut pos = 0;
-            for (span, state) in state_edits {
-                xml.push_str(&workbook[pos..span.start]);
-                xml.push_str(state);
-                pos = span.end;
-            }
-            xml.push_str(&workbook[pos..]);
-            Some(xml)
-        };
+        let wb_xml = (!state_edits.is_empty()).then(|| spliced(&workbook, &state_edits));
         let shared_name = shared_part.clone();
         let edit = |part: &str, mut xml: String| {
             if let Some(span) = dimensions.get(part) {
@@ -1394,16 +1586,16 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
         }
         Some(rewrite(archive, wb_xml.as_deref(), &parts, edit)?)
     };
-    // Two sheets with one name cannot be told apart by it.
-    for name in twice {
-        if let Some(info) = result.get_mut(name) {
-            info.cells = None;
-        }
-    }
+    let names = (!name_edits.is_empty()).then(|| Names {
+        main: spliced(&workbook, &name_edits),
+        new: anew,
+    });
     Ok(WorksheetIndex {
         sheets: result,
         shared_part,
         damaged,
+        again,
+        names,
         repaired,
         metadata_repaired,
         hidden,
@@ -1590,6 +1782,37 @@ mod tests {
     }
 
     #[test]
+    fn each_sheet_gets_a_name_of_its_own() {
+        for (old, new) in [
+            ("A B C", "A B C"),
+            ("A A A", "A A_2 A_3"),
+            // A name that the file gives stays with its sheet, and capitals make no other name.
+            ("A A A_2 a", "A A_3 A_2 a_4"),
+            // The sheet that shows keeps the name.
+            ("-A -A A", "-A_2 -A_3 A"),
+            ("-A B -B A", "-A_2 B -B_2 A"),
+            ("+ + Sheet1", "+Sheet1_2 +Sheet2 Sheet1"),
+        ] {
+            let list = old.split(' ').map(|name| match name.strip_prefix('-') {
+                Some(name) => (name.to_owned(), "hidden".to_owned()),
+                None => (name.trim_matches('+').to_owned(), String::new()),
+            });
+            let (names, warning) = sheet_names(list.collect());
+            let new = new.split(' ').map(|name| name.trim_matches(['-', '+']));
+            assert_eq!(names, new.collect::<Vec<_>>());
+            let hidden = old.starts_with('-');
+            assert_eq!(
+                warning.is_some(),
+                !hidden && names.join(" ") != old,
+                "{old}"
+            );
+        }
+        let (_, warning) = sheet_names(vec![("A".into(), String::new()); 3]);
+        let warning = warning.unwrap();
+        assert!(warning.starts_with("Gave 2 sheets names such as A_2, because"));
+    }
+
+    #[test]
     fn lines_without_a_size_do_not_show() {
         let sheet = scan(
             &br#"<worksheet><cols><col min="1" max="1" width="9.1"/><col min="2" max="3" width="0"/>
@@ -1665,6 +1888,78 @@ mod tests {
         .unwrap();
         assert_eq!(sheet.sorted(), [vec![1, 2], vec![4]]);
         assert!(!sheet.guessed && !sheet.unclear);
+    }
+
+    #[test]
+    fn a_set_of_columns_holds_what_was_added() {
+        let ends = [
+            0, 1, 2, 63, 64, 65, 127, 128, 200, 16_320, 16_383, 16_384, 16_385,
+        ];
+        for start in ends {
+            for end in ends {
+                let mut columns = Columns::default();
+                columns.add(70..72);
+                columns.add(start..end);
+                let expected = |column: &u32| {
+                    (70..72).contains(column)
+                        || (start..end).contains(column) && *column < MAX_COLUMNS
+                };
+                let all: Vec<u32> = (0..MAX_COLUMNS).filter(expected).collect();
+                assert_eq!(columns.iter().collect::<Vec<_>>(), all, "{start}..{end}");
+                assert!(!columns.contains(MAX_COLUMNS) && !columns.contains(u32::MAX));
+                let others: Vec<u32> = columns.others().iter().collect();
+                assert_eq!(all.len() + others.len(), MAX_COLUMNS as usize);
+                assert!(others.iter().all(|column| !expected(column)));
+                assert!(columns.size() <= 4096);
+                columns.join(&columns.others());
+                assert_eq!(columns.iter().count(), MAX_COLUMNS as usize);
+            }
+        }
+        // Whoever names the wrong places gets no large list.
+        let mut far = Columns::default();
+        far.add(4_000_000_000..4_000_000_005);
+        assert_eq!((far.iter().count(), far.size()), (0, 0));
+    }
+
+    #[test]
+    fn a_column_of_no_usual_width_shows_only_by_an_entry_of_its_own() {
+        let closed = |format: &str, columns: &str| {
+            let xml = format!("<x><sheetFormatPr {format}/><cols>{columns}</cols><sheetData/></x>");
+            let sheet = scan(xml.as_bytes()).unwrap();
+            assert!(!sheet.unclear && !sheet.guessed && sheet.open.is_empty());
+            let columns: Vec<_> = (0..9).filter(|&c| sheet.contains(0, c)).collect();
+            assert_eq!(
+                sheet.contains(0, MAX_COLUMNS - 1),
+                columns.contains(&8),
+                "{xml}"
+            );
+            columns
+        };
+        let entries = r#"<col min="1" max="2" width="12"/><col min="4" max="4" width="0.4"/>
+            <col min="6" max="7" width="9" hidden="1"/>"#;
+        for zero in ["0", "0.0", " 0 "] {
+            let format = format!(r#"defaultColWidth="{zero}" zeroHeight="0""#);
+            assert_eq!(closed(&format, entries), [2, 4, 5, 6, 7, 8]);
+            assert_eq!(closed(&format, ""), (0..9).collect::<Vec<_>>());
+            let all = r#"<col min="1" max="16384" width="9"/>"#;
+            assert_eq!(closed(&format, all), Vec::<u32>::new());
+        }
+        // Any other width shows, and so does a sheet that states none.
+        for format in [
+            "",
+            r#"defaultColWidth="0.1""#,
+            r#"defaultColWidth="9""#,
+            r#"baseColWidth="0""#,
+        ] {
+            assert_eq!(closed(format, entries), [5, 6]);
+        }
+        // Nobody writes more entries than there are columns. The ones behind them prove nothing.
+        let many = r#"<col min="1" max="1" width="9"/>"#.repeat(16_384);
+        let more = many + r#"<col min="2" max="2" width="9"/>"#;
+        assert_eq!(
+            closed(r#"defaultColWidth="0""#, &more),
+            [1, 2, 3, 4, 5, 6, 7, 8]
+        );
     }
 
     #[test]
@@ -1793,11 +2088,11 @@ mod tests {
 
     #[test]
     fn a_stretch_is_covered_when_all_its_rows_or_all_its_columns_are_hidden() {
-        let hidden = Hidden {
+        let mut hidden = Hidden {
             rows: [4, 5, 9, 10, 11].into(),
-            columns: [3].into(),
             ..Default::default()
         };
+        hidden.hide_columns(3..4);
         let folds = hidden.folds();
         for rows in [[4, 5], [5, 5], [9, 11]] {
             assert!(folds.cover(rows, [0, 0]), "{rows:?}");
@@ -1851,7 +2146,7 @@ mod tests {
                 true,
             ),
         ] {
-            let doc = roxmltree::Document::parse(xml).unwrap();
+            let doc = crate::tree::Document::parse(xml).unwrap();
             let (objects, clear) = Objects::of(doc.root_element());
             let hidden = Hidden {
                 objects,
@@ -1868,7 +2163,7 @@ mod tests {
     #[test]
     fn a_shape_is_hidden_by_its_properties_its_style_or_its_group() {
         let hidden = |xml: &str| {
-            let doc = roxmltree::Document::parse(xml).unwrap();
+            let doc = crate::tree::Document::parse(xml).unwrap();
             let shape = doc.descendants().find(|n| n.has_tag_name("here"));
             hides(shape.unwrap())
         };

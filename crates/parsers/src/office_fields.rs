@@ -8,6 +8,8 @@ use memchr::memmem;
 use std::ops::Range;
 
 const MAX_DEPTH: usize = 32;
+/// How many brackets without an end are looked for in one code. Each look goes on to the end of it.
+const MAX_OPEN: usize = 64;
 
 /// The edits that take out what stands in the code of the fields of a DOCX part. A field in the code
 /// of another one has a result there, which Word does not show either: `{ IF { MERGEFIELD State } =
@@ -77,6 +79,117 @@ pub(super) fn codes(xml: &str) -> Edits {
         last = mark;
     }
     edits
+}
+
+/// The edits that take the address from each link field with another link in it. The shared reader makes
+/// one run of the inner link and forgets how its letters look, so that hidden words came out. A click
+/// follows the inner one.
+pub(super) fn outer_links(xml: &str) -> Edits {
+    const TAG: &str = "<w:fldChar ";
+    #[derive(Default)]
+    struct Field {
+        /// The parts of its code. Mostly there is one, and more where other fields stand in it.
+        code: Range<usize>,
+        more: Vec<Range<usize>>,
+        /// Where its result begins.
+        result: Option<usize>,
+        /// There is a link in its result.
+        holds: bool,
+    }
+    let bytes = xml.as_bytes();
+    let mut edits = Edits::new();
+    let mut fields: Vec<Field> = Vec::new();
+    let texts = memmem::Finder::new("<w:instrText");
+    // The other links, by their places. They are looked for with the first field that ends.
+    let (mut links, mut from) = (None, 0);
+    for at in memmem::find_iter(bytes, TAG) {
+        let Some(end) = xml[at..].find('>').map(|end| at + end + 1) else {
+            break;
+        };
+        let part = std::mem::replace(&mut from, end)..at;
+        if let Some(field) = fields.last_mut().filter(|field| field.result.is_none()) {
+            match field.code.is_empty() {
+                true => field.code = part,
+                false => field.more.push(part),
+            }
+        }
+        match value(&xml[at + TAG.len()..end], "w:fldCharType") {
+            Some("begin") => fields.push(Field::default()),
+            Some("separate") => {
+                if let Some(field) = fields.last_mut() {
+                    field.result.get_or_insert(end);
+                }
+            }
+            Some("end") => {
+                let Some(field) = fields.pop() else {
+                    continue;
+                };
+                let Some(result) = field.result else {
+                    continue;
+                };
+                let links = links.get_or_insert_with(|| other_links(xml));
+                let first = links.partition_point(|link| *link < result);
+                let holds = field.holds || links.get(first).is_some_and(|link| *link < at);
+                let outer = fields.last_mut().filter(|outer| outer.result.is_some());
+                // Most fields hold no link and stand in no other.
+                if !holds && outer.is_none() {
+                    continue;
+                }
+                let code: Vec<_> = std::iter::once(&field.code)
+                    .chain(&field.more)
+                    .flat_map(|part| instructions(xml, &texts, part.clone()))
+                    .collect();
+                let words = code.iter().map(|part| &xml[part.clone()]);
+                let link = is_link(&words.collect::<String>());
+                if let Some(outer) = outer {
+                    outer.holds |= link || holds;
+                }
+                if link && holds {
+                    edits.extend(code.into_iter().map(|part| (part, String::new())));
+                }
+            }
+            // Nobody knows what this one does to the fields around it.
+            _ => fields.clear(),
+        }
+    }
+    edits
+}
+
+/// Where the links begin that are no fields of several runs.
+fn other_links(xml: &str) -> Vec<usize> {
+    let bytes = xml.as_bytes();
+    let short = memmem::find_iter(bytes, "<w:fldSimple").filter(|at| {
+        let tag = xml[*at..].split('>').next().unwrap_or_default();
+        value(tag, "w:instr").is_some_and(is_link)
+    });
+    let mut links: Vec<_> = short.collect();
+    links.extend(memmem::find_iter(bytes, "<w:hyperlink"));
+    links.sort_unstable();
+    links
+}
+
+/// Where the texts in a part of a code stand.
+fn instructions(
+    xml: &str,
+    texts: &memmem::Finder<'_>,
+    code: Range<usize>,
+) -> impl Iterator<Item = Range<usize>> {
+    let (text, first) = (&xml[code.clone()], code.start);
+    texts.find_iter(text.as_bytes()).filter_map(move |at| {
+        let start = at + text[at..].find('>')? + 1;
+        let end = start + text[start..].find('<')?;
+        (!text[at..start].ends_with("/>")).then_some(first + start..first + end)
+    })
+}
+
+/// Whether the code of a field, as it stands in the markup, is that of a link.
+fn is_link(code: &str) -> bool {
+    let plain = match memchr::memchr(b'&', code.as_bytes()) {
+        Some(_) => quick_xml::escape::unescape(code).unwrap_or(code.into()),
+        None => code.into(),
+    };
+    let word = plain.split_whitespace().next();
+    word.is_some_and(|word| word.to_ascii_uppercase().starts_with("HYPERLINK"))
 }
 
 /// Whether Word shows the code of a field that begins with `part`, in its own way or as a picture.
@@ -172,6 +285,18 @@ pub(crate) fn format_visible_field(instr: &str, unicode: bool) -> Option<String>
     } else {
         None
     }
+}
+
+/// The same for a code that holds fields and is given with the text that they show. The first of them
+/// stands at `field`.
+pub(crate) fn format_outer_field(code: &str, field: usize) -> Option<String> {
+    let word = code.split_whitespace().next()?;
+    if !is_button(word) {
+        return format_visible_field(code, true);
+    }
+    // The target of a button is no text, wherever it comes from.
+    let text = code.get(button_text(code.as_bytes(), field)?..)?;
+    (!text.trim().is_empty()).then(|| text.to_owned())
 }
 
 fn is_button(word: &str) -> bool {
@@ -275,6 +400,10 @@ fn has_utf16le_keyword(bytes: &[u8]) -> bool {
 fn parse_macrobutton(rest: &str) -> Option<String> {
     let bytes = rest.as_bytes();
     let mut i = 0;
+    // A button without a target
+    if bytes.first() == Some(&b'\\') {
+        return None;
+    }
     if bytes.first() == Some(&b'"') {
         i += 1;
         while i < bytes.len() {
@@ -321,6 +450,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
     }
     let mut out = String::new();
     let mut pos = 0;
+    let mut open = 0;
     let bytes = input.as_bytes();
     while pos < bytes.len() {
         if bytes[pos] == b'\\' && pos + 1 < bytes.len() {
@@ -340,7 +470,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                     pos += 2;
                     skip_letter_subswitches(bytes, &mut pos);
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let args = split_args(inner);
                         if args.len() == 2 {
                             if let (Some(rt_raw), None) =
@@ -369,7 +499,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                 b'f' | b'F' => {
                     pos += 2;
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let args = split_args(inner);
                         if args.len() == 2 {
                             let num = parse_eq(args[0], unicode, depth + 1);
@@ -394,7 +524,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                 b'r' | b'R' => {
                     pos += 2;
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let args = split_args(inner);
                         if args.len() == 2 {
                             let deg = parse_eq(args[0], unicode, depth + 1);
@@ -444,7 +574,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                         }
                     }
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let args = split_args(inner);
                         let joined: String = args
                             .iter()
@@ -499,7 +629,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                         }
                     }
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let body = parse_eq(inner, unicode, depth + 1);
                         out.push(left);
                         out.push_str(body.trim());
@@ -537,7 +667,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                         }
                     }
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let args = split_args(inner);
                         out.push_str(sym);
                         if let Some(lo) = args.first() {
@@ -569,7 +699,7 @@ fn parse_eq(input: &str, unicode: bool, depth: usize) -> String {
                     pos += 2;
                     skip_letter_subswitches(bytes, &mut pos);
                     skip_ws(bytes, &mut pos);
-                    if let Some(inner) = take_parens(input, &mut pos) {
+                    if let Some(inner) = take_parens(input, &mut pos, &mut open) {
                         let sep = if kind == b'l' { ", " } else { " " };
                         let parts: Vec<String> = split_args(inner)
                             .into_iter()
@@ -655,7 +785,7 @@ fn ruby_shift_inner(raw: &str) -> Option<&str> {
     skip_ws(bytes, &mut pos);
     skip_signed_int(bytes, &mut pos);
     skip_ws(bytes, &mut pos);
-    let inner = take_parens(trimmed, &mut pos)?;
+    let inner = take_parens(trimmed, &mut pos, &mut 0)?;
     trimmed[pos..].trim().is_empty().then_some(inner)
 }
 
@@ -714,9 +844,10 @@ fn skip_letter_subswitches(bytes: &[u8], pos: &mut usize) {
     }
 }
 
-fn take_parens<'a>(input: &'a str, pos: &mut usize) -> Option<&'a str> {
+/// What stands in the bracket at `pos`, which moves behind it. `open` counts those that never end.
+fn take_parens<'a>(input: &'a str, pos: &mut usize, open: &mut usize) -> Option<&'a str> {
     let bytes = input.as_bytes();
-    if bytes.get(*pos) != Some(&b'(') {
+    if bytes.get(*pos) != Some(&b'(') || *open >= MAX_OPEN {
         return None;
     }
     let start = *pos + 1;
@@ -740,6 +871,7 @@ fn take_parens<'a>(input: &'a str, pos: &mut usize) -> Option<&'a str> {
             _ => i += 1,
         }
     }
+    *open += 1;
     None
 }
 
@@ -876,6 +1008,14 @@ mod tests {
             }
         }
         assert!(found.iter().all(|&count| count > 2000), "{found:?}");
+    }
+
+    #[test]
+    fn a_code_of_brackets_without_an_end_takes_no_longer_than_its_length() {
+        let start = std::time::Instant::now();
+        let shown = format_visible_field(&format!("EQ {}", r"\o(".repeat(300_000)), true);
+        assert_eq!(shown.map(|shown| shown.len()), Some(300_000));
+        assert!(start.elapsed().as_secs() < 20);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! words behind its number.
 use super::contents::leaders;
 use super::tagged::in_one_item;
-use super::{baseline_distance, lists};
+use super::{baseline_distance, lists, marks::tick_box};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use doctwill_core::parts;
@@ -25,6 +25,9 @@ const SPANS: &str = "間间前後后以目末初頃中号年";
 /// A larger number without a full stop is that of a house or counts what is named behind it:
 /// "100 Domain Drive". Hardly a document has as many chapters.
 const CHAPTERS: usize = 99;
+
+/// The first letter in the number of a clause. The numbers there have three digits at most.
+const LETTER: u16 = 1000;
 
 /// The number at the start of a line, and what stands behind it.
 struct Number<'a> {
@@ -85,6 +88,109 @@ fn number(text: &str) -> Option<Number<'_>> {
         closed: behind.is_some(),
         title: dashed.unwrap_or(after).trim_start(),
     })
+}
+
+/// The parts of the number before a clause: 2, 2 and 1 for "2.2.1". A letter in it, as in "2.b.1" and
+/// "A.1", is no number, and letters alone are the initials of a name. "0.7" is a value, and so is
+/// "1.E-01", but a word can follow the last stop without a space: "2.2.The buyer".
+pub fn clause(text: &str) -> Option<Vec<u16>> {
+    let part = |part: &str| match part.as_bytes() {
+        [letter] if letter.is_ascii_alphabetic() => {
+            Some(LETTER + u16::from(letter.to_ascii_lowercase() - b'a'))
+        }
+        digits if digits.len() <= 3 && digits.iter().all(u8::is_ascii_digit) => part.parse().ok(),
+        _ => None,
+    };
+    let digits = text
+        .bytes()
+        .take_while(|c| c.is_ascii_digit() || *c == b'.')
+        .count();
+    let (number, title) = text.split_at(digits);
+    let word = title.chars().nth(1).is_some_and(char::is_alphabetic);
+    let joined = number.ends_with('.') && title.starts_with(char::is_uppercase) && word;
+    let text = if joined { number } else { text };
+    let text = text.strip_suffix(['.', ')', ':']).unwrap_or(text);
+    if text.len() > 16 || text.starts_with("0.") {
+        return None;
+    }
+    let parts: Vec<u16> = text.split('.').map(part).collect::<Option<_>>()?;
+    parts.iter().any(|part| *part < LETTER).then_some(parts)
+}
+
+/// Whether the number of a clause counts on from another one: "3.7" to "3.8", "3.7.1" or "4".
+pub fn counts_on(a: &[u16], b: &[u16]) -> bool {
+    let Some((&last, front)) = b.split_last() else {
+        return false;
+    };
+    let first = front == a && matches!(last, 1 | LETTER);
+    first || a.starts_with(front) && a.get(front.len()).is_some_and(|&n| last == n + 1)
+}
+
+/// Whether two words are the numbers of clauses that follow each other, one of them of several parts.
+pub fn clauses(a: &str, b: &str) -> bool {
+    (clause(a).zip(clause(b))).is_some_and(|(a, b)| a.len() + b.len() > 2 && counts_on(&a, &b))
+}
+
+/// The value of a number in digits or in the signs of Chinese: "12", "１２", "十二", "一百零五".
+fn value(text: &str) -> Option<u32> {
+    if text.is_empty() || text.chars().count() > 8 {
+        return None;
+    }
+    let digit = |c: char| match c {
+        '０'..='９' => Some(c as u32 - '０' as u32),
+        '零' => Some(0),
+        '两' | '兩' => Some(2),
+        _ => {
+            let signs = "〇一二三四五六七八九".chars().zip(0..);
+            c.to_digit(10)
+                .or_else(|| signs.clone().find(|sign| sign.0 == c).map(|sign| sign.1))
+        }
+    };
+    let (mut sum, mut last) = (0_u32, None);
+    for c in text.chars() {
+        if let Some(digit) = digit(c) {
+            last = Some(last.unwrap_or(0) * 10 + digit);
+            continue;
+        }
+        let power = match c {
+            '十' => 10,
+            '百' => 100,
+            '千' => 1000,
+            _ => return None,
+        };
+        sum = sum.saturating_add(last.take().unwrap_or(1_u32).saturating_mul(power));
+    }
+    Some(sum.saturating_add(last.unwrap_or(0)))
+}
+
+/// The article of a law, as `law` gives it.
+pub const ARTICLE: char = '条';
+
+/// The part of a law that a line in Chinese, Japanese or Korean begins with, and its number:
+/// "第三章 总则", "第 12 條" or "제5조(목적)". A blank, a bracket or the end of the line stands behind
+/// it. "第三条的规定" and "제3조 제1항" name one within a sentence.
+pub fn law(line: &str) -> Option<(char, u32)> {
+    let line = line.trim_start();
+    let korean = line.starts_with('제');
+    let rest = line.strip_prefix(['第', '제'])?.trim_start();
+    let sign = |c: char| {
+        c.is_ascii_digit() || "０１２３４５６７８９〇零一二两兩三四五六七八九十百千".contains(c)
+    };
+    let (number, rest) = rest.split_at(rest.find(|c| !sign(c))?);
+    let mut rest = rest.trim_start().chars();
+    let unit = match rest.next()? {
+        '编' | '編' | '편' => '编',
+        '章' | '장' => '章',
+        '节' | '節' | '절' => '节',
+        '条' | '條' | '조' => ARTICLE,
+        _ => return None,
+    };
+    let rest = rest.as_str();
+    let titled = rest.trim_start().starts_with(['(', '（']);
+    let apart = rest.is_empty() || rest.starts_with(char::is_whitespace);
+    let begins = titled || apart && !(korean && unit == ARTICLE);
+    let number = value(number)?;
+    begins.then_some((unit, number))
 }
 
 /// Whether a text is set in capitals.
@@ -218,8 +324,8 @@ pub(super) fn titled<'a>(
 
 /// Whether a line is the title of nothing, whatever its letters and its tag are: an address on the
 /// net alone, letters without a neighbour, as the notes of a song and what is left of a scan that
-/// nobody could read, or a line to write on, "Signature: ____". Capitals that are set apart make a word,
-/// and so do five letters and more with nothing but blanks between them.
+/// nobody could read, a line to write on, "Signature: ____", or one with boxes to tick. Capitals that are
+/// set apart make a word, and so do five letters and more with nothing but blanks between them.
 pub fn heads_nothing(line: &str) -> bool {
     let line = line.trim();
     let shown = line
@@ -232,7 +338,10 @@ pub fn heads_nothing(line: &str) -> bool {
     if !line.contains(char::is_whitespace) && (www || line.contains("://") || line.contains('@')) {
         return true;
     }
-    if line.contains("____") {
+    // One box can stand behind a title: "Address ☐ as above".
+    let answer = line.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
+    let boxes = || line.chars().filter(|c| tick_box(*c)).nth(1).is_some();
+    if line.contains("____") || answer.ends_with(tick_box) || boxes() {
         return true;
     }
     let mut words = line.split(|c: char| !c.is_alphabetic());
@@ -514,6 +623,61 @@ fn lines(spans: &[&OrderedTextSpan]) -> Vec<Line> {
     lines
 }
 
+/// Whether a line stands right below another one in its column.
+fn below(a: &Line, b: &Line) -> bool {
+    let drop = a.y - b.y;
+    let shared = a.right.min(b.right) - a.left.max(b.left);
+    drop > 0.5 * b.em && drop < 2.5 * a.em.max(b.em) && shared > 0.
+}
+
+/// The runs of lines that begin with a label in bold type: the text behind it goes on in the next line or ends as
+/// a sentence does, a colon parts the two, or it is much longer than the label. Another line in two weights can be a title.
+pub(super) fn labels(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
+    let lines = lines(spans);
+    let mut out = HashSet::new();
+    for (n, line) in lines.iter().enumerate().filter(|(_, line)| !line.bold) {
+        let runs = || {
+            let runs = spans[line.from..line.to].iter().map(|s| &s.span);
+            runs.filter(|run| !run.text.trim().is_empty())
+        };
+        let bold = |run: &&TextSpan| run.font_weight.is_bold();
+        let (label, plain) = (
+            runs().take_while(bold).last(),
+            runs().find(|run| !bold(run)),
+        );
+        let Some((label, plain)) = label.zip(plain) else {
+            continue;
+        };
+        let colon =
+            label.text.trim_end().ends_with(COLONS) || plain.text.trim_start().starts_with(COLONS);
+        let last = runs().next_back().filter(|run| !bold(run));
+        let stop = last.is_some_and(|run| run.text.trim_end().ends_with(STOPS));
+        let rest = &lines[n + 1..];
+        let on = rest.first().is_some_and(|next| {
+            let alike = !next.bold && (next.em - line.em).abs() < 0.05 * line.em;
+            last.is_some() && alike && below(line, next) && !ended(line, rest, spans)
+        });
+        let letters = |own: bool| -> usize {
+            let runs = runs().filter(|run| bold(run) == own);
+            let letters = |run: &TextSpan| run.text.chars().filter(|c| c.is_alphabetic()).count();
+            runs.map(letters).sum()
+        };
+        if colon || on || stop || letters(false) > 3 * letters(true) {
+            out.extend(line.from..line.to);
+        }
+    }
+    out
+}
+
+/// The runs of bold lines that stand in a row of more than a title has, with no other line between them: a poem,
+/// an address, words set apart in a frame. A title stands above plain text.
+pub(super) fn bold_rows(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
+    let lines = lines(spans);
+    let rows = lines.chunk_by(|a, b| a.bold && b.bold && below(a, b));
+    let rows = rows.filter(|row| row.len() > TITLE_LINES);
+    rows.flatten().flat_map(|line| line.from..line.to).collect()
+}
+
 /// The runs that begin a paragraph because a title in bold type stands on a line of its own above
 /// them, and the first runs of such titles.
 ///
@@ -527,11 +691,6 @@ pub(super) fn own_lines(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
         return out;
     }
     let lines = lines(spans);
-    let below = |a: &Line, b: &Line| {
-        let drop = a.y - b.y;
-        let shared = a.right.min(b.right) - a.left.max(b.left);
-        drop > 0.5 * b.em && drop < 2.5 * a.em.max(b.em) && shared > 0.
-    };
     let alike = |a: &Line, b: &Line| a.bold == b.bold && (a.em - b.em).abs() < 0.05 * a.em;
     let words = |line: &Line| {
         let mut runs = spans[line.from..line.to].iter();
@@ -639,6 +798,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_blank_or_a_bracket_stands_behind_the_number_of_an_article() {
+        for (line, part) in [
+            ("第一章 总则", ('章', 1)),
+            ("第十二条 本法", (ARTICLE, 12)),
+            ("第一百零五條　港口", (ARTICLE, 105)),
+            ("第二〇条", (ARTICLE, 20)),
+            ("第 3 節 船", ('节', 3)),
+            ("第１２条（目的）", (ARTICLE, 12)),
+            ("제5조(목적)", (ARTICLE, 5)),
+            ("제1장 총칙", ('章', 1)),
+        ] {
+            assert_eq!(law(line), Some(part), "{line}");
+        }
+        for line in [
+            "第三条的规定",
+            "第三条、第四条",
+            "第三者 船",
+            "第 船",
+            "第",
+            "제3조 제1항",
+            "제3조의 규정",
+            "三条 船",
+            "第九九九九九九九九九条 船",
+        ] {
+            assert_eq!(law(line), None, "{line}");
+        }
+        // The largest number that eight signs can write does no harm.
+        assert!(law("第9999999千条 船").is_some());
+    }
+
+    #[test]
     fn a_title_stands_behind_the_number_of_its_section() {
         for (line, title) in [
             ("3 Algorithm", "Algorithm"),
@@ -669,6 +859,22 @@ mod tests {
             ("2. მეთოდი", "მეთოდი"),
         ] {
             assert_eq!(numbered_title(line), Some(title), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_line_with_boxes_to_tick_heads_nothing() {
+        for line in [
+            "Works ☐",
+            "Yes ☒ No ☐",
+            "OUI □ /",
+            "MAY YOU GO? □ YES / □ NO",
+        ] {
+            assert!(heads_nothing(line), "{line}");
+        }
+        for line in ["Address ☐ as above", "確認し、□にチェックを入れましょう！"]
+        {
+            assert!(!heads_nothing(line), "{line}");
         }
     }
 

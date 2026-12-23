@@ -13,10 +13,13 @@ use super::{
     uncached::Uncached,
     unseen::Unseen,
 };
+use crate::tree::Document;
 use calamine::Dimensions;
-use doctwill_core::{Builder, Error, Kind, Result, Source, marks};
-use roxmltree::Document;
-use std::{cell::OnceCell, collections::BTreeSet};
+use doctwill_core::{Builder, Error, Kind, Result, Source, marks, scripts};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeSet, HashMap},
+};
 
 #[path = "ods_long.rs"]
 pub(crate) mod long;
@@ -188,17 +191,24 @@ fn collect<'a>(
     nodes: &[Element<'a>],
     lines: &mut Vec<String>,
     depth: usize,
+    links: bool,
 ) -> Result<()> {
     let mut inside = Vec::new();
     for node in nodes {
-        styles.lines(*node, lines, &mut inside, depth)?;
+        styles.lines(*node, lines, &mut inside, depth, links)?;
     }
     for table in inside.into_iter().filter(|n| tag(*n) == "table") {
         for (row, _, _) in axis(table, "table-row").filter(|row| !row.1) {
             let cells = row.children().filter(|n| tag(*n) == "table-cell");
             let parts = cells.flat_map(|n| n.children()).filter(|n| n.is_element());
             let mut line = Vec::new();
-            collect(styles, &parts.collect::<Vec<_>>(), &mut line, depth + 1)?;
+            collect(
+                styles,
+                &parts.collect::<Vec<_>>(),
+                &mut line,
+                depth + 1,
+                links,
+            )?;
             lines.push(line.join("\t"));
         }
     }
@@ -227,7 +237,7 @@ fn content<'a>(
     for child in cell.children().filter(|n| n.is_element()) {
         match tag(child) {
             "p" | "h" | "list" | "section" | "numbered-paragraph" | "table" => {
-                collect(styles, &[child], &mut lines, 0)?;
+                collect(styles, &[child], &mut lines, 0, false)?;
             }
             // Cell notes are left out of the sheet text and counted, like Excel notes.
             "annotation" => has_note |= annotation_has_text(child),
@@ -243,6 +253,26 @@ fn content<'a>(
         1 => Some(lines.remove(0)),
         _ => Some(lines.join("\n").trim_matches('\n').to_owned()),
     })
+}
+
+/// What a cell shows with the addresses of its links, if it has any. `text` is the same without them.
+fn linked<'a>(styles: &Styles<'a>, cell: Element<'a>, text: &str) -> Result<Option<String>> {
+    if !cell.descendants().any(|node| tag(node) == "a") {
+        return Ok(None);
+    }
+    // What does not show was counted with the text.
+    let counted = (styles.concealed.get(), styles.unseen.get());
+    let mut lines = Vec::new();
+    for child in cell.children().filter(|n| n.is_element()) {
+        if let "p" | "h" | "list" | "section" | "numbered-paragraph" | "table" = tag(child) {
+            collect(styles, &[child], &mut lines, 0, true)?;
+        }
+    }
+    styles.concealed.set(counted.0);
+    styles.unseen.set(counted.1);
+    let linked = lines.join("\n").trim_matches('\n').to_owned();
+    let same = marks::marked(&linked) && marks::words(&linked) == scripts::plain(text);
+    Ok(same.then_some(linked))
 }
 
 /// Reads the sheets one by one.
@@ -321,6 +351,7 @@ pub(super) fn parse<'a>(
                     sheet: name.into(),
                     row,
                 };
+                pictures.session.handed.words = super::odf::words(image);
                 match attr(image, "href").filter(|h| !h.is_empty()) {
                     Some(href)
                         if href.contains(':') || href.starts_with('/') || href.contains("..") =>
@@ -419,6 +450,10 @@ fn sheet<'a, 's: 'f, 'f>(
     let mut at = 0usize;
     let (mut overflow, mut beyond) = (Vec::new(), 0usize);
     let mut abbreviated = false;
+    // The texts of cells with links, by the places of these cells in the file
+    let mut links = HashMap::new();
+    let source = &table.document().input_text().as_bytes()[table.range()];
+    let has_links = !out.plain_cells && memchr::memmem::find(source, b"href=").is_some();
     // Formulas without a stored result: their rows, the first column and how many there are in each.
     let mut open: Vec<(std::ops::Range<usize>, usize, usize)> = Vec::new();
     for (node, gone, _) in axis(table, "table-row") {
@@ -524,6 +559,9 @@ fn sheet<'a, 's: 'f, 'f>(
                 column
             };
             filled += last - first;
+            if has_links && let Some(text) = linked(styles, cell, &text)? {
+                links.insert(cell.range().start, text);
+            }
             cells.push(Cell {
                 columns: first as u32..last as u32,
                 node: cell,
@@ -708,7 +746,9 @@ fn sheet<'a, 's: 'f, 'f>(
                         let stored = cells
                             .then(|| behind(cell.node, &cell.text, tells))
                             .flatten();
-                        let size = cell.text.len() + stored.as_ref().map_or(0, String::len);
+                        let link = links.get(&cell.node.range().start);
+                        let size = link.unwrap_or(&cell.text).len();
+                        let size = size + stored.as_ref().map_or(0, String::len);
                         let size = shown.len().saturating_mul(size);
                         let Some(rest) = budget.checked_sub(size) else {
                             return over(gauge.full(r));
@@ -716,7 +756,9 @@ fn sheet<'a, 's: 'f, 'f>(
                         budget = rest;
                         held += shown.len();
                         let shown = shown.iter().copied();
-                        if !again && cell.columns.len() == 1 {
+                        if let Some(text) = link {
+                            values.extend(shown.map(|c| (c, text.clone(), stored.clone())));
+                        } else if !again && cell.columns.len() == 1 {
                             let text = &mut cell.text;
                             values.extend(shown.map(|c| (c, std::mem::take(text), stored.clone())));
                         } else {
@@ -776,7 +818,16 @@ fn sheet<'a, 's: 'f, 'f>(
     let mut full: Option<(usize, room::Limit)> = None;
     for (row, shape) in shapes {
         let mut lines = Vec::new();
-        collect(styles, &[shape], &mut lines, 0)?;
+        collect(styles, &[shape], &mut lines, 0, false)?;
+        let mut found = Vec::new();
+        styles.shown_pictures(shape, &mut found);
+        if styles.named {
+            // What describes a picture stands in its sign.
+            let told: Vec<&str> = (found.iter().copied())
+                .flat_map(super::odf::described)
+                .collect();
+            lines.retain(|line| !told.contains(&line.trim()));
+        }
         let written = room::whole(out, |out| {
             for line in &lines {
                 let line = line.trim();
@@ -794,9 +845,7 @@ fn sheet<'a, 's: 'f, 'f>(
         if let Some(limit) = written {
             full = Some((full.map_or(1, |(count, _)| count + 1), limit));
         }
-        let mut found = Vec::new();
-        styles.shown_pictures(shape, &mut found);
-        if styles.pictures {
+        if styles.pictures || styles.hands {
             images.extend(found.into_iter().map(|n| (row, n)));
         }
     }

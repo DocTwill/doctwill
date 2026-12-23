@@ -1,14 +1,15 @@
 //! Word content which the shared reader would misplace or count in its own way.
 //! The document part is completed before it opens the package.
 use super::{
-    containers, notes, numbering,
+    columns, containers, notes, numbering,
     package::{self, Edits, Package},
     xml::Tags,
 };
+use crate::{media_files::names, tree::Document};
 use doctwill_core::{Error, Result};
+use memchr::memmem;
 use office_oxide::{DocumentIR, ir::Element};
 use quick_xml::events::Event;
-use roxmltree::Document;
 use std::{collections::HashMap, ops::Range};
 
 /// What the pass finds besides the document part.
@@ -103,6 +104,7 @@ pub(super) fn prepare(
     };
     let mut ff_cuts = form_fields(&xml);
     ff_cuts.extend(super::fields::codes(&xml));
+    ff_cuts.extend(super::fields::outer_links(&xml));
     let xml = if ff_cuts.is_empty() {
         xml
     } else {
@@ -110,7 +112,7 @@ pub(super) fn prepare(
         package::splice(&xml, ff_cuts)
     };
     // The text boxes of list items follow their paragraph, as those of others.
-    let lifted = memchr::memmem::find(xml.as_bytes(), b"txbxContent").and_then(|_| {
+    let lifted = memmem::find(xml.as_bytes(), b"txbxContent").and_then(|_| {
         let sheet = package::text(package, "word/styles.xml").ok().flatten();
         let sheet = sheet.map(|text| super::names::canonical(&text).unwrap_or(text));
         super::boxes::lift(&xml, sheet.as_deref().unwrap_or_default())
@@ -154,6 +156,7 @@ pub(super) fn prepare(
         let xml = chunked.unwrap_or(xml);
         let mut ff_cuts = form_fields(&xml);
         ff_cuts.extend(super::fields::codes(&xml));
+        ff_cuts.extend(super::fields::outer_links(&xml));
         ff_cuts.extend(found.symbols.edits(package, &xml));
         let xml = if ff_cuts.is_empty() {
             xml
@@ -192,7 +195,7 @@ pub(super) fn prepare(
     let (mut edits, mut used) = (Edits::new(), 0);
     // Compatibility markup that this optional pass cannot interpret stays
     // with the original parser. Never enable external entities.
-    if xml.contains("gridBefore") || xml.contains("gridAfter") {
+    if names(&xml, &["gridBefore", "gridAfter"]) {
         match crate::tree::parse(&xml) {
             Ok(doc) => {
                 (edits, used) = align_rows(&doc, available, max_cells)?.ok_or_else(exceeded)?;
@@ -349,13 +352,11 @@ pub(super) fn inherited(doc: &office_oxide::docx::DocxDocument, even: bool) -> u
 fn nested_links(xml: &str) -> Edits {
     const NAME: &str = "hyperlink";
     let mut edits = Edits::new();
-    if memchr::memmem::find(xml.as_bytes(), NAME.as_bytes()).is_none() {
-        return edits;
-    }
     // Links are common and nested ones are not. Searching the text for two that
     // begin before one ends takes a small part of the time of reading it.
-    let mut begun = 0;
-    let nested = xml.split(NAME).any(|text| {
+    let (mut begun, mut from) = (0, 0);
+    let nested = memmem::find_iter(xml.as_bytes(), NAME).any(|at| {
+        let text = &xml[std::mem::replace(&mut from, at + NAME.len())..at];
         let before = text.trim_end_matches(|c: char| c == ':' || c.is_alphanumeric());
         if before.ends_with("</") {
             begun = 0;
@@ -398,7 +399,7 @@ fn nested_links(xml: &str) -> Edits {
 fn table_titles(xml: &str) -> Edits {
     const NAME: &str = "tblCaption";
     let mut edits = Edits::new();
-    if memchr::memmem::find(xml.as_bytes(), NAME.as_bytes()).is_none() {
+    if memmem::find(xml.as_bytes(), NAME.as_bytes()).is_none() {
         return edits;
     }
     let mut reader = Tags::new(xml, true);
@@ -429,7 +430,7 @@ fn table_titles(xml: &str) -> Edits {
 /// - For `<w:ddList>`, ECMA-376 places `<w:result>` before `<w:default>`, so
 ///   `office_oxide` lets `<w:default>` overwrite `<w:result>` unless removed.
 pub(super) fn form_fields(xml: &str) -> Edits {
-    if memchr::memmem::find(xml.as_bytes(), b"ffData").is_none() {
+    if memmem::find(xml.as_bytes(), b"ffData").is_none() {
         return Edits::new();
     }
     #[derive(Default)]
@@ -592,7 +593,7 @@ pub(super) fn form_fields(xml: &str) -> Edits {
 
 /// The Office IR stores rows as a list of cells. Word also permits omitted
 /// columns before the first cell and after the last cell. Materialize these
-/// before the IR computes vMerge spans, using an empty, private cell per gap.
+/// before the IR computes vMerge spans, see `columns::absent`.
 /// Returns the insertions and their size, or `None` beyond the budget.
 fn align_rows(
     doc: &Document<'_>,
@@ -628,13 +629,12 @@ fn align_rows(
             if n > 16384 || extra > max_cells {
                 return Err(Error::Limit("max_cells", max_cells));
             }
-            let prefix = package::prefix(cell);
-            let pad = format!("<{prefix}tc><{prefix}p/></{prefix}tc>");
-            total = total.saturating_add((pad.len() as u64).saturating_mul(n as u64));
+            let pad = columns::gap(&package::prefix(cell), n);
+            total = total.saturating_add(pad.len() as u64);
             if total > available {
                 return Ok(None);
             }
-            insertions.push((pos..pos, pad.repeat(n)));
+            insertions.push((pos..pos, pad));
         }
     }
     Ok(Some((insertions, total)))

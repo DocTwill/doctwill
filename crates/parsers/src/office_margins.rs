@@ -18,7 +18,7 @@ use super::{
     pictures, render,
     text::Writer,
 };
-use crate::services::Session;
+use crate::{media_files::names, services::Session};
 use doctwill_core::{Builder, Result, Source, sha256};
 use office_oxide::ir::{Element, HeaderFooter, InlineContent, List, Paragraph, Section};
 use quick_xml::events::{BytesStart, Event};
@@ -40,7 +40,7 @@ pub(super) fn prepare(
     limits: &doctwill_core::Limits,
     content: &mut super::containers::Content,
 ) -> Result<(bool, Parts)> {
-    if !document.contains("headerReference") && !document.contains("footerReference") {
+    if !names(document, &["headerReference", "footerReference"]) {
         return Ok((false, Vec::new()));
     }
     let (links, settings) = links(package);
@@ -77,6 +77,7 @@ pub(super) fn prepare(
         }
         let mut ff_cuts = super::word::form_fields(&xml);
         ff_cuts.extend(super::fields::codes(&xml));
+        ff_cuts.extend(super::fields::outer_links(&xml));
         ff_cuts.extend(found.symbols.edits(package, &xml));
         if !ff_cuts.is_empty() {
             xml = package::splice(&xml, ff_cuts);
@@ -430,7 +431,7 @@ fn settle(fields: &mut [Field]) {
 fn page_lines(xml: &str) -> Edits {
     // Without fields there are no page numbers. An instruction can be split
     // over several runs, so the search is for the fields themselves.
-    if !xml.contains("fldSimple") && !xml.contains("instrText") {
+    if !names(xml, &["fldSimple", "instrText"]) {
         return Edits::new();
     }
     let mut reader = reader(xml);

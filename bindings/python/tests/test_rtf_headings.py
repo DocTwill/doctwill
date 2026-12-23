@@ -159,7 +159,8 @@ def test_a_line_that_looks_like_the_headings_of_the_file_has_their_level():
     ]
     rows = [part for row in rows for part in (row, TEXT)]
     found = headings(*rows, head=STYLES + COLORS)
-    assert found == ["# Quay", "## Piles", "## Cranes", "# Roads", "### Gates"]
+    # `Gates` is as loud as those of level 2.
+    assert found == ["# Quay", "## Piles", "## Cranes", "# Roads", "## Gates"]
     # The title of the document is none of its headings, whatever else looks like it.
     look = r"\b\fs32"
     rows = [(r"\s5" + look, "Rules"), (look, "Quay"), TEXT, (look, "Roads"), MORE]

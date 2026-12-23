@@ -6,8 +6,12 @@
 //! table markup in the structure tree.
 
 use crate::layout::text_block::TextSpan;
-use crate::structure::table_extractor::{span_text_for_cell, Table, TableCell, TableRow};
+use crate::structure::table_extractor::{Table, TableCell, TableRow};
 use std::collections::HashMap;
+
+mod words;
+pub use words::PageWords;
+use words::Words;
 
 /// Disjoint-set (union-find) with path compression.
 struct UnionFind {
@@ -94,7 +98,7 @@ pub struct TableDetectionConfig {
     /// Enable text-only spatial detection as a fallback when no ruling lines are found.
     ///
     /// When `true` and the page has no table-relevant paths (no ruling lines or
-    /// rectangles), the detector falls through to `detect_tables_from_spans_column_aware`
+    /// rectangles), the detector falls through to `PageWords::tables`
     /// rather than returning an empty result.  This is the right default for structured
     /// output callers (`to_markdown`, `to_html`) that explicitly want tabular layout
     /// and is also relied on by the public `extract_tables` API for line-less PDFs.
@@ -704,74 +708,40 @@ fn detect_page_columns(spans: &[TextSpan]) -> Vec<(f32, f32)> {
     columns
 }
 
-/// Column-aware text-only table detection.
-///
-/// Detects page columns first (via X-projection histogram), then runs
-/// `detect_tables_from_spans()` independently on each column partition.
-/// This prevents multi-column academic layouts from being misinterpreted
-/// as wide tables spanning the whole page.
-pub fn detect_tables_from_spans_column_aware(
-    spans: &[TextSpan],
-    config: &TableDetectionConfig,
-) -> Vec<Table> {
-    if !config.enabled || spans.is_empty() {
-        return Vec::new();
-    }
-
-    let page_cols = detect_page_columns(spans);
-
-    // Single column (or none) → delegate directly.
-    if page_cols.len() <= 1 {
-        return detect_tables_from_spans(spans, config);
-    }
-
-    // Multiple columns → partition spans and detect per column.
-    let mut all_tables = Vec::new();
-    for &(col_x_min, col_x_max) in &page_cols {
-        let col_spans: Vec<TextSpan> = spans
-            .iter()
-            .filter(|s| {
-                let span_center = s.bbox.x + s.bbox.width / 2.0;
-                span_center >= col_x_min && span_center <= col_x_max
-            })
-            .cloned()
-            .collect();
-        if col_spans.is_empty() {
-            continue;
-        }
-        let mut tables = detect_tables_from_spans(&col_spans, config);
-        all_tables.append(&mut tables);
-    }
-
-    all_tables
-}
-
 /// Detect tables from spatial layout of text spans.
 pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfig) -> Vec<Table> {
     if !config.enabled || spans.is_empty() {
         return Vec::new();
     }
+    tables_of(&Words::new(spans, config.row_tolerance), config)
+}
 
+/// The table that the words of a page, or of one of its columns, form without any line.
+fn tables_of(words: &Words, config: &TableDetectionConfig) -> Vec<Table> {
+    let spans = &words.spans[..];
     // Several steps below ask for the rows, and most pages end before that.
-    let found_rows = std::cell::OnceCell::new();
-    let rows = || found_rows.get_or_init(|| detect_rows(spans, config.row_tolerance));
-    let edge_columns = detect_text_edge_columns(spans, config);
+    let rows = || words.rows();
+    let edge_columns = detect_text_edge_columns(words, config);
     // The table of a grid, if it passes the gates of a probe. The columns that
     // are taken in the end pass the same ones, so what a probe found is kept.
-    let passes = |grid: &GridStructure| {
-        if !validate_table_structure_internal(grid, config) {
+    // The gates read the texts of the cells, and only the last table gets its words.
+    let passes = |grid: GridStructure| {
+        if !validate_table_structure_internal(&grid, config) {
             return None;
         }
-        let table = grid_to_table(grid, spans, None);
+        let merged = detect_merged_cells(&grid, spans);
+        let table = texts_of_grid(&grid, spans, &merged);
         let holds = is_valid_table(&table)
             && passes_spatial_quality_gate(&table)
             && !looks_like_prose_paragraph(&table);
-        holds.then_some(table)
+        holds.then_some(Found {
+            grid,
+            merged,
+            table,
+        })
     };
-    let table_of = |columns: &[ColumnCluster]| {
-        let grid = assign_spans_to_cells(spans, columns, rows());
-        passes(&grid).map(|table| (grid, table))
-    };
+    let table_of =
+        |columns: &[ColumnCluster]| passes(assign_spans_to_cells(spans, columns, rows()));
     let mut known = None;
 
     // The pitch cap is a REFINEMENT, so probe it the same way the finer
@@ -785,7 +755,7 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
     // produced a table. Measured across the corpus, the cap moved 255 table
     // pages to prose and 59 the other way — the same mechanism in both
     // directions, so the gains were not evidence the rule was right.
-    let clusters = cluster_columns(spans, config.column_tolerance);
+    let clusters = cluster_columns(words, config.column_tolerance);
     let threshold = config.column_merge_threshold;
     let capped_threshold = threshold_on_pitch(threshold, &edge_columns);
     let mut columns = if capped_threshold == threshold {
@@ -879,7 +849,7 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
     // lists and right_to_left_01.pdf Arabic prose in the 70-PDF sweep).
     let list = |table: &Table| looks_like_bulleted_list(table) || looks_like_cjk_prose(table);
     let known = known.or_else(|| table_of(&columns));
-    let Some((mut grid, mut found)) = known.filter(|(_, table)| !list(table)) else {
+    let Some(mut found) = known.filter(|found| !list(&found.table)) else {
         return Vec::new();
     };
 
@@ -899,23 +869,32 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
         }
         // With all columns kept, the grid is the one that passed.
         if kept.len() < columns.len() {
-            match table_of(&kept).filter(|(_, table)| !list(table)) {
-                Some(new) => (grid, found) = new,
+            match table_of(&kept).filter(|found| !list(&found.table)) {
+                Some(new) => found = new,
                 None => return Vec::new(),
             }
         }
     }
-    if lines_of_text(&grid, spans) {
+    if lines_of_text(&found.grid, spans) {
         return Vec::new();
     }
     // The words of one text are one column, unless there is no table then. A table that still
     // divides texts reads the page badly, and stays as it is, so that this can be seen.
-    let joined = join_word_columns(&grid, spans).filter(|joined| {
+    let joined = join_word_columns(&found.grid, spans).filter(|joined| {
         joined.columns.len() >= config.min_table_columns.max(2)
             && divided_texts(joined, spans) * 10 <= joined.rows.len()
     });
-    let joined = joined.and_then(|joined| passes(&joined));
-    vec![joined.filter(|table| !list(table)).unwrap_or(found)]
+    let joined = joined.and_then(passes);
+    let mut last = joined.filter(|found| !list(&found.table)).unwrap_or(found);
+    add_words(&mut last.table, &last.grid, spans, &last.merged);
+    vec![last.table]
+}
+
+/// A table that passed the gates, with the grid that it was made of.
+struct Found {
+    grid: GridStructure,
+    merged: Vec<Vec<CellMergeInfo>>,
+    table: Table,
 }
 
 #[derive(Debug, Clone)]
@@ -1119,16 +1098,10 @@ fn matching_cluster<'a, T>(
 }
 
 /// The left edges of the runs in clusters, from left to right.
-fn cluster_columns(spans: &[TextSpan], column_tolerance: f32) -> Vec<ColumnCluster> {
-    // Sort span indices by X coordinate before clustering for deterministic results.
-    let mut sorted_indices: Vec<usize> = (0..spans.len()).collect();
-    sorted_indices
-        .sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[a].bbox.left(), spans[b].bbox.left()));
-
+fn cluster_columns(words: &Words, column_tolerance: f32) -> Vec<ColumnCluster> {
     let mut columns: Vec<ColumnCluster> = Vec::new();
     let mut first = 0;
-    for idx in sorted_indices {
-        let x = spans[idx].bbox.left();
+    for (x, idx) in words.lefts() {
         if let Some(col) = matching_cluster(&mut columns, &mut first, x, column_tolerance, |c| {
             c.x_center
         }) {
@@ -1336,22 +1309,20 @@ fn is_regular_lattice(cols: &[ColumnCluster]) -> bool {
 /// centre. Visit prospective centres in input order and mark their whole
 /// neighbourhood in sorted order. Centres are at least one tolerance
 /// apart, so a point can be visited by at most two neighbourhoods.
-fn edge_row_ids(spans: &[TextSpan], tolerance: f32) -> Vec<usize> {
-    let y = |i: usize| spans[i].bbox.center().y;
-    let mut order: Vec<_> = (0..spans.len()).collect();
-    order.sort_unstable_by(|&a, &b| crate::utils::safe_float_cmp(y(a), y(b)));
-    let mut ids = vec![usize::MAX; spans.len()];
+fn edge_row_ids(words: &Words, tolerance: f32) -> Vec<usize> {
+    let order = words.middles();
+    let mut ids = vec![usize::MAX; order.len()];
     let mut next = 0;
-    for i in 0..spans.len() {
+    for (i, span) in words.spans.iter().enumerate() {
         if ids[i] != usize::MAX {
             continue;
         }
-        let center = y(i);
+        let center = span.bbox.center().y;
         ids[i] = next;
         if center.is_finite() && tolerance > 0.0 {
-            let start = order.partition_point(|&j| center - probe(y(j)) >= tolerance);
-            for &j in &order[start..] {
-                let delta = (probe(y(j)) - center).abs();
+            let start = order.partition_point(|&(y, _)| center - probe(y) >= tolerance);
+            for &(y, j) in &order[start..] {
+                let delta = (probe(y) - center).abs();
                 if delta.is_nan() || delta >= tolerance {
                     break;
                 }
@@ -1363,10 +1334,8 @@ fn edge_row_ids(spans: &[TextSpan], tolerance: f32) -> Vec<usize> {
     ids
 }
 
-fn detect_text_edge_columns(
-    spans: &[TextSpan],
-    config: &TableDetectionConfig,
-) -> Vec<ColumnCluster> {
+fn detect_text_edge_columns(words: &Words, config: &TableDetectionConfig) -> Vec<ColumnCluster> {
+    let spans = &words.spans[..];
     if spans.is_empty() {
         return Vec::new();
     }
@@ -1377,18 +1346,9 @@ fn detect_text_edge_columns(
     // --- 1. Collect (x, y_row_key) for left and right edges ----------
     // We bucket Y into rows using row_tolerance so that we can count
     // *distinct* rows per X cluster.
-    let row_ids = edge_row_ids(spans, config.row_tolerance);
+    let row_ids = words.row_ids();
 
-    // --- 2. Build edge observations: (x_value, row_id) ---------------
-    let mut edge_obs: Vec<(f32, usize)> = Vec::with_capacity(spans.len() * 2);
-    for (i, span) in spans.iter().enumerate() {
-        edge_obs.push((span.bbox.left(), row_ids[i]));
-        edge_obs.push((span.bbox.right(), row_ids[i]));
-    }
-    // Sort by X for deterministic clustering.
-    edge_obs.sort_by(|a, b| crate::utils::safe_float_cmp(a.0, b.0));
-
-    // --- 3. Cluster X positions (snap within tolerance) ---------------
+    // --- 2. Cluster X positions (snap within tolerance) ---------------
     struct XCluster {
         x_center: f32,
         count: usize,
@@ -1397,7 +1357,8 @@ fn detect_text_edge_columns(
 
     let mut x_clusters: Vec<XCluster> = Vec::new();
     let mut first = 0;
-    for &(x, rid) in &edge_obs {
+    for &(x, at) in words.edges() {
+        let rid = row_ids[at / 2];
         if let Some(cl) = matching_cluster(&mut x_clusters, &mut first, x, snap_tolerance, |c| {
             c.x_center
         }) {
@@ -1414,7 +1375,7 @@ fn detect_text_edge_columns(
         }
     }
 
-    // --- 4. Filter: keep edges that appear in >= min_row_count distinct rows
+    // --- 3. Filter: keep edges that appear in >= min_row_count distinct rows
     let mut edges: Vec<f32> = Vec::new();
     for cl in &mut x_clusters {
         cl.rows.sort_unstable();
@@ -1440,7 +1401,7 @@ fn detect_text_edge_columns(
         }
     }
 
-    // --- 5. Convert surviving edges to ColumnClusters ----------------
+    // --- 4. Convert surviving edges to ColumnClusters ----------------
     // Each edge becomes a column; assign spans whose left-edge is closest.
     let mut columns: Vec<ColumnCluster> = deduped
         .iter()
@@ -1474,17 +1435,10 @@ fn detect_text_edge_columns(
     columns
 }
 
-fn detect_rows(spans: &[TextSpan], row_tolerance: f32) -> Vec<RowCluster> {
-    // Sort span indices by Y coordinate before clustering for deterministic results.
-    let mut sorted_indices: Vec<usize> = (0..spans.len()).collect();
-    sorted_indices.sort_by(|&a, &b| {
-        crate::utils::safe_float_cmp(spans[a].bbox.center().y, spans[b].bbox.center().y)
-    });
-
+fn detect_rows(words: &Words, row_tolerance: f32) -> Vec<RowCluster> {
     let mut rows: Vec<RowCluster> = Vec::new();
     let mut first = 0;
-    for idx in sorted_indices {
-        let y = spans[idx].bbox.center().y;
+    for &(y, idx) in words.middles() {
         if let Some(row) = matching_cluster(&mut rows, &mut first, y, row_tolerance, |r| r.y_center)
         {
             row.span_indices.push(idx);
@@ -2805,12 +2759,16 @@ fn find_intersections(h_edges: &[Edge], v_edges: &[Edge]) -> Vec<Intersection> {
     pts
 }
 
+/// The first of the sorted sides that lies within `SNAP_TOL` of a place.
+fn near_side(sides: &[f32], place: f32) -> Option<usize> {
+    let at = sides.partition_point(|&side| side - place < -SNAP_TOL);
+    ((sides.get(at)? - place).abs() <= SNAP_TOL).then_some(at)
+}
+
 /// Build cells from intersection points.
 /// A cell exists when all four corners (x1,y1), (x2,y1), (x1,y2), (x2,y2) are present
 /// and there is no intermediate intersection between them on either axis.
 fn build_cells_from_intersections(pts: &[Intersection]) -> Vec<IntersectionCell> {
-    use std::collections::BTreeSet;
-
     // Collect unique sorted X and Y coordinates.
     let mut xs: Vec<f32> = pts.iter().map(|p| p.x).collect();
     let mut ys: Vec<f32> = pts.iter().map(|p| p.y).collect();
@@ -2819,46 +2777,36 @@ fn build_cells_from_intersections(pts: &[Intersection]) -> Vec<IntersectionCell>
     ys.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
     ys.dedup_by(|a, b| (*a - *b).abs() <= SNAP_TOL);
 
-    // Build a fast lookup: quantize to (xi, yi) indices.
-    let x_idx = |xv: f32| -> Option<usize> { xs.iter().position(|&c| (c - xv).abs() <= SNAP_TOL) };
-    let y_idx = |yv: f32| -> Option<usize> { ys.iter().position(|&c| (c - yv).abs() <= SNAP_TOL) };
+    // Modified by DocTwill: squared paper has hundreds of thousands of points,
+    // so that no step looks at more than a few others for each of them.
+    // Row and column of each point, in reading order of the grid.
+    let mut present: Vec<(usize, usize)> = pts
+        .iter()
+        .filter_map(|p| Some((near_side(&ys, p.y)?, near_side(&xs, p.x)?)))
+        .collect();
+    present.sort_unstable();
+    present.dedup();
 
-    let nx = xs.len();
-    let ny = ys.len();
-    // present[yi * nx + xi] = true if intersection exists
-    let mut present: BTreeSet<usize> = BTreeSet::new();
-    for p in pts {
-        if let (Some(xi), Some(yi)) = (x_idx(p.x), y_idx(p.y)) {
-            present.insert(yi * nx + xi);
-        }
-    }
-
-    let has = |xi: usize, yi: usize| -> bool { present.contains(&(yi * nx + xi)) };
-
+    // From the last point to the first: the next one on the same Y row stands
+    // behind it, and the next one on the same X column is the last one seen there.
+    let mut above: Vec<Option<usize>> = vec![None; xs.len()];
     let mut cells = Vec::new();
-    for yi in 0..ny {
-        for xi in 0..nx {
-            if !has(xi, yi) {
-                continue;
-            }
-            // Find next X with an intersection on the same Y row.
-            let next_xi = ((xi + 1)..nx).find(|&nxi| has(nxi, yi));
-            // Find next Y with an intersection on the same X column.
-            let next_yi = ((yi + 1)..ny).find(|&nyi| has(xi, nyi));
-
-            if let (Some(nxi), Some(nyi)) = (next_xi, next_yi) {
-                // Check diagonal corner exists.
-                if has(nxi, nyi) {
-                    cells.push(IntersectionCell {
-                        x1: xs[xi],
-                        y1: ys[yi],
-                        x2: xs[nxi],
-                        y2: ys[nyi],
-                    });
-                }
+    for (i, &(yi, xi)) in present.iter().enumerate().rev() {
+        let next_xi = present.get(i + 1).filter(|next| next.0 == yi);
+        let next_yi = above[xi].replace(yi);
+        if let (Some(&(_, nxi)), Some(nyi)) = (next_xi, next_yi) {
+            // Check diagonal corner exists.
+            if present.binary_search(&(nyi, nxi)).is_ok() {
+                cells.push(IntersectionCell {
+                    x1: xs[xi],
+                    y1: ys[yi],
+                    x2: xs[nxi],
+                    y2: ys[nyi],
+                });
             }
         }
     }
+    cells.reverse();
     cells
 }
 
@@ -2899,45 +2847,32 @@ fn build_extended_grid_cells(h_edges: &[Edge], v_edges: &[Edge]) -> Vec<Intersec
 }
 
 /// Group cells that share edges into tables using union-find.
+///
+/// Modified by DocTwill: the sides of all cells are taken from one list for each
+/// axis, in which no two values lie within `SNAP_TOL`, and no two cells begin at
+/// the same corner. So a neighbour has the very same values and is found by them.
 fn group_cells_into_tables(cells: &[IntersectionCell]) -> Vec<Vec<usize>> {
     if cells.is_empty() {
         return Vec::new();
     }
-    let n = cells.len();
-    let mut uf = UnionFind::new(n);
-
-    // Sweep-line prune for the O(n²) edge-adjacency scan (the hot loop on dense
-    // ruled pages — CFR regulatory megafiles, #26). BOTH adjacency tests below
-    // require the cells' y-extents to touch within SNAP_TOL: horizontal
-    // adjacency needs y1≈y1 (so cj.y1 ≤ ci.y2 + SNAP_TOL), and vertical
-    // adjacency needs cj.y1 ≈ ci.y2 (also ≤ ci.y2 + SNAP_TOL). Iterating cells
-    // in ascending-y1 order lets us `break` the inner loop once a candidate's
-    // y1 clears ci.y2 + SNAP_TOL — every later candidate has an even larger y1
-    // and cannot share an edge. We `union` by ORIGINAL index, and union is
-    // order-independent, so the resulting partition is byte-identical to the
-    // full O(n²) scan; only provably-non-adjacent pairs are skipped.
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| crate::utils::safe_float_cmp(cells[a].y1, cells[b].y1));
-    for a in 0..n {
-        let i = order[a];
-        let ci = &cells[i];
-        let y_limit = ci.y2 + SNAP_TOL;
-        for &j in order.iter().skip(a + 1) {
-            let cj = &cells[j];
-            if cj.y1 > y_limit {
-                break; // sorted by y1 → no later cell can touch ci's y-extent
-            }
-            let shares_edge = // Horizontal adjacency (share a vertical edge)
-                (((ci.x2 - cj.x1).abs() <= SNAP_TOL || (ci.x1 - cj.x2).abs() <= SNAP_TOL)
-                    && (ci.y1 - cj.y1).abs() <= SNAP_TOL
-                    && (ci.y2 - cj.y2).abs() <= SNAP_TOL)
-                || // Vertical adjacency (share a horizontal edge)
-                (((ci.y2 - cj.y1).abs() <= SNAP_TOL || (ci.y1 - cj.y2).abs() <= SNAP_TOL)
-                    && (ci.x1 - cj.x1).abs() <= SNAP_TOL
-                    && (ci.x2 - cj.x2).abs() <= SNAP_TOL);
-            if shares_edge {
-                uf.union(i, j);
-            }
+    let mut uf = UnionFind::new(cells.len());
+    let corner = |x: f32, y: f32| (y.to_bits(), x.to_bits());
+    let mut corners: Vec<((u32, u32), usize)> = cells
+        .iter()
+        .enumerate()
+        .map(|(i, cell)| (corner(cell.x1, cell.y1), i))
+        .collect();
+    corners.sort_unstable();
+    let at = |x: f32, y: f32| {
+        let found = corners.binary_search_by_key(&corner(x, y), |(corner, _)| *corner);
+        found.ok().map(|place| corners[place].1)
+    };
+    for (i, cell) in cells.iter().enumerate() {
+        // Horizontal adjacency (share a vertical edge), then vertical adjacency.
+        let beside = at(cell.x2, cell.y1).filter(|&j| cells[j].y2 == cell.y2);
+        let above = at(cell.x1, cell.y2).filter(|&j| cells[j].x2 == cell.x2);
+        for j in beside.into_iter().chain(above) {
+            uf.union(i, j);
         }
     }
 
@@ -3013,29 +2948,25 @@ fn split_rows_by_text_positions(
 
         let num_cols = row.cells.len();
 
-        // Build one new row per Y-cluster.
-        for &cluster_y in &y_clusters {
-            let mut new_row = TableRow::new(row.is_header);
-            for ci in 0..num_cols {
-                // Collect spans in this cell that belong to this Y-cluster.
-                let matching_indices: Vec<usize> = cell_indices[ci]
-                    .iter()
-                    .copied()
-                    .filter(|&idx| {
-                        spans
-                            .get(idx)
-                            .map(|s| {
-                                let sy = s.bbox.center().y;
-                                // Assign span to nearest cluster.
-                                y_clusters
-                                    .iter()
-                                    .min_by_key(|&&cy| ((sy - cy).abs() * 1000.0) as i32)
-                                    .is_some_and(|&nearest| (nearest - cluster_y).abs() < 0.01)
-                            })
-                            .unwrap_or(false)
-                    })
-                    .collect();
+        // Assign each span to its nearest cluster. Modified by DocTwill: once, and not
+        // again for each cluster, for one cell can hold all lines of a page.
+        let centers: Vec<f32> = y_clusters.iter().map(|line| -line).collect();
+        let mut lines = vec![vec![Vec::new(); num_cols]; centers.len()];
+        for (ci, indices) in cell_indices.iter().enumerate().take(num_cols) {
+            for &idx in indices {
+                let Some(span) = spans.get(idx) else { continue };
+                let line = match centers[0].is_nan() {
+                    true => 0,
+                    false => nearest_center(&centers, -span.bbox.center().y, true),
+                };
+                lines[line][ci].push(idx);
+            }
+        }
 
+        // Build one new row per Y-cluster.
+        for line in lines {
+            let mut new_row = TableRow::new(row.is_header);
+            for (ci, matching_indices) in line.into_iter().enumerate() {
                 let cell_text = extract_cell_text(&matching_indices, spans);
                 let mcids: Vec<u32> = matching_indices
                     .iter()
@@ -3315,10 +3246,8 @@ fn assign_spans_to_intersection_grid(
     };
 
     // Map each cell to a (row, col) position.
-    let col_of =
-        |x: f32| -> Option<usize> { (0..num_cols).find(|&c| (xs[c] - x).abs() <= SNAP_TOL) };
-    let row_of =
-        |y: f32| -> Option<usize> { (0..num_rows).find(|&r| (ys[r] - y).abs() <= SNAP_TOL) };
+    let col_of = |x: f32| near_side(&xs[..num_cols], x);
+    let row_of = |y: f32| near_side(&ys[..num_rows], y);
 
     // Track which grid positions have cells.
     let mut grid_has_cell = vec![vec![false; num_cols]; num_rows];
@@ -3425,11 +3354,9 @@ fn grid_interval_for_point(point: f32, boundaries: &[f32]) -> Option<usize> {
         return (point - boundaries[interval_count] <= SNAP_TOL).then_some(interval_count - 1);
     }
 
-    (0..interval_count).find(|&index| {
-        point >= boundaries[index]
-            && (point < boundaries[index + 1]
-                || (index + 1 == interval_count && point <= boundaries[index + 1]))
-    })
+    // Modified by DocTwill: by halving, for each run of a page asks it.
+    let after = boundaries.partition_point(|&boundary| boundary <= point);
+    Some(after.saturating_sub(1).min(interval_count - 1))
 }
 
 /// Row splitting, form-artifact stripping, empty-row splitting, and bbox
@@ -3523,12 +3450,27 @@ fn split_tables_at_section_dividers(
     v_edges: &[Edge],
     config: &TableDetectionConfig,
 ) -> Vec<Table> {
+    // Modified by DocTwill: a page can hold thousands of tables and of edges, so
+    // that each table looks only at the edges in its place.
+    let sorted = |edges: &[Edge]| {
+        let mut edges = edges.to_vec();
+        edges.sort_by(|a, b| crate::utils::safe_float_cmp(a.coord, b.coord));
+        edges
+    };
+    let (h_edges, v_edges) = (sorted(h_edges), sorted(v_edges));
     let mut result = Vec::new();
     for table in tables {
-        let parts = split_table_at_section_dividers(table, h_edges, v_edges, config);
+        let parts = split_table_at_section_dividers(table, &h_edges, &v_edges, config);
         result.extend(parts);
     }
     result
+}
+
+/// The edges from one place to another, of edges in the order of their places.
+fn edges_between(edges: &[Edge], from: f32, to: f32) -> &[Edge] {
+    let start = edges.partition_point(|e| e.coord < from);
+    let count = edges[start..].partition_point(|e| e.coord <= to);
+    &edges[start..start + count]
 }
 
 /// Split a single table at section divider lines.
@@ -3566,13 +3508,10 @@ fn split_table_at_section_dividers(
     // V-edges have coord=X, start=minY, end=maxY.
     let table_left = bbox.left();
     let table_right = bbox.right();
-    let relevant_v_edges: Vec<&Edge> = v_edges
-        .iter()
-        .filter(|e| e.coord >= table_left - SNAP_TOL && e.coord <= table_right + SNAP_TOL)
-        .collect();
+    let relevant_v_edges = edges_between(v_edges, table_left - SNAP_TOL, table_right + SNAP_TOL);
 
     let mut divider_ys: Vec<f32> = Vec::new();
-    for edge in h_edges {
+    for edge in edges_between(h_edges, top + margin, bottom - margin) {
         // Edge must overlap the table's horizontal extent significantly.
         let overlap_start = edge.start.max(table_left);
         let overlap_end = edge.end.min(table_right);
@@ -3591,6 +3530,7 @@ fn split_table_at_section_dividers(
         let crossings = relevant_v_edges
             .iter()
             .filter(|v| v.start < y - cross_margin && v.end > y + cross_margin)
+            .take(2)
             .count();
         // A true section divider has no (or very few) V-edges crossing through.
         // Regular grid row boundaries have many V-edges crossing.
@@ -4139,17 +4079,16 @@ fn detect_tables_from_horizontal_rules(
 
 /// Detect tables using vector lines and text spans (main entry point for hybrid detection).
 pub fn detect_tables_with_lines(
-    spans: &[TextSpan],
+    words: &PageWords,
     lines: &[crate::elements::PathContent],
     config: &TableDetectionConfig,
 ) -> Vec<Table> {
+    let spans = words.spans;
     if !config.enabled || spans.is_empty() {
         return Vec::new();
     }
     match (config.horizontal_strategy, config.vertical_strategy) {
-        (TableStrategy::Text, TableStrategy::Text) => {
-            return detect_tables_from_spans_column_aware(spans, config)
-        }
+        (TableStrategy::Text, TableStrategy::Text) => return words.tables(config),
         (TableStrategy::Lines, TableStrategy::Lines) => {
             // Try intersection-based detection first; fall back to cluster-based.
             let tables = detect_tables_from_intersections(spans, lines, config);
@@ -4307,8 +4246,7 @@ pub fn detect_tables_with_lines(
         && config.vertical_strategy != TableStrategy::Lines;
 
     if allow_text_fallback {
-        let text_candidates = detect_tables_from_spans_column_aware(spans, config);
-        for text_table in text_candidates {
+        for text_table in words.tables(config) {
             if !passes_spatial_quality_gate(&text_table) {
                 continue;
             }
@@ -4344,52 +4282,83 @@ fn grid_to_table(
     spans: &[TextSpan],
     visual_merge_info: Option<Vec<Vec<CellMergeInfo>>>,
 ) -> Table {
+    let merged = visual_merge_info.unwrap_or_else(|| detect_merged_cells(grid, spans));
+    let mut table = texts_of_grid(grid, spans, &merged);
+    add_words(&mut table, grid, spans, &merged);
+    table
+}
+
+/// The table of a grid, of whose words the cells have only the text.
+fn texts_of_grid(
+    grid: &GridStructure,
+    spans: &[TextSpan],
+    merge_info: &[Vec<CellMergeInfo>],
+) -> Table {
     let num_rows = grid.cells.len();
     let num_cols = grid.columns.len();
-    let merge_info = visual_merge_info.unwrap_or_else(|| detect_merged_cells(grid, spans));
-    let header_row_idx = detect_header_row(grid, spans);
     let mut table_rows = Vec::new();
     for (row_idx, row) in grid.cells.iter().enumerate() {
-        let is_header = header_row_idx == Some(row_idx);
-        let mut table_row = TableRow::new(is_header);
+        let mut table_row = TableRow::new(false);
         for (col_idx, cell_span_indices) in row.iter().enumerate() {
             let mi = &merge_info[row_idx][col_idx];
             if mi.covered {
                 continue;
             }
-            let cell_text = extract_cell_text(cell_span_indices, spans);
-            let mut cell_bbox = None;
+            table_row.cells.push(TableCell {
+                text: extract_cell_text(cell_span_indices, spans),
+                spans: Vec::new(),
+                colspan: mi.colspan.min((num_cols - col_idx) as u32),
+                rowspan: mi.rowspan.min((num_rows - row_idx) as u32),
+                mcids: Vec::new(),
+                bbox: None,
+                is_header: false,
+            });
+        }
+        table_rows.push(table_row);
+    }
+    Table {
+        rows: table_rows,
+        has_header: false,
+        col_count: num_cols,
+        bbox: None,
+    }
+}
+
+/// Puts the words into the cells of a table of [`texts_of_grid`], and all that they tell.
+fn add_words(
+    table: &mut Table,
+    grid: &GridStructure,
+    spans: &[TextSpan],
+    merge_info: &[Vec<CellMergeInfo>],
+) {
+    let header_row_idx = detect_header_row(grid, spans);
+    table.has_header = header_row_idx.is_some();
+    let rows = table.rows.iter_mut().zip(&grid.cells).zip(merge_info);
+    for (row_idx, ((table_row, row), merged)) in rows.enumerate() {
+        let is_header = header_row_idx == Some(row_idx);
+        table_row.is_header = is_header;
+        let shown = row.iter().zip(merged).filter(|(_, mi)| !mi.covered);
+        for (cell, (cell_span_indices, _)) in table_row.cells.iter_mut().zip(shown) {
             if !cell_span_indices.is_empty() {
                 let mut b = spans[cell_span_indices[0]].bbox;
                 for &idx in &cell_span_indices[1..] {
                     b = b.union(&spans[idx].bbox);
                 }
-                cell_bbox = Some(b);
+                cell.bbox = Some(b);
             }
-            let mcids = cell_span_indices
+            cell.mcids = cell_span_indices
                 .iter()
                 .filter_map(|&idx| spans.get(idx).and_then(|s| s.mcid))
-                .collect::<Vec<_>>();
-            let cell_spans = words_of_cell(cell_span_indices, spans);
-
-            table_row.cells.push(TableCell {
-                text: cell_text,
-                spans: cell_spans,
-                colspan: mi.colspan.min((num_cols - col_idx) as u32),
-                rowspan: mi.rowspan.min((num_rows - row_idx) as u32),
-                mcids,
-                bbox: cell_bbox,
-                is_header,
-            });
+                .collect();
+            cell.spans = words_of_cell(cell_span_indices, spans);
+            cell.is_header = is_header;
         }
-        table_rows.push(table_row);
     }
     let all_span_indices: Vec<usize> = grid
         .cells
         .iter()
         .flat_map(|row| row.iter().flat_map(|cell| cell.iter().copied()))
         .collect();
-    let mut bbox = None;
     if !all_span_indices.is_empty() {
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
@@ -4403,18 +4372,12 @@ fn grid_to_table(
                 max_y = max_y.max(s.bbox.y + s.bbox.height);
             }
         }
-        bbox = Some(crate::geometry::Rect::new(
+        table.bbox = Some(crate::geometry::Rect::new(
             min_x,
             min_y,
             max_x - min_x,
             max_y - min_y,
         ));
-    }
-    Table {
-        rows: table_rows,
-        has_header: header_row_idx.is_some(),
-        col_count: num_cols,
-        bbox,
     }
 }
 
@@ -4435,9 +4398,6 @@ fn words_of_cell(indices: &[usize], spans: &[TextSpan]) -> Vec<TextSpan> {
 }
 
 fn extract_cell_text(cell_span_indices: &[usize], spans: &[TextSpan]) -> String {
-    if cell_span_indices.is_empty() {
-        return String::new();
-    }
     // Keep the span reference (not just text) so we can decide spacing based
     // on the geometric gap and CJK/fullwidth-operator boundary state, exactly
     // like the inline-flow path does in pipeline/converters/mod.rs.  Without
@@ -4445,19 +4405,12 @@ fn extract_cell_text(cell_span_indices: &[usize], spans: &[TextSpan]) -> String 
     // space between every adjacent span on the same row, splitting compound
     // tokens like `40000≤Q＜55000` into `40000≤Q ＜55000` and dropping word-F1
     // for table-heavy CJK documents (issue 484, issue-336).
-    let mut span_entries: Vec<(f32, &TextSpan, String)> = cell_span_indices
+    let mut words: Vec<&TextSpan> = cell_span_indices
         .iter()
-        .filter_map(|&idx| {
-            spans
-                .get(idx)
-                .map(|s| (s.bbox.center().y, s, span_text_for_cell(s)))
-        })
+        .filter_map(|&idx| spans.get(idx))
         .collect();
-    if span_entries.is_empty() {
-        return String::new();
-    }
-    if span_entries.len() == 1 {
-        return span_entries.remove(0).2;
+    if let [word] = words[..] {
+        return word.text.clone();
     }
     // Order the cell's members by row band, then left to right — the same
     // comparator the reading-order passes use.
@@ -4472,50 +4425,33 @@ fn extract_cell_text(cell_span_indices: &[usize], spans: &[TextSpan]) -> String 
     // Keying on the baseline was tried before the glyph-width fix and had to be
     // reverted; with widths taken from the measured offsets the geometry this
     // sees is no longer distorted.
-    span_entries.sort_by(|a, b| {
-        crate::utils::row_aware_span_cmp(a.1.bbox.y, a.1.bbox.x, b.1.bbox.y, b.1.bbox.x)
-    });
+    words.sort_by(|a, b| crate::utils::row_aware_span_cmp(a.bbox.y, a.bbox.x, b.bbox.y, b.bbox.x));
 
     // Group into rows by y proximity, then within a row decide separator per
     // pair of spans using the same gap/CJK rules as inline text assembly.
-    let mut lines: Vec<Vec<(&TextSpan, String)>> = Vec::new();
-    let mut current_line: Vec<(&TextSpan, String)> =
-        vec![(span_entries[0].1, span_entries[0].2.clone())];
-    let mut current_y = span_entries[0].0;
-    for (y, span, text) in &span_entries[1..] {
-        if (current_y - y).abs() <= 2.0 {
-            current_line.push((span, text.clone()));
-        } else {
-            lines.push(current_line);
-            current_line = vec![(span, text.clone())];
-            current_y = *y;
+    let mut out = String::new();
+    let mut from = 0;
+    while from < words.len() {
+        if from > 0 {
+            out.push('\n');
         }
-    }
-    lines.push(current_line);
-
-    // Words of a line that was put in reading order know their place in it.
-    for line in &mut lines {
-        if line.iter().all(|(span, _)| span.rtl_place.is_some()) {
-            line.sort_by_key(|(span, _)| span.rtl_place);
+        let y = words[from].bbox.center().y;
+        let beside = |word: &&&TextSpan| (y - word.bbox.center().y).abs() <= 2.0;
+        let to = from + 1 + words[from + 1..].iter().take_while(beside).count();
+        let line = &mut words[from..to];
+        // Words of a line that was put in reading order know their place in it.
+        if line.iter().all(|word| word.rtl_place.is_some()) {
+            line.sort_by_key(|word| word.rtl_place);
         }
-    }
-
-    lines
-        .iter()
-        .map(|line| {
-            let mut out = String::new();
-            for (i, (span, text)) in line.iter().enumerate() {
-                if i > 0 {
-                    let (prev_span, _) = line[i - 1];
-                    let separator = cell_span_separator(prev_span, span);
-                    out.push_str(separator);
-                }
-                out.push_str(text);
+        for (i, word) in line.iter().enumerate() {
+            if i > 0 {
+                out.push_str(cell_span_separator(line[i - 1], word));
             }
-            out
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+            out.push_str(&word.text);
+        }
+        from = to;
+    }
+    out
 }
 
 /// Decide what (if any) separator to put between two spans within the same
@@ -4898,14 +4834,15 @@ mod spatial_search_tests {
         // equal to the tolerance always starts another row.
         let ys = [1.0, 4.0, 3.0, 7.0, 2.0, -2.0, f32::NAN, f32::INFINITY];
         let spans = ys.map(|y| span(0.0, y));
-        assert_eq!(edge_row_ids(&spans, 3.0), [0, 1, 0, 2, 0, 3, 4, 5]);
-        assert_eq!(edge_row_ids(&spans, 0.0), [0, 1, 2, 3, 4, 5, 6, 7]);
+        let words = Words::new(&spans[..], 3.0);
+        assert_eq!(edge_row_ids(&words, 3.0), [0, 1, 0, 2, 0, 3, 4, 5]);
+        assert_eq!(edge_row_ids(&words, 0.0), [0, 1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[test]
     fn moving_centres_keep_the_original_average_and_strict_boundary() {
         let spans = [5.0, 2.0, 0.0, 3.0, 8.0].map(|y| span(0.0, y));
-        let rows = detect_rows(&spans, 3.0);
+        let rows = detect_rows(&Words::new(&spans[..], 3.0), 3.0);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].span_indices, [4]);
         assert_eq!(rows[1].span_indices, [0]);
@@ -4946,10 +4883,11 @@ mod spatial_search_tests {
             .collect();
         let config = TableDetectionConfig::default();
         TABLE_PROBES.with(|count| count.set(0));
-        let edges = detect_text_edge_columns(&spans, &config);
-        let clusters = cluster_columns(&spans, config.column_tolerance);
+        let words = Words::new(&spans[..], config.row_tolerance);
+        let edges = detect_text_edge_columns(&words, &config);
+        let clusters = cluster_columns(&words, config.column_tolerance);
         let columns = merge_columns(clusters, config.column_merge_threshold);
-        let rows = detect_rows(&spans, config.row_tolerance);
+        let rows = detect_rows(&words, config.row_tolerance);
         assign_spans_to_cells(&spans, &columns, &rows);
         assert_eq!(
             filter_columns_by_row_coverage(&columns, &rows, &spans).len(),
@@ -4985,5 +4923,142 @@ mod spatial_search_tests {
         // Eight times as many lines, with three more levels of binary
         // search. Scanning all earlier lines would need 64 times the work.
         assert!(small > 512 && large < 12 * small, "{small} -> {large}");
+    }
+}
+
+#[cfg(test)]
+mod crossing_tests {
+    use super::*;
+
+    /// The points of a grid with so many columns and rows, of which some are left out by chance. Lines
+    /// lie a little askew.
+    fn points(columns: usize, rows: usize, kept: u32, seed: &mut u32) -> Vec<Intersection> {
+        let mut chance = |below: u32| {
+            *seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (*seed >> 16) % below
+        };
+        let mut all = Vec::new();
+        for (row, column) in (0..rows).flat_map(|row| (0..columns).map(move |column| (row, column)))
+        {
+            if chance(100) < kept {
+                let askew = |by: u32| by as f32 / 50.0 * SNAP_TOL;
+                let (x, y) = (askew(chance(40)), askew(chance(40)));
+                all.push(Intersection {
+                    x: 3.7 * SNAP_TOL * column as f32 + x,
+                    y: 2.3 * SNAP_TOL * row as f32 + y,
+                });
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn cells_and_their_groups_are_those_of_a_look_at_all_pairs() {
+        let close = |a: f32, b: f32| (a - b).abs() <= SNAP_TOL;
+        let mut seed = 1;
+        for kept in [30, 60, 85, 97, 100].repeat(20) {
+            let points = points(9, 8, kept, &mut seed);
+            let cells = build_cells_from_intersections(&points);
+            let sides = |side: fn(&Intersection) -> f32| {
+                let mut all: Vec<f32> = points.iter().map(side).collect();
+                all.sort_by(f32::total_cmp);
+                all.dedup_by(|a, b| close(*a, *b));
+                all
+            };
+            let (xs, ys) = (sides(|p| p.x), sides(|p| p.y));
+            let first = |all: &[f32], value| all.iter().position(|c| close(*c, value)).unwrap();
+            let present: std::collections::HashSet<_> = (points.iter())
+                .map(|p| (first(&ys, p.y), first(&xs, p.x)))
+                .collect();
+            let mut expected = Vec::new();
+            for (y, x) in (0..ys.len()).flat_map(|y| (0..xs.len()).map(move |x| (y, x))) {
+                let right = (x + 1..xs.len()).find(|&x| present.contains(&(y, x)));
+                let above = (y + 1..ys.len()).find(|&y| present.contains(&(y, x)));
+                if let (true, Some(right), Some(above)) = (present.contains(&(y, x)), right, above)
+                {
+                    if present.contains(&(above, right)) {
+                        expected.push([xs[x], ys[y], xs[right], ys[above]]);
+                    }
+                }
+            }
+            let found: Vec<_> = cells.iter().map(|c| [c.x1, c.y1, c.x2, c.y2]).collect();
+            assert_eq!(found, expected);
+
+            let mut groups = UnionFind::new(cells.len());
+            for (i, a) in cells.iter().enumerate() {
+                for (j, b) in cells.iter().enumerate().skip(i + 1) {
+                    let row = close(a.y1, b.y1) && close(a.y2, b.y2);
+                    let column = close(a.x1, b.x1) && close(a.x2, b.x2);
+                    if row && (close(a.x2, b.x1) || close(a.x1, b.x2))
+                        || column && (close(a.y2, b.y1) || close(a.y1, b.y2))
+                    {
+                        groups.union(i, j);
+                    }
+                }
+            }
+            let mut expected: Vec<_> = groups.groups().into_values().collect();
+            expected.sort();
+            assert_eq!(group_cells_into_tables(&cells), expected);
+        }
+    }
+
+    #[test]
+    fn a_table_finds_all_edges_in_its_place() {
+        let edge = |coord| Edge {
+            coord,
+            start: 0.0,
+            end: 1.0,
+        };
+        let places = [1.0, 2.0, 2.0, 3.5, 7.0, 9.0, f32::INFINITY, f32::NAN];
+        let edges = places.map(edge);
+        // A line can lie nowhere, a table cannot.
+        for from in &places[..7] {
+            for to in &places[..7] {
+                let expected = places.iter().filter(|c| *c >= from && *c <= to).count();
+                assert_eq!(edges_between(&edges, *from, *to).len(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn the_lines_of_a_tall_cell_become_rows_in_one_look() {
+        let count = 20_000;
+        let place = |i: usize| {
+            crate::geometry::Rect::new((i % 2) as f32 * 50.0, (i / 2 * 12) as f32, 9.0, 9.0)
+        };
+        let spans: Vec<TextSpan> = (0..2 * count)
+            .map(|i| TextSpan {
+                text: i.to_string(),
+                bbox: place(i),
+                font_size: 9.0,
+                ..TextSpan::default()
+            })
+            .collect();
+        let mut row = TableRow::new(false);
+        row.cells = vec![
+            TableCell::new(String::new(), false),
+            TableCell::new(String::new(), false),
+        ];
+        let cells = [0, 1].map(|column| (0..count).map(|i| 2 * i + column).collect());
+        let rows = split_rows_by_text_positions(
+            vec![row],
+            &[cells.to_vec()],
+            &spans,
+            &TableDetectionConfig::default(),
+        );
+        assert_eq!(rows.len(), count);
+        // From the top of the page, which has the greatest number.
+        for (i, row) in rows.iter().rev().enumerate() {
+            let texts: Vec<&str> = row.cells.iter().map(|cell| cell.text.as_str()).collect();
+            assert_eq!(texts, [(2 * i).to_string(), (2 * i + 1).to_string()]);
+        }
+    }
+
+    #[test]
+    fn squared_paper_takes_no_longer_for_each_cell() {
+        let points = points(400, 300, 100, &mut 1);
+        let cells = build_cells_from_intersections(&points);
+        assert_eq!(cells.len(), 399 * 299);
+        assert_eq!(group_cells_into_tables(&cells).len(), 1);
     }
 }

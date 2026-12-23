@@ -1,5 +1,6 @@
 """Table geometry is enough while the packet's text carries all the values."""
 
+import json
 from pathlib import Path
 
 import doctwill
@@ -38,6 +39,25 @@ def test_merged_cells_and_complete_tables_keep_their_typed_citations():
     (packet,) = source.chunks(max_size=16384)
     assert packet["data"]["cells"] == table["cells"]
     assert source._table_cells(0) is source._table_cells(0)
+
+
+def test_the_cells_of_one_table_are_those_of_all_tables(tmp_path):
+    """The same fields in the same order, also the stored value of a cell that shows another one."""
+    writer = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "book.xlsx"
+    with writer.Workbook(path) as book:
+        sheet = book.add_worksheet()
+        sheet.write_row(0, 0, ["Month", "Tonnes"])
+        sheet.write(1, 0, "May")
+        sheet.write(1, 1, 1204.5, book.add_format({"num_format": "0"}))
+    page = "<table><tr><th>A<th>B<tr><td colspan=2>1</table><table><tr><td>C<td>D<tr><td>E<td></table>"
+    book = doctwill.load(path, include_table_cells=True)
+    page = doctwill.load_bytes("a.html", page.encode(), include_table_cells=True)
+    assert any("value" in cell for table in book.tables for cell in table["cells"])
+    assert len(page.tables) == 2
+    for doc in (book, page):
+        for number, table in enumerate(doc.tables):
+            assert json.dumps(doc._table_cells(number)) == json.dumps(table["cells"])
 
 
 def test_missing_cells_and_invalid_table_numbers():

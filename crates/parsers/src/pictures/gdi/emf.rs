@@ -63,12 +63,12 @@ fn pdf<'a>(records: &[(u32, Record<'a>)]) -> Option<&'a [u8]> {
     })
 }
 
-pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, crop: Option<Crop>) -> Result<Drawn<'a>> {
+pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, stand: Stand) -> Result<Drawn<'a>> {
     let opened = open(bytes, limits)?;
     let mut words = gathered(|broad| {
         let mut drawing = Drawing::new("EMF", opened.units, opened.device, limits);
         drawing.broad = broad;
-        drawing.gather(opened.size, crop, opened.framed);
+        drawing.gather(opened.size, stand, opened.framed);
         let walked = opened
             .records
             .iter()
@@ -77,7 +77,9 @@ pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, crop: Option<Crop>) ->
     })?;
     // Without other records beside them, what EMF+ records paint and clip is not looked at
     // closely enough to tell which words show.
-    if words.doubt && !opened.dual && opened.records.iter().any(|&(k, r)| plus::holds(k, r)) {
+    let alone = !opened.dual && opened.records.iter().any(|&(k, r)| plus::holds(k, r));
+    if alone && (words.doubt || words.clipped) {
+        words.doubt = true;
         words.hidden += words.lines.len();
         words.lines.clear();
     }

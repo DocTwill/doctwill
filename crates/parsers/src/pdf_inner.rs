@@ -55,6 +55,25 @@ fn beside(lines: &[Piece]) -> bool {
     lines.windows(2).any(|w| level(&w[0], &w[1]))
 }
 
+/// Whether a drawn row looks like several rows: three texts at least stand in it, and all have as many
+/// lines, two or more.
+pub fn several(row: &[Vec<Piece>]) -> bool {
+    let mut lines = row.iter().map(Vec::len).filter(|n| *n > 0);
+    let first = lines.next().unwrap_or(0);
+    let (mut count, mut same) = (1, true);
+    for n in lines {
+        count += 1;
+        same &= n == first;
+    }
+    first > 1 && same && count > 2
+}
+
+/// Whether two numbers stand beside each other in a drawn cell, as those of several columns do.
+pub fn values_beside(cell: &[Piece]) -> bool {
+    let number = |line: &Piece| Shown::of(&line.text()) == Shown::Number;
+    (cell.windows(2)).any(|w| level(&w[0], &w[1]) && number(&w[0]) && number(&w[1]))
+}
+
 /// Whether a sign stands before the items of a list and is no value, as crosses and ticks can be.
 fn bullet(c: char) -> bool {
     "•▪●○■□◦‣·➢►▶❖".contains(c) || ('\u{e000}'..='\u{f8ff}').contains(&c)
@@ -99,6 +118,19 @@ fn goes_on(a: &Piece, b: &Piece, dashes: bool) -> bool {
     sign && right.contains(char::is_alphabetic)
         || gap < 1.3 && left.ends_with(cjk) && right.starts_with(cjk)
         || (a.bits.last().zip(b.bits.first())).and_then(|(a, b)| paint::goes_on(a, b)) == Some(true)
+}
+
+/// Whether a text is the label of the last of these rows alone: it stands on their line, and they are the
+/// only values below rows of names.
+fn heads_values(label: &Cell, rows: &[Row]) -> bool {
+    let number = |c: &&Cell| Shown::of(&cell_text(c)) == Shown::Number;
+    let numbers = |row: &Row| row.cells.iter().filter(number).count();
+    let Some((last, names)) = rows.split_last() else {
+        return false;
+    };
+    numbers(last) * 2 > last.cells.len()
+        && names.iter().all(|row| numbers(row) == 0)
+        && matches!(&label.lines[..], [line] if last.cells.iter().all(|c| level(line, &c.lines[0])))
 }
 
 /// Puts texts into a row from left to right.
@@ -243,8 +275,14 @@ impl<'a, 'b> Drawn<'a, 'b> {
         for (m, mut cell) in solid {
             let within = m.row - 1..m.row - 1 + m.rowspan;
             let rows = out.iter().map(|r| self.row(r.top()));
-            let first = rows.clone().position(|row| within.contains(&row))?;
+            let mut first = rows.clone().position(|row| within.contains(&row))?;
             cell.rows = rows.filter(|row| within.contains(row)).count();
+            // The first values can stand in one drawn row with the names above them. The drawn cell of
+            // their label goes up to the top then, and covers no row of names.
+            if cell.rows > m.rowspan && heads_values(&cell, &out[first..first + cell.rows]) {
+                first += cell.rows - 1;
+                cell.rows = 1;
+            }
             let cells = &mut out[first].cells;
             let at = cells.partition_point(|c| c.x0 < cell.x0);
             cells.insert(at, cell);
@@ -258,11 +296,11 @@ impl<'a, 'b> Drawn<'a, 'b> {
             return None;
         }
         let groups = paint::groups(pieces);
-        if paint::layered(&groups) || columns::stacked(&groups, false) {
+        if paint::layered(&groups, true) || columns::stacked(&groups, false) {
             return None;
         }
         let mut out: Vec<Row> = Vec::new();
-        for r in weave::rows(groups).into_iter().flat_map(|g| g.rows) {
+        for r in weave::rows(groups, true).0.into_iter().flat_map(|g| g.rows) {
             let (r, beside) = self.raised(out.last(), self.fields(r));
             // Each row begins below the one before it. A label in the middle of several rows is
             // painted with the first of them.
@@ -510,7 +548,9 @@ fn table(rows: &[Row], walls: &[f32], rules: &Rules) -> Option<(Fields, Vec<Merg
     };
     let more = (from.max(1)..rows.len().min(from + 4)).filter(|&more| known(more));
     let mut tables = std::iter::once(0).chain(more).filter_map(|head| {
-        let grid = columns::grid(rows, head, &rules.edges, walls, |c: &Cell| cell_text(c));
+        let grid = columns::grid(rows, head, &rules.edges, (walls, true), |c: &Cell| {
+            cell_text(c)
+        });
         match grid? {
             Grid::Table(Body::Table(fields, merges)) => Some((fields, merges)),
             _ => None,

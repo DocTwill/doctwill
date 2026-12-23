@@ -15,6 +15,10 @@ pub(super) struct Changes {
     pub missing: Vec<&'static str>,
     /// Whether the page has a style sheet
     pub styled: bool,
+    /// Whether it can have a button
+    pub buttons: bool,
+    /// Whether two links can stand side by side in it, with nothing between them
+    pub beside: bool,
 }
 
 impl Changes {
@@ -39,7 +43,7 @@ struct Open<'a> {
     hidden: bool,
 }
 
-fn block(tag: &str) -> bool {
+pub(super) fn block(tag: &str) -> bool {
     matches!(tag, "div" | "p" | "li" | "table" | "td" | "th" | "tr") || elements::block(tag)
 }
 
@@ -129,7 +133,7 @@ fn next_tag(text: &str) -> usize {
 /// Most pages are already shallow. Prove this without allocating a
 /// folded name or a stack of positions for every tag. Leave any mismatch
 /// or markup inside a text-only element to the full scan below.
-fn balanced(text: &str, styled: &mut bool) -> bool {
+fn balanced(text: &str, changes: &mut Changes) -> bool {
     let bytes = text.as_bytes();
     let mut names = [&b""[..]; DEPTH];
     let (mut depth, mut tables) = (0, 0);
@@ -189,6 +193,10 @@ fn balanced(text: &str, styled: &mut bool) -> bool {
             if depth == 0 || !name.eq_ignore_ascii_case(names[depth - 1]) {
                 return false;
             }
+            changes.beside |= matches!(name, [b'a' | b'A']) && {
+                let next = rest.get(end + 1..end + 3).unwrap_or_default();
+                next.eq_ignore_ascii_case(b"<a")
+            };
             depth -= 1;
             tables -= usize::from(name.eq_ignore_ascii_case(b"table"));
             raw = false;
@@ -217,7 +225,8 @@ fn balanced(text: &str, styled: &mut bool) -> bool {
                 continue;
             }
             let style = name.eq_ignore_ascii_case(b"style");
-            *styled |= style;
+            changes.styled |= style;
+            changes.buttons |= name.eq_ignore_ascii_case(b"button");
             raw = style
                 || name.eq_ignore_ascii_case(b"title")
                 || name.eq_ignore_ascii_case(b"textarea")
@@ -238,9 +247,10 @@ fn balanced(text: &str, styled: &mut bool) -> bool {
 /// invisible text by taking out its parent.
 pub(super) fn prepare(text: &str) -> (Cow<'_, str>, Changes) {
     let mut changes = Changes::default();
-    if balanced(text, &mut changes.styled) {
+    if balanced(text, &mut changes) {
         return (Cow::Borrowed(text), changes);
     }
+    (changes.buttons, changes.beside) = (true, true);
     let mut out = String::new();
     let mut open = Vec::<Open>::new();
     let (mut at, mut copied, mut tables) = (0, 0, 0);

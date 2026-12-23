@@ -8,12 +8,14 @@
 //! contradict it, the shapes are put into the order in which one reads them,
 //! and so are the members of each group.
 use super::package::{self, Edits, Package};
-use super::scene::{Cover, Family, Look, Scene, Shared, Title, UPRIGHT, from_right};
+use super::scene::{self, Cover, Family, Head, Look, Scene, Shared, Title, UPRIGHT, from_right};
 use super::xml::Tags;
 use crate::picture_signs::Picture;
+use crate::slide_heads;
 use crate::slide_order::Order;
 use crate::symbol_fonts::{self, Font};
 use crate::threads;
+use crate::tree::Node;
 use crate::visibility::truth;
 use doctwill_core::{Error, Result, invalid};
 use memchr::memmem;
@@ -22,7 +24,6 @@ use quick_xml::{
     escape::escape,
     events::{BytesStart, Event},
 };
-use roxmltree::Node;
 use std::{
     cmp::Reverse,
     collections::HashMap,
@@ -563,6 +564,21 @@ pub(super) fn prepare_diagram(
         }
     }
     Ok(text)
+}
+
+/// The lines of a diagram in the order of reading, without their levels: for a worksheet, which has no
+/// reader of its own for them.
+pub(crate) fn diagram_lines(xml: &str, limits: &doctwill_core::Limits) -> Result<Vec<String>> {
+    let prepared = prepare_diagram(xml, limits, true)?;
+    let doc = crate::tree::parse(prepared.as_deref().unwrap_or(xml))?;
+    let named = |node: &Node<'_, '_>, name: &str| node.tag_name().name() == name;
+    let points = doc.descendants().filter(|node| named(node, "pt"));
+    let lines = points.flat_map(|point| point.children().filter(|node| named(node, "t")));
+    let lines = lines.filter_map(|line| line.text()).map(str::trim);
+    Ok(lines
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Flatten each `<dgm:t>` in a Word SmartArt data part into one `<dgm:t>` per
@@ -2005,26 +2021,37 @@ impl Slide {
     }
 }
 
-/// A layout or a master without the shapes that it hides and that hold words, or `None` when it hides
-/// none. The shared reader takes the words of its other shapes, which stand on every slide, and
-/// nothing else of it. `lost` is set when it hides something and cannot be read far enough to tell
-/// what. Then nothing of it is left.
+/// A layout or a master without the shapes with words that it hides or that stand beside slides of this
+/// `size`, or `None` when it has none. The shared reader takes the words of its other shapes, which stand
+/// on every slide, and nothing else of it. `lost` is set when it hides something and cannot be read far
+/// enough to tell what. Then nothing of it is left.
 pub(super) fn visible(
     package: &mut Package<'_>,
     name: &str,
     xml: Option<&str>,
+    size: Option<[f64; 2]>,
     lost: &mut bool,
 ) -> Option<String> {
     let hides = match xml {
-        Some(xml) if !xml.contains("hidden") => false,
-        Some(xml) => match scan(xml) {
-            Ok((found, _)) => {
-                let mut edits = found.edits;
-                edits.retain(|(range, _)| worded(&xml[range.clone()], false));
-                return (!edits.is_empty()).then(|| package::splice(xml, edits));
+        Some(xml) => {
+            let hides = xml.contains("hidden");
+            let size = size.filter(|size| scene::reaches_out(xml, *size));
+            match (hides || size.is_some()).then(|| scan(xml)) {
+                Some(Ok((found, _))) => {
+                    let mut edits = found.edits;
+                    edits.retain(|(range, _)| worded(&xml[range.clone()], false));
+                    let aside = size.map(|size| scene::aside(xml, &found.shapes, size));
+                    for own in aside.into_iter().flatten() {
+                        if !edits.iter().any(|(range, _)| range.contains(&own.start)) {
+                            edits.push((own, String::new()));
+                        }
+                    }
+                    return (!edits.is_empty()).then(|| package::splice(xml, edits));
+                }
+                Some(Err(_)) if hides => conceals(xml.as_bytes()).unwrap_or(true),
+                _ => false,
             }
-            Err(_) => conceals(xml.as_bytes()).unwrap_or(true),
-        },
+        }
         None => conceals(package.by_name(name).ok()?).unwrap_or(true),
     };
     *lost |= hides;
@@ -2084,10 +2111,69 @@ fn soft_break(xml: &str) -> Option<(&str, usize)> {
         .strip_suffix("br")
         .filter(|prefix| prefix.is_empty() || prefix.ends_with(':'))?;
     let end = match tag.ends_with('/') {
-        true => tag.len(),
-        false => tag.len() + xml[tag.len()..].find(&format!("</{name}>"))? + name.len() + 2,
+        true => tag.len() + 1,
+        false => closed(xml, name)?,
     };
-    Some((prefix, end + 1))
+    Some((prefix, end))
+}
+
+/// Where the first element with this name ends. White space can stand behind the name (XML, 3.1).
+fn closed(xml: &str, name: &str) -> Option<usize> {
+    let close = format!("</{name}");
+    let ends = memmem::find_iter(xml.as_bytes(), &close).map(|at| at + close.len());
+    let mut ends = ends.filter_map(|at| {
+        let rest = xml[at..].trim_ascii_start().strip_prefix('>')?;
+        Some(xml.len() - rest.len())
+    });
+    ends.next()
+}
+
+/// The prefix of the paragraph with which this markup begins, and where its properties stand in it.
+fn properties(xml: &str) -> Option<(&str, Range<usize>)> {
+    let tag = &xml[..=xml.find('>')?];
+    let prefix = tag.strip_prefix('<')?.strip_suffix("p>")?;
+    let rest = xml[tag.len()..].trim_start();
+    let start = xml.len() - rest.len();
+    let name = format!("<{prefix}pPr");
+    let own = rest.strip_prefix(&name);
+    if !own
+        .is_some_and(|own| own.starts_with(|c: char| c.is_ascii_whitespace() || "/>".contains(c)))
+    {
+        return Some((prefix, tag.len()..tag.len()));
+    }
+    let end = rest.find('>')? + 1;
+    let end = match rest[..end].ends_with("/>") {
+        true => end,
+        false => {
+            let close = format!("</{prefix}pPr>");
+            rest.find(&close)? + close.len()
+        }
+    };
+    Some((prefix, start..start + end))
+}
+
+/// Mark the lines of a heading within a text. What stands behind a break becomes a paragraph of its own if
+/// it is the first line or the one below them, without a mark of a list.
+fn entitle(xml: &str, head: &Head, edits: &mut Edits) {
+    for (n, &at) in head.lines.iter().enumerate() {
+        let own = &xml[at..];
+        let (place, mark) = match (soft_break(own), properties(own)) {
+            (Some((prefix, length)), _) if n == 0 => {
+                let mark = slide_heads::mark(prefix, true);
+                (0..length, format!("</{prefix}p><{prefix}p>{mark}"))
+            }
+            (None, Some((prefix, place))) => (place, slide_heads::mark(prefix, n == 0)),
+            _ => continue,
+        };
+        edits.push((at + place.start..at + place.end, mark));
+    }
+    let below = head
+        .below
+        .and_then(|at| Some((at, soft_break(&xml[at..])?)));
+    if let Some((at, (prefix, length))) = below {
+        let next = format!("</{prefix}p><{prefix}p><{prefix}pPr><{prefix}buNone/></{prefix}pPr>");
+        edits.push((at..at + length, next));
+    }
 }
 
 /// The slide with its shapes in order, or `None` when nothing changes. The
@@ -2109,10 +2195,10 @@ fn slide(
         backward,
         ..
     } = found;
-    let (mut order, mut title) = (None, None);
+    let (mut order, mut title, mut heads) = (None, None, Vec::new());
     if let Some((scene, package)) = stage {
         let look: Look = scene.look(package, xml, &shapes, backward);
-        (order, title) = (look.order, look.title);
+        (order, title, heads) = (look.order, look.title, look.heads);
         for at in look.filled {
             // The shared reader passes over a box without words, but not one that somebody described and
             // that has no place for words.
@@ -2180,6 +2266,7 @@ fn slide(
             edits.push(mark);
         }
     }
+    heads.iter().for_each(|head| entitle(xml, head, &mut edits));
     for (at, shape) in shapes.iter().enumerate() {
         let title = matches!(shape.holder, Some((Family::Title, _))) && Some(at) != first;
         if let Some(mark) = shape.mark.clone().filter(|_| title) {

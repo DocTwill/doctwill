@@ -3,10 +3,11 @@
 use super::{
     media::Known,
     services::Session,
+    sheet_shapes::Shape,
     visibility::{Hidden, hider, left_out},
 };
+use crate::tree::Node;
 use doctwill_core::{Builder, Error, Result, Source, invalid};
-use roxmltree::Node;
 use std::{
     collections::{BTreeMap, HashMap},
     io::{Read, Seek},
@@ -257,20 +258,24 @@ fn usable<T: Default>(
     }
 }
 
+/// Reads the pictures of the sheets, or gives them to the caller. With `shapes`, those of each sheet in the
+/// order of `names`, their signs stand among them, each with the words that describe its picture.
 pub fn extract<R: Read + Seek>(
     out: &mut Builder,
     session: &mut Session,
     zip: &mut ZipArchive<R>,
     names: &[String],
     sheets: &HashMap<String, Hidden>,
+    mut shapes: Option<&mut [Vec<Shape>]>,
 ) -> Result<()> {
     let inline = usable(out, session, "Pictures in cells", in_cell(zip))?;
     // Many anchors can name one part. It is unpacked and decoded once.
     let mut known: HashMap<String, Known> = HashMap::new();
     for (index, name) in names.iter().enumerate() {
-        if session.options.location_markers {
+        if session.options.location_markers && shapes.is_none() {
             out.mark("sheet", index + 1);
         }
+        let mut shapes = shapes.as_mut().and_then(|shapes| shapes.get_mut(index));
         let sheet = &sheets[name];
         let mut images = Vec::new();
         // A picture in a cell is part of it: the count of hidden rows or
@@ -338,11 +343,43 @@ pub fn extract<R: Read + Seek>(
                 row: row as usize + 1,
                 column: col as usize + 1,
             };
+            let at = Some((row, col));
+            let described = shapes.as_ref().and_then(|shapes| {
+                (shapes.iter())
+                    .position(|shape| shape.is_picture() && !shape.sign && shape.at == at)
+            });
+            if let Some(shapes) = &shapes {
+                let words = described.map(|place| shapes[place].lines.join(" "));
+                session.handed.words = words;
+                session.handed.aside = Some(Vec::new());
+            }
+            let sign = |session: &mut Session, shapes: &mut Option<&mut Vec<Shape>>| {
+                session.handed.words = None;
+                let signs = session.handed.aside.take().unwrap_or_default();
+                let Some(shapes) = shapes.as_mut().filter(|_| !signs.is_empty()) else {
+                    return;
+                };
+                let place = described.unwrap_or_else(|| shapes.partition_point(|s| s.at <= at));
+                shapes.splice(
+                    place..place + usize::from(described.is_some()),
+                    signs.into_iter().map(|line| Shape {
+                        at,
+                        lines: vec![line],
+                        sign: true,
+                        ..Shape::picture()
+                    }),
+                );
+            };
             if let Some(part) = known.get(&part) {
                 part.again(out, session, &source)?;
+                sign(session, &mut shapes);
                 continue;
             }
-            let read = Known::first(out, |out| {
+            if session.full() {
+                sign(session, &mut shapes);
+                continue;
+            }
+            let read = Known::first(out, session, |out, session| {
                 let mut data = Vec::new();
                 let max = out.limits.max_media_bytes;
                 let taken = zip.by_name(&part).map_err(invalid).and_then(|file| {
@@ -353,12 +390,14 @@ pub fn extract<R: Read + Seek>(
                     // A missing or damaged picture must not cost the cells.
                     Err(error) => session.skipped_image(out, &source, error),
                     Ok(_) if data.len() > max => {
-                        return Err(Error::Limit("max_media_bytes", max));
+                        let error = Error::Limit("max_media_bytes", max);
+                        super::media::refused(out, session, &source, error)?;
                     }
                     Ok(_) => super::media::embedded(out, session, source, &data)?,
                 }
                 Ok(())
             })?;
+            sign(session, &mut shapes);
             known.insert(part, read);
         }
     }

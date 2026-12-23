@@ -1,10 +1,12 @@
 """The shortcuts of the passage graph find what the plain reading of each rule finds."""
 
+import itertools
 import random
 import re
 from statistics import median
 
-from doctwill import _index, structure
+from doctwill import _contents, _index, _join, _row_units, ingest, ingestion, structure
+from doctwill._title import title
 from doctwill.layout import _NUMERIC_FIELD, DocumentGraph, _field_runs
 
 
@@ -129,7 +131,7 @@ def test_headings_are_found_whatever_is_asked_first():
     assert held > 500
 
 
-def test_the_first_character_tells_which_texts_have_no_number():
+def test_the_first_characters_tell_which_texts_have_no_number():
     def plain(text):
         if structure._SCOPE.match(text):
             return 1
@@ -164,8 +166,50 @@ def test_the_first_character_tells_which_texts_have_no_number():
     ]
     texts += [mark + text for mark in ("", " ", "(", "-", "x") for text in texts]
     texts += ["", *map(chr, range(0x250)), *(chr(n) + "ection 4" for n in range(0x250))]
+    texts += ["s" + chr(n) + "ction 4" for n in range(0x250)]
     assert [structure._numbering(text) for text in texts] == [plain(text) for text in texts]
     assert sum(structure._numbering(text) is not None for text in texts) > 100
+
+
+def test_a_line_that_goes_on_joins_its_passage_as_any_other_block():
+    rng = random.Random(7)
+    texts = [
+        "Pump",
+        "",
+        "The valve opens at 4 bar.\nIt closes at 2.",
+        "Größe",
+        "|a|b|\n|---|---|\n|1|2|",
+        "x" * 90,
+    ]
+    kinds = ["text"] * 20 + ["heading", "table", "header", "note", "code", "image", "sheet"]
+    places = [{"page": 1}] * 12 + [{"page_hint": 1}, {"page": 2}, {"slide": 1}, {"layer": "A"}]
+    together = 0
+    for _ in range(1500):
+        rows = [
+            (rng.choice(kinds), rng.choice(texts), rng.choice(places), rng.randrange(20))
+            for _ in range(rng.randrange(2, 16))
+        ]
+        room = rng.choice((30, 60, 120, 400))
+
+        def passages(plain, rows=rows, room=room):
+            graph, parent = DocumentGraph("a.docx", "d"), None
+            for kind, text, place, chance in rows:
+                source = {"type": "sheet", "sheet": "S", **place}
+                named = plain if kind == "text" else kind
+                node = graph.add(named, text, source, parent, **({"level": 2} if chance == 0 else {}))
+                if kind == "heading":
+                    parent = node
+                elif chance == 1:
+                    graph.link(node, "caption", graph.blocks[len(graph.blocks) // 2].id)
+            return [
+                (c.text, c.block_ids, c.sources, c.parent, c.index) for c in graph.chunks(room, measure=len)
+            ]
+
+        # No rule names the second kind, so each question is asked of such a block.
+        found = passages("text")
+        assert found == passages("normal") == passages("paragraph"), rows
+        together += any(len(ids) > 2 for _, ids, *_ in found)
+    assert together > 300
 
 
 def test_the_heading_path_of_a_section_is_measured_once():
@@ -234,5 +278,135 @@ def test_running_heads_are_looked_for_from_the_third_page_on(monkeypatch):
     cleaned, clean = [], structure._clean
     monkeypatch.setattr(structure, "_clean", lambda text: cleaned.append(text) or clean(text))
     assert structure._furniture(document(2)) == set() and not cleaned
-    # One look at a text gives its words and its numbers.
-    assert structure._furniture(document(4)) and len(cleaned) == 12
+    # One look at a text gives its words and its numbers, and a text between two others needs none.
+    assert structure._furniture(document(4)) and len(cleaned) == 8
+
+
+def test_a_document_of_one_passage_is_not_joined_and_its_only_table_is_not_compared(tmp_path, monkeypatch):
+    """Most small files. What is left out for them says the same in full."""
+    page = "<h1>Pumps</h1><p>Two of them run.</p><table><tr><th>Name<th>Flow<tr><td>P1<td>4<tr><td>P2<td>5</table>"
+    path = tmp_path / "a.html"
+    join, separate = _join.join, _row_units.separate_tables
+    # Tables that are too long to be compared.
+    long = [{"kind": "table", "text": "x" * (_row_units._SHORT + 1)}] * 2
+
+    class Two(list):
+        def __len__(self):
+            return max(2, super().__len__())
+
+    def passages():
+        [item] = ingest(path)
+        return [(p["text"], p.get("index_text"), p["document"], p["evidence"], p.units) for p in item.chunks]
+
+    for text in (page, "<p>Pumps</p>", "<h1>Pumps</h1>" + "<p>word and word</p>" * 3000, page * 3):
+        path.write_text(text)
+        short = passages()
+        with monkeypatch.context() as patch:
+            patch.setattr(_join, "join", lambda graph, chunks, *more: join(graph, Two(chunks), *more))
+            patch.setattr(ingestion, "separate_tables", lambda packets: separate([*packets, *long]))
+            assert passages() == short
+        assert (len(short) > 1) is (len(text) > 1000 or text == page * 3)
+        assert short[0][0].startswith("# Pumps") is text.startswith("<h1>")
+
+
+def test_one_look_at_the_metadata_is_enough_for_a_document(tmp_path, monkeypatch):
+    path, looks = tmp_path / "a.html", []
+    path.write_text("<title>Pumps</title><h1>Pumps</h1><p>Two of them run.</p>")
+    monkeypatch.setattr(ingestion, "title", lambda *given: looks.append(given[2]) or title(*given))
+    [item] = ingest(path)
+    assert [p["document"]["title"] for p in item.chunks] == ["Pumps"]
+    assert [meta["format"] for meta in looks] == ["html"]
+
+
+def test_running_heads_are_those_of_a_look_at_all_texts():
+    def plain(graph):
+        pages, seen, out = {}, {}, set()
+        for b in graph.blocks:
+            pages.setdefault(b.source["page"], []).append(b.text)
+        for page, texts in pages.items():
+            lettered = [i for i, text in enumerate(texts) if any(c.isalpha() for c in text)]
+            for i, text in enumerate(texts):
+                if len(text) > 200:
+                    continue
+                above, below = bool(lettered) and lettered[0] < i, bool(lettered) and lettered[-1] > i
+                place = "head" if below and not above else "foot" if above and not below else ""
+                parts = re.split(r"(\d+)", structure._clean(text))
+                numbers = [int(n) for n in parts[1::2]]
+                seen.setdefault(tuple(parts[::2]), {}).setdefault(page, (numbers, place))
+        for shape, found in seen.items():
+            rows = sorted(found.items())
+            steps = [b[0] - a[0] for a, b in itertools.pairwise(rows)]
+            if len(rows) < 3 or 2 * sum(step <= 2 for step in steps) < len(steps):
+                continue
+            numbers = [n for _, (n, _) in rows]
+            varying = [i for i in range(len(numbers[0])) if len({n[i] for n in numbers}) > 1]
+            if len(varying) > 1 or varying and len({n[varying[0]] - page for page, (n, _) in rows}) > 1:
+                continue
+            counted = varying and set(steps) == {1} and len(numbers[0]) == 1
+            framing = {"foot"} if counted else {"head", "foot"}
+            if 4 * sum(place in framing for _, (_, place) in rows) >= 3 * len(rows):
+                out.add(shape)
+        return out
+
+    draw, found = random.Random(5), 0
+    texts = [
+        "Annual report",
+        "**Annual report**",
+        "# Annual report",
+        " Annual report",
+        "Page {p}",
+        "{p}",
+        "٣",
+    ]
+    texts += ["{p} of 9", "Part {n}", "Body {n} text", "__A__ {p}", "–", "{p} – {p}", "Foot", "7"]
+    texts.append("Body " * 50)
+    for _ in range(3000):
+        graph, usual = DocumentGraph("a.pdf", "d"), draw.sample(texts, 3)
+        for page in range(1, draw.randint(3, 7)):
+            page *= draw.choice((1, 1, 1, 2))
+            for _ in range(draw.randint(0, 5)):
+                text = draw.choice(usual if draw.random() < 0.7 else texts)
+                graph.add("text", text.format(p=page, n=draw.randint(1, 9)), {"page": page})
+        expected = plain(graph)
+        assert structure._furniture(graph) == expected
+        found += len(expected)
+    assert found > 300
+
+
+def test_a_passage_is_asked_only_for_lines_with_the_sign_of_a_heading():
+    class Headings(set):
+        asked = 0
+
+        def __contains__(self, line):
+            self.asked += 1
+            return super().__contains__(line)
+
+    draw, changed = random.Random(6), 0
+    own = ["# One", "## Two words", "### Three  "]
+    lines = [*own, "# 3 of 4", "#5", "plain", "", "a # b", " # One", "## Two words\r"]
+    for _ in range(4000):
+        text = "\n".join(draw.choices(lines, k=draw.randrange(9)))
+        known = draw.sample(own, draw.randrange(4))
+        plain = "\n".join(_index.heading_text(x) if x in known else x for x in text.split("\n"))
+        headings = Headings(known)
+        assert _index.unsigned(text, headings) == plain
+        assert headings.asked <= 1 + text.count("\n#")
+        changed += plain != text
+    assert changed > 1000
+
+
+def test_only_a_line_with_a_digit_at_its_end_is_read_for_an_index(monkeypatch):
+    read, word = [], _contents._word
+    monkeypatch.setattr(_contents, "_word", lambda text: read.append(text) or word(text))
+    graph = DocumentGraph("a.docx", "d")
+    for n in range(40):
+        graph.add("text", f"In {n} cases it stands beside the name (see there).", {})
+    assert not _contents.listed(graph.blocks) and not read
+    graph.add("text", "It stands there (see 12).", {})
+    assert not _contents.listed(graph.blocks) and len(read) == 1
+
+    class Line:
+        text = "Pumps, 12"
+
+    # Contents have more lines: nothing else is asked about these.
+    assert not _contents.listed([Line(), Line()])

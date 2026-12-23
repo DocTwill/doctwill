@@ -35,7 +35,7 @@
 use super::pdf_furniture::{Row, rows};
 use doctwill_core::letters::Letter;
 use doctwill_core::{Document, Kind, Source};
-use doctwill_pdf::layout::TextSpan;
+use doctwill_pdf::{QuickMap, layout::TextSpan};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -74,6 +74,13 @@ const MAX_FORMS: usize = 20;
 /// Blocks that can stand between the two parts of a word: the notes and the caption at the
 /// foot of a column.
 const BETWEEN: usize = 4;
+/// The same at the foot of a page, if the page shows that the word goes on.
+const FEW: usize = 8;
+/// So many texts further on the second part is still sought if the file has the word in one
+/// piece: behind the notes of a page, or in a text that is read in a wrong order. A file with
+/// more such words has them sought near by only.
+const FAR: usize = 40;
+const MOST_FAR: usize = 2_000;
 
 /// So many letters of the words beside a divided one tell its place from others, if
 /// these words are not further away than so many signs.
@@ -81,6 +88,8 @@ const BESIDE_LETTERS: usize = 3;
 const BESIDE_WITHIN: usize = 64;
 
 const HYPHENS: [char; 3] = ['-', '\u{2010}', '\u{ad}'];
+/// Signs of the text form that hold several words together.
+const SIGNS: [char; 9] = ['*', '_', '`', '[', ']', '<', '>', '|', '\\'];
 
 /// Words that join two words which share their end: "left- and right-hand",
 /// "Vor- und Nachteile". Each stands behind such a hyphen inside a line in
@@ -207,7 +216,7 @@ fn end(text: &str) -> Option<(&str, bool)> {
     (!left.is_empty() && fits(left)).then_some((left, before.ends_with(HYPHENS)))
 }
 
-/// A text that ends inside a word, and the one that goes on with it.
+/// A text that ends inside a word, and one that can go on with it.
 struct Torn {
     /// The two parts, in lower case.
     left: String,
@@ -216,8 +225,89 @@ struct Torn {
     hyphen: Range<usize>,
     /// All that belongs to the second part, up to the next blank.
     rest: Range<usize>,
-    /// The page shows the second part right below the first one, or at the head of the next page.
-    shown: bool,
+    /// All that belongs to the first part, from the last blank on, if the second part is a text by
+    /// itself: then the word goes there.
+    first: Option<Range<usize>>,
+    /// How many texts stand between the two parts, and how many of them begin with a small letter.
+    between: usize,
+    small: usize,
+    /// Both stand on the same page, and in the same signs of emphasis.
+    beside: bool,
+    alike: bool,
+    /// The page shows the second part right below the first one.
+    below: bool,
+    /// The second part begins a line of the next page, and nothing goes on with the first one.
+    turned: bool,
+    /// The sheets of a booklet hold them, see [`sheet`], and the text of the first one does not go on
+    /// with the next one.
+    folded: bool,
+}
+
+impl Torn {
+    fn whole(&self) -> String {
+        format!("{}{}", self.left, self.right)
+    }
+
+    /// How sure it is that the two parts are one word: 0 is the surest, and `None` is no word.
+    /// Two parts in other signs of emphasis stay apart, but no other first part gets the second one
+    /// if the file has their word.
+    fn rank(&self, alone: &Alone, forms: u32, claims: &HashMap<usize, Claim>) -> Option<u8> {
+        let (whole, right) = (self.whole(), alone.of(&self.right));
+        let is_near = self.small == 0 && self.between <= BETWEEN && self.first.is_none();
+        let is_known = alone.of(&whole) > 0 || forms > 0;
+        // The page shows it, and the second part is no word by itself.
+        if is_near && (is_known || self.below && self.between == 0 && right == 0) {
+            return Some(0);
+        }
+        // Two texts far from each other can make a short word by chance, and so can a text
+        // that is one word.
+        if (alone.of(&whole) > 0 || is_known && self.first.is_none())
+            && whole.chars().nth(4).is_some()
+            && long(&self.right)
+            && (self.right.chars().nth(2).is_some() || right <= 1)
+        {
+            return Some(1);
+        }
+        // Behind notes the first part is no word by itself either. The notes can end inside a
+        // word too, but the text above them ends first, and goes on first.
+        let is_shown = match self.between {
+            0 => right == 0,
+            1..=FEW => {
+                let claim = claims.get(&self.rest.start);
+                let is_first = claim.is_some_and(|c| c.first == self.hyphen.start && !c.beside);
+                self.first.is_none() && right <= 1 && alone.of(&self.left) == 0 && is_first
+            }
+            _ => false,
+        };
+        let goes_on = self.small == 0 && self.turned && !self.folded;
+        (self.alike && goes_on && is_shown).then_some(2)
+    }
+}
+
+/// The texts that could go on with one second part.
+struct Claim {
+    /// Where the first of them ends.
+    first: usize,
+    /// One of them stands on the page of the second part.
+    beside: bool,
+}
+
+/// The two page numbers on a sheet that can be one of a booklet: their sum is the same on all of them,
+/// as 36 and 25, 26 and 35, 34 and 27. They are all that stands in the lowest or the highest row.
+fn sheet(rows: &[Row]) -> Option<(u32, u32)> {
+    let number = |text: &str| text.parse::<u32>().ok().filter(|_| text.len() <= 4);
+    let two = |row: &Row| {
+        let words = row.spans.iter().flat_map(|s| s.text.split_whitespace());
+        let words: Vec<&str> = words.take(3).collect();
+        let &[a, b] = &words[..] else {
+            return None;
+        };
+        let (a, b) = number(a).zip(number(b))?;
+        (a.abs_diff(b) > 1).then_some((a, b))
+    };
+    let lowest = rows.iter().min_by(|a, b| a.y.total_cmp(&b.y));
+    let highest = rows.iter().max_by(|a, b| a.y.total_cmp(&b.y));
+    lowest.and_then(two).or_else(|| highest.and_then(two))
 }
 
 /// Two words of which the first one ends as another word behind the second one.
@@ -473,11 +563,11 @@ impl Likely {
 #[derive(Default)]
 struct Alone {
     /// In lower case.
-    words: HashMap<String, u32>,
+    words: QuickMap<String, u32>,
     /// Those with a capital letter inside, which name a class or a product.
-    names: HashMap<String, u32>,
+    names: QuickMap<String, u32>,
     /// As they are written.
-    exact: HashMap<String, u32>,
+    exact: QuickMap<String, u32>,
     /// Those of these words that are in ASCII.
     likely: Likely,
     /// First parts of divided words, and last ones.
@@ -607,6 +697,22 @@ impl Alone {
     }
 }
 
+/// The text without the lines that stand for its pictures. What stands behind one goes on from
+/// what stands before it.
+fn without_pictures(doc: &Document) -> Cow<'_, str> {
+    let (mut text, mut from) = (String::new(), 0);
+    for picture in doc.blocks.iter().filter(|b| b.kind == Kind::Image) {
+        if let Some(part) = doc.content.get(from..picture.start) {
+            text.push_str(part);
+            from = picture.end;
+        }
+    }
+    if from == 0 {
+        return Cow::Borrowed(&doc.content);
+    }
+    Cow::Owned(text + doc.content.get(from..).unwrap_or_default())
+}
+
 /// What the file does with hyphens, for a word that it writes only once.
 ///
 /// A compound is as likely at the end of a line as anywhere else. So the
@@ -646,6 +752,9 @@ pub(super) struct Wrapped {
     starts: HashSet<String>,
     /// The places of both kinds, see [`mark`].
     marks: HashSet<u64>,
+    /// The page numbers of sheets, see [`sheet`], and how often each sum of them comes.
+    sheets: HashMap<usize, (u32, u32)>,
+    sums: HashMap<u32, u32>,
     /// Words with hyphens inside a line, in lower case, and how often.
     compounds: BTreeMap<String, u32>,
     /// Pairs as "vor- und" inside a line, in lower case, and how often. The end of
@@ -683,6 +792,10 @@ impl Wrapped {
         let rows = rows(spans);
         if rows.len() > MAX_ROWS {
             return;
+        }
+        if let Some((a, b)) = sheet(&rows).filter(|_| !self.sheets.contains_key(&page)) {
+            self.sheets.insert(page, (a, b));
+            *self.sums.entry(a + b).or_default() += 1;
         }
         // From the top of the page. The lower lines of one row can stand below the next one.
         let mut pieces: Vec<Piece> = rows.iter().flat_map(pieces).collect();
@@ -1058,6 +1171,17 @@ impl Wrapped {
             Source::Page { page } => *page,
             _ => 0,
         };
+        // The last page of a sheet goes on with the first one of the next sheet, if it has the next number.
+        let folded = |from: &Source, to: &Source, is_last: bool| {
+            let numbers = |source: &Source| {
+                let two = self.sheets.get(&page(source))?;
+                (self.sums.get(&(two.0 + two.1))? > &1).then_some(two)
+            };
+            match (numbers(from), numbers(to)) {
+                (Some((_, last)), Some((first, _))) => !is_last || last + 1 != *first,
+                (from, to) => from.or(to).is_some(),
+            }
+        };
         let marks = ['*', '_'];
         let mut out = Vec::new();
         for (i, block) in doc.blocks.iter().enumerate() {
@@ -1077,41 +1201,75 @@ impl Wrapped {
             {
                 continue;
             }
-            let after = doc.blocks[i + 1..].iter().take(1 + BETWEEN);
-            let next = after.enumerate().find_map(|(n, next)| {
-                let text = doc.content.get(next.start..next.end)?;
-                let body = text.trim_start().trim_start_matches(marks);
-                let begins = next.kind == Kind::Text && body.starts_with(char::is_lowercase);
-                begins.then_some((n, next, text, body))
-            });
-            let Some((n, next, second, words)) = next else {
-                continue;
-            };
-            // The signs of emphasis around both parts are the same.
-            let open = second.len() - second.trim_start().len()..second.len() - words.len();
-            let rest = words.split(char::is_whitespace).next().unwrap_or(words);
-            let Some((right, _)) = start(words).filter(|_| {
-                second[open] == text[body.len()..]
-                    && rest.len() < words.trim_end().len()
-                    && rest.len() <= MAX_CHAIN
-                    && !rest.contains(['*', '_', '`', '[', ']', '<', '>', '|', '\\'])
-            }) else {
-                continue;
-            };
-            let pair = (left.to_lowercase(), right.to_lowercase());
-            let below = together(page(&block.source), &pair.0, &pair.1);
-            let below = self.marks.contains(&below);
-            let turned = page(&next.source) == page(&block.source) + 1
-                && self.open.contains(&pair.0)
-                && self.starts.contains(&pair.1);
-            let at = next.end - words.len();
-            out.push(Torn {
-                left: pair.0,
-                right: pair.1,
-                hyphen: block.start + from..block.start + to,
-                rest: at..at + rest.len(),
-                shown: n == 0 && (below || turned),
-            });
+            let pair = left.to_lowercase();
+            let hyphen = block.start + from..block.start + to;
+            let is_open = self.open.contains(&pair);
+            // The pictures of a page stand behind its text, and tell nothing about what goes on.
+            let after = doc.blocks[i + 1..].iter();
+            let after = after.filter(|b| b.kind != Kind::Image);
+            let far = if out.len() < MOST_FAR { FAR } else { BETWEEN };
+            let (mut small, mut texts) = (0, 0);
+            for (between, next) in after.take(1 + far).enumerate() {
+                let pages = page(&next.source).saturating_sub(page(&block.source));
+                if pages > 1 && between > BETWEEN {
+                    break;
+                }
+                let Some(second) = doc.content.get(next.start..next.end) else {
+                    continue;
+                };
+                // Only page numbers stand between the two.
+                let is_last = texts == 0;
+                let number = |c: char| c.is_ascii_digit() || c.is_whitespace();
+                texts += usize::from(!second.chars().all(number));
+                let words = second.trim_start().trim_start_matches(marks);
+                if next.kind != Kind::Text || !words.starts_with(char::is_lowercase) {
+                    continue;
+                }
+                small += 1;
+                // The signs of emphasis around both parts are the same.
+                let open = second.len() - second.trim_start().len()..second.len() - words.len();
+                let rest = words.split(char::is_whitespace).next().unwrap_or(words);
+                let single = rest.len() == words.trim_end().len();
+                let rest = if single {
+                    rest.trim_end_matches(marks)
+                } else {
+                    rest
+                };
+                let is_plain = rest.len() <= MAX_CHAIN && !rest.contains(SIGNS);
+                let Some((right, _)) = start(words).filter(|_| is_plain) else {
+                    continue;
+                };
+                let first = body[..from].rfind(char::is_whitespace).map(|at| {
+                    let word = at + body[at..].chars().next().map_or(0, char::len_utf8);
+                    let blank = body[..at].trim_end().len();
+                    (blank, word)
+                });
+                let first = first.filter(|(blank, word)| {
+                    !body[*word..from].contains(SIGNS) && !body[..*blank].ends_with(marks)
+                });
+                if single && first.is_none() {
+                    continue;
+                }
+                let right = right.to_lowercase();
+                let below = together(page(&block.source), &pair, &right);
+                let at = next.end - words.len();
+                out.push(Torn {
+                    below: self.marks.contains(&below),
+                    turned: pages == 1 && is_open && self.starts.contains(&right),
+                    folded: folded(&block.source, &next.source, is_last),
+                    left: pair.clone(),
+                    right,
+                    hyphen: hyphen.clone(),
+                    rest: at..at + rest.len(),
+                    first: first
+                        .filter(|_| single)
+                        .map(|(blank, _)| block.start + blank..hyphen.end),
+                    between,
+                    small: small - 1,
+                    beside: pages == 0,
+                    alike: second[open] == text[body.len()..],
+                });
+            }
         }
         out
     }
@@ -1125,35 +1283,57 @@ impl Wrapped {
             return;
         }
         let mut alone = Alone::default();
+        let mut claims: HashMap<usize, Claim> = HashMap::new();
         for word in &torn {
-            alone.want(format!("{}{}", word.left, word.right));
+            alone.want(word.whole());
+            alone.want(word.left.clone());
             alone.want(word.right.clone());
+            let first = word.hyphen.start;
+            let claim = claims.entry(word.rest.start).or_insert(Claim {
+                first,
+                beside: false,
+            });
+            claim.beside |= word.beside;
         }
-        alone.count(&doc.content);
-        let mut words: Vec<(Torn, String)> = Vec::new();
-        for word in torn {
-            // A note at the foot of the column can end inside a word as well.
-            if (words.last()).is_some_and(|(last, _)| last.rest.start == word.rest.start) {
+        alone.count(&without_pictures(doc));
+        let mut words = Vec::new();
+        for word in &torn {
+            let forms = self.forms(&word.left, &word.right);
+            let rank = word.rank(&alone, forms, &claims);
+            words.extend(rank.map(|rank| (rank, word, forms)));
+        }
+        // Of two first parts the nearer one has the second part.
+        words.sort_by_key(|(rank, word, _)| (*rank, word.between));
+        let (mut done, mut edits) = (HashSet::new(), Vec::new());
+        for (_, word, forms) in words {
+            // A note at the foot of the column can end inside a word as well. And a text of two words
+            // does not give away both: the blank between them goes with one of them.
+            let blank = word.first.as_ref().map_or(word.rest.end, |f| f.start);
+            let own = [word.hyphen.start, word.rest.start, blank];
+            if own.iter().any(|at| done.contains(at)) {
                 continue;
             }
-            let whole = alone.of(&format!("{}{}", word.left, word.right));
-            let forms = self.forms(&word.left, &word.right);
-            if whole > 0 || forms > 0 || word.shown && alone.of(&word.right) == 0 {
-                let mut text = doc.content[word.rest.clone()].to_string();
-                if whole <= forms {
-                    text.insert_str(0, &doc.content[word.hyphen.clone()]);
-                }
-                words.push((word, text));
+            done.extend(own);
+            if !word.alike {
+                continue;
             }
-        }
-        let mut edits = Vec::new();
-        for (word, text) in &words {
-            edits.push((word.hyphen.clone(), text.as_str()));
+            let is_compound = alone.of(&word.whole()) <= forms;
+            let hyphen = is_compound.then(|| &doc.content[word.hyphen.clone()]);
+            let hyphen = hyphen.unwrap_or_default();
+            if let Some(first) = &word.first {
+                let text = doc.content[first.start..word.hyphen.start].trim_start();
+                edits.push((first.clone(), String::new()));
+                edits.push((word.rest.start..word.rest.start, format!("{text}{hyphen}")));
+                continue;
+            }
+            let text = format!("{hyphen}{}", &doc.content[word.rest.clone()]);
+            edits.push((word.hyphen.clone(), text));
             let blank = doc.content[word.rest.end..].chars().next();
             let blank = blank.map_or(0, char::len_utf8);
-            edits.push((word.rest.start..word.rest.end + blank, ""));
+            edits.push((word.rest.start..word.rest.end + blank, String::new()));
         }
-        super::pdf_divided::replace(doc, edits);
+        let edits = edits.iter().map(|(at, text)| (at.clone(), text.as_str()));
+        super::pdf_divided::replace(doc, edits.collect());
     }
 
     /// Take the hyphen out of each divided word that the document does not
@@ -1200,7 +1380,7 @@ impl Wrapped {
         for (_, p) in places.iter().filter(|(_, p)| !p.small()) {
             alone.exact.entry([p.left, p.right].concat()).or_default();
         }
-        alone.count(&doc.content);
+        alone.count(&without_pictures(doc));
         let habits = self.habits(&alone);
         let mut words = HashMap::new();
         let mut edits = Vec::new();

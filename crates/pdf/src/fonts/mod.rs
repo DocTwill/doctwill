@@ -5,6 +5,8 @@
 //! and ToUnicode CMap parsing for accurate text extraction.
 mod adobe_glyph_list;
 mod blank;
+mod box_glyphs;
+mod cff_glyph;
 
 pub mod cff_ascii;
 pub mod cff_encoding;
@@ -25,10 +27,14 @@ pub mod global_cache;
 mod glyph_forms;
 mod glyph_likeness;
 mod glyph_order;
+pub(crate) mod ink;
 pub(crate) mod known_texts;
 mod letter_codes;
 mod letter_pictures;
 mod letter_size;
+mod listed_orders;
+pub(crate) mod lost_font;
+pub(crate) mod old_codes;
 mod outline_edges;
 mod page_font;
 /// Adobe predefined CIDFont base-name registry for substitution when the PDF
@@ -57,6 +63,7 @@ pub use cmap::{parse_tounicode_cmap, CMap, LazyCMap};
 pub(crate) use outline_edges::Allowance;
 
 pub use font_dict::{CIDSystemInfo, CIDToGIDMap, Encoding, FontInfo, VerticalMetrics};
+pub(crate) use page_font::{listed, of_state};
 pub use page_font::{FontList, FontSet, PageFont};
 
 pub use provenance::MappingProvenance;

@@ -7,16 +7,20 @@ use super::compose::{Body, LONG, runs_on, wraps};
 use super::covers::{self, Edges};
 use super::grow;
 use super::heads::{self, Rules};
-use super::paint::{Cell, Group, Piece, Row, cell_text};
+use super::paint::{Bit, Cell, Group, Joint, Piece, Row, cell_text};
 use super::{ranks, several};
 use doctwill_core::{Merge, Shown, is_currency};
+use doctwill_pdf::layout::TextSpan;
+use doctwill_pdf::pipeline::converters::{ARTICLE, clause, counts_on, law};
 use std::{collections::HashSet, ops::Range, sync::LazyLock};
 
 // How far the last row may stand from the place where a field which covers
 // several rows expects it.
-const NEAR: f32 = 0.55;
+pub(super) const NEAR: f32 = 0.55;
 /// How far the signs of one column can stand from each other, in ems.
 const EVEN: f32 = 0.3;
+/// Letters in a line up to which its amounts can be fields of their own.
+const MAX_LINE: usize = 1000;
 
 /// The number of a formula at the end of its line: "(12)", "(2.8a)" or "(A.3)".
 static NUMBER: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -258,6 +262,16 @@ fn layout(rows: &[Row], walls: &[f32]) -> Option<Vec<Column>> {
     }
 }
 
+/// How many rows have two fields in one of their columns.
+fn clashes(rows: &[Row]) -> usize {
+    let cols = layout(rows, &[]).unwrap_or_default();
+    let clash = |r: &&Row| {
+        let places: Vec<_> = r.cells.iter().map(|c| place(c, &cols)).collect();
+        places.windows(2).any(|pair| pair[1].0 <= pair[0].1)
+    };
+    rows.iter().filter(clash).count()
+}
+
 /// Columns that end at an upright rule. Texts on both sides of it can stand close to each other.
 fn walled(rows: &[Row], cols: Vec<Column>, walls: &[f32]) -> Vec<Column> {
     let mut out = Vec::with_capacity(cols.len());
@@ -364,10 +378,36 @@ fn ranked(rows: &[Row]) -> Option<Vec<Column>> {
     ranks.find(|cols| fits(rows, 0, cols))
 }
 
-/// Whether half of the rows, three at least, have three fields or more.
+/// Whether half of the rows, three at least, have three fields or more. A sum without a label counts with
+/// the row above it.
 fn wide(rows: &[Row]) -> bool {
     let wide = rows.iter().filter(|r| r.cells.len() >= 3).count();
-    wide >= 3 && wide * 2 >= rows.len()
+    let sums = rows.windows(2).filter(|w| adds(&w[0], &w[1]));
+    wide >= 3 && wide * 2 >= rows.len() - sums.count()
+}
+
+/// The amount of a row right above another row that is nothing but one amount.
+fn over<'a, 'b>(above: &'b Row<'a>, row: &Row) -> Option<&'b Cell<'a>> {
+    let [Cell { lines, .. }] = &row.cells[..] else {
+        return None;
+    };
+    let last = |c: &&Cell| c.lines.last().is_some_and(|last| below(last, &lines[0]));
+    above.cells.iter().find(last).filter(|_| lines.len() == 1)
+}
+
+/// Whether a row is the sum below a row with several fields. The numbers beside the lines of a chart
+/// stand below each other too, but they fall.
+fn adds(above: &Row, row: &Row) -> bool {
+    let number = |c: &Cell| {
+        let text = cell_text(c);
+        let digits = text.chars().filter(|c| c.is_ascii_digit() || *c == '.');
+        digits.collect::<String>().parse::<f64>().ok()
+    };
+    let amount = over(above, row).filter(|_| above.cells.len() > 1);
+    amount.is_some_and(|amount| {
+        let both = number(amount).zip(number(&row.cells[0]));
+        both.is_none_or(|(amount, sum)| sum >= amount)
+    })
 }
 
 /// Whether nearly every row has a column for each of its fields, and hardly a field below the head
@@ -470,20 +510,70 @@ pub(super) fn parted(words: &[(&str, Option<usize>)]) -> Option<Vec<(usize, Rang
     (values >= 2 && values * 3 >= parts.len() * 2).then_some(parts)
 }
 
+/// The parts of a run that holds a value and the text of the column beside it, which stand so close to each
+/// other as the words of one field do. The widest blank of the run parts them, and in both columns the other
+/// rows have texts and values of the same kind: `own` counts them for each column. Two such fields show each
+/// column where the table has few rows, `short`.
+fn beside(
+    texts: &[String],
+    places: &[Option<usize>],
+    gap: impl Fn(usize) -> f32,
+    own: &[[usize; 2]],
+    short: bool,
+) -> Option<Vec<(usize, Range<usize>)>> {
+    /// So many other fields show the two columns.
+    const KNOWN: usize = 3;
+    let at = (1..texts.len()).max_by(|a, b| gap(*a).total_cmp(&gap(*b)))?;
+    let side = |words: Range<usize>| {
+        let column = places[words.start]?;
+        let same = places[words.clone()].iter().all(|k| *k == Some(column));
+        let value = amount(&texts[words.clone()].join(" "));
+        same.then_some((column, value, own[column][usize::from(value)]))
+    };
+    let (left, right) = (side(0..at)?, side(at..texts.len())?);
+    let known = left.2.min(right.2) > usize::from(short) && left.2 + right.2 >= KNOWN;
+    (known && left.0 < right.0 && left.1 != right.1)
+        .then(|| vec![(left.0, 0..at), (right.0, at..texts.len())])
+}
+
 /// The rows with each value of a field over several columns in a field of its own, if there is such
 /// a field.
 pub(super) fn divided<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
-    let runs = runs(rows);
-    let rows = runs.as_deref().unwrap_or(rows);
-    let cols = (!shared(rows)).then(|| ranked(rows)).flatten();
-    let touching = cols.and_then(|cols| ranks::divided(rows, &cols));
-    touching.or(runs)
+    let out = valued(rows);
+    let own = out.as_deref().unwrap_or(rows);
+    // The columns of the other rows can change with a new field, so that two values share one.
+    let pairs = runs(own, Run::Pair).filter(|pairs| clashes(pairs) <= clashes(own));
+    // A label over two columns can have hidden where they part.
+    let again = pairs.as_deref().and_then(valued);
+    again.or(pairs).or(out)
+}
+
+/// The rows with each value of a field that holds nothing else in a field of its own.
+fn valued<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
+    let values = runs(rows, Run::Values);
+    let own = values.as_deref().unwrap_or(rows);
+    let cols = (!shared(own)).then(|| ranked(own)).flatten();
+    let touching = cols.and_then(|cols| ranks::divided(own, &cols));
+    touching.or(values)
+}
+
+/// What a run of text over several columns holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Run {
+    /// Values of several columns.
+    Values,
+    /// A value, and the text of the column before it or behind it.
+    Pair,
 }
 
 /// The rows with each value of a run over several columns in a field of its own, if there is such
-/// a run. The other rows show where the columns are.
-fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
-    let run = |c: &Cell| matches!(&c.lines[..], [line] if line.counts());
+/// a run of this kind. The other rows show where the columns are.
+fn runs<'a>(rows: &[Row<'a>], kind: Run) -> Option<Vec<Row<'a>>> {
+    let run = |c: &Cell| match &c.lines[..] {
+        [line] if kind == Run::Values => line.counts(),
+        [line] => line.names_value(),
+        _ => false,
+    };
     if !rows.iter().flat_map(|r| &r.cells).any(run) {
         return None;
     }
@@ -494,8 +584,18 @@ fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
     let others = rows.iter().map(|r| Row {
         cells: r.cells.iter().filter(|c| !over(c)).cloned().collect(),
     });
-    let columns = columns(&others.collect::<Vec<_>>())?;
-    let parts = |c: &Cell<'a>| {
+    let others: Vec<Row> = others.collect();
+    let columns = columns(&others)?;
+    // How many texts and how many values stand in one column alone.
+    let mut own = vec![[0_usize; 2]; columns.len()];
+    for c in others.iter().flat_map(|r| &r.cells) {
+        let (first, last) = place(c, &columns);
+        if first == last {
+            own[first][usize::from(amount(&cell_text(c)))] += 1;
+        }
+    }
+    // `valued`: the row has a number in a column of its own, so it is no row of names.
+    let parts = |c: &Cell<'a>, valued: bool| {
         let words = c.lines[0].words()?;
         let texts: Vec<String> = words.iter().map(Piece::text).collect();
         let only = |word: &Piece| {
@@ -503,8 +603,17 @@ fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
             let mut under = (0..columns.len()).filter(|&k| under(&columns[k]));
             under.next().filter(|_| under.next().is_none())
         };
-        let places = texts.iter().map(|t| t.as_str()).zip(words.iter().map(only));
-        let parts = parted(&places.collect::<Vec<_>>())?;
+        let places: Vec<Option<usize>> = words.iter().map(only).collect();
+        let parts = match kind {
+            Run::Values => {
+                let places = texts.iter().map(|t| t.as_str()).zip(places);
+                parted(&places.collect::<Vec<_>>())?
+            }
+            Run::Pair => {
+                let gap = |at: usize| words[at].x0 - words[at - 1].x1;
+                beside(&texts, &places, gap, &own, rows.len() < 5).filter(|_| valued)?
+            }
+        };
         let field = |(at, part): (usize, Range<usize>)| {
             let bits = words[part].iter().flat_map(|word| word.bits.clone());
             (at, Cell::of(vec![c.lines[0].with(bits.collect())]))
@@ -515,6 +624,8 @@ fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         let mut cells = Vec::with_capacity(r.cells.len());
+        let number = |c: &Cell| !over(c) && Shown::of(&cell_text(c)) == Shown::Number;
+        let valued = r.cells.iter().any(number);
         for (i, c) in r.cells.iter().enumerate() {
             // No other field of the row stands over one of the columns.
             let free = |parts: &Vec<(usize, Cell)>| {
@@ -523,7 +634,7 @@ fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
                 before.is_none_or(|k| k < parts[0].0)
                     && after.is_none_or(|k| k > parts[parts.len() - 1].0)
             };
-            match over(c).then(|| parts(c)).flatten().filter(free) {
+            match over(c).then(|| parts(c, valued)).flatten().filter(free) {
                 Some(parts) => {
                     any = true;
                     cells.extend(parts.into_iter().map(|part| part.1));
@@ -544,23 +655,32 @@ pub(super) enum Grid {
     /// share. Nothing on the page divides such fields but the space between
     /// them: each row is a line of its own.
     Lines,
+    /// The lines of a text in a narrow column, see [`spread`].
+    Text,
 }
 
 /// A table, lines, or nothing. The first rows are a `head` whose columns the others show, `text`
 /// writes a field, and `edges` are the lines around the rows. The columns stand between the upright
-/// rules `walls` of a grid, if there is one.
+/// rules `walls` of a grid, if there is one. `clauses`: those of a contract are a list, as in `marked`.
 pub(super) fn grid(
     rows: &[Row],
     head: usize,
     edges: &Edges,
-    walls: &[f32],
+    (walls, clauses): (&[f32], bool),
     text: impl Fn(&Cell) -> String,
 ) -> Option<Grid> {
     let body = &rows[head..];
-    if listing(body) && !ruled(body, walls) || sums(body) || spread(body) {
+    let is_text = spread(body);
+    let several = body.iter().all(|r| r.cells.len() > 1);
+    if listing(body, clauses) && !ruled(body, walls) || sums(body) || is_text && several {
         return None;
     }
-    let cols = layout(body, walls);
+    let chart = if head == 0 && walls.is_empty() {
+        bars(body)
+    } else {
+        None
+    };
+    let cols = chart.or_else(|| layout(body, walls));
     // The names above the first values can each stand over a group of columns.
     let names = head + several::values(body).unwrap_or(0);
     if let Some((fields, merges)) = cols.and_then(|cols| assign(rows, names, &cols, edges, &text)) {
@@ -571,31 +691,104 @@ pub(super) fn grid(
         if paragraphs(body) {
             return None;
         }
-        return Some(Grid::Table(Body::Table(fields, merges)));
+        return Some(match is_text {
+            true => Grid::Text,
+            false => Grid::Table(Body::Table(fields, merges)),
+        });
     }
-    (wide(body) && !justified(body)).then_some(Grid::Lines)
+    let lines = if is_text { Grid::Text } else { Grid::Lines };
+    (wide(body) && !justified(body)).then_some(lines)
+}
+
+/// The amount that a figure stands for, without its currency or unit.
+pub(super) fn worth(text: &str) -> Option<f64> {
+    let first = text.find(|c: char| c.is_ascii_digit())?;
+    let digits: String = text[first..]
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+        .collect();
+    let digits = digits.trim_end_matches(['.', ',']);
+    // A sign before three digits or one that stands twice parts the thousands.
+    let point = digits.rfind(['.', ',']).filter(|&at| {
+        let (before, rest) = digits.split_at(at);
+        rest.len() != 4 && !before.contains(&rest[..1])
+    });
+    let digits = digits.char_indices().filter_map(|(at, c)| match c {
+        _ if Some(at) == point => Some('.'),
+        _ => c.is_ascii_digit().then_some(c),
+    });
+    let worth: f64 = digits.collect::<String>().parse().ok()?;
+    let less = text[..first].contains(['-', '\u{2212}', '\u{2013}', '(']);
+    Some(if less { -worth } else { worth })
+}
+
+/// The two columns of a chart whose figures stand behind the names of its bars: each one at the end of
+/// its bar, and so the greater ones farther to the right. In a table they stand in columns.
+fn bars(rows: &[Row]) -> Option<Vec<Column>> {
+    let behind = |c: &Cell| {
+        c.lines
+            .first()
+            .is_some_and(|line| line.joint == Joint::Behind)
+    };
+    let figure = |r: &Row| match &r.cells[..] {
+        [_, c] if behind(c) => Some((c.x0, worth(&cell_text(c))?)),
+        _ => None,
+    };
+    let mut figures: Vec<(f32, f64)> = rows.iter().map(figure).collect::<Option<_>>()?;
+    figures.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut steps, mut last) = (0, *figures.first()?);
+    let far = 0.5 * rows[0].em();
+    for next in &figures[1..] {
+        if next.0 - last.0 > far {
+            if next.1 <= last.1 {
+                return None;
+            }
+            (steps, last) = (steps + 1, *next);
+        }
+    }
+    let column = |at: usize| {
+        let cells = rows.iter().map(|r| &r.cells[at]);
+        Column {
+            x0: cells.clone().map(|c| c.x0).fold(f32::MAX, f32::min),
+            x1: cells.map(|c| c.x1).fold(f32::MIN, f32::max),
+        }
+    };
+    let (names, figures) = (column(0), column(1));
+    (steps >= 2 && names.x1 <= figures.x0).then(|| vec![names, figures])
 }
 
 /// Whether rows are the justified lines of a text: each of them fills the space between the same two
 /// edges. A first line can be set in. The gaps in the rows of a list stand below each other, those in
 /// a text do not.
 fn justified(rows: &[Row]) -> bool {
+    parted_anew(rows.iter()) && filled(rows).all(|fills| fills)
+}
+
+/// For each row whether it fills the space between the outer edges of those with several fields, or
+/// of all if there are none.
+fn filled(rows: &[Row]) -> impl Iterator<Item = bool> {
     let ends = |r: &Row| (r.cells[0].x0, r.cells[r.cells.len() - 1].x1);
     let left = rows.iter().map(|r| ends(r).0).fold(f32::MAX, f32::min);
-    let right = rows.iter().map(|r| ends(r).1).fold(f32::MIN, f32::max);
-    let fills = |r: &Row| {
+    let several = rows.iter().any(|r| r.cells.len() > 1);
+    let wide = rows.iter().filter(move |r| !several || r.cells.len() > 1);
+    let right = wide.map(|r| ends(r).1).fold(f32::MIN, f32::max);
+    rows.iter().map(move |r| {
         let (x0, x1) = ends(r);
-        x0 - left < 3. * r.em() && right - x1 < 0.5 * r.em()
-    };
+        x0 - left < 3. * r.em() && (right - x1).abs() < 0.5 * r.em()
+    })
+}
+
+/// Whether most gaps of the rows stand elsewhere than those of the row above.
+fn parted_anew<'a>(rows: impl Iterator<Item = &'a Row<'a>> + Clone) -> bool {
     let (mut all, mut below) = (0, 0);
-    for pair in rows.windows(2) {
-        let near = |a: f32, b: f32| (a - b).abs() < 0.2 * pair[1].em();
-        for (x0, x1) in gaps(&pair[1]) {
+    for (above, row) in rows.clone().zip(rows.skip(1)) {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.2 * row.em();
+        for (x0, x1) in gaps(row) {
             all += 1;
-            below += usize::from(gaps(&pair[0]).any(|gap| near(gap.0, x0) || near(gap.1, x1)));
+            below += usize::from(gaps(above).any(|gap| near(gap.0, x0) || near(gap.1, x1)));
         }
     }
-    2 * below <= all && rows.iter().all(fills)
+    2 * below <= all
 }
 
 /// Where the gaps between the first fields of a row begin and end.
@@ -604,8 +797,23 @@ fn gaps(row: &Row) -> impl Iterator<Item = (f32, f32)> {
     gaps.take(heads::MAX_ROWS)
 }
 
+/// Whether a word begins with a small letter, or with two behind an opening sign: "(b)" and "(n=12)"
+/// stand in tables.
+fn is_small(word: &str) -> bool {
+    let bare = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let letters = if bare.len() < word.len() { 2 } else { 1 };
+    bare.chars()
+        .take_while(|c| c.is_lowercase())
+        .take(letters)
+        .count()
+        == letters
+}
+
 /// Whether rows are justified lines of a few words, each of which stands as a field. The space between
 /// the words of such a line is the same, and most of them begin with a small letter.
+///
+/// A line of more words between them is in one piece. One that fills the column, or a short one that
+/// ends a sentence, shows that all are lines of its text. One justified line alone shows nothing.
 fn spread(rows: &[Row]) -> bool {
     let even = |r: &Row| {
         let gaps = r.cells.windows(2).map(|w| w[1].x0 - w[0].x1);
@@ -614,19 +822,33 @@ fn spread(rows: &[Row]) -> bool {
         });
         most < 1.3 * least
     };
-    if !justified(rows) || !rows.iter().all(even) {
-        return false;
-    }
-    let words = rows.iter().flat_map(|r| &r.cells).map(cell_text);
+    let (mut lines, mut whole, mut shown) = (0, 0, 0);
     let (mut all, mut small) = (0, 0);
-    for word in words {
-        if word.trim().contains(char::is_whitespace) {
+    for (row, fills) in rows.iter().zip(filled(rows)) {
+        if let [one] = &row.cells[..] {
+            let words = cell_text(one);
+            let full = fills && words.trim().contains(char::is_whitespace);
+            whole += 1;
+            shown += usize::from(full || words.trim().ends_with(['.', '!', '?', '…']));
+            continue;
+        }
+        if !fills || !even(row) {
             return false;
         }
-        all += 1;
-        small += usize::from(word.trim().starts_with(char::is_lowercase));
+        lines += 1;
+        for word in row.cells.iter().map(cell_text) {
+            if word.trim().contains(char::is_whitespace) {
+                return false;
+            }
+            all += 1;
+            small += usize::from(is_small(word.trim()));
+        }
     }
-    2 * small > all
+    let is_text = whole == 0 && lines > 0 || shown > 0 && lines > 1;
+    let mut stretched: Vec<&Row> = rows.iter().filter(|r| r.cells.len() > 1).collect();
+    // The same words again have their gaps at the same places.
+    stretched.dedup_by_key(|r| r.cells.iter().map(cell_text).collect::<Vec<_>>());
+    is_text && 2 * small > all && parted_anew(stretched.iter().copied())
 }
 
 /// How many of the rows above a table, the last ones, are its head. `limit` is the baseline of the
@@ -834,6 +1056,32 @@ pub(super) fn first_values(fields: &[Vec<String>]) -> usize {
     first.or_else(|| full().map(|row| row + 1)).unwrap_or(0)
 }
 
+/// How far apart two fields of a line stand at least, in ems. A space between two words is narrower.
+const FIELDS: f32 = 0.55;
+
+/// Whether two lines of a page have a number apart from the words before it, one below the other, as the
+/// rows of a table of values do. Signs alone, as of a currency or a leader, are no words.
+pub(super) fn has_values(spans: &[TextSpan]) -> bool {
+    let sign = |s: &TextSpan| !s.text.contains(char::is_alphanumeric);
+    let mut runs: Vec<&TextSpan> = spans.iter().filter(|s| !sign(s)).collect();
+    runs.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+    let near = |a: &&TextSpan, b: &&TextSpan| a.bbox.y - b.bbox.y < 0.2 * a.font_size;
+    let number = |line: &mut [&TextSpan]| {
+        line.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        let mut before: Option<f32> = None;
+        line.iter().find_map(|s| {
+            let (x0, x1) = (s.bbox.x, s.bbox.x + s.bbox.width);
+            let apart = before.is_some_and(|end| x0 - end > FIELDS * s.font_size);
+            before = Some(before.map_or(x1, |end| end.max(x1)));
+            let first = s.text.chars().find(|c| c.is_alphanumeric());
+            (apart && first.is_some_and(char::is_numeric)).then_some((x0, x1))
+        })
+    };
+    let numbers: Vec<(f32, f32)> = runs.chunk_by_mut(near).filter_map(number).collect();
+    let below = |w: &[(f32, f32)]| w[0].0 < w[1].1 && w[1].0 < w[0].1;
+    numbers.windows(2).any(below)
+}
+
 /// Whether some rows begin a table with a row of values, so that nothing names its columns. A label
 /// can stand above the first values.
 pub(super) fn unnamed(rows: &[Row]) -> bool {
@@ -858,7 +1106,7 @@ pub(super) fn headed(groups: Vec<Group>) -> Vec<Group> {
     for g in groups {
         let head = out.last().filter(|head| checks > 0 && above(head, &g));
         // Values of one run are not under one name.
-        let parted = head.and_then(|_| runs(&g.rows));
+        let parted = head.and_then(|_| runs(&g.rows, Run::Values));
         let body = parted.as_deref().unwrap_or(&g.rows);
         if let Some(head) = head.filter(|head| names(&head.rows[head.rows.len() - 1], body)) {
             checks -= 1;
@@ -895,14 +1143,34 @@ pub(super) fn holds(rows: &[Row]) -> bool {
         let edges = Edges::of(&[], 0);
         assign(rows, 0, &cols, &edges, |_| String::new()).is_some()
     };
-    !listing(rows) && corridors(rows).is_some_and(table)
+    !listing(rows, true) && corridors(rows).is_some_and(table)
 }
 
 /// How many columns some rows have, if they are a table.
 pub(super) fn count(rows: &[Row]) -> Option<usize> {
-    match grid(rows, 0, &Edges::of(&[], 0), &[], |_| String::new()) {
+    match grid(rows, 0, &Edges::of(&[], 0), (&[], true), |_| String::new()) {
         Some(Grid::Table(Body::Table(fields, _))) => fields.first().map(Vec::len),
         _ => None,
+    }
+}
+
+/// How many of the first rows are the caption of a table that is one only without them: the label,
+/// "Table 4", with a few words beside it that stand over none of the columns, and the lines that go on
+/// with them above the names.
+pub(super) fn captioned(rows: &[Row]) -> usize {
+    let [label, words] = rows.first().map_or(&[][..], |row| &row.cells[..]) else {
+        return 0;
+    };
+    let label = cell_text(label);
+    let end = crate::pdf_caption::table_label(&label);
+    if end != Some(label.trim_end().len()) || Shown::of(&cell_text(words)) != Shown::Text {
+        return 0;
+    }
+    let more = rows[1..].iter().take_while(|row| row.cells.len() == 1);
+    let lines = 1 + more.count();
+    match count(rows).is_none() && count(&rows[lines..]).is_some() {
+        true => lines,
+        false => 0,
     }
 }
 
@@ -939,18 +1207,57 @@ fn pairs<'a, 'b>(rows: &'b [Row<'a>]) -> Option<Vec<&'b Row<'a>>> {
     (two * 10 >= multi.len() * 8).then_some(multi)
 }
 
-/// Whether rows are items with a sign or a number before each. A year with an amount is none.
-pub(super) fn marked(rows: &[Row]) -> bool {
+/// Whether rows are items with a sign or a number before each. A year with an amount is none. The articles
+/// of a law are items as well, and so are the clauses of a contract, if `counts` says so.
+pub(super) fn marked(rows: &[Row], counts: bool) -> bool {
     let text = |r: &Row, k: usize| cell_text(&r.cells[k]);
     let year = |r: &Row| Shown::of(&text(r, 0)) == Shown::Year && amount(&text(r, 1));
-    let item = |r: &&&Row| enumerator(&text(r, 0)) && !year(r);
-    pairs(rows).is_some_and(|rows| rows.iter().filter(item).count() * 10 >= rows.len() * 8)
+    let article = |r: &Row| law(&text(r, 0)).is_some_and(|part| part.0 == ARTICLE);
+    let part = |r: &Row| article(r) && !amount(&text(r, 1));
+    let item = |r: &&&Row| enumerator(&text(r, 0)) && !year(r) || part(r);
+    // The clauses of a contract say something: at least half of them are sentences. Numbers and names alone
+    // are contents or a list of papers, and a row with more fields is one of a table.
+    let clauses = |rows: &[&Row]| {
+        let said = |r: &&&Row| {
+            let text = text(r, 1);
+            let end = text.trim_end_matches(['"', '”', '’', ')', '*', ' ']);
+            end.ends_with(['.', ';', ':', ',', '?', '!'])
+        };
+        let two = rows.iter().all(|r| r.cells.len() == 2);
+        if !counts || !two || rows.iter().filter(said).count() * 2 < rows.len() {
+            return 0;
+        }
+        let words = |r: &&&Row| !amount(&text(r, 1));
+        let numbers = rows
+            .iter()
+            .filter(words)
+            .filter_map(|r| clause(&text(r, 0)));
+        counted(&numbers.collect::<Vec<_>>())
+    };
+    pairs(rows).is_some_and(|rows| {
+        let items = rows.iter().filter(item).count() + clauses(&rows);
+        items * 10 >= rows.len() * 8
+    })
+}
+
+/// How many numbers of several parts count on from the one before or to the one behind, as those of
+/// clauses do. Decimals in a column do not.
+fn counted(numbers: &[Vec<u16>]) -> usize {
+    let next: Vec<bool> = numbers
+        .windows(2)
+        .map(|n| counts_on(&n[0], &n[1]))
+        .collect();
+    let beside = |n: usize| next.get(n) == Some(&true) || n > 0 && next[n - 1];
+    (0..numbers.len())
+        .filter(|&n| numbers[n].len() > 1 && beside(n))
+        .count()
 }
 
 // Numbered or bulleted items, and labels beside paragraphs, are prose.
-fn listing(rows: &[Row]) -> bool {
+fn listing(rows: &[Row], clauses: bool) -> bool {
     let long = |r: &&&Row| r.cells.iter().any(|c| c.length() > 240);
-    marked(rows) || pairs(rows).is_some_and(|r| r.iter().filter(long).count() * 2 >= r.len())
+    marked(rows, clauses)
+        || pairs(rows).is_some_and(|r| r.iter().filter(long).count() * 2 >= r.len())
 }
 
 /// Whether an upright rule stands between the first two texts of most rows. Numbers and words are
@@ -1078,10 +1385,11 @@ fn paragraphs(rows: &[Row]) -> bool {
 /// The items of a list among rows that are no table for it. Each has its sign or number in a field of
 /// its own, or stands below a sentence in the field of the sentence.
 pub(super) fn items(rows: &[Row]) -> usize {
-    if !listing(rows) {
+    if !listing(rows, true) {
         return 0;
     }
-    let own = |r: &&Row| r.cells.len() >= 2 && enumerator(&cell_text(&r.cells[0]));
+    let named = |text: String| enumerator(&text) || clause(&text).is_some();
+    let own = |r: &&Row| r.cells.len() >= 2 && named(cell_text(&r.cells[0]));
     let below = |l: &&Piece| match &l.bits[..] {
         [sign, text, ..] => text.x0 - sign.x1 > 0.4 * l.em && enumerator(sign.text.trim()),
         _ => false,
@@ -1115,7 +1423,7 @@ fn unnumbered(rows: &[Row], start: usize, end: usize) -> (usize, usize) {
     };
     let last = (first..=end).rfind(own).unwrap_or(first);
     let less = (first, last) != (start, end) && first < last;
-    if less && !listing(&rows[start..=end]) {
+    if less && !listing(&rows[start..=end], true) {
         (first, last + 1)
     } else {
         all
@@ -1172,22 +1480,41 @@ pub(super) fn band(rows: &[Row]) -> Option<(usize, usize)> {
     while let Some(n) = rows[from..].iter().position(solid) {
         let start = from + n;
         let (mut end, mut count) = (start, 1);
+        // The sums without a label since the start and since the last row. Each belongs to the row above.
+        let (mut sums, mut own) = (0, 0);
         for (j, row) in rows.iter().enumerate().skip(start + 1) {
             let solid = solid(row);
+            own += usize::from(adds(&rows[j - 1], row));
             // A line below a formula with its number is the text that goes on.
             let goes_on = || end + 1 == j && text_goes_on(&rows[end], &row.cells[0]);
             let text =
                 || row.cells[0].length() > 90 || caption(j) || formula(&rows[end]) || goes_on();
-            if j - end > 4 || !solid && text() || apart(j) {
+            if j - end - own > 4 || !solid && text() || apart(j) {
                 break;
             }
             if solid {
                 end = j;
                 count += 1;
+                sums += std::mem::take(&mut own);
             }
         }
-        if count >= 2 && count * 5 >= (end + 1 - start) * 2 {
-            return Some(unnumbered(rows, start, end));
+        if count >= 2 && count * 5 >= (end + 1 - start - sums) * 2 {
+            let (from, mut to) = unnumbered(rows, start, end);
+            // The sums below the last amount, which often have no label. The number of the page can end
+            // there too, further down.
+            let pitch = gap(end);
+            let own = |j: usize| {
+                let sum = rows.get(j).filter(|row| over(&rows[j - 1], row).is_some());
+                sum.is_some_and(|row| {
+                    let text = cell_text(&row.cells[0]);
+                    let page = text.len() <= 4 && text.bytes().all(|b| b.is_ascii_digit());
+                    gap(j) < if page { 1.3 } else { 2. } * pitch
+                })
+            };
+            while to > end && own(to) {
+                to += 1;
+            }
+            return Some((from, to));
         }
         from = end + 1;
     }
@@ -1234,7 +1561,8 @@ pub(super) fn shares(row: &Row, others: &[Row]) -> bool {
 
 /// The last row which a field at the middle of several rows covers is as far
 /// below it as the first one is above. Its column is empty up to there. The
-/// page can end before that row.
+/// page can end before that row. The rest of the first row can be painted
+/// between the field and the next row, which begins at the left of the field.
 pub(super) fn covers<'a: 'b, 'b>(
     first: &Band,
     field: &Band,
@@ -1245,15 +1573,23 @@ pub(super) fn covers<'a: 'b, 'b>(
     if first.top - field.top < 0.4 * em {
         return false;
     }
-    let (mut last, mut pitch) = (first.top, 0f32);
+    let (mut last, mut pitch, mut rest) = (first.top, 0f32, false);
     for l in below
         .take(200)
         .flat_map(|r| &r.cells)
         .flat_map(|c| &c.lines)
     {
         if l.y > first.top - 0.4 * em {
+            if l.y < first.top + 0.4 * em && l.x0 >= field.x1 {
+                rest = true;
+                continue;
+            }
             break;
         }
+        if rest && l.x0 >= field.x1 {
+            return false;
+        }
+        rest = false;
         if l.y < foot - NEAR * em {
             return pitch > 0. && last - l.y > 1.4 * pitch;
         }
@@ -1309,6 +1645,27 @@ fn priced(row: &mut Row) {
     row.cells = cells;
 }
 
+/// Makes the amounts that share a field fields of their own, where signs of a currency stand between them.
+fn shared_out(row: &mut Row) {
+    let first = |c: &Cell| signed(c.lines[0].bits[0].text);
+    let before = row.cells.iter().any(first) && !row.cells.last().is_some_and(signs_last);
+    for i in (0..row.cells.len()).rev() {
+        if let Some(parts) = amounts(&row.cells[i], before) {
+            row.cells.splice(i..=i, parts);
+        }
+    }
+}
+
+/// Whether a field of one line ends with the sign of a currency.
+fn signs_last(c: &Cell) -> bool {
+    let [line] = &c.lines[..] else {
+        return false;
+    };
+    let last = |b: &Bit| b.text.trim_end().chars().next_back();
+    let last = line.bits.last().and_then(last);
+    last.is_some_and(|c| is_currency(c.encode_utf8(&mut [0; 4])))
+}
+
 fn signed(text: &str) -> bool {
     let first = text.trim_start().chars().next();
     first.is_some_and(|c| is_currency(c.encode_utf8(&mut [0; 4])))
@@ -1316,7 +1673,7 @@ fn signed(text: &str) -> bool {
 
 /// Whether a text is one amount, with or without the sign of a currency. A dash behind a number
 /// begins a range.
-fn amount(text: &str) -> bool {
+pub(super) fn amount(text: &str) -> bool {
     let sign = |c: char| c == ' ' || is_currency(c.encode_utf8(&mut [0; 4]));
     let text = text.trim_matches(sign);
     match Shown::of(text) {
@@ -1326,16 +1683,48 @@ fn amount(text: &str) -> bool {
     }
 }
 
+/// The words of a line, each sign of a currency that is painted right behind an amount cut from it.
+/// A line that is longer than any row of amounts stays as it is.
+fn tokens<'a>(line: &Piece<'a>) -> Option<Vec<Bit<'a>>> {
+    if line.bits.iter().map(|b| b.text.len()).sum::<usize>() > MAX_LINE {
+        return None;
+    }
+    let sign = |text: &str| {
+        let money = |&(at, c): &(usize, char)| {
+            // A short dash right before the sign says that the amount is a negative one.
+            let value = |c: char| c.is_ascii_digit() || matches!(c, ')' | '%' | '—');
+            is_currency(c.encode_utf8(&mut [0; 4])) && text[..at].trim_end().ends_with(value)
+        };
+        text.char_indices().find(money).map(|(at, _)| at)
+    };
+    let mut out = Vec::new();
+    for bit in line.words()?.into_iter().flat_map(|word| word.bits) {
+        let mut rest = line.with(vec![bit]);
+        while let Some((left, right)) = sign(rest.bits[0].text).and_then(|at| rest.parted(0, at)) {
+            out.extend(left.bits);
+            rest = right;
+        }
+        out.extend(rest.bits);
+    }
+    Some(out)
+}
+
 /// The amounts of a field in which each one has the sign of a currency before it, as fields of
-/// their own. A sign at the end stays with the last one.
-fn amounts<'a>(c: &Cell<'a>) -> Option<Vec<Cell<'a>>> {
+/// their own. That of the first one can stand in the field before, if the row has its signs `before`
+/// the amounts. A sign at the end stays with the last one.
+fn amounts<'a>(c: &Cell<'a>, before: bool) -> Option<Vec<Cell<'a>>> {
     let [line] = &c.lines[..] else {
         return None;
     };
-    if !line.bits.first().is_some_and(|b| signed(b.text)) {
+    let money = |c: char| {
+        let sign = c == '$' || !c.is_ascii();
+        sign && is_currency(c.encode_utf8(&mut [0; 4]))
+    };
+    let some = || line.bits.iter().any(|b| b.text.contains(money));
+    if !before && !line.bits.first().is_some_and(|b| signed(b.text)) || !some() {
         return None;
     }
-    let bits: Vec<_> = line.words()?.into_iter().flat_map(|w| w.bits).collect();
+    let bits = tokens(line)?;
     let mut parts: Vec<Vec<_>> = Vec::new();
     let last = bits.len() - 1;
     for (i, b) in bits.into_iter().enumerate() {
@@ -1351,23 +1740,9 @@ fn amounts<'a>(c: &Cell<'a>) -> Option<Vec<Cell<'a>>> {
 
 /// Puts the sign of a currency from the end of one amount before the next one, if it is that one's
 /// and stands closer to the wrong number: the first amount has a sign of its own or is a
-/// percentage, or signs before the amounts of other rows stand at the same place. Two amounts in one
-/// field become two fields.
+/// percentage, or signs before the amounts of other rows stand at the same place.
 fn handed(rows: &mut [Row]) {
-    let sign = |c: &Cell| match &c.lines[..] {
-        [line] => line.bits.last().is_some_and(|b| {
-            let last = b.text.trim_end().chars().next_back();
-            last.is_some_and(|c| is_currency(c.encode_utf8(&mut [0; 4])))
-        }),
-        _ => false,
-    };
-    for row in rows.iter_mut() {
-        for i in (0..row.cells.len()).rev() {
-            if let Some(parts) = amounts(&row.cells[i]) {
-                row.cells.splice(i..=i, parts);
-            }
-        }
-    }
+    let sign = signs_last;
     let behind = |r: &Row| r.cells.iter().rev().skip(1).any(sign);
     if !rows.iter().any(behind) {
         return;
@@ -1385,10 +1760,9 @@ fn handed(rows: &mut [Row]) {
             if !sign(c) || (c.lines[0].y - next.lines[0].y).abs() > 0.25 * c.em() {
                 continue;
             }
-            let Some(words) = c.lines[0].words() else {
+            let Some(mut bits) = tokens(&c.lines[0]) else {
                 continue;
             };
-            let mut bits: Vec<_> = words.into_iter().flat_map(|word| word.bits).collect();
             let Some(last) = bits.pop_if(|b| is_currency(b.text)) else {
                 continue;
             };
@@ -1411,7 +1785,7 @@ fn handed(rows: &mut [Row]) {
             // The sign stands at the end of the column before.
             let (left, x0) = (c.x0, next.x0);
             let next = Cell::of(lines);
-            let mut parts = match amounts(&next) {
+            let mut parts = match amounts(&next, true) {
                 Some(parts) => parts,
                 None if amount(&value) => vec![next],
                 None => continue,
@@ -1426,12 +1800,61 @@ fn handed(rows: &mut [Row]) {
     }
 }
 
+/// Whether two fields are amounts that end at the same place, as those of one column do. The bracket
+/// behind a negative one can stand further right.
+fn below(a: &Piece, b: &Piece) -> bool {
+    let written = |p: &Piece| {
+        let text = p.text();
+        amount(&text) && text.contains(|c: char| c.is_ascii_digit())
+    };
+    (a.x1 - b.x1).abs() < 0.5 * a.em.max(b.em) && written(a) && written(b)
+}
+
+/// The rows, each sum below them a row of its own. A sum without a label is painted right after the
+/// amount above it and looks like the second line of its field, but it stands as far below as the
+/// rows from each other. Amounts with nothing but a sign before them are a column of their own.
+fn summed(rows: Vec<Row>) -> Vec<Row> {
+    let mut out: Vec<Row> = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        let near = 0.25 * row.em();
+        let pitch = out.last().map(|above| above.low() - row.top());
+        let (last, others) = (row.cells.pop(), &row.cells);
+        let Some(mut c) = last else {
+            continue;
+        };
+        let level = others.iter().map(Cell::low).fold(f32::MAX, f32::min);
+        let apart = |w: &[Piece]| {
+            let pitch = pitch.filter(|p| *p > 0.).unwrap_or(1.3 * w[0].em);
+            below(&w[0], &w[1]) && w[0].y - w[1].y > 0.95 * pitch
+        };
+        let named = |c: &Cell| cell_text(c).contains(char::is_alphanumeric);
+        let sums = c.lines.len() > 1
+            && (level - c.lines[0].y).abs() < near
+            && others.iter().any(named)
+            && c.lines.windows(2).all(apart);
+        let more = if sums { c.lines.split_off(1) } else { vec![] };
+        row.cells.push(if more.is_empty() {
+            c
+        } else {
+            Cell::of(c.lines)
+        });
+        out.push(row);
+        let own = |line| Row {
+            cells: vec![Cell::of(vec![line])],
+        };
+        out.extend(more.into_iter().map(own));
+    }
+    out
+}
+
 /// A label can wrap before the rest of its row is painted. The other fields
 /// then start beside an earlier line of the label, or beside its centre.
 pub(super) fn settle<'a>(mut rows: Vec<Row<'a>>) -> Vec<Row<'a>> {
     rows.iter_mut().for_each(grow::cut);
+    rows.iter_mut().for_each(shared_out);
     rows.iter_mut().for_each(priced);
     handed(&mut rows);
+    let rows = summed(rows);
     let mut out: Vec<Row> = Vec::with_capacity(rows.len());
     let mut rows = rows.into_iter();
     while let Some(mut r) = rows.next() {
@@ -1467,6 +1890,7 @@ pub(super) fn settle<'a>(mut rows: Vec<Row<'a>>) -> Vec<Row<'a>> {
             }
         } else if let Some(prev) = out.last_mut()
             && prev.cells.len() > 1
+            && over(prev, &r).is_none()
         {
             let (row, field) = (Band::of(std::slice::from_ref(prev)), Band::of(&[r.clone()]));
             if field.right_of(&row) && covers(&row, &field, rows.as_slice().iter()) {
@@ -1611,6 +2035,141 @@ mod tests {
             });
         let rows = tables.unwrap_or_default();
         rows.iter().map(|row| row.join("|")).collect()
+    }
+
+    /// A field can have no line at all. Its row is none of a chart then.
+    #[test]
+    fn a_field_without_a_line_is_no_figure_of_a_chart() {
+        let field = || Cell::of(vec![]);
+        let row = || Row {
+            cells: vec![field(), field()],
+        };
+        assert!(bars(&[]).is_none());
+        assert!(bars(&[row(), row(), row()]).is_none());
+    }
+
+    /// The lines of a small table, and its rows.
+    const SHOP: [&[(&str, f32)]; 4] = [
+        &[("Shop", 72.), ("2017", 300.), ("2016", 400.)],
+        &[("Net sales", 72.), ("15,191", 290.), ("13,981", 390.)],
+        &[("Cost of sales", 72.), ("12,741", 290.), ("11,654", 390.)],
+        &[("Gross profit", 72.), ("2,449", 295.), ("2,327", 395.)],
+    ];
+    const SHOPS: [&str; 4] = [
+        "Shop|2017|2016",
+        "Net sales|15,191|13,981",
+        "Cost of sales|12,741|11,654",
+        "Gross profit|2,449|2,327",
+    ];
+
+    #[test]
+    fn the_words_beside_the_label_of_a_table_are_none_of_its_columns() {
+        let label: &[(&str, f32)] = &[("Table 4", 72.), ("(continued)", 125.)];
+        assert_eq!(table(&[&[label][..], &SHOP].concat()), SHOPS);
+        // The title goes on in the line below.
+        let more: &[(&str, f32)] = &[("of the two shops in the north", 125.)];
+        assert_eq!(table(&[&[label, more][..], &SHOP].concat()), SHOPS);
+    }
+
+    #[test]
+    fn a_short_sentence_right_below_the_last_row_is_a_note() {
+        // It reaches the second column.
+        let note: &[(&str, f32)] = &[(
+            "The sums are those of the whole year and of both shops.",
+            72.,
+        )];
+        assert_eq!(table(&[&SHOP[..], &[note]].concat()), SHOPS);
+    }
+
+    #[test]
+    fn a_sum_without_a_label_counts_with_the_row_above_it() {
+        let terms: [&[(&str, f32)]; 9] = [
+            &[("DFT", 40.), ("111 Drawing", 75.), ("4", 267.), ("2", 340.)],
+            &[("DFT", 40.), ("151 Plans", 75.), ("5", 267.), ("3", 340.)],
+            &[("5", 340.)],
+            &[("Second term", 40.)],
+            &[("EGR 110 Work for all", 40.), ("3", 267.), ("2", 340.)],
+            &[("2", 340.)],
+            &[("Third term", 40.)],
+            &[("MEC", 40.), ("145 Metals", 75.), ("5", 267.), ("3", 340.)],
+            &[("3", 340.)],
+        ];
+        // Half of the rows have three fields or more, if the sums do not count.
+        assert_eq!(
+            table(&terms),
+            [
+                "DFT|111 Drawing|4|2",
+                "DFT|151 Plans|5|3",
+                "|||5",
+                "Second term|||",
+                "EGR 110 Work for all||3|2",
+                "|||2",
+                "Third term|||",
+                "MEC|145 Metals|5|3",
+                "|||3"
+            ]
+        );
+        // Four other rows can stand between two of a table, and the sum beside them. Dots before one
+        // number could also lead to a page.
+        let next: [&[(&str, f32)]; 8] = [
+            &[("ENG", 40.), ("114 Reports", 75.), ("3", 267.), ("3", 340.)],
+            &[("12", 335.)],
+            &[("Third term", 40.)],
+            &[("AVI", 40.), ("230 Frames........", 75.), ("7", 340.)],
+            &[("AMT", 40.), ("206 Radio.........", 75.), ("30", 262.)],
+            &[("AMT", 40.), ("212 Dials", 75.), ("25", 262.), ("1", 340.)],
+            &[
+                ("AMT", 40.),
+                ("214 Ice and rain", 75.),
+                ("20", 262.),
+                ("4", 340.),
+            ],
+            &[("15", 335.)],
+        ];
+        let rows = table(&next);
+        assert_eq!(rows.len(), 8, "{rows:?}");
+        assert_eq!(rows[..2], ["ENG|114 Reports|3|3", "|||12"]);
+        assert_eq!(rows[6..], ["AMT|214 Ice and rain|20|4", "|||15"]);
+    }
+
+    #[test]
+    fn the_numbers_beside_the_lines_of_a_chart_are_no_sums() {
+        let names: &[(&str, f32)] = &[("Yellow", 110.), ("Grey", 190.), ("Red", 270.)];
+        let chart: [&[(&str, f32)]; 6] = [
+            &[("100", 40.), ("Currant", 190.)],
+            &[("75", 45.)],
+            &[("50", 45.)],
+            &[("25", 45.)],
+            &[("0", 50.)],
+            names,
+        ];
+        assert_eq!(table(&chart), [""; 0]);
+    }
+
+    #[test]
+    fn a_title_where_a_column_begins_is_no_row_of_the_table_above_it() {
+        let head: &[(&str, f32)] = &[
+            ("Fund", 40.),
+            ("Quay", 200.),
+            ("Ice", 280.),
+            ("Boats", 360.),
+        ];
+        let rows: [&[(&str, f32)]; 3] = [
+            &[("2016", 40.), ("1,204", 200.), ("988", 280.), ("310", 360.)],
+            &[("2017", 40.), ("77", 200.), ("81", 280.), ("44", 360.)],
+            &[("2018", 40.), ("640", 200.), ("455", 280.), ("20", 360.)],
+        ];
+        let title: &[(&str, f32)] = &[("All funds", 200.)];
+        let page = [&[head][..], &rows, &[title, head], &rows].concat();
+        assert_eq!(
+            table(&page),
+            [
+                "Fund|Quay|Ice|Boats",
+                "2016|1,204|988|310",
+                "2017|77|81|44",
+                "2018|640|455|20"
+            ]
+        );
     }
 
     #[test]
@@ -1841,6 +2400,130 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_between_two_amounts_parts_them_also_inside_a_run() {
+        // The columns end at 265, 320, 360 and 400.
+        let page = |rest: &[(&'static str, f32)]| {
+            let row = [("Net income", 72.), ("$ 523", 240.)];
+            let row: Vec<_> = row.iter().chain(rest).copied().collect();
+            let years = [
+                ("2017", 245.),
+                ("2016", 300.),
+                ("2015", 340.),
+                ("2014", 380.),
+            ];
+            let tax = [
+                ("Tax", 72.),
+                ("120", 250.),
+                ("110", 305.),
+                ("90", 350.),
+                ("85", 390.),
+            ];
+            let rent = [
+                ("Rent", 72.),
+                ("33", 255.),
+                ("34", 310.),
+                ("35", 350.),
+                ("36", 390.),
+            ];
+            table(&[&years, &row, &tax, &rent]).swap_remove(1)
+        };
+        // The sign of the first amount is a field, or the next one stands right behind the brackets.
+        let want = "Net income|$ 523|$ (59)|$ (157)|$ 205";
+        let row = [("$", 285.), ("(59) $ (157) $", 300.), ("205", 385.)];
+        assert_eq!(page(&row), want);
+        let row = [("$ (59)$", 290.), ("(157)$", 335.), ("205", 385.)];
+        assert_eq!(page(&row), want);
+        assert_eq!(
+            page(&[("$861,395$855,842$911,124", 280.)]),
+            "Net income|$ 523|$861,395|$855,842|$911,124"
+        );
+    }
+
+    #[test]
+    fn a_paragraph_with_its_first_words_apart_is_no_row_of_a_table() {
+        let rows = |values: [&'static str; 3], x: f32, texts: &[(&'static str, f32, f32)]| {
+            let mut all = vec![("Harbour", 72., 700.), ("Boats", 290., 700.)];
+            for (i, name) in ["Aberdeen", "Dundee", "Leith"].into_iter().enumerate() {
+                let y = 686. - 14. * i as f32;
+                all.extend([(name, 72., y), (values[i], x, y)]);
+            }
+            all.extend_from_slice(texts);
+            let parts = parts(&all, &[]);
+            let rows = parts.iter().find_map(|part| part.table());
+            let rows = rows.unwrap_or_default().iter().map(|row| row.join("|"));
+            rows.collect::<Vec<_>>()
+        };
+        let boats = |texts: &[_]| rows(["212", "148", "305"], 300., texts);
+        let own = ["Harbour|Boats", "Aberdeen|212", "Dundee|148", "Leith|305"];
+        let long = "The number of boats that came into each harbour in all months of the year";
+        // The last line of the caption stands nearer to the first one than to the names.
+        let caption = [
+            ("Table 4", 72., 731.),
+            (long, 117., 731.),
+            ("before the strike", 72., 720.),
+        ];
+        assert_eq!(boats(&caption), own);
+        let bold = [("Dundee and Leith:", 72., 644.), (long, 167., 644.)];
+        assert_eq!(boats(&bold), own);
+        assert_eq!(
+            boats(&[("(1)", 72., 644.), ("In May only", 97., 644.)]),
+            own
+        );
+        // A label with room behind it is one of a row, and so is one in front of figures.
+        assert_eq!(boats(&[("Ayr", 72., 644.), (long, 240., 644.)]).len(), 5);
+        let times = "ab 14.20 14.40 15.20 15.40 16.20 16.40 17.20 17.40 18.20 18.40";
+        let last = [("Montrose", 72., 644.), (times, 124., 644.)];
+        assert_eq!(rows([times; 3], 126., &last).len(), 5);
+    }
+
+    #[test]
+    fn a_sum_without_a_label_is_a_row_of_its_own() {
+        let page = |x: f32, sum: &'static str, low: f32| {
+            let mut texts = vec![("Year", 72., 714.), ("Amount", 290., 714.)];
+            let rows = [
+                ("2024", "2,511"),
+                ("2025", "1,644"),
+                ("2026", "3,010"),
+                ("Thereafter", "2,944"),
+            ];
+            for (i, (label, amount)) in rows.into_iter().enumerate() {
+                let y = 700. - 14. * i as f32;
+                texts.extend([(label, 72., y), (amount, 295., y)]);
+            }
+            texts.push((sum, x, 658. - low));
+            texts.push((
+                "The agreement ends when all of the notes are paid.",
+                72.,
+                600.,
+            ));
+            let parts = parts(&texts, &[]);
+            let rows = parts.iter().find_map(|part| part.table());
+            rows.unwrap_or_default()
+                .iter()
+                .map(|row| row.join("|"))
+                .collect::<Vec<_>>()
+        };
+        for (x, sum, low) in [
+            (290., "$8,109", 14.),
+            (285., "$ 8,109", 18.),
+            (290., "10,109", 14.),
+        ] {
+            let rows = page(x, sum, low);
+            assert_eq!(
+                rows[4..],
+                ["Thereafter|2,944".to_owned(), format!("|{sum}")]
+            );
+        }
+        // The number of the page ends there too, further down.
+        assert_eq!(page(310., "82", 30.).last().unwrap(), "Thereafter|2,944");
+        // The lines of one field stand closer to each other than the rows.
+        assert_eq!(
+            page(290., "(3.2%)", 9.).last().unwrap(),
+            "Thereafter|2,944 (3.2%)"
+        );
+    }
+
+    #[test]
     fn years_beside_amounts_are_a_table_and_signs_beside_them_a_list() {
         let page = |first: [&'static str; 4]| {
             let row = |k: usize, amount| [(first[k], 72.), (amount, 300.)];
@@ -1851,6 +2534,65 @@ mod tests {
         assert_eq!(page(["2003", "2004", "2005", "2006"])[1], "2004|11,785");
         assert_eq!(page(["•"; 4]), [""; 0]);
         assert_eq!(page(["1.", "2.", "3.", "4."]), [""; 0]);
+    }
+
+    #[test]
+    fn the_numbers_of_clauses_are_no_column_of_a_table() {
+        let page = |numbers: [&'static str; 5]| {
+            let texts = [
+                "The buyer pays within a month.",
+                "The seller sends the goods.",
+                "Both parties keep the terms secret.",
+                "Duties of the buyer",
+                "The buyer names a person.",
+            ];
+            let rows: Vec<_> = (0..5)
+                .map(|n| [(numbers[n], 72.), (texts[n], 120.)])
+                .collect();
+            table(&rows.iter().map(|row| &row[..]).collect::<Vec<_>>()).len()
+        };
+        assert_eq!(page(["3.5", "3.6", "3.7", "4.", "4.1"]), 0);
+        assert_eq!(page(["2.b.1", "2.b.2", "2.b.3", "2.c", "2.c.1"]), 0);
+        // Decimals do not count on.
+        assert_eq!(page(["3.5", "2.8", "3.1", "4.7", "1.9"]), 5);
+        // Names alone are contents or a list of papers.
+        let papers = [
+            ("3.1", "Certificate of the company"),
+            ("3.2", "Change of the certificate"),
+            ("3.3", "Rules of the company"),
+            ("4.1", "Plan for the shares"),
+        ];
+        let rows: Vec<_> = papers
+            .iter()
+            .map(|(n, name)| [(*n, 72.), (*name, 120.)])
+            .collect();
+        assert_eq!(
+            table(&rows.iter().map(|row| &row[..]).collect::<Vec<_>>()).len(),
+            4
+        );
+        // And so are the steps of a plan, where some rows name the aim before them.
+        let step = |n, text| vec![(n, 300.), (text, 340.)];
+        let aim = |n, text, row: Vec<_>| [vec![(n, 72.), (text, 112.)], row].concat();
+        let plan = [
+            aim(
+                "2.3",
+                "Better paths",
+                step("2.3.1", "Build a path to the mill."),
+            ),
+            step("2.3.2", "Mend the path at the river."),
+            step("2.3.3", "Put up signs at each gate."),
+            step("2.3.4", "Cut the trees beside it."),
+            step("2.3.5", "Count those who come."),
+            aim(
+                "2.4",
+                "Old houses",
+                step("2.4.1", "Make a list of the houses."),
+            ),
+        ];
+        assert_eq!(
+            table(&plan.iter().map(|row| &row[..]).collect::<Vec<_>>()).len(),
+            6
+        );
     }
 
     #[test]

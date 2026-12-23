@@ -2,13 +2,15 @@
 use super::{
     clean_key,
     compose::{Part, displayed},
-    paint::Piece,
+    paint::{Cell, Piece, Row},
 };
 use doctwill_pdf::pipeline::converters as contents;
-pub(super) use doctwill_pdf::pipeline::converters::written;
+pub(super) use doctwill_pdf::pipeline::converters::{unled, written};
 
 /// Letters of a paragraph that tell its place in another view of its page.
 const PLACED: usize = 12;
+/// Letters of a label before the title of an entry, such as "SECTION 1.".
+pub(super) const LABEL: usize = 24;
 /// The lines that an entry can have, the one with the number of its page included.
 const LINES: usize = 4;
 /// Lines above and below a line that show how far the entries stand from each other.
@@ -84,6 +86,72 @@ pub(super) fn parts(pieces: &[&Piece]) -> Option<(String, String)> {
     Some((title, value))
 }
 
+/// The words of a label that can stand before the title of an entry, without the number or the letter
+/// at its end: "SECTION 1.", "Item 7A", "Annex B" or "2.1". A bare number has no words.
+pub(super) fn label(text: &str) -> Option<&str> {
+    let name = text.trim().trim_end_matches(['.', ':', ')', '–', '—', '-']);
+    if name.len() > 4 * LABEL || name.chars().count() > LABEL || contents::entry(text) {
+        return None;
+    }
+    let mark = name.rsplit(char::is_whitespace).next().unwrap_or("");
+    let number = mark.strip_suffix(char::is_alphabetic).unwrap_or(mark);
+    let counted = number.contains(char::is_numeric)
+        && number.chars().all(|c| c.is_numeric() || ".-".contains(c));
+    let roman = !mark.is_empty() && mark.chars().all(|c| "IVXLC".contains(c));
+    let letter = !mark.is_empty() && number.is_empty();
+    (counted || roman || letter).then(|| name[..name.len() - mark.len()].trim_end())
+}
+
+/// Whether the title of an entry can go on below a line: no value stands behind leaders in it, and it
+/// does not end with a number that can be one of a page.
+pub(super) fn open(pieces: &[&Piece]) -> bool {
+    let texts: Vec<String> = pieces.iter().map(|piece| piece.text()).collect();
+    let line = texts.join(" ");
+    let text = line.trim_end();
+    let rest = text.trim_end_matches(char::is_numeric);
+    let point = rest.strip_suffix(['.', ',']);
+    let part = point.is_some_and(|whole| whole.ends_with(char::is_numeric));
+    contents::values(text).next().is_none() && (part || rest.len() == text.len())
+}
+
+/// The label of a line that is one entry, and the title that stands beside it with a gap between them.
+pub(super) fn labelled(pieces: &[&Piece]) -> Option<(String, String)> {
+    let [first, title, ..] = pieces else {
+        return None;
+    };
+    let (first, title) = (first.text(), title.text());
+    (title.contains(char::is_alphabetic) && label(&first).is_some()).then_some((first, title))
+}
+
+/// The printed lines of a row that is one entry with a title of several lines: its label stands on the
+/// first of them, and the number of the page on the last, each in a field of its own.
+pub(super) fn printed<'a, 'b>(row: &'b Row<'a>) -> Option<Vec<Vec<&'b Piece<'a>>>> {
+    let at = row.cells.iter().position(|cell| cell.lines.len() > 1)?;
+    let title = &row.cells[at].lines;
+    let (first, last) = title.first().zip(title.last())?;
+    let on = |line: &Piece, cells: &[Cell]| {
+        let level = |cell: &Cell| (cell.top() - line.y).abs() < 0.4 * line.em;
+        cells
+            .iter()
+            .all(|cell| cell.lines.len() == 1 && level(cell))
+    };
+    let (before, after) = (&row.cells[..at], &row.cells[at + 1..]);
+    let labels = before
+        .iter()
+        .all(|cell| label(&cell.lines[0].text()).is_some());
+    let own = |cells: &'b [Cell<'a>]| cells.iter().flat_map(|cell| &cell.lines);
+    let pieces: Vec<&Piece> = own(&row.cells).collect();
+    if before.len() + after.len() == 0 || !on(first, before) || !on(last, after) || !labels {
+        return None;
+    }
+    entry(&pieces).then(|| {
+        let mut lines: Vec<Vec<&Piece>> = title.iter().map(|line| vec![line]).collect();
+        lines[0].splice(..0, own(before));
+        lines[title.len() - 1].extend(own(after));
+        lines
+    })
+}
+
 /// Whether the text around the entries of a reading follows on in a view of the page as well, letter
 /// by letter. So the entries change nothing but themselves.
 pub(super) fn spares(view: &str, parts: &[Part]) -> bool {
@@ -100,12 +168,32 @@ pub(super) fn spares(view: &str, parts: &[Part]) -> bool {
     })
 }
 
-/// How many lines of a view are one entry of a table of contents each.
+/// Whether a line of a view is one entry of a table of contents.
+fn whole(line: &str) -> bool {
+    contents::entry(line.trim_end_matches([' ', '|'])) && contents::values(line).count() == 1
+}
+
+/// How many lines of a view are one each.
 pub(super) fn alone(view: &str) -> usize {
-    let one = |line: &&str| {
-        contents::entry(line.trim_end_matches([' ', '|'])) && contents::values(line).count() == 1
-    };
-    view.lines().filter(one).count()
+    view.lines().filter(|line| whole(line)).count()
+}
+
+/// Whether another view has the same lines in the same order, but for entries whose titles are several
+/// lines of this one.
+pub(super) fn joined(view: &str, other: &str) -> bool {
+    let keys =
+        |line: &str| Some((clean_key(line), line.to_owned())).filter(|line| !line.0.is_empty());
+    let mut lines = view.lines().filter_map(keys);
+    other.lines().filter_map(keys).all(|(key, text)| {
+        let mut rest = key.as_str();
+        while let Some(after) = lines.next().and_then(|(line, _)| rest.strip_prefix(&*line)) {
+            rest = after;
+            if rest.is_empty() || !whole(&text) {
+                break;
+            }
+        }
+        rest.is_empty()
+    }) && lines.next().is_none()
 }
 
 /// The numbers of the pages in the order of their entries.
@@ -201,7 +289,7 @@ pub(super) fn shown(view: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{contents, ends};
+    use super::{contents, ends, label};
 
     /// The same told piece by piece, as it was before: the first end behind which an entry stands, and
     /// again for the rest.
@@ -221,6 +309,32 @@ mod tests {
             from = end;
         }
         out
+    }
+
+    #[test]
+    fn the_label_of_an_entry_ends_with_its_number_or_its_letter() {
+        for (text, name) in [
+            ("SECTION 1.", "SECTION"),
+            ("ITEM 7A.", "ITEM"),
+            ("Table 12:", "Table"),
+            ("Annex B", "Annex"),
+            ("Part IV", "Part"),
+            ("Figure 3-2", "Figure"),
+            ("2.1", ""),
+        ] {
+            assert_eq!(label(text), Some(name), "{text}");
+        }
+        for text in [
+            "Annex",
+            "The Mill",
+            "Q3",
+            "Contents",
+            "",
+            "The Mill ...... 12",
+        ] {
+            assert_eq!(label(text), None, "{text}");
+        }
+        assert_eq!(label("The nine villages by the river 9"), None);
     }
 
     #[test]

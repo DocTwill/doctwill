@@ -23,10 +23,12 @@ mod shown;
 #[doc(hidden)]
 pub mod signs;
 #[doc(hidden)]
+pub mod silent;
+#[doc(hidden)]
 pub mod titles;
 pub use agent::AgentView;
 #[doc(hidden)]
-pub use names::{brief_names, end_name, shorter_names};
+pub use names::{Sought, brief_names, end_name, shorter_names};
 #[doc(hidden)]
 pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};
@@ -81,6 +83,9 @@ pub enum Format {
     Ppt,
     Pps,
     Xls,
+    Slk,
+    Dif,
+    Gnumeric,
     Dxf,
     Dwg,
     Html,
@@ -112,6 +117,28 @@ pub enum Format {
     Emf,
     Wmf,
     Svg,
+    Sgi,
+    Ras,
+    Xbm,
+    Xpm,
+    Xwd,
+    Wbmp,
+    Qoi,
+    Hdr,
+    Exr,
+    Dpx,
+    Cin,
+    Fits,
+    Dds,
+    Iff,
+    Gem,
+    Pix,
+    Pgx,
+    Pic,
+    Pcd,
+    Cals,
+    Jbig2,
+    Dcm,
 }
 
 impl Format {
@@ -141,6 +168,28 @@ impl Format {
                 | Emf
                 | Wmf
                 | Svg
+                | Sgi
+                | Ras
+                | Xbm
+                | Xpm
+                | Xwd
+                | Wbmp
+                | Qoi
+                | Hdr
+                | Exr
+                | Dpx
+                | Cin
+                | Fits
+                | Dds
+                | Iff
+                | Gem
+                | Pix
+                | Pgx
+                | Pic
+                | Pcd
+                | Cals
+                | Jbig2
+                | Dcm
         )
     }
 
@@ -163,6 +212,9 @@ impl Format {
             "jsonl" | "ndjson" => Self::Jsonl,
             "pdf" => Self::Pdf,
             "xls" => Self::Xls,
+            "slk" | "sylk" => Self::Slk,
+            "dif" => Self::Dif,
+            "gnumeric" => Self::Gnumeric,
             "dxf" | "dxfb" => Self::Dxf,
             "dwg" => Self::Dwg,
             "htm" | "html" | "xhtml" => Self::Html,
@@ -170,20 +222,20 @@ impl Format {
             "odt" => Self::Odt,
             "odp" => Self::Odp,
             "ods" => Self::Ods,
-            "png" => Self::Png,
-            "jpeg" | "jpg" => Self::Jpeg,
+            "png" | "apng" | "mng" | "jng" => Self::Png,
+            "jpeg" | "jpg" | "jpe" | "jfif" | "mpo" | "jls" => Self::Jpeg,
             "bmp" => Self::Bmp,
             "webp" => Self::Webp,
             "tiff" | "tif" => Self::Tiff,
             "gif" => Self::Gif,
             "heic" | "heif" => Self::Heic,
             "avif" => Self::Avif,
-            "ico" => Self::Ico,
+            "ico" | "cur" => Self::Ico,
             "dib" => Self::Dib,
-            "pnm" | "ppm" | "pgm" | "pbm" | "pam" => Self::Pnm,
-            "pcx" => Self::Pcx,
+            "pnm" | "ppm" | "pgm" | "pbm" | "pam" | "pfm" | "phm" => Self::Pnm,
+            "pcx" | "dcx" => Self::Pcx,
             "tga" => Self::Tga,
-            "psd" => Self::Psd,
+            "psd" | "psb" => Self::Psd,
             "pict" | "pct" => Self::Pict,
             "jp2" | "j2k" | "j2c" | "jpf" => Self::Jp2,
             "jxr" | "wdp" | "hdp" => Self::Jxr,
@@ -192,6 +244,28 @@ impl Format {
             "wmf" | "wmz" => Self::Wmf,
             "svg" | "svgz" => Self::Svg,
             "eps" | "epsi" | "ept" => Self::Eps,
+            "sgi" => Self::Sgi,
+            "ras" => Self::Ras,
+            "xbm" => Self::Xbm,
+            "xpm" => Self::Xpm,
+            "xwd" => Self::Xwd,
+            "wbmp" => Self::Wbmp,
+            "qoi" => Self::Qoi,
+            "hdr" => Self::Hdr,
+            "exr" => Self::Exr,
+            "dpx" => Self::Dpx,
+            "cin" => Self::Cin,
+            "fits" | "fts" => Self::Fits,
+            "dds" => Self::Dds,
+            "iff" | "ilbm" | "lbm" => Self::Iff,
+            "pgx" => Self::Pgx,
+            "gem" => Self::Gem,
+            "pix" => Self::Pix,
+            "pic" => Self::Pic,
+            "pcd" => Self::Pcd,
+            "cals" => Self::Cals,
+            "jbig2" | "jb2" => Self::Jbig2,
+            "dcm" | "dicom" => Self::Dcm,
             "eml" => Self::Eml,
             "rtf" => Self::Rtf,
             "doc" | "dot" => Self::Doc,
@@ -225,7 +299,7 @@ fn ending(path: &Path) -> String {
 }
 
 /// Resource limits for one document or batch. Byte limits use binary units.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Limits {
     /// Bytes in a single input, including an archive passed as input. Default 64 MiB.
     pub max_input_bytes: usize,
@@ -292,11 +366,36 @@ impl std::str::FromStr for TableStyle {
         }
     }
 }
+/// How the text of a document has the formulas of a PDF. Tables and the names of their columns hold
+/// them as text in any case.
+#[derive(Debug, Default, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Math {
+    /// As text, with `<sub>` and `<sup>`.
+    #[default]
+    Text,
+    /// As LaTeX between dollar signs where the reader is sure of a formula, and as text elsewhere.
+    Latex,
+}
+impl std::str::FromStr for Math {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "text" => Ok(Self::Text),
+            "latex" => Ok(Self::Latex),
+            _ => Err(Error::Option(format!(
+                "math must be 'text' or 'latex', not {s:?}"
+            ))),
+        }
+    }
+}
 /// Document reader options. All flags default to false.
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 pub struct Options {
     /// Rendering for tables such as merged grids. Defaults to [TableStyle::MinimalHtml].
     pub table_style: TableStyle,
+    /// How the formulas of a PDF are written. Defaults to [Math::Text].
+    pub math: Math,
     /// Bounds on the work of reading a file. See [Limits] for defaults.
     pub limits: Limits,
     /// CSV separator, detected by default. Use an ASCII byte other than NUL, CR, LF or
@@ -443,6 +542,11 @@ pub struct Document {
     #[doc(hidden)]
     #[serde(skip)]
     pub pictures: Option<Vec<usize>>,
+    /// The native model of a drawing in `cad` has none of the signs that no viewer shows. Its reader
+    /// looks for them, so that nobody walks the whole model once more.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub plain_model: bool,
 }
 
 impl Document {
@@ -459,6 +563,7 @@ impl Document {
             readings: vec![],
             unescaped: BTreeMap::new(),
             pictures: None,
+            plain_model: false,
         }
     }
 }
@@ -498,6 +603,74 @@ pub struct Reading {
     /// Why it was not read, in one sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// What the recognizer says about it beside its text.
+    #[serde(flatten)]
+    pub found: Found,
+}
+
+/// What a recognizer can say about a picture beside its text. Each part is empty where it says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Found {
+    /// `chart`, `table`, `diagram`, `form`, `photo`, `map`, `handwriting`, `formula`, `page` or
+    /// `other`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// `clear` if every word can be read for certain, `partly` if some cannot, `poor` if most cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legibility: Option<String>,
+    /// The words that can be read in another way as well.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unsure: Vec<Doubt>,
+    /// The numbers that are printed in a chart.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<ChartValue>,
+    /// The arrows and lines of a diagram.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
+    /// The boxes and round buttons of a form.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<TickBox>,
+}
+
+/// A word that was read in one way and can be read in another.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Doubt {
+    /// As it stands in the text. Empty if only a second reading has the other words.
+    pub read: String,
+    /// What it could be. Empty if nobody can say.
+    pub instead: String,
+    pub why: String,
+}
+
+/// A number at a bar, a point or a slice of a chart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartValue {
+    pub label: String,
+    pub value: String,
+    pub unit: String,
+    pub series: String,
+}
+
+/// A connection in a diagram.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Link {
+    pub from: String,
+    pub to: String,
+    /// What is written at it.
+    pub words: String,
+}
+
+/// A box to tick.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TickBox {
+    pub label: String,
+    /// `ticked`, `empty` or `unclear`.
+    pub state: String,
 }
 
 /// One picture as it went to the reader.
@@ -568,14 +741,54 @@ impl Source {
     }
 }
 
+/// A picture as OCR would get it, for a caller who asks for the pictures: upright, in RGB, with white
+/// behind transparent parts. One that comes again is there once, with all its places.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Picture {
+    /// `img-` and the first twelve digits of the digest of its pixels, which its reading has too. The
+    /// same picture has the same one in every file and every run.
+    #[serde(default)]
+    pub id: String,
+    /// The first place that shows it.
     pub source: Source,
     pub media_type: String,
+    /// The PNG file in base64.
     pub data: String,
+    /// The digest of the PNG file.
     pub sha256: String,
     pub width: u32,
     pub height: u32,
+    /// `page` for a rendered PDF page, `file` for a file that is a picture, `picture` for a picture
+    /// inside a document.
+    #[serde(default)]
+    pub object: String,
+    /// The places that show it, in the order of the file.
+    #[serde(default)]
+    pub places: Vec<PicturePlace>,
+    /// Why OCR would not get it, in a few words. Such a picture has no sign in the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<String>,
+}
+
+/// One place that shows a picture.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PicturePlace {
+    pub source: Source,
+    /// The block of the text that is its sign, `![a pump](img-3f9c2a81b04d.png)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<usize>,
+    /// One-based page of a picture file with several pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<usize>,
+    /// Left, top, right and bottom on its page, in points from the upper left corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox_pt: Option<Value>,
+    /// What somebody wrote about it for a reader who does not see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+    /// The title above or below it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -679,6 +892,9 @@ impl Document {
 
 pub struct Builder {
     pub include_table_cells: bool,
+    /// The file is read for passages, where a link on the cell of a worksheet gives its words alone.
+    #[doc(hidden)]
+    pub plain_cells: bool,
     pending_marker: Option<(&'static str, usize)>,
     pub table_style: TableStyle,
     pub doc: Document,
@@ -725,6 +941,28 @@ impl Builder {
         out.doc.metadata.sha256 = sha256(bytes);
         Ok(out)
     }
+    /// The same document from its beginning, for a file that is gone through twice.
+    #[doc(hidden)]
+    pub fn blank(&self) -> Self {
+        let from = &self.doc.metadata;
+        let mut doc = Document::new(Metadata {
+            filename: from.filename.clone(),
+            format: from.format,
+            size_bytes: from.size_bytes,
+            sha256: from.sha256.clone(),
+            fields: from.fields.clone(),
+        });
+        doc.warnings.clone_from(&self.doc.warnings);
+        Self {
+            include_table_cells: self.include_table_cells,
+            plain_cells: self.plain_cells,
+            pending_marker: None,
+            table_style: self.table_style,
+            doc,
+            limits: self.limits,
+            reading: None,
+        }
+    }
     /// For a caller that puts the digest of the file in later.
     #[doc(hidden)]
     pub fn undigested(path: &Path, format: Format, size: usize, limits: Limits) -> Result<Self> {
@@ -745,6 +983,7 @@ impl Builder {
         Ok(Self {
             pending_marker: None,
             include_table_cells: false,
+            plain_cells: false,
             table_style: TableStyle::default(),
             doc: Document::new(metadata),
             limits,
@@ -801,6 +1040,7 @@ impl Builder {
         Self {
             pending_marker: None,
             include_table_cells: self.include_table_cells,
+            plain_cells: self.plain_cells,
             table_style: self.table_style,
             doc: Document::new(metadata),
             limits: self.limits,

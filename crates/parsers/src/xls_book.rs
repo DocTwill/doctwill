@@ -12,6 +12,7 @@ mod graph;
 mod parts;
 pub(crate) mod plots;
 pub(crate) mod sheets;
+use super::visibility::tell_apart;
 use super::{
     bands::Hiding,
     xls_flat,
@@ -61,7 +62,7 @@ pub struct Caps {
 /// Takes something from the room for what a file repeats: a name in many formulas, a text at many
 /// points of a chart. A few bytes say that it stands there once more, so a small file could fill the
 /// memory. When the room is not enough nothing is left of it: then this and what follows is left out.
-fn spend(room: &mut usize, size: usize) -> bool {
+pub(crate) fn spend(room: &mut usize, size: usize) -> bool {
     let left = room.checked_sub(size);
     *room = left.unwrap_or_default();
     left.is_some()
@@ -427,10 +428,21 @@ struct Cell {
 }
 
 /// A link on some cells: the first and last row and column, and where it leads.
-struct Link {
-    area: [u32; 4],
-    address: Option<String>,
+pub(super) struct Link {
+    pub area: [u32; 4],
+    pub address: Option<String>,
     place: Option<String>,
+}
+
+impl Link {
+    /// Where it leads outside of the workbook
+    pub fn outside(&self) -> Option<String> {
+        let address = self.address.as_ref()?;
+        Some(match &self.place {
+            Some(place) if !address.contains('#') => format!("{address}#{place}"),
+            _ => address.clone(),
+        })
+    }
 }
 
 /// A formula that belongs to an area of cells.
@@ -776,7 +788,7 @@ impl Globals {
 
 /// A link (MS-XLS 2.4.140 and MS-OSHARED 2.3.7.1): the text that it shows and the name of a window
 /// come first, then its address and the place inside the file.
-fn link(data: &[u8]) -> Option<Link> {
+pub(super) fn link(data: &[u8]) -> Option<Link> {
     /// Text up to its first zero.
     fn text(bytes: &[u8]) -> String {
         let units = bytes.as_chunks::<2>().0.iter();
@@ -1142,6 +1154,11 @@ impl Writer<'_> {
     }
 }
 
+/// Whether a file is a worksheet of Excel 2. Each of its cells says itself how it looks.
+pub(super) fn is_of_excel_2(bytes: &[u8]) -> bool {
+    word(bytes, 0) == Some(0x0009) && word(bytes, 6) == Some(0x0010)
+}
+
 /// The records of a workbook, and whether they stand alone, without a compound file.
 fn stream(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Version)> {
     let version = match word(bytes, 0) {
@@ -1363,23 +1380,6 @@ fn locked(stream: &[u8]) -> bool {
     false
 }
 
-/// The reader finds what a sheet hides by its name, so no two may have the same, and none is empty.
-fn tell_apart<'n>(names: impl Iterator<Item = &'n mut String>) {
-    let mut used = HashSet::new();
-    let mut next: HashMap<String, usize> = HashMap::new();
-    for (name, number) in names.zip(1..) {
-        if name.is_empty() {
-            *name = format!("Sheet{number}");
-        }
-        let base = name.clone();
-        let more = next.entry(base.to_lowercase()).or_insert(2);
-        while !used.insert(name.to_lowercase()) {
-            *name = format!("{base}_{more}");
-            *more += 1;
-        }
-    }
-}
-
 /// A sheet with its place among the records and in the directory.
 struct Listed {
     name: String,
@@ -1424,7 +1424,8 @@ fn sheets(records: &Records, globals: &mut Globals) -> (Vec<Listed>, Vec<String>
         .filter_map(|(_, entry)| entry.name.clone())
         .collect();
     list.sort_by_key(|sheet| sheet.entry.unwrap_or(usize::MAX));
-    tell_apart(list.iter_mut().map(|sheet| &mut sheet.name));
+    let names = list.iter_mut();
+    tell_apart(names.map(|s| (&mut s.name, s.state == "visible")).collect());
     // Formulas count the entries of the directory, also those of modules with macros.
     let entries = globals.entries.iter();
     let mut names: Vec<_> = entries

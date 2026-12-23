@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import time
 from itertools import pairwise
+from struct import pack
 
 import doctwill
 import pytest
 from test_pdf_characters import stream, write
+from test_pdf_glyph_order import truetype
+from test_pdf_mapping import composite
+from test_pdf_mapping import page as printed
 
 HEAD = (72, 740, 14, "Application")
 
@@ -642,6 +646,19 @@ def test_a_square_drawn_beside_a_word_is_a_box(tmp_path, mark):
 
 
 @pytest.mark.parametrize(
+    "white", ["1 1 1 rg", "1 g", "0 0 0 0 k", "/DeviceGray cs 1 sc", "/DeviceRGB cs 1 1 1 scn"]
+)
+def test_a_colour_that_is_set_in_a_text_is_that_of_the_box_behind_it(tmp_path, white):
+    """The colour for the next box can be set before the text object ends."""
+    draw = "".join(
+        f"0 g BT /F 11 Tf 88 {y} Td (\\(1 g\\) {name}) Tj {white} ET {square(72, y - 1, paint='B')}"
+        for name, y in [("Birds", 720), *PAIR]
+    )
+    drawn(tmp_path / "white.pdf", draw)
+    assert said(tmp_path / "white.pdf") == "Application ☐ (1 g) Birds ☐ (1 g) Cats ☐ (1 g) Dogs"
+
+
+@pytest.mark.parametrize(
     "ground", ["/White cs 1 sc", "/White cs 1 scn", "1 g", "/Ink cs 0 scn", "0 0 0 0 k", "0.9 0.95 1 rg"]
 )
 def test_a_box_with_a_light_ground_is_empty(tmp_path, ground):
@@ -718,6 +735,183 @@ def test_a_box_can_have_round_corners_or_edges_of_light_and_shadow(tmp_path, dra
     draw = "".join(draw_box(72, y - 1) + word(88, y, name) for name, y in PAIR)
     draw += draw_box(172, 699) + CROSS.format(x=174, y=701, r=180, t=707) + word(188, 700, "Birds")
     assert said_of(drawn(tmp_path / "shape.pdf", draw)) == "☐ Cats ☒ Birds ☐ Dogs"
+
+
+def sided(x, y, side=10):
+    """Each side is a line of its own, and the lowest one goes on to the end of the page."""
+    ways = [(0, side, side, side), (0, 0, 0, side), (side, 0, side, side), (0, 0, 500 - x, 0)]
+    return "".join(f"{x + a} {y + b} m {x + c} {y + d} l S\n" for a, b, c, d in ways)
+
+
+def bordered(x, y, side=10, high=None):
+    """A text program paints a border as thin rectangles, and each corner apart."""
+    high = high or side
+    ways = [(0, 0, side, 0.5), (0, high, side, 0.5), (0, 0, 0.5, high), (side, 0, 0.5, high)]
+    ways += [(a, b, 0.5, 0.5) for a in (0, side) for b in (0, high)]
+    return "".join(f"{x + a} {y + b} {c} {d} re f\n" for a, b, c, d in ways)
+
+
+def cut_out(x, y, side=10):
+    """A black square with a hole in it, whose line goes around the other way."""
+    return f"{x} {y} {side} {side} re {x + 1} {y + side - 1} {side - 2} {2 - side} re f\n"
+
+
+def thick(x, y, side=10):
+    return f"2.4 w {square(x, y, side)}1 w\n"
+
+
+def white(x, y, side=10):
+    return f"0.8 0.9 0.7 rg {x - 6} {y - 6} 100 {side + 12} re f 1 g {square(x, y, side, 'f')}0 g\n"
+
+
+@pytest.mark.parametrize("draw_box", [sided, bordered, cut_out, thick, white])
+def test_a_box_can_be_drawn_in_many_ways(tmp_path, draw_box):
+    places = [("Cats", 72, 700), ("Birds", 172, 700)]
+    places += [(name, 72, 680 - 20 * n) for n, name in enumerate(("Dogs", "Fish", "Hens", "Cows"))]
+    draw = ""
+    for name, x, y in places:
+        draw += draw_box(x, y - 1) + word(x + 16, y, name)
+        if name in ("Birds", "Fish", "Hens"):
+            draw += CROSS.format(x=x + 3, y=y + 2, r=x + 7, t=y + 6)
+    read = said_of(drawn(tmp_path / "way.pdf", draw))
+    assert read == "☐ Cats ☒ Birds ☐ Dogs ☒ Fish ☒ Hens ☐ Cows"
+
+
+def test_what_looks_like_such_a_box_is_none(tmp_path):
+    """The corners of a printed code, the white points of a list on a colour, and the cells of three tables: with long
+    lines, with lines painted piece by piece, and with a white ground for each cell besides."""
+    code = "".join(cut_out(x, y, 9) + square(x + 2.7, y + 2.7, 3.6, "f") for x, y in ((72, 699), (92, 699)))
+    code += word(106, 700, "www.example.org")
+    points = "0.4 0.7 0.2 rg 40 600 400 140 re f 1 g "
+    points += "".join(square(72, 702 - 20 * n, 5, "f") + word(88, 700 - 20 * n, "Item") for n in range(4))
+    rows = "".join(f"72 {700 - 12 * n} m 400 {700 - 12 * n} l S\n" for n in range(6))
+    rows += "".join(f"{x} 640 m {x} 700 l S\n" for x in (72, 84, 400))
+    rows += "".join(word(90, 691 - 12 * n, "Value", 9) for n in range(5))
+    pieces, y = "", 700
+    for name, high in (("Gain", 18), ("Loss", 30), ("Cost", 18), ("Rent", 30), ("Food", 18)):
+        y -= high
+        pieces += bordered(72, y, 18, high) + bordered(90, y, 200, high) + word(96, y + 5, name)
+    white = "1 g " + "".join(
+        f"{x} {y} {wide} 18 re f\n" for y in (682, 634, 586) for x, wide in ((72, 18), (90, 200))
+    )
+    for n, draw in enumerate((code, points, rows, pieces, white + "0 g " + pieces)):
+        assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw))), n
+
+
+def test_a_square_of_four_lines_is_a_box_only_where_there_is_a_choice(tmp_path):
+    """The end of a proof stands alone, the keys of a device have one word, and two squares of a plan share theirs."""
+    proof = (
+        word(72, 700, "This gives the claim for every number.")
+        + sided(290, 699)
+        + word(306, 700, "and so on for the rest")
+    )
+    keys = "".join(sided(x, 699) + word(x + 14, 700, "Config") for x in (72, 142, 212, 282))
+    plan = (
+        "".join(sided(x, y) for x in (72, 86) for y in (699, 659))
+        + word(102, 700, "pixel")
+        + word(102, 660, "three")
+    )
+    for n, draw in enumerate((proof, keys, plan)):
+        assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw))), n
+    # Two answers are a choice, wherever they stand.
+    answers = sided(72, 699) + word(88, 700, "Yes") + sided(172, 699) + word(188, 700, "No")
+    assert said_of(drawn(tmp_path / "answers.pdf", answers)) == "☐ Yes ☐ No"
+
+
+def test_the_cell_around_a_box_is_none(tmp_path):
+    """A form is a table, and each of its boxes stands in a cell that is nearly square."""
+    draw = ""
+    for n, name in enumerate(("Inspected", "Received", "Accepted")):
+        x = 72 + 120 * n
+        draw += (
+            sided(x, 696, 16)
+            + f"1 g {square(x + 3, 699, 10, 'f')}0 g "
+            + square(x + 3, 699)
+            + word(x + 20, 700, name)
+        )
+    assert said_of(drawn(tmp_path / "cells.pdf", draw)) == "☐ Inspected ☐ Received ☐ Accepted"
+
+
+def test_boxes_with_a_white_ground_and_four_lines_can_stand_in_a_table(tmp_path):
+    """They have no words of their own, only the names of their columns far above them. The ground tells that they are boxes."""
+    draw = word(398, 720, "YES") + word(438, 720, "NO")
+    asked = (
+        "Have you served before?",
+        "Were you hurt then?",
+        "Do you get a pension?",
+        "Is a claim still open?",
+    )
+    for n, name in enumerate(asked):
+        y = 700 - 24 * n
+        draw += word(72, y, name)
+        for x in (400, 440):
+            draw += f"1 g {square(x, y - 1, 10, 'f')}0 g " + sided(x, y - 1)
+        draw += CROSS.format(x=403 + 40 * (n % 2), y=y + 2, r=407 + 40 * (n % 2), t=y + 6)
+    read = said_of(drawn(tmp_path / "ground.pdf", draw))
+    assert read.count("☒") == 4 and read.count("☐") == 4, read
+    assert "Have you served before? ☒ ☐" in read and "Were you hurt then? ☐ ☒" in read, read
+
+
+def test_an_icon_in_a_white_square_is_no_tick(tmp_path):
+    icon = (
+        "0.8 0.5 0.2 rg 60 690 300 24 re f 1 g "
+        + square(300, 696, 12, "f")
+        + "0 g "
+        + word(303, 699, "<", 12)
+    )
+    icon += "1 g " + word(200, 698, "LIVE CASES", 12) + "0 g "
+    assert not {"☐", "☒"} & set("".join(drawn(tmp_path / "icon.pdf", icon)))
+
+
+def circle(x, y, side=9, paint="S"):
+    """Four bows, as nearly every program draws a circle."""
+    r = side / 2
+    a, b, k = x + r, y + r, 0.5523 * r
+    bows = f"{a + r} {b} m {a + r} {b + k} {a + k} {b + r} {a} {b + r} c {a - k} {b + r} {a - r} {b + k} {a - r} {b} c "
+    bows += f"{a - r} {b - k} {a - k} {b - r} {a} {b - r} c {a + k} {b - r} {a + r} {b - k} {a + r} {b} c h "
+    return bows + paint + "\n"
+
+
+def test_a_round_button_that_a_page_draws_says_whether_it_is_chosen(tmp_path):
+    draw = word(72, 720, "Do you have a cat?") + word(72, 660, "Do you have a dog?")
+    for n, y in enumerate((700, 640)):
+        for m, (x, name) in enumerate(((72, "Yes"), (122, "No"))):
+            draw += circle(x, y - 1) + word(x + 16, y, name)
+            # A raised button has two more bows, one light and one dark.
+            half = f"{x + 2} {y + 5} m {x + 2} {y + 7} {x + 4} {y + 7} {x + 7} {y + 6} c S 0 G\n"
+            draw += "0.5 G " + half
+            if n == m:
+                draw += circle(x + 2.5, y + 1.5, 4, "f")
+    read = said_of(drawn(tmp_path / "round.pdf", draw))
+    assert read == "Do you have a cat? ☒ Yes ☐ No Do you have a dog? ☐ Yes ☒ No"
+
+
+def test_a_circle_can_be_something_else(tmp_path):
+    """The numbers of steps, the points of a diagram, a sign that stands alone, circles of several sizes, and the ends of wires
+    in a plan. Where no choice was made nothing tells a button from these."""
+    names = [("Cats", 700), ("Dogs", 680), ("Fish", 660)]
+    labels = "".join(word(88, y, name) for name, y in names)
+    steps = labels + "".join(circle(72, y - 1) + word(74, y, str(n + 1), 8) for n, (_, y) in enumerate(names))
+    points = labels + "".join(circle(72, y - 1) + circle(74.5, y + 1.5, 4, "f") for _, y in names)
+    alone = labels + circle(72, 699)
+    sizes = labels + "".join(circle(72, y - 1, 8 + n) for n, (_, y) in enumerate(names))
+    wires = labels + "".join(circle(72, y - 1) for _, y in names)
+    for n, draw in enumerate((steps, points, alone, sizes, wires)):
+        assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw))), n
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_box_can_stand_a_little_lower_than_its_only_line(tmp_path, whole):
+    places = [(72, "$10"), (136, "$20"), (200, "$50")]
+    draw = "".join(square(x, 693) for x, _ in places)
+    if whole:
+        draw += word(72, 700, "     $10               $20               $50")
+    else:
+        draw += "".join(word(x + 15, 700, name) for x, name in places)
+    # The line of another column stands as high as the boxes.
+    aside = "".join(word(330, y, "Our thanks go to all of you.") for y in (720, 707, 694, 681, 668))
+    read = drawn(tmp_path / "lower.pdf", word(72, 726, "Here is my gift:") + draw + aside)
+    assert "☐ $10 ☐ $20 ☐ $50" in read, read
 
 
 def test_points_or_a_number_can_stand_between_a_box_and_its_word(tmp_path):
@@ -941,6 +1135,24 @@ def test_a_tick_in_a_drawn_box_goes_to_its_label(tmp_path, far):
     assert read == "Check here if you moved ☒ Name of the town ☐ Oslo", read
 
 
+@pytest.mark.parametrize("kind", ["blanks", "frames", "list"])
+def test_a_printed_box_with_a_shadow_is_one_where_a_page_is_a_form(tmp_path, kind):
+    """The sign marks the points of a list on other pages. A form has places to write on: lines of strokes or frames."""
+    names = [("Individual", 700), ("Joint owner", 686), ("Trust", 672)]
+    draw = word(72, 720, "Who opens the account? Choose one of these three:")
+    draw += "".join(f"BT 72 {y} Td /Z 11 Tf (q) Tj /F 11 Tf (  {name}) Tj ET\n" for name, y in names)
+    for n in range(3):
+        y = 620 - 30 * n
+        draw += word(72, y, f"Name of owner {n + 1}: " + "_" * 30 * (kind == "blanks"))
+        draw += f"200 {y - 5} 200 18 re S\n" * (kind == "frames")
+    form(tmp_path / "form.pdf", [], [], more={4: stream(draw.encode())})
+    read = doctwill.load(tmp_path / "form.pdf").content
+    sign = "" if kind == "list" else "□ "
+    assert [line for line in read.splitlines() if line.startswith("-")] == [
+        f"- {sign}{name}" for name, _ in names
+    ], read
+
+
 def test_a_cross_drawn_over_a_printed_box_ticks_it(tmp_path):
     """The box is a letter of a font for signs, and somebody drew a line over it by hand."""
     font = "/Resources<</Font<</F 5 0 R/Z 6 0 R>>>>"
@@ -949,6 +1161,217 @@ def test_a_cross_drawn_over_a_printed_box_ticks_it(tmp_path):
     plain = said_of(drawn(tmp_path / "plain.pdf", draw, {100: page}))
     ticked = said_of(drawn(tmp_path / "ticked.pdf", draw + "72 699 m 81 708 l S\n", {100: page}))
     assert plain.count("☒") == 0 and ticked.startswith("☒ Cats") and ticked.count("☒") == 1
+
+
+def ring(size, thick, *inside, cut=0):
+    """The width and the lines of a letter: a square, whose corners can be cut, the hole in it, and what stands there."""
+
+    def square(a, b):
+        corners = (
+            (a, a + cut),
+            (a, b - cut),
+            (a + cut, b),
+            (b - cut, b),
+            (b, b - cut),
+            (b, a + cut),
+            (b - cut, a),
+            (a + cut, a),
+        )
+        return list(dict.fromkeys((x + 60, y) for x, y in corners))
+
+    return size + 120, [square(0, size), square(thick, size - thick)[::-1], *inside]
+
+
+def spot(*points):
+    return [(420 + x, 360 + y) for x, y in points]
+
+
+ARMS = [(-220, -180), (-40, 0), (-220, 180), (-180, 220), (0, 40), (180, 220)]
+CROSSED = spot(*ARMS, *((-x, -y) for x, y in ARMS))
+HOOK = spot((-220, -30), (-170, 20), (-50, -110), (180, 230), (230, 190), (-45, -220))
+FRAMES = {1: ring(720, 60), 2: ring(720, 60, CROSSED), 3: ring(720, 60, HOOK)}
+# The shadow of a box is a part of its line, and so is the end of a tick that runs into the frame. The hole goes around the rest.
+SHADOW = [(60, 80), (60, 740), (720, 740), (720, 660), (800, 660), (800, 0), (140, 0), (140, 80)]
+HOLE = [(120, 140), (660, 140), (660, 680), (120, 680)]
+JOINED = [(60, 0), (60, 720), (760, 720), (800, 770), (850, 740), (780, 660), (780, 0)]
+BITTEN = [
+    (720, 60),
+    (720, 590),
+    (440, 130),
+    (380, 130),
+    (230, 340),
+    (280, 380),
+    (400, 220),
+    (660, 660),
+    (120, 660),
+    (120, 60),
+]
+OTHERS = {1: (860, [SHADOW, HOLE]), 2: (900, [JOINED, BITTEN]), 3: (900, [JOINED, BITTEN])}
+# A shadow can also go off slantwise, so that two corners of its line are cut.
+SLANTED = {
+    1: (
+        900,
+        [
+            [(60, 0), (60, 630), (160, 730), (790, 730), (790, 100), (690, 0)],
+            [(110, 50), (640, 50), (640, 580), (110, 580)],
+        ],
+    )
+}
+
+
+# The cross of a box can touch its frame, so that the hole is parted, consist of two bars, or be written by hand; and a tick can
+# go over the edge. Each stands between an empty box and a ticked one that nobody doubts.
+BARS = ([(60, 100), (100, 60), (540, 500), (500, 540)], [(540, 100), (500, 60), (60, 500), (100, 540)])
+FAR = ([(-20, 20), (20, -20), (620, 580), (580, 620)], [(620, 20), (580, -20), (-20, 580), (20, 620)])
+PARTS = [
+    [(40, 0), (560, 0), (300, 260)],
+    [(600, 40), (600, 560), (340, 300)],
+    [(560, 600), (40, 600), (300, 340)],
+    [(0, 560), (0, 40), (260, 300)],
+]
+BRUSH = [
+    (290, 200),
+    (240, 135),
+    (160, 75),
+    (45, 165),
+    (155, 225),
+    (235, 285),
+    (150, 360),
+    (125, 435),
+    (205, 540),
+    (275, 390),
+    (300, 375),
+    (455, 500),
+    (540, 415),
+    (460, 380),
+    (365, 290),
+    (550, 195),
+    (455, 100),
+    (320, 180),
+]
+OVER = [(120, 270), (170, 320), (280, 180), (680, 740), (740, 700), (280, 70)]
+STRANGE = {"bars": BARS, "far": FAR, "brush": [BRUSH], "over": [OVER]}
+
+
+def turned(line, left):
+    """A line of a font goes around ink to the right and around a hole to the left."""
+    twice = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(line, line[1:] + line[:1], strict=True))
+    return [(x + 120, y + 60) for x, y in (line if (twice > 0) == left else line[::-1])]
+
+
+@pytest.mark.parametrize("told", ["¢", "\uf0a3", None])
+@pytest.mark.parametrize("kind", ["parts", "bars", "far", "brush", "over"])
+def test_a_tick_that_touches_its_frame_is_one(tmp_path, kind, told):
+    width, (outer, hole) = ring(720, 60)
+    if kind == "parts":
+        lines = [outer, *(turned(line, left=True) for line in PARTS)]
+    else:
+        lines = [outer, hole, *(turned(line, left=False) for line in STRANGE[kind])]
+    read = lettered(tmp_path / "tick.pdf", {1: FRAMES[1], 2: (width, lines), 3: FRAMES[2]}, told)
+    assert " ".join(read.split()).endswith("Yes □ No ☒ Later ☒"), read
+
+
+@pytest.mark.parametrize("told", ["¢", "\uf0a3", None])
+def test_a_box_with_an_unknown_sign_in_it_is_told_as_unreadable(tmp_path, told):
+    """A second box in the box, or a letter. Nothing would tell that the page says more behind "No"."""
+    width, (outer, hole) = ring(720, 60)
+    inside = (
+        [(300, 240), (300, 480), (540, 480), (540, 240)],
+        [(400, 200), (400, 520), (440, 520), (440, 200)],
+    )
+    for n, sign in enumerate(inside):
+        path = tmp_path / f"{n}.pdf"
+        read = lettered(path, {1: FRAMES[1], 2: (width, [outer, hole, sign]), 3: FRAMES[2]}, told)
+        assert " ".join(read.split()).endswith("Yes □ No Later ☒"), read
+        assert "unreadable text" in str(doctwill.load(path).warnings)
+        # An icon can have a frame too, and nobody misses it.
+        lettered(path, {1: FRAMES[1], 2: (width, [outer, hole, sign]), 3: FRAMES[2]}, "\ue905")
+        assert not doctwill.load(path).warnings
+
+
+def compact(glyphs):
+    """A Type 1C program with the glyphs cent, sterling and currency, which the file tells by these names."""
+
+    def index(*items):
+        ends = [1 + sum(map(len, items[:at])) for at in range(len(items) + 1)]
+        return pack(">HB", len(items), 2) + b"".join(pack(">H", end) for end in ends) + b"".join(items)
+
+    def drawing(lines):
+        out, pen = b"", (0, 0)
+        for line in lines:
+            for at, (x, y) in enumerate(line):
+                out += pack(">BhBhB", 28, x - pen[0], 28, y - pen[1], 5 if at else 21)
+                pen = (x, y)
+        return out + b"\x0e"
+
+    head = bytes([1, 0, 4, 2]) + index(b"Orchid")
+    start = len(head + index(bytes(12))) + 4
+    # The names of a cent, a pound and a currency are the numbers 97, 98 and 103 of the list that every program shares.
+    charset = b"\0" + pack(">HHH", 97, 98, 103)
+    top = index(pack(">BiBBiB", 29, start, 15, 29, start + len(charset), 17))
+    return (
+        head + top + b"\0\0\0\0" + charset + index(b"\x0e", *(drawing(lines) for _, lines in glyphs.values()))
+    )
+
+
+def lettered(path, glyphs, told, name=b"Orchid", kind="TrueType"):
+    """Three answers, each with a letter of a font behind it. `told` is what the file says of these letters."""
+    codes = [b"<%0*x>" % (4 if kind == "TrueType" else 2, code) for code in glyphs]
+    words = [
+        b"/Plain 12 Tf (%s ) Tj /Ink 12 Tf %s Tj" % pair
+        for pair in zip((b"Yes", b" No", b" Later"), codes, strict=True)
+    ]
+    descriptor = b"<</Type/FontDescriptor/FontName/%s/Flags 4/FontFile%s 8 0 R>>"
+    if kind == "TrueType":
+        font = composite(
+            extra=b"/ToUnicode 9 0 R" if told else b"",
+            descriptor=b"/FontDescriptor 7 0 R/CIDToGIDMap/Identity",
+        )
+        more = {7: descriptor % (name, b"2"), 8: stream(truetype(glyphs))}
+        list_of = b"".join(b"<%04x><%04x>" % (code, ord(told or " ")) for code in glyphs)
+        more[9] = stream(
+            b"1 begincodespacerange <0000><ffff> endcodespacerange 3 beginbfchar %s endbfchar" % list_of
+        )
+        return doctwill.load(printed(path, font.replace(b"Orchid", name), b" ".join(words), more)).content
+    font = b"/Subtype/Type1/BaseFont/Orchid/FontDescriptor 7 0 R/FirstChar 1/LastChar 3/Widths[840 840 840]"
+    font += b"/Encoding<</Type/Encoding/Differences[1/cent/sterling/currency]>>"
+    more = {7: descriptor % (name, b"3"), 8: stream(compact(glyphs), b"/Subtype/Type1C")}
+    return doctwill.load(printed(path, font, b" ".join(words), more)).content
+
+
+@pytest.mark.parametrize("glyphs", [FRAMES, OTHERS, FRAMES | SLANTED], ids=["plain", "joined", "slanted"])
+@pytest.mark.parametrize(
+    "told, kind", [("¢", "TrueType"), ("\uf0a3", "TrueType"), (None, "TrueType"), ("¢£¤", "CFF")]
+)
+def test_a_box_that_a_font_draws_is_read_as_one(tmp_path, told, kind, glyphs):
+    """The file tells the key that a box lies on, or its number, or nothing. The page shows a box, or a ticked one."""
+    read = lettered(tmp_path / "form.pdf", glyphs, told, kind=kind)
+    assert " ".join(read.split()).endswith("Yes □ No ☒ Later ☒"), read
+
+
+@pytest.mark.parametrize("told, shown", [("\uf07f", "Yes □ No ☒ Later ☒"), ("\uf0b7", "Yes • No ☒ Later ☒")])
+def test_a_number_that_no_sign_has_is_the_empty_box_of_its_font(tmp_path, told, shown):
+    """Who writes 7F in the font Symbol wants the box that a font shows for what it does not have. A point is a point."""
+    lines = [(50, 0), (50, 625), (550, 625), (550, 0)], [(66, 16), (535, 16), (535, 609), (66, 609)]
+    read = lettered(tmp_path / "symbol.pdf", {0: (600, lines), 1: FRAMES[2], 2: FRAMES[3]}, told, b"Symbol")
+    assert shown in " ".join(read.split()), read
+
+
+def test_a_letter_that_looks_like_a_box_stays_a_letter(tmp_path):
+    """A font of letters has rings, and Chinese characters with a frame: 因. A box of a list can hold a full square."""
+    inside = spot((-220, -220), (-20, 220), (20, 220), (220, -220), (140, -220), (0, 100), (-140, -220))
+    full = spot((-100, -100), (-100, 100), (100, 100), (100, -100))
+    letters = {1: ring(720, 60, cut=50), 2: ring(720, 60, inside), 3: ring(300, 30)}
+    for n, glyphs in enumerate([letters, letters | {1: ring(720, 60, full)}]):
+        # The second is in a square frame, so it is no º. What it is nobody tells.
+        told = lettered(tmp_path / f"told{n}.pdf", glyphs, "º")
+        assert " ".join(told.split()).endswith("Yes º No Later º" if n == 0 else "Yes No Later º"), told
+        for name in (b"Orchid", b"Wingdings-Regular"):
+            assert not set("□☒☐") & set(lettered(tmp_path / f"untold{n}.pdf", glyphs, None, name))
+    # A letter is one in a font of letters, whatever that draws, and the key of a sign in a font of signs.
+    assert "Yes U No U Later U" in " ".join(lettered(tmp_path / "letters.pdf", FRAMES, "U").split())
+    signs = lettered(tmp_path / "signs.pdf", FRAMES, "U", b"WP-IconicSymbolsA")
+    assert "Yes □ No ☒ Later ☒" in " ".join(signs.split()), signs
 
 
 def test_boxes_wider_than_high_stand_before_their_words(tmp_path):
@@ -1324,6 +1747,59 @@ def test_a_blank_between_a_box_and_its_label_tears_no_line(tmp_path):
     assert [line.replace("*", "") for line in lines(path)[1:]] == whole
 
 
+@pytest.mark.parametrize("told", ["", "¢", "□"])
+def test_a_sign_that_nobody_knows_is_a_tick_only_in_the_box(tmp_path, told):
+    """One operator paints a box and what stands behind it, a sign for which the file tells no letter."""
+    star = [
+        (460, 700),
+        (560, 460),
+        (800, 460),
+        (610, 300),
+        (690, 60),
+        (460, 200),
+        (230, 60),
+        (310, 300),
+        (120, 460),
+        (360, 460),
+    ]
+    glyphs = {1: ring(720, 60), 2: (920, [star])}
+    more = {
+        7: b"<</Type/FontDescriptor/FontName/Orchid/Flags 4/FontFile2 8 0 R>>",
+        8: stream(truetype(glyphs)),
+        9: stream(
+            b"1 begincodespacerange <0000><ffff> endcodespacerange 1 beginbfchar <0001><%04x> endbfchar"
+            % ord(told or " ")
+        ),
+    }
+    font = composite(
+        extra=b"/ToUnicode 9 0 R" if told else b"", descriptor=b"/FontDescriptor 7 0 R/CIDToGIDMap/Identity"
+    )
+    beside = b"/Plain 12 Tf (Yes ) Tj /Ink 12 Tf <00010002> Tj /Plain 12 Tf ( No ) Tj /Ink 12 Tf <0001> Tj"
+    read = doctwill.load(printed(tmp_path / "beside.pdf", font, beside, more)).content
+    assert " ".join(read.split()) == "Yes □ No □"
+    within = beside + b" /Ink 6 Tf 1 0 0 1 102 382 Tm <0002> Tj"
+    read = doctwill.load(printed(tmp_path / "within.pdf", font, within, more)).content
+    assert " ".join(read.split()) == "Yes □ No ☒"
+
+
+@pytest.mark.parametrize("high", [0, 2, 4])
+def test_a_blank_that_stands_higher_than_its_line_tears_nothing(tmp_path, high):
+    """Word sets the blank behind a box a little higher than the label. It stood alone, behind the label, and
+    the next box began a paragraph of its own."""
+    draw = word(60, 720, "The title of the property is held by the society that asks for the exemption.")
+    draw += word(60, 700, "Property was acquired by")
+    for x, name, more in (
+        (186, "Deed", ""),
+        (236, "Contract", " on the day that the deed of the county shows"),
+    ):
+        draw += square(x, 698, 9) + word(x + 10, 700 + high, " ") + word(x + 14, 700, name + more)
+    draw += word(60, 686, "or by an instrument in the office of the recorder of the county.")
+    found = doctwill.load(form(tmp_path / "deed.pdf", [], [], more={4: stream(draw.encode())})).content
+    assert (
+        "Property was acquired by ☐ Deed ☐ Contract on the day that the deed of the county shows or" in found
+    )
+
+
 def test_a_word_printed_inside_a_box_is_its_label(tmp_path):
     words = [HEAD, (72, 700, 8, "Title:")]
     words += [
@@ -1349,8 +1825,10 @@ def test_a_word_printed_inside_a_box_is_its_label(tmp_path):
     assert "Do you smoke? ☒ YES / ☐ NO" in read
 
 
-def test_a_box_is_a_word_of_its_own(tmp_path):
-    """The signs of the boxes come from a font of their own and touch the words beside them."""
+@pytest.mark.parametrize("ruled", [False, True])
+def test_a_box_is_a_word_of_its_own(tmp_path, ruled):
+    """The signs of the boxes come from a font of their own and touch the words beside them. A page with a ruled
+    table is put together from its parts."""
     letters = (
         "1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <6F> <2610> <78> <2612> endbfchar"
     )
@@ -1359,13 +1837,22 @@ def test_a_box_is_a_word_of_its_own(tmp_path):
         draw += f"BT /F 10 Tf 72 {y} Td (Cats:) Tj ET\n"
         for x, sign, word in ((95.4, signs[0], "Yes"), (121.4, signs[1], "No")):
             draw += f"BT /Z 10 Tf {x} {y} Td ({sign}) Tj ET BT /F 10 Tf {x + 7.7} {y} Td ({word}) Tj ET\n"
+    if ruled:
+        draw += "".join(f"72 {y} m 372 {y} l S\n" for y in (640, 620, 600, 580))
+        draw += "".join(f"{x} 640 m {x} 580 l S\n" for x in (72, 222, 372))
+        for y, cells in ((626, ("Animal", "Weight")), (606, ("Horse", "480")), (586, ("Goat", "60"))):
+            draw += "".join(
+                f"BT /F 10 Tf {x} {y} Td ({cell}) Tj ET\n" for x, cell in zip((78, 228), cells, strict=True)
+            )
+        draw += "BT /Z 10 Tf 72 550 Td (o) Tj ET BT /F 10 Tf 79.7 550 Td (Check here if this is a new address.) Tj ET\n"
     own = {
         4: stream(draw.encode()),
         6: "<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats/ToUnicode 40 0 R>>",
         40: stream(f"begincmap {letters} endcmap".encode()),
     }
     read = said(form(tmp_path / "near.pdf", [], [], more=own))
-    assert read == "Application Cats: ☒ Yes ☐ No Cats: ☐ Yes ☒ No"
+    more = " Animal Weight Horse 480 Goat 60 ☐ Check here if this is a new address." if ruled else ""
+    assert read == "Application Cats: ☒ Yes ☐ No Cats: ☐ Yes ☒ No" + more
 
 
 def test_the_same_box_in_every_row_belongs_to_its_row(tmp_path):

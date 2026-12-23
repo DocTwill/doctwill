@@ -1,10 +1,10 @@
 //! Contents without leaders: only a gap stands between the title of an entry and the number of its
 //! page. Their rows look like those of a table, and are lines all the same.
-use super::{apart::goes_on, clean_key, contents, paint};
+use super::{apart::goes_on, clean_key, contents, index, paint};
 use crate::pdf_sheet::Area;
 use doctwill_pdf::{
     layout::TextSpan,
-    pipeline::converters::{brief, depth, number, written},
+    pipeline::converters::{brief, depth, number, values, written},
 };
 use paint::{Bit, Cell, Group, Piece, Row};
 use std::{
@@ -48,11 +48,16 @@ pub(super) struct Page<'a> {
     boxes: &'a [Area],
     /// The words of the page, where their places are known.
     spans: Option<&'a [TextSpan]>,
+    /// The numbers of pages that are painted apart from their titles.
+    numbers: HashSet<(usize, u32)>,
     lines: OnceCell<Lines<'a>>,
     named: OnceCell<bool>,
+    indexed: OnceCell<bool>,
     ruled: OnceCell<bool>,
     looks: Known<usize>,
     doubt: Known<bool>,
+    /// Whether some rows were the index of a book, and others were none only for want of a name.
+    index: Known<(bool, bool)>,
 }
 
 impl<'a> Page<'a> {
@@ -62,11 +67,14 @@ impl<'a> Page<'a> {
             pages,
             boxes,
             spans: None,
+            numbers: HashSet::new(),
             lines: OnceCell::new(),
             named: OnceCell::new(),
+            indexed: OnceCell::new(),
             ruled: OnceCell::new(),
             looks: Known::new(LOOKS),
             doubt: Known::new(false),
+            index: Known::new((false, false)),
         }
     }
 
@@ -87,15 +95,43 @@ impl<'a> Page<'a> {
         lines.lead(&clean_key(title), number, led)
     }
 
-    /// A page that is known to have contents.
-    pub fn known(self) -> Self {
+    /// A page that is known to have contents, and the index of a book if that is `index`.
+    pub fn known(self, index: bool) -> Self {
         let named = OnceCell::from(true);
-        Self { named, ..self }
+        Self {
+            named,
+            ..self.with(index)
+        }
+    }
+
+    /// A page that is known to have the index of a book if that is `index`.
+    pub fn with(self, index: bool) -> Self {
+        let indexed = match index {
+            true => OnceCell::from(true),
+            false => self.indexed,
+        };
+        Self { indexed, ..self }
+    }
+
+    /// The page has contents, and these are the numbers of its pages.
+    pub fn count<'p>(&mut self, numbers: impl Iterator<Item = &'p Piece<'p>>) {
+        self.named = OnceCell::from(true);
+        self.numbers.extend(numbers.filter_map(sign));
+    }
+
+    /// Whether a piece is one of these numbers.
+    pub fn counts(&self, piece: &Piece) -> bool {
+        !self.numbers.is_empty() && sign(piece).is_some_and(|sign| self.numbers.contains(&sign))
     }
 
     /// Whether the page names contents.
     pub fn named(&self) -> bool {
         *(self.named).get_or_init(|| named(self.view))
+    }
+
+    /// Whether the page names the index of a book.
+    fn indexed(&self) -> bool {
+        *(self.indexed).get_or_init(|| self.view.lines().any(index::name))
     }
 
     /// Whether the numbers of some entries can be those of pages. A cover can have no number, and
@@ -106,18 +142,40 @@ impl<'a> Page<'a> {
 
     /// Whether the numbers of a list are those of pages, by their order and by the name of the page.
     pub fn lists(&self, order: &contents::Order) -> bool {
+        self.lists_as(order, || self.named())
+    }
+
+    /// The same where `named` tells whether something names contents.
+    pub fn lists_as(&self, order: &contents::Order, named: impl Fn() -> bool) -> bool {
         let rising = || {
             order.different >= RISING
                 && order.falls == 0
                 && !order.counts()
                 && self.holds(order.greatest)
         };
-        order.values >= NAMED && order.falls * ODD <= order.values && (self.named() || rising())
+        order.values >= NAMED && order.falls * ODD <= order.values && (named() || rising())
     }
 
     /// Whether rows were no contents only for want of a name.
     pub fn doubt(&self) -> bool {
         self.doubt.get()
+    }
+
+    /// Whether rows were the index of a book: all that can be some, or only those that need no name.
+    pub fn index(&self) -> Option<bool> {
+        let (some, doubt) = self.index.get();
+        some.then_some(!doubt)
+    }
+
+    /// Whether rows are the index of a book.
+    fn indexes(&self, rows: &[Vec<&str>]) -> bool {
+        let Some(sure) = index::shown(rows, |number| self.holds(number)) else {
+            return false;
+        };
+        let (some, doubt) = self.index.get();
+        let own = sure || some || self.indexed();
+        self.index.set((some || own, doubt || !own));
+        own
     }
 
     /// Whether an upright line is as high as some rows of a table.
@@ -137,6 +195,12 @@ impl<'a> Page<'a> {
         let high = |b: &Area| (b.y1.min(y1) - b.y0.max(y0)).max(0.);
         edges.map(high).sum::<f32>() * 2. > y1 - y0
     }
+}
+
+/// What tells a piece from all others: its first run, and where it begins on the page.
+fn sign(piece: &Piece) -> Option<(usize, u32)> {
+    let first = piece.bits.first()?;
+    Some((std::ptr::from_ref(first.span) as usize, first.x0.to_bits()))
 }
 
 /// The words of a page in the order of their baselines, and those that begin with a number.
@@ -199,7 +263,7 @@ struct Place {
 }
 
 /// The number of a page in a field of its own, also behind the word for a page: "S. 12".
-fn paged(text: &str) -> Option<(&str, Option<u32>)> {
+pub(super) fn paged(text: &str) -> Option<(&str, Option<u32>)> {
     let text = text.trim();
     number(text).or_else(|| {
         let at = text.find(|c: char| c.is_ascii_digit())?;
@@ -215,11 +279,13 @@ fn letters(text: &str) -> bool {
 }
 
 /// The entries of rows that are contents, one column of them after the other. `ruled` tells whether
-/// a line stands between two places in these rows.
+/// a line stands between two places in these rows, and `sure` whether their numbers are known to be
+/// those of pages.
 fn lists(
     rows: &[Vec<Slot>],
     page: &Page,
     ruled: impl Fn(f32, f32) -> bool,
+    sure: bool,
 ) -> Option<Vec<Vec<Place>>> {
     // Most tables end with something else.
     let last = |r: &Vec<Slot>| {
@@ -228,7 +294,7 @@ fn lists(
             .is_some_and(|s| paged(&s.text).is_some())
     };
     let ends = rows.iter().filter(|r| last(r)).count();
-    if ends < NAMED || ends * NAMED < rows.len() {
+    if !sure && (ends < NAMED || ends * NAMED < rows.len()) {
         return None;
     }
     let mut places: Vec<Place> = Vec::with_capacity(rows.len());
@@ -357,7 +423,7 @@ fn lists(
             && page.holds(order.greatest)
     };
     let few = order.values >= NAMED && order.falls * ODD <= order.values;
-    if few && page.named() || rising() && !crossed() {
+    if sure || few && page.named() || rising() && !crossed() {
         return Some(lists);
     }
     page.doubt.set(page.doubt.get() || few);
@@ -375,13 +441,18 @@ fn field(row: &Row) -> String {
 /// Whether some rows are only the numbers of pages, which the producer has painted as a column of
 /// their own.
 fn column(rows: &[Row], page: &Page) -> bool {
+    numbers(&rows.iter().map(field).collect::<Vec<_>>(), page)
+}
+
+/// Whether some texts are the numbers of pages in contents.
+pub(super) fn numbers(texts: &[String], page: &Page) -> bool {
     let (mut order, mut odd) = (contents::Order::default(), 0);
-    for row in rows {
-        match paged(&field(row)) {
+    for text in texts {
+        match paged(text) {
             Some((part, value)) => order.add(part, value, false),
             None => odd += 1,
         }
-        if odd > 1 + rows.len() / ODD {
+        if odd > 1 + texts.len() / ODD {
             return false;
         }
     }
@@ -537,10 +608,137 @@ pub(super) fn beside<'a>(mut groups: Vec<Group<'a>>, page: &Page) -> Vec<Group<'
     groups
 }
 
+/// A line by its group, its row there, and its place in the first field of the row.
+type At = (usize, usize, usize);
+
+/// The lines of a row that are nothing but labels, as "Tabel 4" and "SECTION 1." are.
+fn labels<'r, 'a>(row: &'r Row<'a>) -> impl Iterator<Item = (usize, &'r Piece<'a>)> {
+    let short = |line: &Piece| {
+        let bytes: usize = line.bits.iter().map(|b| b.text.len()).sum();
+        bytes <= 4 * contents::LABEL
+    };
+    let lines = match &row.cells[..] {
+        [cell] => &cell.lines[..],
+        _ => &[],
+    };
+    let lines = lines.iter().enumerate();
+    lines.filter(move |(_, line)| short(line) && contents::label(&line.text()).is_some())
+}
+
+/// Puts labels that the producer has painted as a column of their own in front of the titles on
+/// whose baselines they stand, if these lead to the numbers of pages.
+pub(super) fn ahead<'a>(mut groups: Vec<Group<'a>>, page: &Page) -> Vec<Group<'a>> {
+    let rows = || {
+        let groups = groups.iter().enumerate();
+        groups.flat_map(|(g, group)| {
+            let rows = group.rows.iter().enumerate();
+            rows.map(move |(r, row)| ((g, r), group.axis, row))
+        })
+    };
+    let own = rows()
+        .flat_map(|((g, r), axis, row)| labels(row).map(move |(i, line)| (axis, (g, r, i), line)));
+    let own: Vec<(i8, At, &Piece)> = own.collect();
+    if own.len() < NAMED {
+        return groups;
+    }
+    // All other lines, and whether they stand in the first field of their row.
+    let apart: HashSet<At> = own.iter().map(|label| label.1).collect();
+    let mut lines: Vec<(i8, At, bool, &Piece)> = Vec::new();
+    for ((g, r), axis, row) in rows() {
+        for (c, cell) in row.cells.iter().enumerate() {
+            let all = cell.lines.iter().enumerate();
+            let all = all.map(|(i, line)| (axis, (g, r, i), c == 0, line));
+            lines.extend(all.filter(|line| !line.2 || !apart.contains(&line.1)));
+        }
+    }
+    lines.sort_by(|a, b| a.0.cmp(&b.0).then(a.3.y.total_cmp(&b.3.y)));
+    let mut taken = HashSet::new();
+    let title = |&(axis, at, label): &(i8, At, &Piece<'a>)| {
+        let (y, near) = (label.y, 0.35 * label.em);
+        let from = lines.partition_point(|l| (l.0, l.3.y) < (axis, y - near));
+        let level = lines[from..].iter().take(LOOKS);
+        let level = level.take_while(|l| l.0 == axis && l.3.y < y + near);
+        let behind = level.filter(|l| l.3.x0 > label.x1);
+        let title = behind.min_by(|a, b| a.3.x0.total_cmp(&b.3.x0))?;
+        let first = title.2 && letters(&title.3.text());
+        (first && taken.insert(title.1)).then(|| (at, title.1, label.clone()))
+    };
+    let found: Vec<(At, At, Piece)> = own.iter().filter_map(title).collect();
+    // Others can stand on lines of their own, such as the names of parts.
+    if found.len() < NAMED || 2 * found.len() < own.len() {
+        return groups;
+    }
+    let (mut order, mut seen) = (contents::Order::default(), HashSet::new());
+    for &(_, (g, r, _), _) in &found {
+        if !seen.insert((g, r)) {
+            continue;
+        }
+        let fields: Vec<String> = groups[g].rows[r]
+            .cells
+            .iter()
+            .map(paint::cell_text)
+            .collect();
+        // Leaders can stand in the field of the title and in that of the number.
+        let text = fields.join("\t");
+        let number = match values(&text).last() {
+            Some(at) => paged(&text[at..]),
+            None => fields.last().and_then(|text| paged(text)),
+        };
+        if let Some((part, value)) = number {
+            order.add(part, value, false);
+        }
+    }
+    if !page.lists(&order) {
+        return groups;
+    }
+    let gone: HashSet<At> = found.iter().map(|label| label.0).collect();
+    let mut found: HashMap<At, Piece> = found
+        .into_iter()
+        .map(|(_, to, label)| (to, label))
+        .collect();
+    let changed: HashSet<usize> = gone.iter().chain(found.keys()).map(|at| at.0).collect();
+    for (g, group) in groups
+        .iter_mut()
+        .enumerate()
+        .filter(|(g, _)| changed.contains(g))
+    {
+        let mut rows = Vec::with_capacity(group.rows.len());
+        for (r, mut row) in std::mem::take(&mut group.rows).into_iter().enumerate() {
+            // The lines of one field can be entries as well: each of them begins a row. The fields
+            // behind it belong to the last one.
+            let mut parts: Vec<(Option<Piece>, Vec<Piece>)> = Vec::new();
+            let first = row.cells.drain(..1.min(row.cells.len()));
+            for (i, line) in first.flat_map(|cell| cell.lines).enumerate() {
+                if gone.contains(&(g, r, i)) {
+                    continue;
+                }
+                let label = found.remove(&(g, r, i));
+                match parts.last_mut().filter(|_| label.is_none()) {
+                    Some(part) => part.1.push(line),
+                    None => parts.push((label, vec![line])),
+                }
+            }
+            rows.extend(parts.into_iter().map(|(label, lines)| {
+                let label = label.map(|label| Cell::of(vec![label]));
+                let cells = label.into_iter().chain([Cell::of(lines)]).collect();
+                Row { cells }
+            }));
+            if let Some(last) = rows.last_mut() {
+                last.cells.append(&mut row.cells);
+            }
+        }
+        *group = Group::of(group.axis, rows);
+    }
+    groups.retain(|group| !group.rows.is_empty());
+    groups
+}
+
 /// An entry: the lines of its title, and the number of its page if it has one.
 pub(super) struct Entry<'r, 'a> {
     pub title: Vec<Vec<&'r Piece<'a>>>,
     pub number: Option<&'r Piece<'a>>,
+    /// The fields with more pages, in an index.
+    pub more: Vec<&'r Piece<'a>>,
     /// Its first and its last row.
     rows: (usize, usize),
 }
@@ -561,7 +759,10 @@ pub(super) fn entries<'r, 'a>(
         r.cells.len() > 1 && last.is_some_and(|c| paged(&paint::cell_text(c)).is_some())
     };
     let ends = rows.iter().filter(paged).count();
-    if ends < NAMED || ends * NAMED < rows.len() {
+    // Numbers that are painted apart from their titles have shown what they are.
+    let counted = |r: &&Row| (r.cells.last()).is_some_and(|c| page.counts(&c.lines[0]));
+    let sure = ends > 0 && rows.iter().filter(paged).all(|r| counted(&r));
+    if !sure && (ends < NAMED || ends * NAMED < rows.len()) {
         return None;
     }
     let slot = |c: &Cell| Slot {
@@ -578,7 +779,9 @@ pub(super) fn entries<'r, 'a>(
     let low = rows.iter().map(Row::low).fold(f32::MAX, f32::min);
     // An upright line between the titles and the numbers, or the end of boxes around the titles.
     let ruled = |end: f32, start: f32| level && page.crossed((end - 1., start + 1.), (low, high));
-    let mut lists = lists(&slots, page, ruled)?;
+    let Some(mut lists) = lists(&slots, page, ruled, sure) else {
+        return in_index(all, own, &slots, page);
+    };
     for place in lists.iter_mut().flatten() {
         place.row += own.start;
     }
@@ -608,6 +811,52 @@ pub(super) fn entries<'r, 'a>(
     let first = entries.first()?.rows.0.min(own.start);
     let last = entries.last()?.rows.1 + 1;
     Some(within(all, first..last.max(own.end), entries))
+}
+
+/// The entries of an index, whose pages stand in fields of their own.
+fn in_index<'r, 'a>(
+    all: &'r [Row<'a>],
+    own: Range<usize>,
+    slots: &[Vec<Slot>],
+    page: &Page,
+) -> Option<(Range<usize>, Vec<Entry<'r, 'a>>)> {
+    let texts: Vec<Vec<&str>> = (slots.iter())
+        .map(|row| row.iter().map(|slot| slot.text.as_str()).collect())
+        .collect();
+    if !page.indexes(&texts) {
+        return None;
+    }
+    let mut out: Vec<Entry> = Vec::with_capacity(texts.len());
+    for ((at, row), texts) in all[own.clone()].iter().enumerate().zip(&texts) {
+        let rows = (own.start + at, own.start + at);
+        let fields = |cells: &'r [Cell<'a>]| cells.iter().flat_map(|c| &c.lines);
+        let (title, mut numbers) = match (index::kind(texts), out.last_mut()) {
+            (
+                index::Kind::Entry {
+                    words, apart: true, ..
+                },
+                _,
+            ) => (lines(&row.cells[..words]), fields(&row.cells[words..])),
+            (index::Kind::More, Some(last)) => {
+                last.rows.1 = rows.1;
+                match last.number {
+                    Some(_) => last.more.extend(fields(&row.cells)),
+                    None => last.title.extend(lines(&row.cells)),
+                }
+                continue;
+            }
+            _ => (lines(&row.cells), fields(&[])),
+        };
+        let number = numbers.next();
+        let more = numbers.collect();
+        out.push(Entry {
+            title,
+            number,
+            more,
+            rows,
+        });
+    }
+    Some((own, out))
 }
 
 /// The entries from the first number to the last one, if columns of text stand so close above or below
@@ -657,9 +906,17 @@ pub(super) fn settle(view: &str, page: &Page) -> String {
         true => table(&super::merged::fields(text.trim()), page).map(|lines| lines.join("\n\n")),
         false => None,
     };
-    let texts = view.split("\n\n");
-    let texts = texts.map(|text| lines(text).map_or(Cow::Borrowed(text), Cow::Owned));
-    texts.collect::<Vec<_>>().join("\n\n")
+    let whole = || {
+        let texts = view.split("\n\n");
+        let texts = texts.map(|text| lines(text).map_or(Cow::Borrowed(text), Cow::Owned));
+        texts.collect::<Vec<_>>().join("\n\n")
+    };
+    let settled = whole();
+    // A long index speaks for the short ones above it.
+    match page.index() {
+        Some(false) => whole(),
+        _ => settled,
+    }
 }
 
 /// The lines of a table that is written with bars, if it is contents.
@@ -685,7 +942,9 @@ pub(super) fn table(rows: &[Vec<String>], page: &Page) -> Option<Vec<String>> {
         })
         .filter(|r: &Vec<&str>| !r.is_empty())
         .collect();
-    let lists = lists(&slots, page, |_, _| page.ruled())?;
+    let Some(lists) = lists(&slots, page, |_, _| page.ruled(), false) else {
+        return page.indexes(&texts).then(|| index::lines(rows));
+    };
     // The letters of a printed line without its leaders.
     let length = |text: &str| {
         let line = text.trim_end_matches(|c: char| !c.is_alphanumeric());
@@ -788,7 +1047,7 @@ impl Line {
 }
 
 /// The lines of the title in some fields: the number of the section stands beside the first one.
-fn lines<'r, 'a>(cells: &'r [Cell<'a>]) -> Vec<Vec<&'r Piece<'a>>> {
+pub(super) fn lines<'r, 'a>(cells: &'r [Cell<'a>]) -> Vec<Vec<&'r Piece<'a>>> {
     let mut out: Vec<Vec<&Piece>> = Vec::new();
     for (i, piece) in cells.iter().flat_map(|c| c.lines.iter().enumerate()) {
         match out.first_mut() {
@@ -899,10 +1158,26 @@ impl<'r, 'a> Listing<'r, 'a> {
         out.apart = out.least(|i| out.numbered(i - 1));
         // Two lines with a small letter below a number show it.
         let shows = |&i: &usize| out.numbered(i - 1) && !out.numbered(i) && out.small(i);
-        if (1..out.lines.len()).filter(shows).nth(1).is_some() {
+        // So do all of the lines there together, if they stand closer than two entries do and none of them
+        // begins with a word that had room above it: the names of authors stand below any title.
+        let next = |&i: &usize| out.numbered(i - 1) && !out.numbered(i);
+        let apart = out.least(|i| out.numbered(i - 1) && out.numbered(i));
+        let mut more = (1..out.lines.len()).filter(next).peekable();
+        if (1..out.lines.len()).filter(shows).nth(1).is_some()
+            || more.peek().is_some() && more.all(|i| out.step(i) < apart && out.full(i))
+        {
             out.below = out.least(|i| out.numbered(i));
         }
         out
+    }
+
+    /// Whether the first word of a line had no room before the edge of the titles above it.
+    fn full(&self, i: usize) -> bool {
+        let (a, b) = (Line::of(&self.lines[i - 1].words), &self.lines[i].words);
+        let text = b[0].text();
+        let word = text.split_whitespace().next().unwrap_or("");
+        let em = a.em.max(b[0].em);
+        a.x1 + (0.3 + 0.5 * word.chars().count() as f32) * em > self.edge
     }
 
     fn numbered(&self, i: usize) -> bool {
@@ -959,8 +1234,7 @@ impl<'r, 'a> Listing<'r, 'a> {
             return if part { Tie::Apart } else { Tie::Whole };
         }
         let (em, drop) = (a.em.max(b.em), self.step(at));
-        // The next word had no room before the edge of the titles.
-        let full = a.x1 + (0.3 + 0.5 * word.chars().count() as f32) * em > self.edge;
+        let full = self.full(at);
         let sure = self.small(at) || open || number && drop < self.below;
         // A line that stands closer to the one above it is no beginning of a title.
         let begins = before.len() == 1 && at > 1 && drop >= 1.1 * self.step(at - 1);
@@ -1023,6 +1297,7 @@ impl<'r, 'a> Listing<'r, 'a> {
             let entry = |words, number| Entry {
                 title: vec![words],
                 number,
+                more: Vec::new(),
                 rows,
             };
             let name = || line.head && name(&said(&line.words));
@@ -1052,7 +1327,7 @@ pub(super) fn named(view: &str) -> bool {
 }
 
 /// Whether a line of a page names contents, or a list of its figures and tables.
-pub(super) fn name(line: &str) -> bool {
+pub fn name(line: &str) -> bool {
     let line = line.trim_matches(|c: char| "#*_|".contains(c) || c.is_whitespace());
     if line.len() > 120 {
         return false;
@@ -1125,7 +1400,8 @@ static PAGES: LazyLock<HashSet<&str>> = LazyLock::new(|| {
 
 #[cfg(test)]
 mod tests {
-    use super::{Page, name, paged, table};
+    use super::{Page, Row, TextSpan, ahead, name, paged, paint, table};
+    use paint::tests::run;
 
     #[test]
     fn contents_have_a_name() {
@@ -1220,6 +1496,53 @@ mod tests {
             "iv. The second wheel\t18",
         ];
         assert_eq!(lines, want);
+    }
+
+    /// The rows of a page with labels that are painted before their titles, and a part without a page.
+    fn labelled(labels: [&str; 5], numbers: [&str; 5]) -> Vec<String> {
+        let titles = ["The Mill by the River", "Flour and Water", "The Flood"];
+        let titles = [&titles[..], &["The Second Wheel", "The Oven"]].concat();
+        let line = |i: usize| 700. - 16. * i as f32;
+        let mut spans: Vec<TextSpan> = vec![run("Contents", 72., 730., 8., 0)];
+        for (i, label) in labels.into_iter().enumerate() {
+            spans.push(run(label, 72., line(i), 5., spans.len()));
+        }
+        spans.push(run("Part II", 72., line(5), 5., spans.len()));
+        for (i, (title, number)) in titles.into_iter().zip(numbers).enumerate() {
+            spans.push(run(title, 140., line(i), 5., spans.len()));
+            spans.push(run(number, 420., line(i), 5., spans.len()));
+        }
+        let groups = paint::groups(paint::pieces(&spans).unwrap());
+        let groups = ahead(groups, &Page::new("Contents", &|| 40, &[]));
+        let text = |row: &Row| {
+            let fields: Vec<String> = row.cells.iter().map(paint::cell_text).collect();
+            fields.join(" | ")
+        };
+        groups.iter().flat_map(|g| &g.rows).map(text).collect()
+    }
+
+    #[test]
+    fn labels_painted_apart_stand_in_front_of_their_titles() {
+        let pages = ["3", "5", "9", "12", "17"];
+        let want = [
+            "Contents",
+            "Part II",
+            "ITEM 1. | The Mill by the River | 3",
+            "ITEM 1A. | Flour and Water | 5",
+            "ITEM 2. | The Flood | 9",
+            "ITEM 3. | The Second Wheel | 12",
+            "ITEM 4. | The Oven | 17",
+        ];
+        let items = ["ITEM 1.", "ITEM 1A.", "ITEM 2.", "ITEM 3.", "ITEM 4."];
+        assert_eq!(labelled(items, pages), want);
+        let leaders = pages.map(|page| format!(".......... {page}"));
+        let found = labelled(items, leaders.each_ref().map(String::as_str));
+        assert_eq!(found[2], "ITEM 1. | The Mill by the River | .......... 3");
+        // Amounts are no pages, and names are no labels.
+        let amounts = labelled(items, ["3.50", "1,204", "7.10", "8.25", "9.00"]);
+        assert!(amounts.contains(&"The Flood | 7.10".to_owned()));
+        let names = labelled(["Anna", "Peter", "Paul", "Eva", "Hans"], pages);
+        assert!(names.contains(&"The Flood | 9".to_owned()));
     }
 
     #[test]

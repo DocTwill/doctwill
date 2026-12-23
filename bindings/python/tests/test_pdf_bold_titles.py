@@ -135,6 +135,13 @@ def test_the_number_of_a_title_can_have_the_weight_of_the_text(tmp_path):
     assert headings(path) == [f"2.1 {boats}", f"Chapter 3. {north}", f"4. {people}"]
 
 
+@pytest.mark.parametrize("sign", ["§", "D", "IV", "B."])
+def test_the_sign_before_a_title_can_have_the_weight_of_the_text(tmp_path, sign):
+    words = "7 Rules of the harbour" if sign == "§" else "Rules of the harbour"
+    path = numbered(tmp_path / "sign.pdf", [(sign, words), "text"])
+    assert headings(path) == [f"{sign} {words}"]
+
+
 @pytest.mark.parametrize(
     "parts",
     [
@@ -144,6 +151,8 @@ def test_the_number_of_a_title_can_have_the_weight_of_the_text(tmp_path):
         [("2.", "Name of the boat:"), "text"],
         # The number of a page, or of a line.
         [("14", "Boats of the town"), "text"],
+        # The sign of an item.
+        [("o", "Ropes and sails"), "text"],
         # The words go on in the next line.
         [("2.1", "Letters to the office of the"), ("", "Harbour"), "table"],
         [("2.1", "Letters to the office"), ("", "And its Harbour"), "table"],
@@ -210,6 +219,30 @@ def test_a_bold_line_over_a_few_words_is_one_if_other_titles_look_like_it(tmp_pa
     short = [[("Funding", True)], [("None.", False)]]
     path = page_of(tmp_path / "titles.pdf", [*titles, *short, TEXT])
     assert headings(path) == ["Study population", "Method of work", "Funding"]
+
+
+def test_a_bold_line_over_the_addresses_of_the_authors_is_a_heading(tmp_path):
+    """Each of them is a short paragraph of its own. Together they are the text below the title."""
+    path = tmp_path / "authors.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 8)
+    for n, line in enumerate(BODY):
+        page.drawString(72, 740 - 10 * n, line)
+    y = 720 - 10 * len(BODY)
+    page.setFont("Helvetica-Bold", 8)
+    page.drawString(72, y, "Author affiliations")
+    addresses = [
+        "Department of Harbours and Boats, Harbour Hospital, Leeds, UK",
+        "School of Boats, Leeds, UK",
+        "Pilots of the Town, Institute of the Lower River, Hull, UK",
+    ]
+    for n, address in enumerate(addresses, 1):
+        page.setFont("Helvetica", 5.3)
+        page.drawString(72, y - 10 * n + 3.6, str(n))
+        page.setFont("Helvetica", 8)
+        page.drawString(75, y - 10 * n, address)
+    page.save()
+    assert headings(path) == ["Author affiliations"]
 
 
 NAMES = ["Boats of the town", "Letters of the captains", "Fees and fines", "Signals at night", "Pilots"]

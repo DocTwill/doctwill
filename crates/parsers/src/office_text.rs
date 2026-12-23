@@ -138,6 +138,8 @@ pub(super) struct Writer {
     aside: HashMap<(bool, u32), Note>,
     calls: VecDeque<(bool, u32)>,
     pub(super) chunks: super::altchunk::Chunks,
+    /// What was written about the pictures of the file themselves, in this order.
+    pub(super) said: Vec<String>,
 }
 
 impl Writer {
@@ -152,6 +154,7 @@ impl Writer {
             aside: HashMap::new(),
             calls: VecDeque::new(),
             chunks: super::altchunk::Chunks::default(),
+            said: Vec::new(),
         }
     }
 
@@ -308,7 +311,15 @@ impl Writer {
             }
             Element::Footnote(note) => self.note(note, false),
             Element::Endnote(note) => self.note(note, true),
-            Element::Image(image) => picture(image),
+            Element::Image(image) => {
+                let own = image.source_url.is_none();
+                let words = picture(image);
+                if own && !words.is_empty() {
+                    let shown = marks::markdown(&words, marks::Place::Lines);
+                    self.said.push(shown.into_owned());
+                }
+                words
+            }
             Element::TextBox(frame) => {
                 let content = frame.content.iter_mut().map(|e| self.markdown(e));
                 let content: Vec<_> = content.filter(|text| !text.trim().is_empty()).collect();
@@ -838,7 +849,7 @@ fn label(content: &mut [InlineContent]) -> Option<String> {
 }
 
 /// Whether a label is a marker of an ordered list in Markdown.
-pub(super) fn is_marker(label: &str) -> bool {
+pub(crate) fn is_marker(label: &str) -> bool {
     let label = label.trim_end();
     label
         .strip_suffix(['.', ')'])
@@ -1081,8 +1092,14 @@ fn write(pieces: &[Piece]) -> String {
 /// A link target that a reader can follow outside the document. Bookmarks and
 /// slide jumps lead nowhere in extracted text, and a scheme which runs code is
 /// never repeated.
-fn target(url: &str) -> Option<String> {
-    let url: String = url.trim().chars().filter(|c| !c.is_control()).collect();
+pub(crate) fn target(url: &str) -> Option<String> {
+    let url = url.trim();
+    // The control characters beyond ASCII begin with the last one of these bytes.
+    let controls = url.bytes().any(|b| b < b' ' || matches!(b, 0x7f | 0xc2));
+    let url: String = match controls {
+        true => url.chars().filter(|c| !c.is_control()).collect(),
+        false => url.into(),
+    };
     if url.is_empty() || url.starts_with('#') {
         return None;
     }
@@ -1100,7 +1117,7 @@ fn target(url: &str) -> Option<String> {
 
 /// Whether the text between `at` already is the address and ends where the
 /// address ends. A link would only repeat it.
-fn evident(raw: &str, at: Range<usize>, url: &str) -> bool {
+pub(crate) fn evident(raw: &str, at: Range<usize>, url: &str) -> bool {
     let text = &raw[at.clone()];
     let before = raw[..at.start].chars().next_back();
     // At most a few marks close the sentence behind it.

@@ -3,16 +3,23 @@
 //! `bands` cuts a sheet at blank rows and columns. A form or a dashboard needs more: tables stand
 //! beside each other in rows that are never blank together, and a header in the middle starts a new
 //! table. A cut needs evidence in the cells: a line of names in a look of its own above numbers, or
-//! words that `bands` takes for the names of another table. A plain table has none and stays whole.
+//! words that `bands` takes for the names of another table. A plain table has none and stays whole. Of
+//! lists and pivot tables the file itself says where they begin and end.
 use super::{
-    layout::{Line, NAMES, TITLE_ROWS, amounts, are_values, cell_at, is_label},
+    layout::{
+        Line, NAMES, TITLE_BYTES, TITLE_LINES, TITLE_ROWS, amounts, are_values, cell_at, is_label,
+    },
     model::{Area, Block, Book, Cell, Kind, Sheet},
 };
 use crate::bands::{self, Value};
 use calamine::Dimensions;
+use doctwill_renderers::{Head, groups_above, heads_above, numbers_above};
+use std::{collections::BTreeSet, ops::Range};
 
 /// Lines below a name that show what its column holds.
 const BELOW: usize = 6;
+/// Rows of a list that show whether its first column tells them apart.
+const BODY: usize = 64;
 /// Cuts inside cuts. More of them would be noise.
 const DEPTH: usize = 8;
 const TITLES: usize = 3;
@@ -123,6 +130,74 @@ fn is_note(lines: &[Line<'_>], at: usize) -> bool {
     }
 }
 
+/// Whether a line numbers the columns of a table, as `1 | 2 | 3` below their names does.
+pub(super) fn numbers_columns(sheet: &Sheet, line: &Line<'_>) -> bool {
+    let is = |n: usize, cell: &Cell| match cell.kind {
+        Kind::Number => cell.number == n as f64,
+        _ => sheet.plain(cell).trim().parse() == Ok(n),
+    };
+    line.cells.len() > 2 && (1..).zip(line.cells).all(|(n, cell)| is(n, cell))
+}
+
+/// The cells of a line as the rules of `load()` see them, above a line in that row.
+pub(super) fn heads<'a>(sheet: &'a Sheet, line: &Line<'a>, next: u32) -> Vec<Head<'a>> {
+    let head = |cell: &'a Cell| {
+        let merge = sheet.merge(cell);
+        Head {
+            column: cell.column as usize,
+            right: merge.map_or(cell.column, |merge| merge.end.1) as usize,
+            tall: merge.is_some_and(|merge| merge.end.0 >= next),
+            text: sheet.plain(cell).trim(),
+        }
+    };
+    line.cells.iter().map(head).collect()
+}
+
+/// Whether the line above the last one has groups of the names in that one, though numbers stand in it, or
+/// numbers that count them.
+pub(super) fn above_names(sheet: &Sheet, lines: &[Line<'_>]) -> bool {
+    let [before @ .., above, names] = lines else {
+        return false;
+    };
+    let line = heads(sheet, above, names.row);
+    let names = heads(sheet, names, names.row + 1);
+    let before = before.last().filter(|before| before.at + 1 == above.at);
+    let before = before.map_or_else(Vec::new, |before| heads(sheet, before, above.row));
+    heads_above(&line, &names) || numbers_above(&before, &line, &names)
+}
+
+/// Whether a line of merged cells one empty row above the names divides these into groups.
+pub(super) fn groups_names(sheet: &Sheet, above: &Line<'_>, names: &Line<'_>) -> bool {
+    let line = heads(sheet, above, names.row);
+    names.at == above.at + 2 && groups_above(&line, &heads(sheet, names, names.row + 1))
+}
+
+/// Whether the line above the names is the title of their table with a number at its end, as `Timber |
+/// 1250` is where the title is merged over the names from the first one on and the number stands above the
+/// last one. At the top of a sheet the number can be the merged cell, as in `Day | 1` above the hours.
+pub(super) fn is_counted_title(
+    sheet: &Sheet,
+    above: &Line<'_>,
+    names: &Line<'_>,
+    top: bool,
+) -> bool {
+    let line = heads(sheet, above, names.row);
+    let names = heads(sheet, names, names.row + 1);
+    let ([title, number], [first, .., last]) = (&line[..], &names[..]) else {
+        return false;
+    };
+    let counts = is_label(&above.cells[0]) && above.cells[1].kind == Kind::Number;
+    let over = |head: &Head| {
+        let from = names.partition_point(|name| name.column < head.column);
+        let upto = names.partition_point(|name| name.column <= head.right);
+        (from, upto - from)
+    };
+    let ((_, under), (at, below)) = (over(title), over(number));
+    counts
+        && (title.column, number.right) == (first.column, last.right)
+        && (under > 1 && number.column == last.column || top && (at, under) == (1, 1) && below > 1)
+}
+
 /// How many of the next cells of a column are words, years or dates, and how many there are.
 fn labels(lines: &[Line<'_>], column: u32, most: usize) -> (usize, usize) {
     lines
@@ -132,6 +207,18 @@ fn labels(lines: &[Line<'_>], column: u32, most: usize) -> (usize, usize) {
         .fold((0, 0), |(found, all), cell| {
             (found + usize::from(is_label(cell)), all + 1)
         })
+}
+
+/// Whether the cells of a row between two columns are words side by side, and numbers stand below them.
+fn names_above_numbers(sheet: &Sheet, block: &Block, (left, right): (u32, u32), row: u32) -> bool {
+    let names = sheet.row(row, left, right);
+    let below = block.rows.partition_point(|&r| r <= row);
+    let below = &block.rows[below..block.rows.len().min(below + BELOW)];
+    let number = |name: &Cell| {
+        let mut column = below.iter().filter_map(|&row| sheet.at(row, name.column));
+        column.any(|cell| cell.kind == Kind::Number)
+    };
+    names.len() > 1 && names.iter().all(is_label) && names.iter().any(number)
 }
 
 /// Whether the second area has values but nothing that tells its rows apart, and the first one
@@ -144,6 +231,17 @@ fn unlabelled(book: &Book, sheet: &Sheet, block: &Block, left: (u32, u32), next:
         return false;
     }
     let values = lines(sheet, &block.rows[next.rows.clone()], first, last);
+    // Values beside the names of the first area, with words of their own, are none of its rows.
+    let mixed = |line: &&Line<'_>| {
+        let value = |cell: &Cell| cell.kind == Kind::Number && !is_label(cell);
+        line.cells.iter().any(value) && line.cells.iter().any(is_label)
+    };
+    let beside = |line: &Line<'_>| names_above_numbers(sheet, block, left, line.row);
+    if values.first().filter(mixed).is_some_and(beside)
+        && values.iter().filter(mixed).count() * 2 > values.len()
+    {
+        return false;
+    }
     let body = &values[usize::from(values.len() > 2)..];
     let (own, all) = body
         .iter()
@@ -167,9 +265,116 @@ fn unlabelled(book: &Book, sheet: &Sheet, block: &Block, left: (u32, u32), next:
     named * 3 >= seen * 2
 }
 
-/// The parts of a block from left to right and from top to bottom.
-pub(super) fn parts<'a>(book: &'a Book, sheet: &'a Sheet, block: &Block) -> Vec<Part<'a>> {
-    let mut groups: Vec<(u32, u32, std::ops::Range<usize>)> = Vec::new();
+/// Whether the second one of two lists goes on with the rows of the first one: it has the same rows,
+/// nothing in its first column tells them apart, and no name begins the first one again.
+fn goes_on(sheet: &Sheet, lines: &[Line<'_>], before: &Dimensions, list: &Dimensions) -> bool {
+    let from = lines.partition_point(|line| line.row < list.start.0);
+    let to = lines.partition_point(|line| line.row <= list.end.0);
+    let Some((names, body)) = lines[from..to].split_first() else {
+        return false;
+    };
+    let name = |list: &Dimensions| cell_at(names, list.start.1).map(|cell| sheet.plain(cell));
+    let (own, all) = labels(&body[..body.len().min(BODY)], list.start.1, BODY);
+    (before.start.0, before.end.0) == (list.start.0, list.end.0)
+        && own * 4 <= all
+        && (name(list).is_none() || name(list) != name(before))
+}
+
+/// The columns in which lists and pivot tables begin that stand beside another one, and the lines of
+/// these lists with those above and below them up to an empty row. What stands right before one of the
+/// lists goes with it, up to a gap. `lists` are in the order of their first columns.
+fn beside(
+    sheet: &Sheet,
+    lists: &[Dimensions],
+    lines: &[Line<'_>],
+    (left, right): (u32, u32),
+) -> (Vec<u32>, Range<usize>) {
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+        return (Vec::new(), 0..0);
+    };
+    let here = lists.iter().filter(|list| {
+        let ((top, from), (bottom, to)) = (list.start, list.end);
+        top <= last.row && bottom >= first.row && from <= right && to >= left
+    });
+    let here: Vec<_> = here.collect();
+    let mut cuts: Vec<(u32, u32)> = Vec::new();
+    let (mut end, mut top, mut bottom) = (0, u32::MAX, 0);
+    for (at, list) in here.iter().enumerate() {
+        let near = |other: &&&Dimensions| {
+            other.start.0 <= list.end.0 && other.end.0 >= list.start.0 && other.end.1 < list.start.1
+        };
+        let before = here[..at]
+            .iter()
+            .filter(near)
+            .max_by_key(|other| other.end.1);
+        if end < list.start.1
+            && let Some(before) = before
+            && !goes_on(sheet, lines, before, list)
+        {
+            cuts.push((end, list.start.1));
+            top = top.min(before.start.0).min(list.start.0);
+            bottom = bottom.max(before.end.0).max(list.end.0);
+        }
+        end = end.max(list.end.1);
+    }
+    if cuts.is_empty() {
+        return (Vec::new(), 0..0);
+    }
+    let mut from = lines.partition_point(|line| line.row < top);
+    let mut to = lines.partition_point(|line| line.row <= bottom);
+    // Rows that are empty all over the block have no place in it.
+    let near = |at: usize| (lines.get(at)).is_some_and(|line| line.row == lines[at - 1].row + 1);
+    while from > 0 && near(from) {
+        from -= 1;
+    }
+    while to > 0 && near(to) {
+        to += 1;
+    }
+    let filled: BTreeSet<_> = (lines[from..to].iter())
+        .flat_map(|line| line.cells)
+        .map(|cell| cell.column)
+        .collect();
+    let gap = |&(end, start): &(u32, u32)| {
+        let before = (end + 1..start).rev();
+        before
+            .take_while(|column| filled.contains(column))
+            .last()
+            .filter(|&column| column > end + 1)
+    };
+    let cuts = cuts.iter().map(|cut| gap(cut).unwrap_or(cut.1));
+    (cuts.collect(), from..to)
+}
+
+/// These lines, cut where the columns begin.
+fn split<'a>(lines: &[Line<'a>], cuts: &[u32]) -> Vec<Vec<Line<'a>>> {
+    let mut pieces = vec![Vec::new(); cuts.len() + 1];
+    for line in lines {
+        let mut cells = line.cells;
+        while let Some(first) = cells.first() {
+            let piece = cuts.partition_point(|&cut| cut <= first.column);
+            let end = cuts.get(piece).map_or(cells.len(), |&cut| {
+                cells.partition_point(|cell| cell.column < cut)
+            });
+            let (own, rest) = cells.split_at(end);
+            pieces[piece].push(Line {
+                cells: own,
+                ..*line
+            });
+            cells = rest;
+        }
+    }
+    pieces
+}
+
+/// The parts of a block from left to right and from top to bottom. `lists` are the areas that the file
+/// calls a table.
+pub(super) fn parts<'a>(
+    book: &'a Book,
+    sheet: &'a Sheet,
+    lists: &[Dimensions],
+    block: &Block,
+) -> Vec<Part<'a>> {
+    let mut groups: Vec<(u32, u32, Range<usize>)> = Vec::new();
     for area in &block.areas {
         let (Some(&left), Some(&right)) = (area.columns.first(), area.columns.last()) else {
             continue;
@@ -203,10 +408,37 @@ pub(super) fn parts<'a>(book: &'a Book, sheet: &'a Sheet, block: &Block) -> Vec<
         lines
     };
     // `bands` has read the rows as a whole. Beside another table, each one needs a look of its own.
-    let beside = groups.len() > 1;
+    let several = groups.len() > 1;
     for (left, right, rows) in groups {
         let lines = read(sheet, &block.rows[rows], left, right);
-        if beside {
+        let (cuts, rows) = beside(sheet, lists, &lines, (left, right));
+        if !cuts.is_empty() {
+            // Lines above them that are merged over a cut are titles of all.
+            let title = |line: &&Line<'_>| match line.cells {
+                [cell] => cuts
+                    .iter()
+                    .any(|&cut| cell.column < cut && cutter.last(cell) >= cut),
+                _ => false,
+            };
+            let top = lines.iter().take_while(title).count();
+            let titles: Vec<_> = lines[..top].iter().flat_map(|line| line.cells).collect();
+            // Lines apart from the lists stay whole if a cut would part a value from its label.
+            let torn = |lines: &[Line<'_>]| {
+                let mut pairs = lines.iter().flat_map(|line| line.cells.windows(2));
+                pairs.any(|pair| {
+                    let next = pair[1].column;
+                    pair[0].column + 1 == next && cuts.binary_search(&next).is_ok()
+                })
+            };
+            let (from, to) = (rows.start.max(top), rows.end.max(top));
+            let from = if torn(&lines[top..from]) { from } else { top };
+            let to = if torn(&lines[to..]) { to } else { lines.len() };
+            cutter.stacked(lines[top..from].to_vec(), titles.clone(), 0);
+            for piece in split(&lines[from..to], &cuts) {
+                cutter.stacked(piece, titles.clone(), 0);
+            }
+            cutter.stacked(lines[to..].to_vec(), Vec::new(), 0);
+        } else if several {
             cutter.stacked(lines, Vec::new(), 0);
         } else {
             cutter.cut(lines, Vec::new(), 0);
@@ -413,7 +645,7 @@ impl<'a> Cutter<'a, '_> {
 
     /// Whether the line above the last one has the outer names of the same header: all of it is
     /// labels, and one of them is merged over some of the names below it, but not over all. In the
-    /// middle of a table it looks like a name.
+    /// middle of a table it looks like a name. Beside numbers more has to tell.
     fn spans(&self, lines: &[Line<'a>]) -> bool {
         let [before @ .., above, names] = lines else {
             return false;
@@ -421,15 +653,19 @@ impl<'a> Cutter<'a, '_> {
         let merges = &self.block.merges;
         let from = merges.partition_point(|m| m.start.0 < above.row);
         let mut merges = merges[from..].iter().take_while(|m| m.start.0 == above.row);
-        above.cells.iter().all(is_label)
-            && merges.any(|m| {
-                let column = |edge| names.cells.partition_point(|cell| cell.column < edge);
-                let over = column(m.end.1 + 1) - column(m.start.1);
-                (names.at == above.at + 1 || m.end.0 + 1 == names.row)
-                    && (2..names.cells.len()).contains(&over)
-                    && cell_at(above, m.start.1)
-                        .is_some_and(|cell| before.is_empty() || self.proud(cell))
-            })
+        let near = names.at == above.at + 1;
+        near && (above_names(self.sheet, lines)
+            || is_counted_title(self.sheet, above, names, before.is_empty()))
+            || groups_names(self.sheet, above, names)
+            || above.cells.iter().all(is_label)
+                && merges.any(|m| {
+                    let column = |edge| names.cells.partition_point(|cell| cell.column < edge);
+                    let over = column(m.end.1 + 1) - column(m.start.1);
+                    (near || m.end.0 + 1 == names.row)
+                        && (2..names.cells.len()).contains(&over)
+                        && cell_at(above, m.start.1)
+                            .is_some_and(|cell| before.is_empty() || self.proud(cell))
+                })
     }
 
     /// The lines into which a text reaches down that is merged with cells of the line before.
@@ -532,11 +768,36 @@ impl<'a> Cutter<'a, '_> {
         mut titles: Vec<&'a Cell>,
         depth: usize,
     ) {
-        let mut from = 0;
-        for &to in cuts.iter().chain([&lines.len()]) {
-            let titles = std::mem::take(&mut titles);
-            self.cut(lines[from..to].to_vec(), titles, depth + 1);
-            from = to;
+        let ends = |line: &Line<'_>| Some((line.cells.first()?.column, line.cells.last()?.column));
+        let ends = lines.iter().filter_map(ends);
+        let (left, right) = ends.fold((u32::MAX, 0), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+        // A text that is merged over all columns stands above every piece up to one with its own title.
+        let over = |line: &&Line<'a>| match line.cells {
+            [only] => only.column == left && self.last(only) >= right && left < right,
+            _ => false,
+        };
+        let starts = [0].into_iter().chain(cuts.iter().copied());
+        let pieces = starts.zip(cuts.iter().copied().chain([lines.len()]));
+        let mut shared: Vec<&'a Cell> = Vec::new();
+        let pieces: Vec<_> = pieces
+            .map(|(from, to)| {
+                let piece = &lines[from..to];
+                let mut titles = std::mem::take(&mut titles);
+                if piece.first().is_some_and(|line| line.cells.len() == 1) {
+                    let own = piece.iter().take_while(over).flat_map(|line| line.cells);
+                    shared = own.filter(|cell| is_label(cell)).collect();
+                    let texts = shared.iter().map(|cell| self.sheet.plain(cell).len());
+                    if shared.len() > TITLE_LINES || texts.sum::<usize>() > TITLE_BYTES {
+                        shared.clear();
+                    }
+                } else {
+                    titles.extend(&shared);
+                }
+                (piece.to_vec(), titles)
+            })
+            .collect();
+        for (piece, titles) in pieces {
+            self.cut(piece, titles, depth + 1);
         }
     }
 
@@ -546,6 +807,18 @@ impl<'a> Cutter<'a, '_> {
         let beside = |&row: &u32| self.sheet.at(row, right + 1).is_some();
         self.sheet.at(top, left).is_some_and(is_label)
             && (top..=bottom).take(64).filter(beside).nth(1).is_some()
+    }
+
+    /// Whether cells at both sides of two columns are merged down over the same rows, so that these go
+    /// on from one side to the other.
+    fn level(&self, left: u32, right: u32) -> bool {
+        let merges = &self.block.merges;
+        let beside = |merge: &&Dimensions| {
+            let at = merges.binary_search_by_key(&(merge.start.0, right), |m| m.start);
+            at.is_ok_and(|at| merges[at].end.0 == merge.end.0)
+        };
+        let ends = |m: &&Dimensions| m.end.1 == left && m.end.0 > m.start.0;
+        merges.iter().filter(ends).filter(beside).nth(1).is_some()
     }
 
     /// Two neighbouring columns that belong to different tables: names end or begin there, nothing
@@ -601,15 +874,29 @@ impl<'a> Cutter<'a, '_> {
             let ends = |run: &&&Run| run.right == left && run.right > run.left + 1;
             !behind.is_empty() && runs.iter().filter(ends).any(|run| goes_on(run))
         };
+        // The columns that the line below the names numbers belong to one table.
+        let numbered = |run: &&Run| {
+            let line = lines.get(run.line - top + 1);
+            let line = line.filter(|line| numbers_columns(self.sheet, line))?;
+            Some((
+                line.cells[0].column,
+                line.cells[line.cells.len() - 1].column,
+            ))
+        };
+        let numbered: Vec<_> = runs.iter().filter_map(numbered).collect();
         seams.into_iter().find(|&(left, right)| {
             let crossed = notes(left, right)
                 || runs.iter().any(|r| r.left <= left && r.right >= right)
+                || numbered
+                    .iter()
+                    .any(|&(first, last)| first <= left && last >= right)
                 || self.block.merges.iter().any(|m| {
                     m.start.1 <= left
                         && m.start.0 <= last
                         && m.end.0 >= first
                         && (m.end.1 >= right || m.end.1 + 1 == right && self.reaches(m))
-                });
+                })
+                || self.level(left, right);
             if crossed {
                 return false;
             }

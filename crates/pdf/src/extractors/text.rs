@@ -11,13 +11,14 @@ use crate::color::cmyk_to_rgb;
 use doctwill_core::letters::Letter;
 
 use super::cells::{spread, Columns, Parted};
+use super::placed;
 use super::scopes::{Key, Names, Scopes};
 use crate::content::graphics_state::{GraphicsState, GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_drawings, execute_with_recovery};
 use crate::error::Result;
 use crate::fonts::unicode_decode::{DecodePolicy, TextCharIter};
-use crate::fonts::{FontInfo, FontList, FontSet, PageFont};
+use crate::fonts::{listed, lost_font, of_state, FontInfo, FontList, FontSet, PageFont};
 use crate::geometry::Rect;
 
 // Keep the marker while building spans. It fixes the glyph's advance and
@@ -42,6 +43,8 @@ fn simple_utf8<'a>(font: &FontInfo, bytes: &'a [u8]) -> Option<&'a str> {
     if font.to_unicode.is_some()
         || bytes.is_ascii()
         || font.substituted
+        // The letters of such a font stand at any codes, and two of them can look like UTF-8.
+        || font.named_glyphs().old.is_some()
         || !matches!(&font.encoding, crate::fonts::Encoding::Standard(name)
             if matches!(name.as_str(), "StandardEncoding" | "WinAnsiEncoding" | "MacRomanEncoding"))
     {
@@ -249,6 +252,8 @@ use std::sync::{Arc, Weak};
 mod drop_initial;
 #[path = "large_signs.rs"]
 mod large_signs;
+#[path = "old_fonts.rs"]
+mod old_fonts;
 #[path = "scripts.rs"]
 pub(super) mod scripts;
 #[path = "struck_signs.rs"]
@@ -2523,6 +2528,41 @@ fn is_citation_context(
     prev_is_superscript || next_is_superscript
 }
 
+/// Whether glyphs show by a thin line along their edges: they are not filled, or in white.
+///
+/// Added by DocTwill.
+fn is_outlined(state: &GraphicsState, size: f32) -> bool {
+    let is_white = |(red, green, blue): (f32, f32, f32)| red.min(green).min(blue) > 0.95;
+    let is_open = match state.render_mode {
+        1 | 5 => true,
+        2 | 6 => is_white(state.fill_color_rgb) && !is_white(state.stroke_color_rgb),
+        _ => false,
+    };
+    let scale = (state.ctm.a * state.ctm.d - state.ctm.b * state.ctm.c)
+        .abs()
+        .sqrt();
+    is_open && state.line_width * scale < size / 10.0
+}
+
+/// The sign that a filled one becomes when only its edges show.
+///
+/// Added by DocTwill.
+fn without_fill(sign: char) -> char {
+    match sign {
+        '■' => '□',
+        '▪' => '▫',
+        '◼' => '◻',
+        '●' => '○',
+        '◆' => '◇',
+        '▲' => '△',
+        '▶' => '▷',
+        '▼' => '▽',
+        '◀' => '◁',
+        '★' => '☆',
+        _ => sign,
+    }
+}
+
 /// Buffer for accumulating text from TJ array elements into a single span.
 ///
 /// Per PDF Spec ISO 32000-1:2008, Section 9.4.4 NOTE 6:
@@ -2576,6 +2616,8 @@ struct TjBuffer {
     /// Cached font reference — avoids per-Tj HashMap lookup in append.
     /// Set once at buffer creation, never changes (font change flushes buffer).
     cached_font: Option<PageFont>,
+    /// Whether only the edges of the glyphs show, so that a filled box is an empty one.
+    outlined: bool,
     /// Pre-computed effective font size (CTM × text_matrix scaling × font_size).
     /// Computed once at buffer creation to avoid matrix multiply + sqrt per flush.
     effective_font_size: f32,
@@ -2832,6 +2874,17 @@ fn run_rotation(text: &Matrix, ctm: &Matrix) -> f32 {
     }
 }
 
+/// Modified by DocTwill: the text matrix as the glyphs see it. The matrix of a bitmap font can turn them
+/// over (ISO 32000-1, 9.6.5), and a text matrix that turns them back mirrors nothing. Distiller writes the
+/// fonts of TeX like that.
+fn glyph_matrix(state: &GraphicsState) -> Matrix {
+    let mut matrix = state.text_matrix;
+    if state.font.as_ref().is_some_and(|font| font.turns_over) {
+        (matrix.c, matrix.d) = (-matrix.c, -matrix.d);
+    }
+    matrix
+}
+
 /// Snap a run's display rotation (from the composed `T_m × CTM` rotation block,
 /// `θ = atan2(b, a)`) to the nearest of `0 / 90 / 180 / -90` when it is within
 /// `SNAP_TOL_DEG` of one, and treat everything within tolerance of `0` as exactly
@@ -2893,6 +2946,34 @@ fn is_collapsed_tw_space(
         && font_size_scaled > 0.0
         && net_space_adv > -0.20 * font_size_scaled
         && net_space_adv < (0.08 * font_size_scaled).min(space_glyph_adv * 0.35)
+}
+
+/// Letters with an outline of so much of their size, or more, are bold.
+const OUTLINE: f32 = 0.02;
+
+/// The weight of the letters that are painted now: that of their font, or bold if they have an outline in
+/// their own colour. So programs make letters bold for which there is no bold font, as for most Chinese,
+/// Japanese and Thai ones. Office takes 1/35 of the size for the outline, LibreOffice 1/30.
+fn weight_of(state: &crate::content::graphics_state::GraphicsState, size: f32) -> FontWeight {
+    let outlined = || {
+        let (fill, line) = (state.fill_color_rgb, state.stroke_color_rgb);
+        let alike = |a: f32, b: f32| (a - b).abs() < 0.02;
+        let ctm = &state.ctm;
+        let scale = (ctm.a * ctm.d - ctm.b * ctm.c).abs().sqrt();
+        matches!(state.render_mode, 2 | 6)
+            && state.stroke_alpha != 0.0
+            && alike(fill.0, line.0)
+            && alike(fill.1, line.1)
+            && alike(fill.2, line.2)
+            && state.line_width * scale > OUTLINE * size
+    };
+    if state.font.as_ref().is_some_and(|font| font.is_bold()) {
+        FontWeight::Bold
+    } else if outlined() {
+        FontWeight::OUTLINED
+    } else {
+        FontWeight::Normal
+    }
 }
 
 impl TjBuffer {
@@ -3011,10 +3092,7 @@ impl TjBuffer {
         // (`c`) with horizontal advance, inflating widths by ~3% per character.
         let rm = state.text_matrix.multiply(&state.ctm);
         let user_h_scale = rm.a.hypot(rm.b);
-        let font_weight = match &cached_font {
-            Some(f) if f.is_bold() => FontWeight::Bold,
-            _ => FontWeight::Normal,
-        };
+        let font_weight = weight_of(state, effective_font_size);
         let is_italic = cached_font.as_ref().map(|f| f.is_italic()).unwrap_or(false);
         // Invisible text (Tr 3, ISO 32000-1 §9.3.6) is never real visible
         // monospace content — it's an OCR text-sandwich layer sitting under
@@ -3036,7 +3114,7 @@ impl TjBuffer {
         // Transform the writing axis in the same order as the origin
         // (§9.4.4). Reversing the factors makes sheared upright letters
         // appear diagonal when a page is turned by a quarter.
-        let rotation_degrees = run_rotation(&state.text_matrix, &state.ctm);
+        let rotation_degrees = run_rotation(&glyph_matrix(state), &state.ctm);
         // Pre-compute user-space position: text_matrix origin → CTM transform
         let text_pos = state.text_matrix.transform_point(0.0, 0.0);
         let user_pos = state.ctm.transform_point(text_pos.x, text_pos.y);
@@ -3063,6 +3141,7 @@ impl TjBuffer {
             mcid,
             accumulated_width: 0.0,
             cached_font,
+            outlined: is_outlined(state, effective_font_size),
             effective_font_size,
             font_weight,
             is_italic,
@@ -3073,7 +3152,7 @@ impl TjBuffer {
             user_pos_y: user_pos.y,
             user_h_scale,
             rotation_degrees,
-            mirrored: run_is_mirrored(&combined),
+            mirrored: run_is_mirrored(&state.ctm.multiply(&glyph_matrix(state))),
             wmode: state.text_wmode,
             text_rise: if state.font_size > 0.0 {
                 state.text_rise / state.font_size
@@ -3189,10 +3268,20 @@ impl TjBuffer {
             attach_marks, logical_run, lone_word, presentation, rtl_letter, stands_still,
             visual_order,
         };
-        let text = std::mem::take(&mut self.unicode);
+        let mut text = std::mem::take(&mut self.unicode);
+        if self.outlined {
+            text = text.chars().map(without_fill).collect();
+        }
         if self.leftward {
             return (text, true, false);
         }
+        // The tags tell a text for a picture of letters as they do for glyphs.
+        let told = self
+            .cached_font
+            .as_ref()
+            .is_some_and(|font| font.base_font == crate::TOLD_FONT);
+        let replacement = self.replacement || told;
+        let hidden = self.render_mode == 3 && !told;
         let mut numeric_or_mark = false;
         let mut letters = text.chars().filter(|&c| {
             if !crate::text::rtl_detector::is_rtl_text(c as u32) {
@@ -3206,11 +3295,7 @@ impl TjBuffer {
             // evidence for the new run pass. Retain the numeric path, but
             // never turn the letters of another script.
             let other = |c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::L;
-            if numeric_or_mark
-                && !text.contains(other)
-                && self.accumulated_width > 0.0
-                && self.render_mode != 3
-            {
+            if numeric_or_mark && !text.contains(other) && self.accumulated_width > 0.0 && !hidden {
                 return (
                     crate::text::bidi::reverse_rtl_keep_numbers(&text),
                     false,
@@ -3234,10 +3319,10 @@ impl TjBuffer {
         let plain = self.clusters.is_empty() && crate::text::bidi::plain_hebrew(&text);
         // One joined form and blanks show their order by their places alone.
         if (!resolved && !plain && !self.shaped)
-            || self.render_mode == 3
+            || hidden
             || self.wmode != 0
             || self.mirrored
-            || self.replacement
+            || replacement
         {
             // Inside `/ReversedChars BMC ... EMC` (§14.8.2.3.2), Chrome/Skia
             // emits per-glyph `/Span<</ActualText ...>>` (including 2-char
@@ -3246,16 +3331,16 @@ impl TjBuffer {
             // without setting `keep_order = true`, which would lock the entire
             // enclosing `/ReversedChars` line backwards.
             if in_reversed_chars
-                && self.render_mode != 3
+                && !hidden
                 && self.wmode == 0
                 && !self.mirrored
-                && (!resolved || self.replacement)
+                && (!resolved || replacement)
             {
                 self.keep_order = false;
                 return (text, resolved, true);
             }
-            if !self.mirrored && self.wmode == 0 && self.render_mode != 3 {
-                if self.replacement {
+            if !self.mirrored && self.wmode == 0 && !hidden {
+                if replacement {
                     // The file says what these glyphs mean, often a lam-alef alone. That
                     // is in reading order, and stands as one word at the place of the glyphs.
                     self.unturned = Painted::of(&text, std::slice::from_ref(&(0..text.len())));
@@ -4006,7 +4091,29 @@ struct MarkedContentContext {
     /// MCID-bearing scope (the PDF spec specifies marked-content
     /// nesting at §14.6).
     own_mcid: Option<u32>,
+    inside: Inside,
 }
+
+/// What holds inside a marked sequence, because of its own properties or of
+/// those around it. A page can open a hundred thousand of them, one in the
+/// other, so nothing looks through all that are open.
+#[derive(Debug, Clone, Copy, Default)]
+struct Inside {
+    artifact: bool,
+    excluded_layer: bool,
+    placed_pdf: bool,
+    /// A figure or an artifact.
+    illustration: bool,
+    reversed_chars: bool,
+    mcid: Option<u32>,
+    /// The innermost sequences with a replacement text and with a type of
+    /// artifact, by their places in the stack.
+    actual_text: Option<usize>,
+    artifact_type: Option<usize>,
+}
+
+/// How many marks are followed into each other. Text deeper than that counts to the last one that is.
+const OPEN_MARKS: usize = 10_000;
 
 /// A form can paint using the font already selected by its caller. Retain
 /// the allocation identity without keeping an unused font program alive.
@@ -4064,12 +4171,14 @@ struct DrawingState {
 
 /// Added by DocTwill: InDesign names each place where a word may be divided by a soft
 /// hyphen, also two and three of them behind each other. The last one is printed at most.
+/// It names its own signs for the layout too, such as U+0007 where a paragraph is set in
+/// and U+0008 for a tab from the right. No page shows a control character.
 fn one_soft_hyphen(mut text: String) -> String {
     let mut last = ' ';
     text.retain(|c| {
         let again = c == '\u{ad}' && last == c;
         last = c;
-        !again
+        !again && (!c.is_control() || c.is_whitespace())
     });
     text
 }
@@ -4128,10 +4237,15 @@ pub struct TextExtractor<'doc> {
     /// Cells that the words of this content stream are spread over, once an
     /// array looks like it.
     columns: Option<Columns>,
+    /// Added by DocTwill: whether codes of two bytes are characters in this content stream,
+    /// once a string without a font asks for it.
+    lost_codes: Option<bool>,
     /// For damaged forms that select an undeclared name, try the caller's
     /// resources as before. Such placements cannot be cached across pages.
     parent_fonts: Vec<FontSet>,
     font_fallbacks: usize,
+    /// Modified by DocTwill: the fonts that graphics states set.
+    state_fonts: HashMap<ObjectRef, Option<PageFont>>,
     /// Extracted text spans (complete strings from Tj/TJ operators)
     spans: Vec<TextSpan>,
     /// Extracted characters (for backward compatibility)
@@ -4185,6 +4299,8 @@ pub struct TextExtractor<'doc> {
     /// Tracks nested marked content tags to enable artifact filtering.
     /// When content is marked as `/Artifact`, it should be excluded from text extraction.
     marked_content_stack: Vec<MarkedContentContext>,
+    /// How many marks are open above [`OPEN_MARKS`].
+    deeper_marks: usize,
     /// True once a `/ReversedChars` marked-content sequence (ISO 32000-1
     /// §14.8.2.3.3) has been seen on this page. Such producers draw RTL glyphs
     /// individually with explicit positioning and mark real word boundaries with
@@ -4340,8 +4456,10 @@ impl<'doc> TextExtractor<'doc> {
             state_stack: GraphicsStateStack::new(),
             fonts: FontSet::default(),
             columns: None,
+            lost_codes: None,
             parent_fonts: Vec::new(),
             font_fallbacks: 0,
+            state_fonts: HashMap::new(),
             spans: Vec::new(),
             chars: Vec::new(),
             resources: None,
@@ -4370,6 +4488,7 @@ impl<'doc> TextExtractor<'doc> {
             arabic_runs: HashMap::new(),
             arabic_proofs: HashSet::new(),
             marked_content_stack: Vec::new(), // Track marked content contexts
+            deeper_marks: 0,
             saw_reversed_chars: false,
             reversed_chars_runs: HashSet::new(),
             inside_artifact: false, // Track artifact state
@@ -4678,14 +4797,46 @@ impl<'doc> TextExtractor<'doc> {
     /// This method computes whether we're currently inside an artifact region
     /// by checking if any ancestor in the marked_content_stack has is_artifact=true.
     /// Per PDF Spec Section 14.6, artifact content should be excluded from text extraction.
-    ///
-    /// # Performance
-    ///
-    /// This is O(n) where n is the depth of the marked content stack (typically 1-5).
     /// Called each time a marked content boundary is crossed (BMC/BDC/EMC).
     fn update_artifact_state(&mut self) {
-        // True if ANY ancestor in the stack is an artifact
-        self.inside_artifact = self.marked_content_stack.iter().any(|ctx| ctx.is_artifact);
+        self.inside_artifact = self.inside().artifact;
+    }
+
+    /// What holds where the page is now.
+    fn inside(&self) -> Inside {
+        let innermost = self.marked_content_stack.last();
+        innermost.map(|ctx| ctx.inside).unwrap_or_default()
+    }
+
+    /// Open a marked sequence inside those that are open.
+    fn open_sequence(&mut self, mut ctx: MarkedContentContext) {
+        let (place, around) = (self.marked_content_stack.len(), self.inside());
+        let tag = ctx.tag.as_str();
+        ctx.inside = Inside {
+            artifact: around.artifact || ctx.is_artifact,
+            excluded_layer: around.excluded_layer || ctx.is_excluded_layer,
+            placed_pdf: around.placed_pdf || tag == "PlacedPDF",
+            illustration: around.illustration || matches!(tag, "Figure" | "Artifact"),
+            reversed_chars: around.reversed_chars || tag == "ReversedChars",
+            mcid: ctx.own_mcid.or(around.mcid),
+            actual_text: match ctx.actual_text {
+                Some(_) => Some(place),
+                None => around.actual_text,
+            },
+            artifact_type: match ctx.artifact_type {
+                Some(_) => Some(place),
+                None => around.artifact_type,
+            },
+        };
+        self.marked_content_stack.push(ctx);
+        self.update_artifact_state();
+        self.update_layer_state();
+    }
+
+    /// The innermost open sequence with a replacement text.
+    fn replaced_sequence(&mut self) -> Option<&mut MarkedContentContext> {
+        let place = self.inside().actual_text?;
+        self.marked_content_stack.get_mut(place)
     }
 
     /// Update the excluded-layer state based on the marked content stack.
@@ -4693,21 +4844,12 @@ impl<'doc> TextExtractor<'doc> {
     /// True if any ancestor in the stack is an excluded OCG layer.
     /// Called each time a marked content boundary is crossed (BMC/BDC/EMC).
     fn update_layer_state(&mut self) {
-        self.inside_excluded_layer = self
-            .marked_content_stack
-            .iter()
-            .any(|ctx| ctx.is_excluded_layer);
-        let placed = self
-            .marked_content_stack
-            .iter()
-            .any(|ctx| ctx.tag == "PlacedPDF");
+        let inside = self.inside();
+        self.inside_excluded_layer = inside.excluded_layer;
+        let placed = inside.placed_pdf;
         if placed && !self.inside_placed_pdf {
             let start = self.span_fonts.len();
-            let illustrated = self
-                .marked_content_stack
-                .iter()
-                .any(|ctx| matches!(ctx.tag.as_str(), "Figure" | "Artifact"));
-            self.placements.push((start..start, illustrated));
+            self.placements.push((start..start, inside.illustration));
         } else if !placed && self.inside_placed_pdf {
             if let Some((region, _)) = self.placements.last_mut() {
                 region.end = self.span_fonts.len();
@@ -4926,12 +5068,11 @@ impl<'doc> TextExtractor<'doc> {
     ///   still runs so positioning stays consistent.
     /// - `(None, _)` when no `/ActualText` is active.
     fn peek_current_actual_text(&self) -> (Option<String>, bool) {
-        for ctx in self.marked_content_stack.iter().rev() {
-            if let Some(ref text) = ctx.actual_text {
-                return (Some(text.clone()), ctx.actual_text_emitted);
-            }
+        let place = self.inside().actual_text;
+        match place.and_then(|place| self.marked_content_stack.get(place)) {
+            Some(ctx) => (ctx.actual_text.clone(), ctx.actual_text_emitted),
+            None => (None, false),
         }
-        (None, false)
     }
 
     /// Shaped words may have one complete logical destination and a
@@ -5008,11 +5149,8 @@ impl<'doc> TextExtractor<'doc> {
     /// Mark the innermost scope's `/ActualText` as emitted. See
     /// [`Self::peek_current_actual_text`].
     fn mark_actual_text_emitted(&mut self) {
-        for ctx in self.marked_content_stack.iter_mut().rev() {
-            if ctx.actual_text.is_some() {
-                ctx.actual_text_emitted = true;
-                return;
-            }
+        if let Some(ctx) = self.replaced_sequence() {
+            ctx.actual_text_emitted = true;
         }
     }
 
@@ -5077,11 +5215,8 @@ impl<'doc> TextExtractor<'doc> {
             size,
         };
         self.place_replacement(replaced, false);
-        for ctx in self.marked_content_stack.iter_mut().rev() {
-            if ctx.actual_text.is_some() {
-                ctx.replaced = Some(replaced);
-                break;
-            }
+        if let Some(ctx) = self.replaced_sequence() {
+            ctx.replaced = Some(replaced);
         }
         Ok(())
     }
@@ -5089,12 +5224,7 @@ impl<'doc> TextExtractor<'doc> {
     /// Spread the characters of the innermost `/ActualText` again, over all
     /// glyphs that its scope has drawn so far on the line where it began.
     fn stretch_replacement(&mut self) {
-        let replaced = self
-            .marked_content_stack
-            .iter()
-            .rev()
-            .find(|ctx| ctx.actual_text.is_some())
-            .and_then(|ctx| ctx.replaced);
+        let replaced = self.replaced_sequence().and_then(|ctx| ctx.replaced);
         if let Some(replaced) = replaced {
             self.place_replacement(replaced, true);
         }
@@ -5269,6 +5399,7 @@ impl<'doc> TextExtractor<'doc> {
         self.flush_tj_span_buffer()?;
 
         self.resolve_arabic_forms();
+        self.turn_hidden_layer();
 
         if let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
             (self.document, self.mcid_scope_stack.first())
@@ -5391,6 +5522,15 @@ impl<'doc> TextExtractor<'doc> {
             self.spans = body;
         }
 
+        // The words are whole now, and each run still knows its font.
+        let runs = self.spans.iter_mut().chain(drawings.iter_mut().flatten());
+        let coded = old_fonts::read(runs, &self.span_fonts);
+        if let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
+            (self.document, self.mcid_scope_stack.first())
+        {
+            doc.note_coded(*page as usize, &coded);
+        }
+
         // Resolve metadata from the same font that decoded these bytes.
         for span in self.spans.iter_mut().chain(drawings.iter_mut().flatten()) {
             if let Some(font) = &self.span_fonts[span.sequence] {
@@ -5407,7 +5547,8 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Isolate drawings before words, columns and tables are inferred.
     /// A whole page can itself be a placement with just running matter
-    /// outside it. In that case keep the normal paragraph reading order.
+    /// outside it, or its articles are placements one by one. In that case
+    /// keep the normal paragraph reading order.
     fn separate_drawings(&mut self) -> Vec<Vec<TextSpan>> {
         self.placements.retain(|(range, _)| !range.is_empty());
         if self.placements.is_empty() {
@@ -5464,9 +5605,28 @@ impl<'doc> TextExtractor<'doc> {
                 })
             })
         };
-        if whole || margins_only() {
-            body.extend(drawings.drain(..).flatten());
+        let mut texts: Vec<bool> = vec![whole || margins_only(); drawings.len()];
+        if !texts.contains(&true) {
+            // The articles of a page can each be placed, marked as a figure or not. If they are most of what it says,
+            // they are its text.
+            texts = drawings
+                .iter()
+                .map(|spans| placed::is_text(spans))
+                .collect();
+            let mut letters = [placed::letters(&body), 0];
+            for (spans, &text) in drawings.iter().zip(&texts) {
+                letters[usize::from(text)] += placed::letters(spans);
+            }
+            if letters[1] <= letters[0] {
+                texts.fill(false);
+            }
+        }
+        if texts.contains(&true) {
+            let (articles, others): (Vec<_>, Vec<_>) =
+                drawings.into_iter().zip(texts).partition(|(_, text)| *text);
+            body.extend(articles.into_iter().flat_map(|(spans, _)| spans));
             body.sort_by_key(|s| s.sequence);
+            drawings = others.into_iter().map(|(spans, _)| spans).collect();
         }
         self.spans = body;
         drawings
@@ -5489,10 +5649,11 @@ impl<'doc> TextExtractor<'doc> {
     ///
     /// Every such filter is evaluated against interpreted state that the
     /// text-only parser's >256 KB prescan route does not deliver: it keeps
-    /// only `BT..ET`/`Do` regions and discards everything between them.
+    /// only `BT..ET`/`Do` regions and the marks that are open there, and
+    /// discards everything else between them.
     /// Ink filtering needs the colour operators (`cs`, `rg`, `g`, `k`); layer
-    /// exclusion needs the `BDC`/`EMC` pairs that carry optional-content
-    /// membership. Both must therefore take the full parser.
+    /// exclusion must hold for a damaged stream too, whose `BDC`/`EMC` pairs
+    /// two scans may count differently. Both therefore take the full parser.
     ///
     /// This is one predicate rather than a condition per filter because the
     /// list had already been forgotten once: the gate tested inks alone, so
@@ -5512,10 +5673,27 @@ impl<'doc> TextExtractor<'doc> {
     }
 
     fn run_content_stream(&mut self, content_stream: &[u8]) -> Result<()> {
-        let outer = self.columns.take();
+        let outer = (self.columns.take(), self.lost_codes.take());
         let result = self.run_operators(content_stream);
-        self.columns = outer;
+        (self.columns, self.lost_codes) = outer;
         result
+    }
+
+    /// Added by DocTwill: find out what the codes of the page are, once a string has no font.
+    fn look_for_codes(&mut self, op: &Operator, content: &[u8]) {
+        let is_known = self.lost_codes.is_some() || self.state_stack.current().font.is_some();
+        if is_known || lost_font::strings(op).is_empty() {
+            return;
+        }
+        let mut codes = lost_font::Codes::default();
+        // What cannot be read of the page says nothing.
+        let _ = execute_with_recovery(content, |op| {
+            lost_font::strings(&op)
+                .iter()
+                .for_each(|text| codes.add(text));
+            Ok(())
+        });
+        self.lost_codes = Some(codes.are_characters());
     }
 
     /// Look for words spread over cells, once an array may hold one.
@@ -5546,6 +5724,7 @@ impl<'doc> TextExtractor<'doc> {
                     return Ok(());
                 }
                 self.look_for_columns(&op, content_stream);
+                self.look_for_codes(&op, content_stream);
                 self.execute_operator(op)
             })?
         } else {
@@ -5554,6 +5733,7 @@ impl<'doc> TextExtractor<'doc> {
                     return Ok(());
                 }
                 self.look_for_columns(&op, content_stream);
+                self.look_for_codes(&op, content_stream);
                 self.execute_operator(op)
             })?
         };
@@ -6228,11 +6408,14 @@ impl<'doc> TextExtractor<'doc> {
                 span.bbox.y += up.get(*line).copied().unwrap_or(0.0);
             }
         }
+        if let Some(rc) = raised.get().filter(|_| !base_of.is_empty()) {
+            rc.follow(&snapshot, &mut base_of);
+        }
+        if let Some(told) = &mut self.raised {
+            told.complete(&mut base_of, n);
+        }
         if base_of.is_empty() {
             return Vec::new();
-        }
-        if let Some(rc) = raised.get() {
-            rc.follow(&snapshot, &mut base_of);
         }
         scripts::set(&mut self.spans, &base_of)
     }
@@ -6486,7 +6669,8 @@ impl<'doc> TextExtractor<'doc> {
         // Each place with the one before it of the same string. A string has the
         // number of its places and the last of them.
         let mut places: Vec<(f32, f32, usize)> = Vec::with_capacity(old_len);
-        let mut seen_content: HashMap<&str, (usize, usize)> = HashMap::with_capacity(old_len);
+        let mut seen_content: crate::QuickMap<&str, (usize, usize)> =
+            HashMap::with_capacity_and_hasher(old_len, Default::default());
 
         let mut geometric_skips = 0;
         let mut content_skips = 0;
@@ -6867,6 +7051,26 @@ impl<'doc> TextExtractor<'doc> {
         self.spans = joined;
     }
 
+    /// The hidden text over a scan has its words as they are read, but some programs write the letters as
+    /// they are painted, from the left. The spelling of the page tells: letters that only end words begin
+    /// them there. Its runs are put in order like those of any painted line then.
+    fn turn_hidden_layer(&mut self) {
+        /// So many words tell, and so many times as many as those that say the opposite.
+        const WORDS: usize = 3;
+        let kept = |span: &TextSpan| span.is_invisible && span.rtl_keep_order;
+        let words = self.spans.iter().filter(|span| kept(span));
+        let words = words.map(|span| crate::text::bidi::last_letters(&span.text));
+        let (first, last) = words.fold((0, 0), |sum, n| (sum.0 + n.0, sum.1 + n.1));
+        if first < WORDS || first < WORDS * last {
+            return;
+        }
+        for span in self.spans.iter_mut().filter(|span| kept(span)) {
+            span.rtl_painted = Painted::of(&span.text, &[]);
+            span.text = crate::text::bidi::logical_run(&span.text, &[]);
+            span.rtl_keep_order = false;
+        }
+    }
+
     /// Contextual Arabic may occur after the first use of the face. Do
     /// this in page scope, before the spans lose their original indices.
     fn resolve_arabic_forms(&mut self) {
@@ -7126,7 +7330,8 @@ impl<'doc> TextExtractor<'doc> {
             return None;
         }
         let mut sorted = gaps.to_vec();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        // A gap is no number between two places that are too far away to be one.
+        sorted.sort_by(f32::total_cmp);
         // Return the LOWEST cluster border, not the widest jump: walking the
         // sorted gaps from the bottom, the first jump that leaves the intra-word
         // cluster for a real word gap. A qualifying border needs
@@ -7488,18 +7693,28 @@ impl<'doc> TextExtractor<'doc> {
             // A change of resource within a stream still separates runs,
             // even when the font cache shares equivalent dictionaries.
             // Across streams the same alias carries no such information.
-            let same_face = match (font, &self.span_fonts[span.sequence]) {
+            let next_font = self.span_fonts[span.sequence].as_ref();
+            let same_face = match (font, next_font) {
                 (Some(a), Some(b)) => {
                     a.is(b)
                         && (current.mcid_scope != span.mcid_scope
                             || current.font_name == span.font_name)
+                        || old_fonts::are_one(a, b)
                 }
                 (None, None) => current.font_name == span.font_name,
                 _ => false,
             };
+            // Fields of a row stand apart by several blanks. An outline that makes some of them
+            // bold does not part the run, or the row would be a line of text.
+            let fields = current.text.ends_with("  ") || span.text.starts_with("  ");
+            let weight = match (current.font_weight, span.font_weight) {
+                (first, next) if first == next || span.text.trim().is_empty() => first,
+                (_, next) if current.text.trim().is_empty() => next,
+                _ => FontWeight::Normal,
+            };
             let is_same_font = same_face
                 && (current.font_size - span.font_size).abs() < 0.01
-                && current.font_weight == span.font_weight
+                && (current.font_weight == span.font_weight || fields)
                 && current.is_italic == span.is_italic;
 
             // MCID identity: per ISO 32000-1:2008 §14.6, two adjacent
@@ -7574,7 +7789,8 @@ impl<'doc> TextExtractor<'doc> {
                 && !crosses_cjk_boundary
                 && prev_tail_char.is_some_and(|c| c.is_alphabetic())
                 && curr_head_char.is_some_and(|c| c.is_alphabetic())
-                && (known.count == 1 || letters.count == 1);
+                && (known.count == 1 || letters.count == 1)
+                && old_fonts::code(font) == old_fonts::code(next_font);
 
             // Small-caps / drop-cap glue: same base font and same
             // weight/italic flags but different font_size, adjacent
@@ -8009,6 +8225,10 @@ impl<'doc> TextExtractor<'doc> {
                     current.font_name = span.font_name.clone();
                     current.font_weight = span.font_weight;
                     current.is_italic = span.is_italic;
+                }
+
+                if is_same_font {
+                    current.font_weight = weight;
                 }
 
                 log::trace!(
@@ -8514,22 +8734,34 @@ impl<'doc> TextExtractor<'doc> {
     }
 
     /// Modified by DocTwill: some programs turn the page upside down and set the letters
-    /// upright again by a negative size and a negative scale. While a text operator works,
-    /// both are positive here and the lines of text space count the other way, which paints
-    /// the same letters at the same places (ISO 32000-1, 9.4.4): every rule that measures by
-    /// the size of the letters needs the one that they have on the page.
+    /// upright again by a negative size and a negative scale, or by a negative size alone
+    /// where the page has half a turn. While a text operator works, both are positive here
+    /// and text space counts the other way, which paints the same letters at the same places
+    /// (ISO 32000-1, 9.4.4): every rule that measures by the size of the letters needs the
+    /// one that they have on the page.
     fn execute_operator(&mut self, op: Operator) -> Result<()> {
+        if self.state_stack.current().font.is_none() {
+            self.stand_in(&op)?;
+        }
         let state = self.state_stack.current();
-        if state.font_size >= 0.0 || state.horizontal_scaling >= 0.0 {
+        if state.font_size >= 0.0 || state.horizontal_scaling == 0.0 {
             return self.carry_out(op);
         }
+        let is_mirrored = state.horizontal_scaling < 0.0;
+        let along = |x: f32| if is_mirrored { x } else { -x };
         let op = match op {
             Operator::Tm { a, b, c, d, e, f } => {
-                let (c, d) = (-c, -d);
+                let (a, b, c, d) = (along(a), along(b), -c, -d);
                 Operator::Tm { a, b, c, d, e, f }
             }
-            Operator::Td { tx, ty } => Operator::Td { tx, ty: -ty },
-            Operator::TD { tx, ty } => Operator::TD { tx, ty: -ty },
+            Operator::Td { tx, ty } => Operator::Td {
+                tx: along(tx),
+                ty: -ty,
+            },
+            Operator::TD { tx, ty } => Operator::TD {
+                tx: along(tx),
+                ty: -ty,
+            },
             Operator::DoubleQuote {
                 word_space,
                 char_space,
@@ -8545,10 +8777,28 @@ impl<'doc> TextExtractor<'doc> {
             | Operator::Quote { .. } => op,
             _ => return self.carry_out(op),
         };
-        self.state_stack.current_mut().turn_text_space();
+        self.state_stack.current_mut().turn_text_space(is_mirrored);
         let done = self.carry_out(op);
-        self.state_stack.current_mut().turn_text_space();
+        self.state_stack.current_mut().turn_text_space(is_mirrored);
         done
+    }
+
+    /// Added by DocTwill: a font without letters takes the place of one that is not there, if the
+    /// codes of a string are the numbers of its glyphs.
+    fn stand_in(&mut self, op: &Operator) -> Result<()> {
+        let numbers = lost_font::numbers(lost_font::strings(op).into_iter());
+        let name = self.state_stack.current().font_name.clone();
+        let (true, Some(name), Some(doc)) = (numbers, name, self.document) else {
+            return Ok(());
+        };
+        self.flush_tj_span_buffer()?;
+        let characters = self.lost_codes.unwrap_or(false);
+        if let Ok(font) = lost_font::stand_in(&name, characters, doc) {
+            let font = Arc::new(font);
+            self.state_stack.current_mut().font = Some(Arc::clone(&font).into());
+            self.fonts.insert(name, font);
+        }
+        Ok(())
     }
 
     fn carry_out(&mut self, op: Operator) -> Result<()> {
@@ -8558,7 +8808,6 @@ impl<'doc> TextExtractor<'doc> {
                 // Names belong to a resource dictionary (§7.8.3). Even at
                 // the same size and under the same name, Tf in a form may
                 // replace the inherited font and its decoding tables.
-                let state = self.state_stack.current();
                 let selected = self.fonts.get(&font).or_else(|| {
                     self.font_fallbacks += 1;
                     self.parent_fonts
@@ -8566,23 +8815,7 @@ impl<'doc> TextExtractor<'doc> {
                         .rev()
                         .find_map(|outer| outer.get(&font))
                 });
-                // Modified by DocTwill: the size that the letters have.
-                let scale = selected.as_ref().map_or(1.0, |font| font.letter_scale());
-                let size = size * scale;
-                let same_font = match (&state.font, &selected) {
-                    (Some(old), Some(new)) => old.is(new),
-                    (None, None) => true,
-                    _ => false,
-                };
-                if !same_font || state.font_name.as_ref() != Some(&font) || state.font_size != size
-                {
-                    self.flush_tj_span_buffer()?;
-                    let state = self.state_stack.current_mut();
-                    state.text_wmode = selected.as_ref().map_or(0, |f| f.wmode);
-                    state.font = selected;
-                    state.font_name = Some(font);
-                    state.font_size = size;
-                }
+                self.set_font(selected, font, size)?;
             }
 
             // Text positioning operators
@@ -9254,8 +9487,16 @@ impl<'doc> TextExtractor<'doc> {
                 }
                 self.state_stack.current_mut().render_mode = render;
             }
+            // Modified by DocTwill: the edges of the letters make them bold, or fill a sign or leave it empty.
+            Operator::SetLineWidth { width } => {
+                let state = self.state_stack.current();
+                if matches!(state.render_mode, 1 | 2 | 5 | 6) && state.line_width != width {
+                    self.flush_tj_span_buffer()?;
+                }
+                self.state_stack.current_mut().line_width = width;
+            }
             Operator::SetExtGState { dict_name } => {
-                if let Some((fill, stroke)) = self.opacity(&dict_name) {
+                if let Some((fill, stroke, font)) = self.look(&dict_name) {
                     let previous = self.state_stack.current();
                     if fill.is_some_and(|a| (a == 0.) != (previous.fill_alpha == 0.))
                         || stroke.is_some_and(|a| (a == 0.) != (previous.stroke_alpha == 0.))
@@ -9268,6 +9509,10 @@ impl<'doc> TextExtractor<'doc> {
                     }
                     if let Some(alpha) = stroke {
                         state.stroke_alpha = alpha;
+                    }
+                    if let Some((font, size)) = font {
+                        let font = self.font_of_state(font);
+                        self.set_font(font, dict_name, size)?;
                     }
                 }
             }
@@ -9960,12 +10205,16 @@ impl<'doc> TextExtractor<'doc> {
                 // order, tree-scope ActualText suppression,
                 // table-cell membership).
                 self.flush_tj_span_buffer()?;
+                if self.marked_content_stack.len() >= OPEN_MARKS {
+                    self.deeper_marks += 1;
+                    return Ok(());
+                }
                 if tag == "ReversedChars" {
                     self.saw_reversed_chars = true;
                 }
                 // BMC doesn't have properties, but the tag can indicate artifacts
                 let is_artifact = tag == "Artifact";
-                self.marked_content_stack.push(MarkedContentContext {
+                self.open_sequence(MarkedContentContext {
                     tag: tag.clone(),
                     is_artifact,
                     artifact_type: None, // No artifact classification; None for backward compatibility
@@ -9975,9 +10224,8 @@ impl<'doc> TextExtractor<'doc> {
                     expansion: None,          // BMC doesn't have expansion
                     is_excluded_layer: false, // BMC cannot carry OCG properties
                     own_mcid: None,           // BMC carries no MCID
+                    inside: Inside::default(),
                 });
-                self.update_artifact_state();
-                self.update_layer_state();
 
                 if is_artifact {
                     log::debug!("Entered /Artifact marked content (BMC, no subtype)");
@@ -9988,6 +10236,10 @@ impl<'doc> TextExtractor<'doc> {
                 // See `BeginMarkedContent` for the rationale; same
                 // reasoning applies to BDC.
                 self.flush_tj_span_buffer()?;
+                if self.marked_content_stack.len() >= OPEN_MARKS {
+                    self.deeper_marks += 1;
+                    return Ok(());
+                }
                 // BDC can have properties including MCID, artifact indicators, ActualText, and expansion
                 // Properties can be an inline dictionary or a name referencing /Properties resource
                 let mut actual_text = None;
@@ -10047,7 +10299,7 @@ impl<'doc> TextExtractor<'doc> {
 
                 // Check if this is an artifact (per PDF Spec Section 14.6)
                 let is_artifact = tag == "Artifact";
-                self.marked_content_stack.push(MarkedContentContext {
+                self.open_sequence(MarkedContentContext {
                     tag: tag.clone(),
                     is_artifact,
                     artifact_type: artifact_type.clone(),
@@ -10057,9 +10309,8 @@ impl<'doc> TextExtractor<'doc> {
                     expansion,
                     is_excluded_layer,
                     own_mcid,
+                    inside: Inside::default(),
                 });
-                self.update_artifact_state();
-                self.update_layer_state();
 
                 if is_artifact {
                     if let Some(ref atype) = artifact_type {
@@ -10083,16 +10334,16 @@ impl<'doc> TextExtractor<'doc> {
                 // attribute to its enclosing scope. Blanking
                 // `current_mcid` here would orphan that `Tj`'s span
                 // (MAJOR-1 regression #...).
+                if self.deeper_marks > 0 {
+                    self.deeper_marks -= 1;
+                    return Ok(());
+                }
                 if !self.marked_content_stack.is_empty() {
                     self.marked_content_stack.pop();
                     self.update_artifact_state();
                     self.update_layer_state();
                 }
-                let restored = self
-                    .marked_content_stack
-                    .iter()
-                    .rev()
-                    .find_map(|ctx| ctx.own_mcid);
+                let restored = self.inside().mcid;
                 if let Some(prev) = self.current_mcid {
                     log::debug!(
                         "Exited marked content with MCID: {} -> restoring to {:?}",
@@ -10281,10 +10532,7 @@ impl<'doc> TextExtractor<'doc> {
             && !self.is_content_suppressed()
             && self.pending_clip.is_none()
             && !self.complex_path
-            && self
-                .marked_content_stack
-                .iter()
-                .all(|ctx| ctx.actual_text.is_none());
+            && self.inside().actual_text.is_none();
         let mcid = self.current_mcid;
         let artifact = self.current_artifact_type();
         let taken = text_state(self.state_stack.current());
@@ -10736,10 +10984,10 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Get the current artifact type from the marked content stack.
     fn current_artifact_type(&self) -> Option<ArtifactType> {
-        self.marked_content_stack
-            .iter()
-            .rev()
-            .find_map(|ctx| ctx.artifact_type.clone())
+        let ctx = self
+            .marked_content_stack
+            .get(self.inside().artifact_type?)?;
+        ctx.artifact_type.clone()
     }
 
     /// When a run carries strong negative character spacing (`Tc <= -0.15 * Tfs`),
@@ -10794,10 +11042,7 @@ impl<'doc> TextExtractor<'doc> {
             .unwrap_or_else(|| "Unknown".to_string());
 
         let seq = self.span_fonts.len();
-        let in_reversed_chars = self
-            .marked_content_stack
-            .iter()
-            .any(|ctx| ctx.tag == "ReversedChars");
+        let in_reversed_chars = self.inside().reversed_chars;
         let (text, rtl_draw_logical, still_visual) = buffer.take_text(
             &mut self.arabic_runs,
             &mut self.arabic_proofs,
@@ -11548,11 +11793,7 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         // Step 4: Determine font weight
-        let font_weight = if state.font.as_ref().is_some_and(|f| f.is_bold()) {
-            FontWeight::Bold
-        } else {
-            FontWeight::Normal
-        };
+        let font_weight = weight_of(state, cluster[0].font_size);
 
         // Determine if italic
         let is_italic = state
@@ -11592,7 +11833,7 @@ impl<'doc> TextExtractor<'doc> {
             char_widths: vec![],
             char_x_offsets: Vec::new(),
             heading_level: None,
-            rotation_degrees: run_rotation(&state.text_matrix, &state.ctm),
+            rotation_degrees: run_rotation(&glyph_matrix(state), &state.ctm),
             wmode: state.text_wmode,
             text_rise: if state.font_size > 0.0 {
                 state.text_rise / state.font_size
@@ -11605,7 +11846,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_place: None,
             rtl_glyphs: None,
             blank_before: None,
-            mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
+            mirrored: run_is_mirrored(&state.ctm.multiply(&glyph_matrix(state))),
             page_rotation_applied: 0,
             is_invisible: state.render_mode == 3
                 || state
@@ -11845,7 +12086,9 @@ impl<'doc> TextExtractor<'doc> {
         }
     }
 
-    fn opacity(&self, name: &str) -> Option<(Option<f32>, Option<f32>)> {
+    /// Modified by DocTwill: the opacity that a graphics state sets, and its font with the size.
+    #[allow(clippy::type_complexity)]
+    fn look(&self, name: &str) -> Option<(Option<f32>, Option<f32>, Option<(ObjectRef, f32)>)> {
         let resources = self.resource(self.resources.as_ref()?)?;
         let states = self.resource(resources.as_dict()?.get("ExtGState")?)?;
         let state = self.resource(states.as_dict()?.get(name)?)?;
@@ -11856,8 +12099,43 @@ impl<'doc> TextExtractor<'doc> {
                 .map(|a| a as f32)
                 .or_else(|| value.as_integer().map(|a| a as f32))
         };
-        let pair = (alpha("ca"), alpha("CA"));
-        (pair.0.is_some() || pair.1.is_some()).then_some(pair)
+        let font = state.as_dict()?.get("Font");
+        let font = font.and_then(|font| of_state(&*self.resource(font)?));
+        let look = (alpha("ca"), alpha("CA"), font);
+        (look.0.is_some() || look.1.is_some() || font.is_some()).then_some(look)
+    }
+
+    /// Modified by DocTwill: a page can use the state for each of its lines.
+    fn font_of_state(&mut self, id: ObjectRef) -> Option<PageFont> {
+        if let Some(known) = self.state_fonts.get(&id) {
+            return known.clone();
+        }
+        let mut loaded = TextExtractor::new();
+        let found = self.document?.load_fonts(&listed(id), &mut loaded);
+        let found = found.ok().and_then(|()| loaded.fonts.get(""));
+        self.state_fonts.insert(id, found.clone());
+        found
+    }
+
+    /// Modified by DocTwill: the work of `Tf`, which a graphics state can do too.
+    fn set_font(&mut self, font: Option<PageFont>, name: String, size: f32) -> Result<()> {
+        // The size that the letters have.
+        let size = size * font.as_ref().map_or(1.0, |font| font.letter_scale());
+        let state = self.state_stack.current();
+        let same_font = match (&state.font, &font) {
+            (Some(old), Some(new)) => old.is(new),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_font || state.font_name.as_ref() != Some(&name) || state.font_size != size {
+            self.flush_tj_span_buffer()?;
+            let state = self.state_stack.current_mut();
+            state.text_wmode = font.as_ref().map_or(0, |f| f.wmode);
+            state.font = font;
+            state.font_name = Some(name);
+            state.font_size = size;
+        }
+        Ok(())
     }
 
     fn can_paint(&self, bounds: Rect) -> bool {
@@ -12270,7 +12548,7 @@ impl<'doc> TextExtractor<'doc> {
             char_widths: vec![space_width],
             char_x_offsets: Vec::new(),
             heading_level: None,
-            rotation_degrees: run_rotation(&state.text_matrix, &state.ctm),
+            rotation_degrees: run_rotation(&glyph_matrix(state), &state.ctm),
             wmode: state.text_wmode,
             text_rise: if state.font_size > 0.0 {
                 state.text_rise / state.font_size
@@ -12283,7 +12561,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_place: None,
             rtl_glyphs: None,
             blank_before: None,
-            mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
+            mirrored: run_is_mirrored(&state.ctm.multiply(&glyph_matrix(state))),
             page_rotation_applied: 0,
             is_invisible: state.render_mode == 3,
         };
@@ -12718,10 +12996,7 @@ impl<'doc> TextExtractor<'doc> {
                 }
 
                 let seq = self.span_fonts.len();
-                let in_reversed_chars = self
-                    .marked_content_stack
-                    .iter()
-                    .any(|ctx| ctx.tag == "ReversedChars");
+                let in_reversed_chars = self.inside().reversed_chars;
                 let (text, rtl_draw_logical, still_visual) = buffer.take_text(
                     &mut self.arabic_runs,
                     &mut self.arabic_proofs,

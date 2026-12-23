@@ -5,19 +5,26 @@ mod table;
 mod text;
 mod unstyled;
 use super::Plan;
+use crate::mac_pages;
+use crate::office::fields;
 use crate::services::Session;
 use above::Head;
 use doctwill_core::{
-    Builder, Error, Kind, Limits, Result, Source, invalid, marks, scripts::Script,
+    Builder, Error, Kind, Limits, Result, Source, invalid, marks,
+    scripts::{self, Script},
 };
 use doctwill_renderers::shows;
 use std::{collections::HashSet, ops::Range, rc::Rc};
 use table::{Edge, MAX_COLUMNS, Shape, Table};
-use text::{Font, Look, Run, charset, decode, prose, sign, target, titled, words, words_of};
+use text::{
+    Font, Look, Run, charset, decode, prose, settle, sign, target, titled, words, words_of,
+};
 use unstyled::{Lines, Pieces, Shown};
 
 /// Groups inside of each other. Word writes about twenty.
 const MAX_DEPTH: usize = 10_000;
+/// How deep fields can lie in the code of a button or an equation that shows their results.
+const MAX_INNER: usize = 8;
 /// Tables inside of each other, the same limit as for other markup.
 const MAX_TABLES: usize = 24;
 /// Entries of the table of colors. Word writes a few dozen.
@@ -173,10 +180,30 @@ enum Part {
     /// The lines above a page, or below it
     Margin {
         above: bool,
+        pages: Pages,
     },
     Frame,
     /// The table syntax survived, but the shape text destination did not.
     RecoveredTable,
+}
+
+/// The pages of a section that a header or a footer is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Pages {
+    /// All, or those on the right
+    Most,
+    Left,
+    First,
+}
+
+/// A header or a footer that only some pages show.
+struct Side {
+    above: bool,
+    pages: Pages,
+    /// The number of its section
+    section: usize,
+    /// Its blocks among those above and below all pages
+    blocks: Range<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -186,6 +213,8 @@ struct State {
     both: Place,
     look: Look,
     shown: Shown,
+    /// How far the text is moved up, in half points
+    shift: i32,
     /// Explicit direct or character-style `\v` / `\v0` override on this group.
     char_hidden: Option<bool>,
     font: i32,
@@ -224,6 +253,8 @@ struct ShapeProps {
     gtext: Option<String>,
     gtext_off: bool,
     has_textbox: bool,
+    /// What somebody wrote about it.
+    words: Option<String>,
 }
 
 impl ShapeProps {
@@ -236,6 +267,15 @@ impl ShapeProps {
 #[derive(Default)]
 struct Field {
     instruction: String,
+    /// Its code without what is hidden and with what the fields in it show, and where the first of them
+    /// stands.
+    code: String,
+    inner: Option<usize>,
+    /// The same of its result, for a field in the code of another one.
+    result: Option<String>,
+    /// How deep the fields lie whose results are in these texts.
+    depth: usize,
+    veiled: bool,
     place: Place,
     shown: bool,
     /// The state of a check box or the chosen entry of a list.
@@ -263,6 +303,7 @@ struct PictureBuf {
     metafile: bool,
     cut: bool,
     hidden: bool,
+    words: Option<String>,
 }
 
 enum Block {
@@ -272,6 +313,8 @@ enum Block {
     Picture {
         bytes: Vec<u8>,
         cut: bool,
+        /// What somebody wrote about it. Only its sign has these words.
+        words: Option<String>,
     },
     Text {
         text: String,
@@ -381,6 +424,14 @@ struct Reader<'a> {
     math: Vec<Math>,
     margins: Vec<Block>,
     heads: Vec<Head>,
+    sides: Vec<Side>,
+    /// The document has other headers on the left than on the right.
+    facing: bool,
+    /// Whether each section has another header on its first page, and the one that is being read
+    first_pages: Vec<bool>,
+    first_page: bool,
+    /// Nothing was said yet about the section that is being read.
+    new_section: bool,
     title: String,
     /// The table of colors, and the entry of it that is being read.
     colors: Vec<Option<[u8; 3]>>,
@@ -418,6 +469,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
             both: Place::Body,
             look: Look::default(),
             shown: Shown::default(),
+            shift: 0,
             char_hidden: None,
             font: -1,
             skip: 1,
@@ -464,6 +516,11 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         math: Vec::new(),
         margins: vec![],
         heads: vec![],
+        sides: vec![],
+        facing: false,
+        first_pages: vec![],
+        first_page: false,
+        new_section: true,
         title: String::new(),
         colors: vec![],
         color: None,
@@ -471,7 +528,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         picture: None,
         property: (String::new(), String::new()),
         shape_props: vec![],
-        reading: session.ocr(),
+        reading: session.media(),
         metafiles: !session.ocr()
             && (memchr::memmem::find(bytes, b"emfblip").is_some()
                 || memchr::memmem::find(bytes, b"wmetafile").is_some()),
@@ -516,7 +573,11 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         blocks
     });
     let mut seen = HashSet::new();
+    let idle = reader.idle();
     let mut margins: Vec<_> = reader.margins.into_iter().map(Some).collect();
+    for blocks in idle {
+        margins[blocks].fill_with(|| None);
+    }
     let mut body = above::join(
         body.unwrap_or_default(),
         &mut margins,
@@ -538,7 +599,10 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         let mut cut = HashSet::new();
         for part in &parts {
             for block in part {
-                if let Block::Picture { bytes, cut: true } = block {
+                if let Block::Picture {
+                    bytes, cut: true, ..
+                } = block
+                {
                     cut.insert(doctwill_core::sha256(bytes));
                 }
             }
@@ -554,7 +618,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
     }
     // With OCR its pictures were read, and their readings say what they gave.
     if reader.pictures
-        && !reader.reading
+        && !session.ocr()
         && !had_hidden
         && crate::without_text::silent(&out.doc.content)
     {
@@ -584,8 +648,8 @@ fn same(text: &str) -> String {
 /// Whether a word says what nothing here reads: borders, widths and margins of cells, fonts of other
 /// scripts, languages, spaces, editing sessions. In files from Word these are two of three words, so
 /// their first letters tell them before they are compared with all others.
-fn idle(word: &str) -> bool {
-    let Some((first, rest)) = word.as_bytes().split_first() else {
+fn idle(word: &[u8]) -> bool {
+    let Some((first, rest)) = word.split_first() else {
         return false;
     };
     let has = |start: &[u8]| rest.starts_with(start);
@@ -617,6 +681,11 @@ fn heading_of(level: u8, text: &str) -> String {
     marks::own(&("#".repeat(level.into()) + " ")) + &text.replace('\n', " ")
 }
 
+/// What somebody wrote about a picture, unless a program did.
+fn described(text: &str) -> Option<String> {
+    crate::office::pictures::written(text).then(|| text.to_owned())
+}
+
 /// A label that counts, as it stands before its text. The bullet of the second level in Word is the
 /// letter o of a font like Courier New.
 fn counted(label: &str) -> Option<String> {
@@ -627,22 +696,24 @@ fn counted(label: &str) -> Option<String> {
 fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result<()> {
     // The depth of the list entry above.
     let mut above: Option<usize> = None;
-    for block in blocks {
+    let mut blocks = blocks.into_iter().peekable();
+    while let Some(block) = blocks.next() {
         let (text, level, entry) = match block {
             Block::Table(plan) => {
                 plan.emit(out, None)?;
                 above = None;
                 continue;
             }
-            Block::Picture { bytes, .. } => {
+            Block::Picture { bytes, words, .. } => {
                 let source = Source::Element {
                     element: out.doc.blocks.len() + 1,
                 };
-                if session.ocr() {
-                    crate::media::embedded(out, session, source, &bytes)?;
-                } else {
-                    crate::media::drawn(out, session, source, &bytes)?;
+                if session.media() {
+                    session.handed.words = words;
+                    crate::media::embedded(out, session, source.clone(), &bytes)?;
+                    session.handed.words = None;
                 }
+                crate::media::drawn(out, session, source, &bytes)?;
                 above = None;
                 continue;
             }
@@ -657,9 +728,18 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
         }
         // An entry deeper than one level below the one above would read as code.
         let depth = entry.map(|depth| depth.min(above.map_or(0, |above| above + 1)));
+        let is_entry = |block: &Block| matches!(block, Block::Text { entry: Some(_), .. });
+        let beside = above.is_some() || blocks.peek().is_some_and(is_entry);
         above = depth;
         let start = out.start_block()?;
-        let text = marks::own(&"    ".repeat(depth.unwrap_or(0))) + &text;
+        let mut lead = "    ".repeat(depth.unwrap_or(0));
+        // Viewers know no other label than a number, and let such lines run together. One that stands
+        // alone is like the number of an article, as in Word files.
+        let label = marks::leading(&text).filter(|_| depth.is_some() && beside);
+        if label.is_some_and(|label| label != "- " && !crate::office::is_marker(label)) {
+            lead += "- ";
+        }
+        let text = marks::own(&lead) + &text;
         let kind = if level.is_some() {
             Kind::Heading
         } else {
@@ -688,7 +768,16 @@ impl Reader<'_> {
                 }
                 b'\\' => self.control()?,
                 b'\r' | b'\n' | 0 => {}
-                _ => self.byte(byte),
+                _ => {
+                    let rest = &self.bytes[self.at - 1..];
+                    let end = memchr::memchr3(b'{', b'}', b'\\', rest);
+                    let signs = &rest[..end.unwrap_or(rest.len())];
+                    self.at += signs.len() - 1;
+                    // Ends of lines and zeros say nothing wherever they stand.
+                    for line in signs.split(|byte| matches!(byte, b'\r' | b'\n' | 0)) {
+                        self.signs(line);
+                    }
+                }
             }
         }
         let complete = self.stack.is_empty();
@@ -737,10 +826,14 @@ impl Reader<'_> {
                         flow.frames.truncate(start);
                         dropped_frames = true;
                     }
-                } else if shape.cropped || shape.zero_box() {
+                } else {
+                    let gone = shape.cropped || shape.zero_box();
                     for block in &mut flow.frames[start..] {
-                        if let Block::Picture { cut, .. } = block {
-                            *cut = true;
+                        if let Block::Picture { cut, words, .. } = block {
+                            *cut |= gone;
+                            if words.is_none() {
+                                words.clone_from(&shape.words);
+                            }
                         }
                     }
                 }
@@ -800,6 +893,8 @@ impl Reader<'_> {
                         }
                     } else if is_crop && val.parse::<i64>() != Ok(0) {
                         pic.cut = true;
+                    } else if name == "wzDescription" {
+                        pic.words = described(val);
                     }
                 } else if name == "fHidden" {
                     hides = val.parse::<i64>().is_ok_and(|value| value != 0);
@@ -809,6 +904,10 @@ impl Reader<'_> {
                 } else if is_crop && val.parse::<i64>() != Ok(0) {
                     if let Some(shape) = self.shape_props.last_mut() {
                         shape.cropped = true;
+                    }
+                } else if name == "wzDescription" {
+                    if let Some(shape) = self.shape_props.last_mut() {
+                        shape.words = described(val);
                     }
                 } else if name == "fGtext" {
                     if val.parse::<i64>().is_ok_and(|value| value == 0)
@@ -845,6 +944,7 @@ impl Reader<'_> {
                     self.flow().frames.push(Block::Picture {
                         bytes: pic.bytes,
                         cut: pic.cut,
+                        words: pic.words,
                     });
                 }
             }
@@ -904,10 +1004,10 @@ impl Reader<'_> {
                     let digit = |i: usize| rest.get(i).and_then(|c| char::from(*c).to_digit(16));
                     if let (Some(a), Some(b)) = (digit(1), digit(2)) {
                         self.at += 2;
-                        self.byte((a * 16 + b) as u8);
+                        self.signs(&[(a * 16 + b) as u8]);
                     }
                 }
-                b'\\' | b'{' | b'}' => self.byte(first),
+                b'\\' | b'{' | b'}' => self.signs(&[first]),
                 b'~' => self.sign(" "),
                 b'_' => self.sign("-"),
                 b'\r' | b'\n' if self.state.place == Place::Body => {
@@ -933,7 +1033,7 @@ impl Reader<'_> {
             .take_while(|c| c.is_ascii_alphabetic())
             .take(32)
             .count();
-        let word = std::str::from_utf8(&rest[..length]).map_err(invalid)?;
+        let word = &rest[..length];
         let minus = usize::from(rest.get(length) == Some(&b'-'));
         let digits = rest[length + minus..]
             .iter()
@@ -954,6 +1054,15 @@ impl Reader<'_> {
             end += 1;
         }
         self.at += end;
+        // Two of three words end here. They only end the text before them.
+        let usual = !self.starred && self.flat.depth == 0 && self.state.place != Place::Alternate;
+        if usual && idle(word) {
+            self.flush();
+            self.shadow = 0;
+            self.high = None;
+            return Ok(());
+        }
+        let word = std::str::from_utf8(word).map_err(invalid)?;
         let number = number.map(|n| n.clamp(i32::MIN.into(), i32::MAX.into()) as i32);
         let start = self.at - end - 1;
         let first = self.bytes[..start]
@@ -965,40 +1074,41 @@ impl Reader<'_> {
     }
 
     /// One byte of text.
-    fn byte(&mut self, byte: u8) {
+    /// Signs that stand for themselves.
+    fn signs(&mut self, signs: &[u8]) {
         if self.flat.skip.is_some() || self.state.place == Place::Picture && self.flat.concealed() {
             return;
         }
-        if self.shadow > 0 {
-            self.shadow -= 1;
-            return;
-        }
-        if matches!(self.state.place, Place::Omitted | Place::Concealed) {
-            self.omitted_text |= !byte.is_ascii_whitespace();
-            return;
-        }
-        if self.state.place == Place::Picture {
-            // Two hexadecimal digits a byte, up to the media limit.
-            let room = self.limits.max_media_bytes;
-            if let Some(pic) = self.picture.as_mut()
-                && (self.reading || pic.metafile)
-                && let Some(digit) = (byte as char).to_digit(16)
-            {
-                match pic.half.take() {
-                    Some(high) if pic.bytes.len() < room => {
-                        pic.bytes.push(high << 4 | digit as u8);
+        // Those for old readers behind a sign in Unicode.
+        let shadow = self.shadow.min(signs.len());
+        self.shadow -= shadow;
+        let signs = &signs[shadow..];
+        match self.state.place {
+            Place::Omitted | Place::Concealed => {
+                self.omitted_text |= !signs.iter().all(u8::is_ascii_whitespace);
+            }
+            Place::Picture => {
+                // Two hexadecimal digits a byte, up to the media limit.
+                let room = self.limits.max_media_bytes;
+                let reading = self.reading;
+                let Some(pic) = self.picture.as_mut().filter(|pic| reading || pic.metafile) else {
+                    return;
+                };
+                let digits = signs
+                    .iter()
+                    .filter_map(|sign| char::from(*sign).to_digit(16));
+                for digit in digits {
+                    match pic.half.take() {
+                        Some(high) if pic.bytes.len() < room => {
+                            pic.bytes.push(high << 4 | digit as u8);
+                        }
+                        Some(_) => {}
+                        None => pic.half = Some(digit as u8),
                     }
-                    Some(_) => {}
-                    None => pic.half = Some(digit as u8),
                 }
             }
-            return;
-        }
-        if !matches!(
-            self.state.place,
-            Place::Skip | Place::Alternate | Place::Shape | Place::Info | Place::Property
-        ) {
-            self.raw.push(byte);
+            Place::Skip | Place::Alternate | Place::Shape | Place::Info | Place::Property => {}
+            _ => self.raw.extend_from_slice(signs),
         }
     }
 
@@ -1017,7 +1127,14 @@ impl Reader<'_> {
         if self.raw.is_empty() {
             return;
         }
-        let raw = std::mem::take(&mut self.raw);
+        let mut raw = std::mem::take(&mut self.raw);
+        self.text(&raw);
+        // The next text takes the same room.
+        raw.clear();
+        self.raw = raw;
+    }
+
+    fn text(&mut self, raw: &[u8]) {
         self.high = None;
         let font = match self.state.place {
             Place::Fonts => self.fonts.get(&self.entry.id),
@@ -1030,18 +1147,17 @@ impl Reader<'_> {
             return self.put(&text);
         }
         if raw.is_ascii() {
-            let text = String::from_utf8(raw).unwrap_or_default();
-            return self.put(&text);
+            return self.put(std::str::from_utf8(raw).unwrap_or_default());
         }
         let page = font.and_then(|font| font.page).unwrap_or(self.page);
-        let (mut text, problem) = decode(page, &raw);
+        let (mut text, problem) = decode(page, raw);
         // The associated-font controls loch and hich explicitly mark
         // single-byte text. If a double-byte font cannot decode the
         // bytes, retain the file's ANSI text and report the contradiction.
         if problem.is_some()
             && self.state.single_byte
-            && matches!(page, 932 | 936 | 949 | 950 | 1361)
-            && let (fallback, None) = decode(self.page, &raw)
+            && (matches!(page, 932 | 936 | 949 | 950 | 1361) || mac_pages::wide(page).is_some())
+            && let (fallback, None) = decode(self.page, raw)
         {
             text = fallback;
         }
@@ -1061,7 +1177,9 @@ impl Reader<'_> {
         if self.flat.skip.is_some() {
             return;
         }
-        let State { look, shown, .. } = self.state;
+        let State {
+            look, shown, shift, ..
+        } = self.state;
         match self.state.place {
             Place::Omitted | Place::Concealed => self.omitted_text |= !text.trim().is_empty(),
             _ if self.flat.concealed()
@@ -1088,6 +1206,15 @@ impl Reader<'_> {
                 if let Some(field) = self.fields.last_mut() {
                     field.shown = true;
                 }
+                let size = i32::try_from(shown.size).unwrap_or(i32::MAX);
+                let look = match shift {
+                    0 => look,
+                    _ if look.script.is_some() => look,
+                    _ => Look {
+                        moved: scripts::moved(shift, size),
+                        ..look
+                    },
+                };
                 let flow = self.flow();
                 flow.pieces.add(text.len(), Some(shown));
                 match flow.runs.last_mut() {
@@ -1104,6 +1231,15 @@ impl Reader<'_> {
             Place::Instruction => {
                 if let Some(field) = self.fields.last_mut() {
                     field.instruction.push_str(text);
+                    if look.hidden || look.deleted {
+                        field.veiled |= !text.trim().is_empty();
+                    } else {
+                        field
+                            .result
+                            .as_mut()
+                            .unwrap_or(&mut field.code)
+                            .push_str(text);
+                    }
                 }
             }
             Place::Form => {
@@ -1369,7 +1505,7 @@ impl Reader<'_> {
             }
             self.enter(Part::RecoveredTable);
         }
-        if !starred && idle(word) || self.destination(word) {
+        if self.destination(word) {
             return Ok(());
         }
         if self.state.place == Place::Styles && word == "cs" {
@@ -1529,6 +1665,8 @@ impl Reader<'_> {
             (_, "super") => self.state.look.script = on.then_some(Script::Raised),
             (_, "sub") => self.state.look.script = on.then_some(Script::Lowered),
             (_, "nosupersub") => self.state.look.script = None,
+            (_, "up") => self.state.shift = number.unwrap_or(6),
+            (_, "dn") => self.state.shift = number.unwrap_or(6).saturating_neg(),
             (_, "plain") => {
                 // The link of a field result is no character format.
                 self.state.char_hidden = None;
@@ -1540,6 +1678,7 @@ impl Reader<'_> {
                     ..Look::default()
                 };
                 self.state.shown = Shown::default();
+                self.state.shift = 0;
                 self.state.font = self.font;
                 self.state.single_byte = false;
             }
@@ -1587,6 +1726,16 @@ impl Reader<'_> {
                     self.author.clear();
                 }
                 self.paragraph(self.depth())?;
+                if word == "sect" && self.flows.len() == 1 {
+                    self.first_pages.push(self.first_page);
+                    self.new_section = true;
+                }
+            }
+            "facingp" => self.facing = true,
+            "titlepg" => (self.first_page, self.new_section) = (true, false),
+            // Word also writes this behind a field, and inside of a header, where it says less.
+            "sectd" if self.new_section && self.flows.len() == 1 => {
+                (self.first_page, self.new_section) = (false, false);
             }
             "cell" => self.cell(1)?,
             "nestcell" => self.cell(self.depth().max(2))?,
@@ -1658,10 +1807,14 @@ impl Reader<'_> {
             // readers, in `nonshppict`, is left out below, and so is a
             // picture in hidden (`\v`) or deleted text.
             "shppict" if self.reading || self.metafiles => return true,
+            // A picture that floats beside the text is a property of its shape.
             "pict"
                 if (self.reading || self.metafiles)
                     && self.picture.is_none()
-                    && matches!(place, Place::Body | Place::Shape)
+                    && (matches!(place, Place::Body | Place::Shape)
+                        || self.reading
+                            && place == Place::Value
+                            && self.property.0.trim() == "pib")
                     && !self.state.look.hidden
                     && !self.state.look.deleted =>
             {
@@ -1806,7 +1959,12 @@ impl Reader<'_> {
             | "footerf" => {
                 if body {
                     let above = word.starts_with("header");
-                    self.enter(Part::Margin { above });
+                    let pages = match word.as_bytes().last() {
+                        Some(b'l') => Pages::Left,
+                        Some(b'f') => Pages::First,
+                        _ => Pages::Most,
+                    };
+                    self.enter(Part::Margin { above, pages });
                 } else {
                     self.state.place = Place::Skip;
                 }
@@ -1837,6 +1995,12 @@ impl Reader<'_> {
             }
             "field" => {
                 self.state.end = End::Field;
+                if place == Place::Instruction
+                    && let Some(outer) = self.fields.last_mut()
+                    && outer.result.is_none()
+                {
+                    outer.inner.get_or_insert(outer.code.len());
+                }
                 self.fields.push(Field {
                     place,
                     ..Field::default()
@@ -1865,6 +2029,8 @@ impl Reader<'_> {
                         Some(links.len() - 1)
                     });
                     self.state.look.link = link.or(self.state.look.link);
+                } else {
+                    field.result.get_or_insert_default();
                 }
                 field.place
             }
@@ -1971,6 +2137,7 @@ impl Reader<'_> {
             ..Look::default()
         };
         self.state.shown = Shown::default();
+        self.state.shift = 0;
         self.state.char_hidden = None;
         self.state.paragraph = Paragraph::default();
         self.state.nested = false;
@@ -2016,11 +2183,24 @@ impl Reader<'_> {
                     self.comments.append(&mut blocks);
                 }
             }
-            Part::Margin { above } => {
+            Part::Margin { above, pages } => {
                 let start = self.margins.len();
                 self.margins.append(&mut blocks);
                 let blocks = start..self.margins.len();
-                if !above || self.flows.len() > 1 {
+                let shows = match pages {
+                    Pages::Most => true,
+                    Pages::Left => self.facing,
+                    Pages::First => self.first_page,
+                };
+                if pages != Pages::Most {
+                    self.sides.push(Side {
+                        above,
+                        pages,
+                        section: self.first_pages.len(),
+                        blocks: blocks.clone(),
+                    });
+                }
+                if !above || !shows || self.flows.len() > 1 {
                     return Ok(());
                 }
                 // The names above a table do not name the rows of a section with another header, which
@@ -2054,6 +2234,40 @@ impl Reader<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The headers and footers that no page shows, by their blocks. Those for the left need a document with
+    /// `\facingp`, and those for the first page a section with `\titlepg`: their own one, or one behind
+    /// it that has none of its own.
+    fn idle(&mut self) -> Vec<Range<usize>> {
+        self.first_pages.push(self.first_page);
+        // The next section with a first page of its own, from each one on.
+        let mut next = vec![usize::MAX; self.first_pages.len() + 1];
+        for section in (0..self.first_pages.len()).rev() {
+            next[section] = if self.first_pages[section] {
+                section
+            } else {
+                next[section + 1]
+            };
+        }
+        // Where the next header and footer for a first page stand.
+        let mut ends = [usize::MAX; 2];
+        let mut idle = Vec::new();
+        for side in self.sides.iter().rev() {
+            let shows = match side.pages {
+                Pages::Most => true,
+                Pages::Left => self.facing,
+                Pages::First => {
+                    let end = &mut ends[usize::from(side.above)];
+                    let end = std::mem::replace(end, side.section);
+                    next[side.section] < end
+                }
+            };
+            if !shows {
+                idle.push(side.blocks.clone());
+            }
+        }
+        idle
     }
 
     /// Show what a field without a result stands for.
@@ -2096,6 +2310,31 @@ impl Reader<'_> {
                     }
                     _ => String::new(),
                 }
+            }
+            _ if !field.shown => {
+                // The text of buttons and equations stands in their code.
+                let shown = match (field.result, field.inner) {
+                    (Some(result), _) if !result.trim().is_empty() => Some(result),
+                    (_, Some(inner)) => fields::format_outer_field(&field.code, inner),
+                    _ => fields::format_visible_field(&field.code, true),
+                };
+                if field.place == Place::Instruction {
+                    // It is part of the text of a button or an equation around this one.
+                    if let Some(outer) = self.fields.last_mut() {
+                        outer.veiled |= field.veiled;
+                        outer.depth = outer.depth.max(field.depth + 1);
+                        if let Some(shown) = shown.filter(|_| field.depth < MAX_INNER) {
+                            let into = outer.result.as_mut().unwrap_or(&mut outer.code);
+                            into.push_str(&shown);
+                        }
+                    }
+                    return;
+                }
+                let Some(shown) = shown else {
+                    return;
+                };
+                self.hidden += usize::from(field.veiled);
+                shown
             }
             _ => return,
         };
@@ -2197,14 +2436,18 @@ impl Reader<'_> {
         let flow = self.flows.last_mut().expect("the body is always open");
         // The line above or below a page is no heading.
         let heading = heading.filter(|_| !flow.margin);
-        let runs = std::mem::take(&mut flow.runs);
+        let mut runs = std::mem::take(&mut flow.runs);
+        settle(&mut runs);
         let mut pieces = std::mem::take(&mut flow.pieces);
         let label = std::mem::take(&mut flow.label);
         let numbered = std::mem::take(&mut flow.numbered);
         let label = label.trim();
         let full = Error::Limit("max_output_bytes", self.limits.max_output_bytes);
         let text = match heading {
-            _ if depth > 0 => Some(words_of(&runs)),
+            _ if depth > 0 && runs.iter().all(|run| run.look.link.is_none()) => {
+                Some(words_of(&runs))
+            }
+            _ if depth > 0 => titled(&runs, &self.links, self.room),
             Some(_) => titled(&runs, &self.links, self.room),
             None => prose(&runs, &self.links, self.room),
         };
@@ -2323,7 +2566,11 @@ mod tests {
             let mut before = "";
             for (at, piece) in line.split('"').enumerate() {
                 if at % 2 == 1 && !before.ends_with('b') {
-                    assert!(!super::idle(piece), "{piece} is read: {}", line.trim());
+                    assert!(
+                        !super::idle(piece.as_bytes()),
+                        "{piece} is read: {}",
+                        line.trim()
+                    );
                     read += 1;
                 }
                 before = piece;

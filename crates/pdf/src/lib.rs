@@ -45,6 +45,7 @@ pub mod encryption;
 mod error;
 pub mod extractors;
 pub mod fonts;
+pub mod formulas;
 mod functions;
 pub mod geometry;
 pub mod layout;
@@ -57,18 +58,20 @@ mod parser;
 
 pub mod pipeline;
 pub mod rendering;
+mod replacement;
 pub mod structure;
 mod text;
 mod unseen;
 pub mod xref;
 mod xref_reconstruction;
-pub use cache::NumberMap;
-pub use document::{BandRuns, PdfDocument};
+pub use cache::{NumberMap, QuickMap, QuickSet};
+pub use document::{BandRuns, PdfDocument, Traces, TurnedLines};
 pub use error::{Error, Result};
 pub use fonts::global_cache::set_global_font_cache_capacity;
+pub use outline::Bookmark;
 pub use text::emphasis;
 pub use text::rtl_columns::reads_from_right;
-pub use unseen::{ShownForm, ShownPage};
+pub use unseen::{ShownForm, ShownPage, TOLD_FONT};
 
 pub(crate) mod utils {
     //! Internal utility functions for the library.

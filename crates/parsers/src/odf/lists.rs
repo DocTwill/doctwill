@@ -362,6 +362,16 @@ impl<'a> Lists<'a> {
         }
     }
 
+    /// Whether the entries of a level of a list with this style show a mark or a number.
+    pub fn marked(&self, style: Option<&'a str>, level: usize) -> bool {
+        let style = style.and_then(|name| self.style(name));
+        let at = level.min(LEVELS - 1);
+        match style.as_deref() {
+            Some(style) if style[at].is_some() => written(style, at, &Counts::default()).is_some(),
+            _ => true,
+        }
+    }
+
     /// The number of a heading.
     pub fn heading(&self, node: Element<'a>, at: usize) -> Option<Cow<'static, str>> {
         let style = self.outline.as_deref()?;
@@ -450,6 +460,30 @@ pub(super) fn outline<'a>(content: &str, common: &'a str) -> Option<&'a str> {
 pub(super) fn unlisted(common: &str) -> bool {
     let mut names = common.split(":list-style-name=").skip(1);
     names.any(|name| name.starts_with("\"\"") || name.starts_with("''"))
+}
+
+/// The outermost list around a paragraph
+pub(super) fn outermost(node: Element<'_>) -> Option<Element<'_>> {
+    let around = std::iter::successors(node.parent(), |node| node.parent());
+    let around =
+        around.take_while(|node| matches!(tag(*node), "list" | "list-item" | "list-header"));
+    around.filter(|node| tag(*node) == "list").last()
+}
+
+/// Whether a list has one entry with text, and no other list stands right beside it. Slides write each
+/// change of style as a list of its own.
+pub(super) fn is_alone<'a>(list: Element<'a>) -> bool {
+    let says = |node: &Element<'a>| {
+        let text = node.descendants().filter_map(|node| node.text());
+        tag(*node) == "list-item" && text.into_iter().any(|text| !text.trim().is_empty())
+    };
+    let is_list = |node: Option<Element<'a>>| node.is_some_and(|node| tag(node) == "list");
+    let elements = |next: fn(&Element<'a>) -> Option<Element<'a>>| {
+        std::iter::successors(next(&list), next).find(|node| node.is_element())
+    };
+    list.descendants().filter(says).nth(1).is_none()
+        && !is_list(elements(|node| node.prev_sibling()))
+        && !is_list(elements(|node| node.next_sibling()))
 }
 
 /// What a list or an entry holds, and where each part of it stands.

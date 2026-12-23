@@ -1,5 +1,5 @@
 //! Character-budgeted spans of rendered text. Each chunk can be located in the original document.
-use doctwill_core::{Document, Error, Format, Kind, Result, Source};
+use doctwill_core::{Document, Error, Format, Kind, Result, Source, scripts};
 use serde::Serialize;
 use std::collections::HashSet;
 mod grid;
@@ -135,6 +135,53 @@ fn heading(doc: &Document, index: usize) -> &str {
     text.trim_start_matches('#').trim()
 }
 
+/// The end of the last word or line in the second half of `text[..end]`, with the blank or the mark
+/// behind it. The mark of a cell is `<br>`, which is not cut in two.
+fn word_end(text: &str, end: usize) -> Option<usize> {
+    let word = text[..end].rfind([' ', '\n']).map(|at| at + 1);
+    let line = text[..text.floor_char_boundary(end + 3)].rfind("<br>");
+    let line = line.map(|at| if at + 4 <= end { at + 4 } else { at });
+    word.max(line).filter(|at| *at > end / 2 + 1)
+}
+
+/// Where to cut a text that has formulas between dollar signs: before the one that would be cut in two.
+/// An amount opens none: a blank stands before the next dollar sign, or a digit behind it.
+fn before_formula(text: &str, cut: usize) -> usize {
+    let mut at = 0;
+    while let Some(start) = text[at..cut].find('$').map(|found| at + found) {
+        let sign = if text[start..].starts_with("$$") {
+            "$$"
+        } else {
+            "$"
+        };
+        let inner = &text[start + sign.len()..];
+        let length = inner.find(sign).filter(|length| {
+            let (formula, rest) = (&inner[..*length], &inner[length + sign.len()..]);
+            let edges =
+                formula.starts_with(char::is_whitespace) || formula.ends_with(char::is_whitespace);
+            sign == "$$"
+                || !(edges
+                    || formula.contains('\n')
+                    || rest.starts_with(|c: char| c.is_ascii_digit()))
+        });
+        let Some(length) = length else {
+            at = start + sign.len();
+            if at >= cut {
+                break;
+            }
+            continue;
+        };
+        at = start + length + 2 * sign.len();
+        if at > cut {
+            return if start > 0 { start } else { cut };
+        }
+        if at == cut {
+            break;
+        }
+    }
+    cut
+}
+
 pub fn passages(
     doc: &Document,
     max_chars: usize,
@@ -151,6 +198,8 @@ pub fn passages(
         Format::Md | Format::Txt => index::Written::Markdown,
         _ => index::Written::Plain,
     };
+    // Whether the text has formulas as LaTeX.
+    let latex = doc.metadata.fields.contains_key("math");
     let mut result: Vec<Passage> = Vec::new();
     let mut headings: Vec<(u8, &str)> = vec![];
     let mut boundary = 0usize;
@@ -261,7 +310,9 @@ pub fn passages(
         // Prose is read later, together with its neighbours.
         let read = |piece: &str| match block.kind {
             Kind::Table | Kind::TableHeader | Kind::TableRow => Some(index::plain_rows(piece)),
-            Kind::Code | Kind::Record => Some(piece.into()),
+            Kind::Code => Some(piece.into()),
+            // A tag in a record is what the file says, but `²` is a raised 2 there as anywhere else.
+            Kind::Record => Some(scripts::typed_signs(piece).into()),
             Kind::Heading if piece.len() == size => {
                 Some(index::prose(piece.trim_start_matches('#').trim(), written).into())
             }
@@ -286,11 +337,11 @@ pub fn passages(
                 .char_indices()
                 .nth(max_chars)
                 .map_or(text.len(), |(at, _)| at);
-            if cut < text.len()
-                && let Some(pos) = text[..cut].rfind([' ', '\n'])
-                && pos > cut / 2
-            {
-                cut = pos + 1;
+            if cut < text.len() {
+                cut = word_end(text, cut).unwrap_or(cut);
+                if latex {
+                    cut = before_formula(text, cut);
+                }
             }
             let (part, rest) = text.split_at(cut);
             let mut parts = index::Parts::default();

@@ -11,8 +11,7 @@ mod wmf;
 mod words;
 pub(crate) use words::Words;
 
-use super::{Page, le16, le32, vector};
-use crate::office_cut::Crop;
+use super::{Page, Stand, le16, le32, vector};
 use doctwill_core::{Error, Limits, Result, invalid};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -245,8 +244,13 @@ struct Drawing<'a> {
     unread: usize,
     /// The size of the drawing in its pixels.
     frame: Point,
-    /// A clip does not simply hold the whole drawing.
+    /// Something may not show, and nobody can tell what: a crop, or a clip that cannot be read.
     doubt: bool,
+    /// A clip does not simply hold the whole drawing, and whether one cuts off a part of what a brush fills.
+    clipped: bool,
+    cuts: bool,
+    /// The shapes that a brush fills.
+    filled: usize,
     /// The width of the widest line, in pixels, while the words are gathered.
     widest: f32,
     /// Lines from this width on are followed too, because they can hide letters.
@@ -284,6 +288,9 @@ impl<'a> Drawing<'a> {
             unread: 0,
             frame: Point::zero(),
             doubt: false,
+            clipped: false,
+            cuts: false,
+            filled: 0,
             widest: 0.,
             broad: None,
         }
@@ -712,12 +719,12 @@ pub(super) fn words<'a>(
     bytes: &'a [u8],
     limits: &Limits,
     enhanced: bool,
-    crop: Option<Crop>,
+    stand: Stand,
 ) -> Result<Drawn<'a>> {
     if enhanced {
-        emf::words(bytes, limits, crop)
+        emf::words(bytes, limits, stand)
     } else {
-        wmf::words(bytes, limits, crop).map(Drawn::Records)
+        wmf::words(bytes, limits, stand).map(Drawn::Records)
     }
 }
 
@@ -769,10 +776,10 @@ impl Drawing<'_> {
     /// Gather the runs of text while the records are walked once. A crop is a clip that no
     /// record takes back. It is measured on the `frame` of the drawing, so without one it may
     /// hide any part.
-    fn gather(&mut self, size: Point, crop: Option<Crop>, frame: bool) {
+    fn gather(&mut self, size: Point, stand: Stand, frame: bool) {
         self.frame = size;
         let mut shown = size;
-        if let Some([left, top, right, bottom]) = crop {
+        if let Some([left, top, right, bottom]) = stand.crop {
             self.doubt = true;
             let part = [
                 left * size.x,
@@ -784,7 +791,7 @@ impl Drawing<'_> {
             self.dc.meta = sight::Sight::only(some.then_some((part, true)));
             shown = Point::from_xy(part[2] - part[0], part[3] - part[1]);
         }
-        self.scene = Some(sight::Scene::sized(shown));
+        self.scene = Some(sight::Scene::new(shown, stand.dark));
     }
     /// The words that the walk gathered. A record that could not be read ends
     /// the drawing there, and the words before it are kept.
@@ -798,18 +805,21 @@ impl Drawing<'_> {
         };
         let scene = self.scene.take().unwrap_or_default();
         let (pieces, hidden, whole) = scene.settle(self.budget);
-        // An equation without one of its runs is another one.
-        let fits = match whole && self.unread == 0 && !cut {
+        // An equation without one of its runs is another one, and so is a number without a sign.
+        let whole = whole && self.unread == 0 && !cut;
+        let fits = match whole {
             true => words::fits(&pieces),
             false => Vec::new(),
         };
         Ok(Words {
             fits,
-            lines: words::lines(pieces),
+            lines: words::lines(pieces, whole),
             unread: self.unread,
             cut,
             hidden,
-            doubt: self.doubt,
+            doubt: self.doubt || self.cuts,
+            clipped: self.clipped,
+            filled: self.filled,
         })
     }
     /// A run of text and where it stands, when the words are gathered. It counts only when it
@@ -962,6 +972,7 @@ impl Drawing<'_> {
             along,
             length: body.length,
             height: size,
+            exact: stored.is_some(),
         };
         // Of a run that is cut, the words that stand inside still show. A run that is read from
         // right to left does not say which those are.

@@ -134,8 +134,9 @@ def test_a_column_without_a_text_gives_its_name_to_no_other(tmp_path):
     rows += [["Police", 2, 2, 4, 8], [], [], ["Arts"], ["Music", 5, 4, None, 9], ["Dance", 6, 4, None, 10]]
     rows = [row + [None] * (5 - len(row)) for row in rows]
     path.write_bytes(document("ods", rows, [(2, 1, 1, 5), (7, 1, 1, 5)]))
-    (_, packet) = passages(path)
-    assert shown(packet["text"]) == (
+    # Both parts share a passage, with an empty line between them.
+    (packet,) = passages(path)
+    assert shown(packet["text"].rsplit("\n\n", 1)[1]) == (
         "| Subject | Talks | Work | Hours |",
         ["| Arts |", "| Music | 5 | 4 | 9 |", "| Dance | 6 | 4 | 10 |"],
     )

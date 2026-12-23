@@ -5,33 +5,36 @@
 //! text, links, source positions and other formatting are preserved.
 mod boxes;
 mod dense;
+mod eastern;
 mod forms;
 mod guesses;
 mod heads;
 mod levels;
+mod lighter;
 mod notes;
 mod old;
+mod old_lists;
+mod pale;
 mod pictures;
 mod raised;
 mod records;
 mod rows;
 mod scripts;
+mod styled;
 mod symbols;
+mod turns;
 
 use super::notes::Marks;
 use super::numbering::{CLOSE, OPEN};
-use crate::looks::Run;
-use doctwill_core::Builder;
+use super::unstyled::Old;
+use doctwill_core::{Builder, Error, Result};
 use office_oxide::{
     DocumentIR,
     cfb::CfbReader,
     ir::{Element, HeaderFooter, InlineContent, List, Paragraph, Section, TextSpan},
 };
 use records::{Part, long, word};
-use std::{
-    collections::HashMap,
-    io::{Cursor, Write},
-};
+use std::io::{Cursor, Write};
 
 const CONFLICT: &str = "Hidden DOC text could not be fully removed. The text may contain words that Word does not show.";
 
@@ -41,7 +44,7 @@ pub(super) struct Labels {
     skipped: bool,
     pictures: pictures::Hidden,
     pages: dense::Pages,
-    text: Option<(Vec<u8>, records::Withheld)>,
+    text: Option<Private>,
     conflict: bool,
     even: bool,
     title_pages: Vec<bool>,
@@ -52,12 +55,38 @@ pub(super) struct Labels {
     boxes: boxes::Boxes,
     /// What the file says about each paragraph of the body with text, if that is known.
     said: Option<Vec<guesses::Said>>,
-    /// How the styles for each level of headings look.
-    heads: HashMap<u8, Run>,
+    looks: Option<heads::Looks>,
     /// The shared reader does not read the styles of the file.
     unread: bool,
+    /// The marks of such a file.
+    marks: old_lists::Marks,
     /// Walk the text even if the file needs nothing else from it.
     thorough: bool,
+    /// Leave out what the styles say about bold and italic letters.
+    plain: bool,
+    /// The pages on which that has changed something, as they were.
+    styled: Vec<lighter::Old>,
+    /// How many bytes the labels may take.
+    available: usize,
+    /// What left the text because the shared reader would take too long with it, or why it must not see
+    /// the file at all.
+    calmed: turns::Calmed,
+    letters: eastern::Turned,
+    limit: Option<Error>,
+}
+
+/// The stream with the text as the shared reader gets it.
+struct Private {
+    text: Vec<u8>,
+    /// The stream with the tables that belongs to it, if that is another one.
+    tables: Option<styled::Tables>,
+    withheld: records::Withheld,
+    /// Its changed pages, if only the pages of properties changed, and all where they stand.
+    lighter: Option<Vec<lighter::Change>>,
+    /// Letters look otherwise on them. If not, the finished document is the same without them.
+    styled: bool,
+    /// The pages with too many runs that are left in it.
+    pages: Option<dense::Pages>,
 }
 
 #[derive(Default)]
@@ -72,8 +101,16 @@ struct Story {
 }
 
 impl Labels {
-    pub(super) fn read(bytes: &[u8], mut available: usize) -> Self {
-        let mut labels = Self::default();
+    pub(super) fn read(bytes: &[u8], available: usize) -> Self {
+        Self::of(bytes, available, false)
+    }
+
+    fn of(bytes: &[u8], mut available: usize, plain: bool) -> Self {
+        let mut labels = Self {
+            plain,
+            available,
+            ..Self::default()
+        };
         if labels.collect(bytes, &mut available).is_none() {
             return Self {
                 pages: labels.pages,
@@ -81,7 +118,8 @@ impl Labels {
                 boxes: labels.boxes,
                 even: labels.even,
                 title_pages: labels.title_pages,
-                heads: labels.heads,
+                looks: labels.looks,
+                limit: labels.limit,
                 skipped: true,
                 ..Self::default()
             };
@@ -89,8 +127,11 @@ impl Labels {
         labels
     }
 
-    pub(super) fn heads(&mut self) -> HashMap<u8, Run> {
-        std::mem::take(&mut self.heads)
+    /// How the styles look, if they could be read.
+    pub(super) fn styles(&mut self) -> Option<Old> {
+        self.looks
+            .as_mut()
+            .map(|looks| std::mem::take(&mut looks.styles))
     }
 
     pub(super) fn even(&self) -> bool {
@@ -104,9 +145,14 @@ impl Labels {
         self.pictures.cut(doc)
     }
 
+    /// The pictures of shapes beside the text. The shared reader gives only those in its lines.
+    pub(super) fn floating(&self, bytes: &[u8]) -> Vec<Element> {
+        self.pictures.floating(bytes)
+    }
+
     fn collect(&mut self, bytes: &[u8], available: &mut usize) -> Option<()> {
         if old::flat(bytes) {
-            self.before_97(bytes.to_vec());
+            self.before_97(bytes.to_vec(), available);
             return Some(());
         }
         let Ok(mut file) = CfbReader::new(Cursor::new(bytes)) else {
@@ -115,7 +161,7 @@ impl Labels {
         let mut doc = file.open_stream("WordDocument").ok()?;
         let magic = word(&doc, 0)?;
         if old::wrote(magic) && word(&doc, 10)? & 0x100 == 0 {
-            self.before_97(doc);
+            self.before_97(doc, available);
             return Some(());
         }
         if magic != 0xa5ec || word(&doc, 10)? & 0x100 != 0 {
@@ -126,15 +172,30 @@ impl Labels {
         let boxed = [0x64, 0x68].map(|at| long(&doc, at).unwrap_or(0)) != [0, 0];
         // Until the walk below has seen all of the text.
         self.boxes.unchecked = boxed;
-        let Ok(table) = file.open_stream(name) else {
+        let Ok(mut table) = file.open_stream(name) else {
             self.conflict = records::may_hide(&doc, &[]);
             return None;
         };
-        self.heads = heads::looks(&doc, &table).unwrap_or_default();
-        let settled = scripts::settle(&mut doc, &table).unwrap_or(false);
+        let looks = heads::Looks::read(&mut doc, &table);
+        let settled = looks.as_ref().is_some_and(|looks| looks.settled);
+        self.thorough |= looks.as_ref().is_some_and(heads::Looks::differ);
+        let settled = scripts::settle(&mut doc, &table).unwrap_or(false) | settled;
+        // Of the file as it is. The private copy can have others.
         self.pages = dense::Pages::read(&doc, &table, name).unwrap_or_default();
-        (self.even, self.title_pages) = records::margins(&doc, &table);
+        // In a damaged file, a page can hold records that belong to no run any more. They tell that
+        // something was hidden, and are gone when the page is written anew.
         let may_hide = records::may_hide(&doc, &table);
+        // A stream that breaks off takes no more pages at its end, and hidden words would stay.
+        let (whole, length) = (file.truncated_streams().is_empty(), table.len());
+        self.looks = looks;
+        if let Some(looks) = self.looks.as_mut()
+            && whole
+            && !self.plain
+        {
+            let weights = std::mem::take(&mut looks.weights);
+            self.styled = styled::settle(&mut doc, &mut table, weights).unwrap_or_default();
+        }
+        (self.even, self.title_pages) = records::margins(&doc, &table);
         let expanded = records::expand_visible_fields(&mut doc, &table) | settled;
         let mut notes = notes::Notes::read(&doc, &table).unwrap_or_default();
         let drawn = long(&doc, 0x22e).unwrap_or(0) != 0;
@@ -143,10 +204,11 @@ impl Labels {
             && !drawn
             && !boxed
             && !may_hide
+            && !pale::may_hold(&doc, &table)
             && notes.references.is_empty()
             && !self.thorough
         {
-            self.keep(doc, &table, Default::default(), expanded);
+            self.keep(doc, (&table, length), Default::default(), expanded);
             return Some(());
         }
         let mut lists = levels::Lists::from_table(&doc, &table);
@@ -220,77 +282,183 @@ impl Labels {
             self.conflict = withheld.conflict;
             notes.stand_in(&mut doc, &table);
             self.notes = notes;
-            self.keep(doc, &table, withheld, expanded);
+            self.keep(doc, (&table, length), withheld, expanded);
         } else {
             // One unreadable record stops the whole walk. Nothing was
             // withheld then, so do not stay silent about hidden words.
             self.conflict = may_hide;
+            if numbered || may_hide {
+                // The shared reader gets the file as it is.
+                if self.settle(turns::calm(&mut doc, &table, |_, _| ())) {
+                    self.limit = Some(turns::limit());
+                }
+            } else {
+                self.keep(doc, (&table, length), Default::default(), expanded);
+            }
             if numbered {
                 return None;
-            }
-            if !may_hide {
-                self.keep(doc, &table, Default::default(), expanded);
             }
         }
         Some(())
     }
 
-    /// The text of a file before Word 97, in the right language and without what Word hides.
-    fn before_97(&mut self, mut doc: Vec<u8>) {
+    /// The text of a file before Word 97, in the right language and without what Word hides, and the
+    /// marks of its lists.
+    fn before_97(&mut self, mut doc: Vec<u8>, available: &mut usize) {
+        let turned = eastern::turn(&mut doc);
         let language = records::word6_lid(&doc);
         if let Some(lid) = language {
             doc[6..8].copy_from_slice(&lid.to_le_bytes());
         }
         let expanded = old::expand(&mut doc);
         let withheld = old::conceal(&mut doc);
-        self.conflict = withheld.is_none() && old::may_hide(&doc);
+        let hides = || turned.hides.unwrap_or_else(|| old::may_hide(&doc));
+        self.conflict = withheld.is_none() && hides();
         let withheld = withheld.unwrap_or_default();
         self.unread = true;
-        let said = old::said(&mut doc).unwrap_or_default();
+        let said = old::said(&mut doc, &mut self.marks, available).unwrap_or_default();
         let said = said.iter();
         self.said = Some(
             said.map(|(props, first)| guesses::Said::of(props, *first))
                 .collect(),
         );
-        if language.is_some() || expanded || withheld.any {
-            self.text = Some((doc, withheld));
+        let calmer = self.settle(old::calm(&mut doc));
+        if language.is_some() || turned.any || expanded || withheld.any || calmer {
+            self.text = Some(Private {
+                text: doc,
+                tables: None,
+                withheld,
+                lighter: None,
+                styled: false,
+                pages: None,
+            });
         }
+        self.letters = turned;
     }
 
-    /// Keep the changed stream for `conceal`.
+    /// Keeps what `turns` says. Gives whether the text has changed.
+    fn settle(&mut self, calmed: Result<turns::Calmed>) -> bool {
+        match calmed {
+            Ok(calmed) => self.calmed = calmed,
+            Err(limit) => self.limit = Some(limit),
+        }
+        self.calmed.any()
+    }
+
+    /// Keep the changed stream for `conceal`. The other one had `length` bytes before.
     fn keep(
         &mut self,
         mut doc: Vec<u8>,
-        table: &[u8],
+        (table, length): (&[u8], usize),
         withheld: records::Withheld,
         expanded: bool,
     ) {
-        let symbols = symbols::Symbols::mark(&mut doc, table);
-        self.raised = raised::Raised::read(&doc, table).unwrap_or_default();
-        if withheld.any || expanded || symbols.is_some() || self.notes.stands() {
-            self.text = Some((doc, withheld));
+        let name = records::table_name(&doc).unwrap_or_default();
+        let left = |doc: &[u8]| dense::Pages::read(doc, table, name);
+        let tables = styled::Tables::of(name, length, table);
+        let mut kept = None;
+        let calmer = self.settle(turns::calm(&mut doc, table, |doc, places| {
+            kept = Some(raised::Kept::read(doc, table, places));
+        }));
+        let styled = std::mem::take(&mut self.styled);
+        if (calmer || tables.is_some() || !styled.is_empty()) && !self.pages.empty() {
+            self.pages = left(&doc).unwrap_or_default();
         }
+        let symbols = symbols::Symbols::mark(&mut doc, table);
+        let stand = self.notes.stand();
+        self.raised = raised::Raised::read(&doc, table, stand, kept);
+        let stands = self.notes.stands();
+        let needed = withheld.any || expanded || symbols.is_some() || stands || calmer;
+        let needed = needed || tables.is_some();
         self.symbols = symbols.unwrap_or_default();
+        let dense = !self.pages.empty();
+        let lighter = lighter::lighten(&mut doc, table, dense).unwrap_or_default();
+        let looks = tables.is_some() || !styled.is_empty();
+        if needed || looks || !lighter.is_empty() {
+            let pages = dense && !lighter.is_empty();
+            let pages = pages.then(|| left(&doc).unwrap_or_default());
+            let changed = || lighter::changes(&doc, styled.into_iter().chain(lighter));
+            let lighter = if needed { None } else { changed() };
+            self.text = Some(Private {
+                text: doc,
+                tables,
+                withheld,
+                lighter,
+                styled: looks,
+                pages,
+            });
+        }
     }
 
-    pub(super) fn conceal(&mut self, bytes: &mut Vec<u8>, out: &mut Builder) {
-        if let Some((text, withheld)) = self.text.take() {
-            let mut copy = bytes.clone();
+    /// Gives the shared reader its own copy of the file. An error if that would take it too long.
+    pub(super) fn conceal(&mut self, bytes: &mut Vec<u8>, out: &mut Builder) -> Result<()> {
+        if let Some(limit) = self.limit.take() {
+            return Err(limit);
+        }
+        if let Some(private) = self.text.take() {
+            let Private {
+                text,
+                tables,
+                withheld,
+                styled,
+                ..
+            } = private;
+            let put = private.lighter.map(|pages| {
+                // Where hardly any of a large file is text, the look for the pages costs more than they
+                // save.
+                (styled || bytes.len() / 16 <= text.len()) && lighter::put(bytes, pages)
+            });
             let mut replace = || {
+                let mut copy = bytes.clone();
                 if old::flat(&text) {
-                    return copy.as_mut_slice().write_all(&text);
+                    copy.as_mut_slice().write_all(&text)?;
+                } else {
+                    let mut file = cfb::CompoundFile::open(Cursor::new(&mut copy))?;
+                    if let Some(tables) = &tables {
+                        tables.put(&mut file)?;
+                    }
+                    let mut stream = file.open_stream("/WordDocument")?;
+                    stream.write_all(&text)?;
+                    stream.flush()?;
+                    drop(stream);
+                    drop(file);
+                    if let Some(tables) = &tables
+                        && !tables.stand(&copy, &text)
+                    {
+                        return Err(std::io::Error::other("a damaged table of sectors"));
+                    }
                 }
-                let mut file = cfb::CompoundFile::open(Cursor::new(&mut copy))?;
-                let mut stream = file.open_stream("/WordDocument")?;
-                stream.write_all(&text)?;
-                stream.flush()
-            };
-            if replace().is_ok() {
                 *bytes = copy;
-                crate::visibility::left_out(out, "text", withheld.count);
-            } else {
-                self.conflict |= withheld.any;
-                self.boxes.fail_closed();
+                std::io::Result::Ok(())
+            };
+            let replaced = match put {
+                Some(true) => true,
+                Some(false) if !styled => false,
+                _ if replace().is_ok() => {
+                    crate::visibility::left_out(out, "text", withheld.count);
+                    self.calmed
+                        .links
+                        .take()
+                        .into_iter()
+                        .for_each(|said| out.warn(said));
+                    true
+                }
+                // The container is damaged. Without the looks of the styles, less of it has to change.
+                _ if styled => {
+                    *self = Self::of(bytes, self.available, true);
+                    return self.conceal(bytes, out);
+                }
+                _ if self.calmed.any() => return Err(turns::limit()),
+                _ => {
+                    self.conflict |= withheld.any;
+                    self.boxes.fail_closed();
+                    false
+                }
+            };
+            let said = self.letters.said(replaced);
+            said.into_iter().for_each(|said| out.warn(said.into()));
+            if let Some(left) = private.pages.filter(|_| replaced) {
+                self.pages = left;
             }
         }
         if self.conflict {
@@ -305,13 +473,17 @@ impl Labels {
             }
         }
         self.pictures.mask(bytes);
+        Ok(())
     }
 
     /// Gives the marks that the authors of the notes chose.
     pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder, bytes: &[u8]) -> Marks {
-        rows::level(ir, bytes);
+        rows::level(ir, bytes, self.unread);
         self.boxes.apply(ir, out);
         self.raised.mark(ir);
+        if let Some(said) = self.calmed.looks.take().filter(|_| !self.raised.whole()) {
+            out.warn(said);
+        }
         self.symbols.show(ir);
         if let Some(said) = crate::symbol_fonts::left_out(&self.symbols.unknown) {
             out.warn(said);
@@ -320,7 +492,8 @@ impl Labels {
         self.pictures.strip(ir, out);
         let marks = self.notes.place(ir);
         self.raised.show(ir);
-        guesses::correct(ir, self.unread, || {
+        let looks = self.looks.take().unwrap_or_default();
+        guesses::correct(ir, self.unread, &looks, || {
             self.said.take().or_else(|| {
                 let mut again = Self {
                     thorough: true,
@@ -354,6 +527,11 @@ impl Labels {
             }
         }
         let mut skipped = self.skipped;
+        if self.unread {
+            let body = Part::Body as usize;
+            skipped |= self.marks.skipped;
+            self.parts[body] = self.marks.story(slots[body].visible.len());
+        }
         for (i, (story, slots)) in self.parts.into_iter().zip(slots).enumerate() {
             // Boxes may be reordered by anchor. Header stories are
             // redistributed across sections. Neither has a stable ordinal.
@@ -367,6 +545,9 @@ impl Labels {
             out.warn(
                 "Some automatic DOC list labels could not be determined and were omitted.".into(),
             );
+        }
+        if self.unread {
+            old_lists::gather(ir);
         }
         let ([notes, comments], conflict) = self.notes.withhold(ir);
         crate::visibility::left_out(out, "notes", notes);
@@ -480,6 +661,8 @@ impl Story {
 
 struct Slot<'a> {
     content: &'a mut Vec<InlineContent>,
+    /// The style of a paragraph. A heading has none.
+    style: Option<&'a mut Option<String>>,
     list: bool,
     label: Option<String>,
 }
@@ -491,12 +674,22 @@ struct Slots<'a> {
 }
 
 impl<'a> Slots<'a> {
-    fn paragraph(&mut self, content: &'a mut Vec<InlineContent>, list: bool) {
+    fn paragraph(&mut self, p: &'a mut Paragraph, list: bool) {
+        self.line(&mut p.content, Some(&mut p.style), list);
+    }
+
+    fn line(
+        &mut self,
+        content: &'a mut Vec<InlineContent>,
+        style: Option<&'a mut Option<String>>,
+        list: bool,
+    ) {
         let shown = content
             .iter()
             .any(|item| matches!(item, InlineContent::Text(span) if !span.text.trim().is_empty()));
         let slot = Slot {
             content,
+            style,
             list,
             label: None,
         };
@@ -511,8 +704,8 @@ impl<'a> Slots<'a> {
         for element in elements {
             match element {
                 Element::List(list) => self.list(list),
-                Element::Paragraph(p) => self.paragraph(&mut p.content, false),
-                Element::Heading(h) => self.paragraph(&mut h.content, false),
+                Element::Paragraph(p) => self.paragraph(p, false),
+                Element::Heading(h) => self.line(&mut h.content, None, false),
                 Element::Table(table) => {
                     for row in &mut table.rows {
                         for cell in &mut row.cells {
@@ -533,7 +726,7 @@ impl<'a> Slots<'a> {
                 item.content.push(Element::Paragraph(Paragraph::default()));
             }
             if let Some(Element::Paragraph(p)) = item.content.first_mut() {
-                self.paragraph(&mut p.content, true);
+                self.paragraph(p, true);
             }
             if let Some(nested) = &mut item.nested {
                 self.list(nested);

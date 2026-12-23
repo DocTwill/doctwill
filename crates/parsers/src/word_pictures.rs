@@ -6,9 +6,13 @@
 //! it, so that nothing reads, extracts or describes them. Deleted and
 //! moved-away runs are left to the shared reader, which never reads them, and
 //! are not hidden content.
-use crate::{media_files::MEDIA, office::xml::Tags};
+use crate::{
+    media_files::{MEDIA, names},
+    office::xml::Tags,
+    tree::Node,
+};
+use memchr::memmem;
 use quick_xml::events::{BytesStart, Event};
-use roxmltree::Node;
 use std::{
     cell::OnceCell,
     collections::HashMap,
@@ -38,7 +42,7 @@ impl Styles {
         // Without readable styles no style hides a run, and every picture stays.
         let sheet = crate::tree::text(package, "word/styles.xml").unwrap_or_default();
         Self {
-            sheet: match sheet.contains("vanish") {
+            sheet: match names(&sheet, &["vanish"]) {
                 true => sheet,
                 false => String::new(),
             },
@@ -87,7 +91,7 @@ impl Styles {
                 tag.is_some_and(|(_, tag)| tag.contains("basedOn"))
             })
         };
-        let look = self.sheet.match_indices("vanish").any(|(at, _)| {
+        let look = memmem::find_iter(self.sheet.as_bytes(), "vanish").any(|at| {
             let id = self.sheet[..at].rsplit_once("styleId=");
             let id = id.and_then(|(_, id)| id.get(1..)?.split(['"', '\'']).next());
             // The defaults of the document stand before the first style.
@@ -104,9 +108,10 @@ impl Styles {
 
 /// Where a part has `value` between quotation marks.
 fn places<'a>(part: &'a str, value: &'a str) -> impl Iterator<Item = usize> + 'a {
-    part.match_indices(value).map(|(at, _)| at).filter(|&at| {
-        part[..at].ends_with(['"', '\'']) && part[at + value.len()..].starts_with(['"', '\''])
-    })
+    let quote = |byte: Option<&u8>| matches!(byte, Some(b'"' | b'\''));
+    let bytes = part.as_bytes();
+    memmem::find_iter(bytes, value)
+        .filter(move |&at| at > 0 && quote(bytes.get(at - 1)) && quote(bytes.get(at + value.len())))
 }
 
 impl Known {
@@ -178,6 +183,7 @@ struct Open<'a> {
     pictures: usize,
     /// How many text-bearing shapes/diagrams the part had before the element began.
     shapes: usize,
+    marks: usize,
     cut: bool,
 }
 
@@ -279,7 +285,7 @@ pub(crate) fn hidden_media<R: Read + Seek>(package: &mut ZipArchive<R>, xml: &st
 
 /// Whether a part has a picture, media, or a shape with words. Nothing else is taken out.
 fn holds(xml: &str, media: bool) -> bool {
-    let any = |words: &[&str]| crate::media_files::names(xml, words);
+    let any = |words: &[&str]| names(xml, words);
     let more: &[&str] = match media {
         true => &MEDIA,
         false => &["relIds", "txbxContent", "textbox", "txBody"],
@@ -294,13 +300,15 @@ fn hidden_objects(
     shape_count: &mut usize,
     media: bool,
 ) -> Cuts {
-    let own = crate::media_files::names(xml, &["vanish", "hidden", "visibility"]);
+    let own = names(xml, &["vanish", "hidden", "visibility"]);
     if !own && !styles.hide_in(xml) {
         return Vec::new();
     }
     let mut reader = Tags::new(xml, true);
     let (mut open, mut edits): (Vec<Open<'_>>, Vec<_>) = (Vec::new(), Vec::new());
     let (mut pictures, mut shapes, mut holders) = (0usize, 0usize, 0usize);
+    // References to notes and comments in shapes. Nobody sees a note whose mark nobody sees.
+    let mut marks = 0usize;
     let (mut taken_pictures, mut taken_shapes) = (0usize, 0usize);
     let (mut textbox_depth, mut deleted_depth) = (0usize, 0usize);
     let mut in_t = false;
@@ -348,14 +356,12 @@ fn hidden_objects(
                 if element.cut {
                     let has_pic = pictures > element.pictures;
                     let has_shape = !media && shapes > element.shapes;
-                    if has_pic || has_shape {
+                    let has_mark = !media && marks > element.marks;
+                    if has_pic || has_shape || has_mark {
                         edits.push((element.start..end, String::new()));
                         if deleted_depth == 0 {
-                            if has_pic {
-                                taken_pictures += 1;
-                            } else {
-                                taken_shapes += 1;
-                            }
+                            taken_pictures += usize::from(has_pic);
+                            taken_shapes += usize::from(has_shape && !has_pic);
                         }
                     }
                 }
@@ -409,6 +415,11 @@ fn hidden_objects(
             "relIds" if !media && deleted_depth == 0 => shapes += 1,
             "txbxContent" | "textbox" | "txBody" if !empty => textbox_depth += 1,
             "del" | "moveFrom" if !empty => deleted_depth += 1,
+            "footnoteReference" | "endnoteReference" | "commentReference" if textbox_depth > 0 => {
+                marks += 1;
+            }
+            // A sign of a symbol font
+            "sym" if textbox_depth > 0 && deleted_depth == 0 => shapes += 1,
             "t" if !empty && textbox_depth > 0 => in_t = true,
             _ if media && MEDIA.contains(&name) => pictures += 1,
             "docPr" if says_hidden(tag) => {
@@ -478,6 +489,7 @@ fn hidden_objects(
                 start,
                 pictures,
                 shapes,
+                marks,
                 cut: own_cut,
             });
         }
