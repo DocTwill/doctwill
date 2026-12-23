@@ -10610,6 +10610,45 @@ impl PdfDocument {
         shown == told
     }
 
+    /// Let the blank behind the sign of an item end where the text of the item begins. In
+    /// fonts of signs a blank is as wide as a letter, and some programs draw it first, so that
+    /// the first letters lie on it.
+    ///
+    /// Added by DocTwill.
+    fn cut_blanks_under_text(spans: &mut [crate::layout::TextSpan]) {
+        let is_sign = |text: &str| {
+            let mut signs = text.chars();
+            let first = signs.next();
+            first.is_some_and(crate::pipeline::converters::list_sign) && signs.next().is_none()
+        };
+        for at in 0..spans.len() {
+            let run = &spans[at];
+            let [sign, blank] = run.char_widths[..] else {
+                continue;
+            };
+            let of_signs = |name: &str| crate::fonts::symbol_fonts::Font::in_pdf(name).is_some();
+            if !run.text.strip_suffix(' ').is_some_and(is_sign) || !of_signs(&run.font_name) {
+                continue;
+            }
+            let end = run.bbox.x + run.bbox.width * sign / (sign + blank);
+            let near = run.font_size / 10.0;
+            let is_on_it = |text: &&crate::layout::TextSpan| {
+                text.bbox.x > end - near
+                    && text.bbox.x < run.bbox.right() - near
+                    && (text.bbox.y - run.bbox.y).abs() < run.font_size / 2.0
+            };
+            // The text can stand higher than its sign, and before it then.
+            let beside = [at.checked_sub(1), Some(at + 1)].into_iter().flatten();
+            let Some(text) = beside.filter_map(|n| spans.get(n)).find(is_on_it) else {
+                continue;
+            };
+            let end = text.bbox.x.max(end);
+            let run = &mut spans[at];
+            run.bbox.width = end - run.bbox.x;
+            run.char_widths[1] = (run.bbox.width - sign).max(0.0);
+        }
+    }
+
     /// The marked sequence that a run stands in.
     ///
     /// Added by DocTwill.
@@ -12018,6 +12057,9 @@ impl PdfDocument {
                 span.text = Self::fix_digit_logicalnot_decimal(&span.text);
             }
         }
+
+        // Modified by DocTwill: the text of an item begins where its sign ends.
+        Self::cut_blanks_under_text(&mut spans);
 
         // Re-attach oversized lone leading capitals to their word before the
         // reading-order sort can strand them (drop-cap / table-title initials).
