@@ -13,6 +13,11 @@ are, with files made up to show them. They get no question, no answer and no nam
 of the work, and none of the sets A to E is blind. It uses no question of set F. Of the 600 files of set F, 104 are among
 the 19,442 and count in the sums of the closed half.
 
+**Which rules closed first.** *Written on 23 December 2026, 09:23.* Rules 14 and 16 to 19 were closed on 23 December at 09:22.
+Only then are the words of the five other readers counted by them on all public files, and those of 0.3.2 beside them,
+from the texts of the measurement of 0.3.2. No text of 0.3.3 exists yet. The other rules close before the tag, and
+nothing of 0.3.3 is scored before that.
+
 1. **The reader** is DocTwill 0.3.3 as people install it: the wheel on PyPI, tag v0.3.3. The commit is entered here when
    the tag is made, before the first score.
 2. **One version.** As before: every number of the public texts is 0.3.3's, and the way there from 0.3.2 stands only in the
@@ -163,7 +168,10 @@ the 19,442 and count in the sums of the closed half.
       each judged alone. A line of numbers alone, three at most, is one where every number stays the same or grows with
       the pages: a page number.
     - **What else falls under it.** The rule does not know what a line means. The column heads that a long table
-      repeats at the top of every page fall under it too, for every reader.
+      repeats at the top of every page fall under it too, for every reader. So do lines at the top or the foot that
+      differ only in their number, also where such a line is all that the page says, as on a row of tickets or badges:
+      a reader that gives only the first of them loses the others, and this count does not show it. *(The last sentence
+      was added on 23 December at 09:23, after the rule was closed. It explains the rule and changes nothing in it.)*
     - **A copy that nobody sees,** clipped, covered or invisible, is no copy: it stays among the words that nobody sees.
     - **Why an eighth.** In 900 of the public PDF files 56 % of the words between 2.5 and 5 % of the page's height come
       back at the same height on other pages; at 12.5 % it is 7 %, hardly more than further down the page. With a tenth
