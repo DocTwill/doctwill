@@ -5018,6 +5018,7 @@ impl FontInfo {
             .or_else(|| self.blank_for_width(char_code, width))
             .or_else(|| self.text_by_order(char_code, width))
             .map(|s| normalize_cjk_radical_forms(&s))
+            .map(one_hyphen)
             .map(|s| self.sign_drawn(char_code, s));
         if let Ok(mut memo) = self.type0_unicode_memo.lock() {
             memo.insert(key, result.clone());
@@ -5692,6 +5693,19 @@ fn normalize_cjk_radical_forms(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Added by DocTwill: a glyph is one sign, also where the file names it by all kinds
+/// of hyphen: `<41> <002D 00AD 2010 2011>`, as the printing system of a Mac writes it.
+fn one_hyphen(text: String) -> String {
+    let kinds: Vec<char> = text.chars().take(5).collect();
+    let hyphen = |c: &char| matches!(c, '-' | '\u{ad}' | '\u{2010}' | '\u{2011}');
+    let once = (1..kinds.len()).all(|n| !kinds[..n].contains(&kinds[n]));
+    if kinds.len() > 1 && once && kinds.iter().all(hyphen) {
+        "-".into()
+    } else {
+        text
+    }
 }
 
 pub(super) fn program_name(
