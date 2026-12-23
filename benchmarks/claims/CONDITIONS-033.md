@@ -1,8 +1,81 @@
 # Conditions of the measurement of the next version (0.3.3)
 
-The rules of [CONDITIONS-032.md](CONDITIONS-032.md) hold, with the changes below. Each change says when it was written
-and what was known then. Nothing here changes a number of 0.3.2.
+The rules of [CONDITIONS-032.md](CONDITIONS-032.md) hold, with the changes below. Where they say 0.3.2 they now mean
+0.3.3, but for their dated entries and results, which tell what was. Each change says when it was written and what was
+known then. Nothing here changes a number of 0.3.2.
 
+**What was known before.** *Rules 1 to 12 and 14 were written on 23 December 2026, between 08:00 and 08:30.* All results
+of 0.3.2 were final. Several unreleased states of the next version had been tried on known files, and this **rehearsal**
+goes on until the state from which 0.3.3 is made. It has two parts. The words of 19,442 of the 104,049 public files are
+counted, from the closed half in sums only. And the search, without a model, looks for the answers to the questions of the
+sets A to E in the passages of the new state. The sessions that change the reader learn from it which kinds of faults there
+are, with files made up to show them. They get no question, no answer and no name of a file. So the rehearsal chose part
+of the work, and none of the sets A to E is blind. It uses no question of set F. Of the 600 files of set F, 104 are among
+the 19,442 and count in the sums of the closed half.
+
+1. **The reader** is DocTwill 0.3.3 as people install it: the wheel on PyPI, tag v0.3.3. The commit is entered here when
+   the tag is made, before the first score.
+2. **One version.** As before: every number of the public texts is 0.3.3's, and the way there from 0.3.2 stands only in the
+   changelog and the release notes. Until the texts are made from 0.3.3's numbers they keep those of 0.3.2 and say so in
+   one sentence.
+3. **The other readers** keep their versions and settings, so what they gave for 0.3.2 is used again: their texts, their
+   failures, and the model's answer to every request that is still the same, letter for letter. Their words are counted
+   again by rules 16 to 19 and their merged cells by rule 15. Where rule 16 changes a request, the model is asked again.
+   Their times are measured again (rule 13).
+4. **Six question sets, each with one label.** Only set F is called blind.
+   - **A, B, C and D** keep the labels of CONDITIONS-032.md.
+   - **E, new public files, third draw:** "not blind: its scores were known while later work was done". It was the blind set
+     of 0.3.2. Its answers were graded on 22 December, before the code of 0.3.3 was final.
+   - **F, new public files, fourth draw:** "blind: written by two AI sessions that have not worked on the reader; frozen
+     before the code was final, and graded only after the release". The files are the next ranks in the fixed order of the
+     closed half (rule 4 of CONDITIONS-032.md, entry of 22 December, 19:47): 271 to 360 of PDF, DOCX, PPTX, XLSX and XLSM and
+     91 to 120 of DOC, XLS, PPT, DWG and DXF, none of them a file of the first five sets (checked by hash). It was frozen on
+     23 December 2026 at 01:44 (Taipei) as one tarball of 1,218 questions, SHA-256
+     74cbe90f333b2d3d931ab51659bf88e40562a85bc217b197c1c711bc31d5ce55; its source list (600 files) has SHA-256
+     07fdf6a5c397bba8569a75a9721e70e1e20bc1cf7c4e785d72f01b512e975ac2. The hashes of its files stand in
+     [FROZEN-033.md](FROZEN-033.md).
+   - **What set F holds:** 1,000 questions on 400 files, 92 of them without an answer in their file; a block of 120 on the
+     program of macro workbooks; and, for the first time, a block of 98 on **merged cells**, where a value can be told from
+     the others only through the text of a merged cell. Each block stands on its own and is never in the mean.
+   - **Who sees it.** Nobody who changes DocTwill's code sees a question, an answer, a file name or a score of set F before
+     its first grading. The list of its files is read by programs only. If this is not kept, set F is not called blind, and
+     every text that names it says so.
+   - **In the texts for readers** the labels are "blind" for F and "not blind" for A to E, with one sentence: "Only set F is
+     blind. The other five were known, and partly used, while the reader was being developed."
+5. **The main number** is that of 0.3.2, now for six sets. **What is asked before the release:** the answering model may be
+   asked questions of the sets A to E before the tag v0.3.3 exists, with the passages of the five other readers and, from
+   the evening of 23 December on, with those of the state from which 0.3.3 is to be made. An answer counts only if the
+   wheel on PyPI gives the same request, letter for letter. The model is asked no question of set F, with any reader,
+   before the tag exists. No answer of this measurement is graded before the tag.
+6. **The corrected pipeline.**
+   - **The grader** knows the refusals of the languages of set F. A program read the names of these 34 languages from the
+     questions. A check with 238 made-up sentences showed that the grader knew no refusal in Romansh and missed one or more
+     common forms in 30 others. The missing patterns were added, and nothing else in the grader changed. Its
+     hash is now `c52b7b43e4e1d695469cc34560c76c308d188ba49912df7691bfd919d8c33705`.
+     It reads every one of the 71,919 known replies to the sets A to E as before, so not one of their 79,700 verdicts
+     changes. The session that wrote the patterns measures and changes nothing in the reader.
+   - **Two older programs** took everything between `<` and the next `>` for a mark: `accuracy/formats.py` and
+     `engines/merged_score.py`. A mark now ends before the next `<` and begins with a letter. They read only tables that we
+     made ourselves, and no number of this measurement rests on them.
+   - The repair of the program that counts the words of `ingest()` stands below rule 19.
+7. **Measured with 0.3.3:** what was measured with 0.3.2, with set F and its two blocks, merged cells by rule 15 and times
+   by rule 13.
+8. **Rented machines.** As before: they get public files only, and the answering servers the requests, one question with the
+   passages found for it. Nothing of set F leaves our own machines before the tag.
+9. **Left for later** is what was left for later with 0.3.2.
+10. **"Blind"** stands only for set F.
+11. **What the public texts take from the older rules** holds for set F as for the sets C, D and E: the runner with a second
+    table of makers, which is proven on set B first, and no question about a generated file. The report gives for set F, in
+    place of set E, the share of questions whose answer stands in the three hits that are handed to the model.
+12. **Set F becomes public** with the texts of 0.3.3, whatever its result: its questions, their answers and the list of its
+    files (address, day of the fetch and SHA-256), as those of the first five sets did on 23 December. A question, an answer
+    or an address that names a private person or holds a secret is left out, and the list says how many. From then on set F
+    cannot be blind for a later version.
+13. **Time and memory on all public files.** *(To be written on 23 December, before the release.)*
+14. **The references** are those of 0.3.2, those of the Excel files as they were made again on 22 December, with the kinds of
+    rules 17 to 19 added for PDF and PPTX files. Before any score, a program writes down for each format how many files have
+    no reference, and why. If a format has more of them than in the results of 0.3.2, nothing is scored until the reason
+    stands here. The results page gives the number of files that count.
 15. **Merged cells.** *Written on 23 December 2026, 04:35.* Not blind, as before. By then the results of 0.3.2 were
     final, and two unreleased states of the next version had been counted by the rule of 0.3.2, as a rehearsal. The
     rehearsal showed that DocTwill's passages lose pairs in Word files, because they now write a long text once and
