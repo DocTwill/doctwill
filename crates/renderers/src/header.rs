@@ -378,6 +378,20 @@ pub fn numbers_above(above: &[Head], line: &[Head], names: &[Head]) -> bool {
         && (line.iter()).all(|head| (head.tall || named(head)) && words(head))
 }
 
+/// Whether a line above the names has the labels and answers of a form: it begins in the first column,
+/// `left`, nothing in it reaches down to the names, and one of these stands across the border of two of
+/// its cells. Groups of columns end where names do.
+pub fn form_above(line: &[Head], names: &[Head], left: usize) -> bool {
+    let across = |name: &Head| {
+        let from = line.partition_point(|cell| cell.right < name.column);
+        let upto = line.partition_point(|cell| cell.column <= name.right);
+        upto > from + 1 && line[from].column < name.column && line[upto - 1].right > name.right
+    };
+    line.first().is_some_and(|cell| cell.column == left)
+        && line.iter().all(|cell| !cell.tall)
+        && names.iter().any(across)
+}
+
 /// How many cells at the start of a line of groups tell about the whole table instead: a label and its
 /// value, as in `District | 14 | Named in 2024 | Named in 2025`, each above one name. Beside groups with
 /// numbers of their own such a number can be theirs.
@@ -902,6 +916,7 @@ impl<'a> Lines<'a> {
         while let Some(row) = above(top)
             && head - row < DEPTH
             && (self.groups(row, top) || self.heads(row, top) || self.numbers(row, top))
+            && !self.is_field(row, top)
         {
             top = row;
         }
@@ -1718,6 +1733,12 @@ impl<'a> Lines<'a> {
             }
         };
         apart && !self.notes(row) && self.can_name(row)
+    }
+
+    /// Whether a row above the names is a line of a form.
+    fn is_field(&self, row: usize, below: usize) -> bool {
+        self.cells[row].iter().all(|cell| cell.bottom < below)
+            && form_above(&self.line(row, below), &self.line(below, below + 1), 0)
     }
 
     /// A cell above the row `next`, or a name.

@@ -763,6 +763,27 @@ def test_lines_above_the_names_do_not_join_them(tmp_path, above, merges):
     assert all(str(text) in texts for row in above for text in row if text is not None)
 
 
+@pytest.mark.parametrize("bold", [0, 4])
+@pytest.mark.parametrize("wide", [False, True])
+def test_a_form_of_merged_cells_above_names_in_two_lines_does_not_join_them(tmp_path, bold, wide):
+    """Its cells end where no name does. A name can cover two columns itself, on both sides of such an end."""
+    form = [["Harbour", None, "Aldermouth", *[None] * 3, "Inspector", None, "Ada Lund", None]]
+    form += [["Carrier", None, "The paper mill", *[None] * 3, "Office", None, "Dock Street 4", None]]
+    names = ["No.", "Loads of the day", None, None, "Results", None, None, None, "Remark", "Kind"]
+    parts = [None, "Berth", None if wide else "Day", "Tons", "Strength", "Needed", "Found", "Seen by"]
+    merges = [f"{left}{row}:{right}{row}" for row in (1, 2) for left, right in ("AB", "CF", "GH", "IJ")]
+    merges += ["A3:A4", "B3:D3", "E3:H3", "I3:I4", "J3:J4"]
+    merges += [f"B{row}:C{row}" for row in range(4, 12) if wide]
+    rows = [[n, f"Berth {n}", f"{n} May", 30 + n, 21, 20 + n, 25, "Bo", "dry", "Sand"] for n in range(1, 8)]
+    found = blocks(book(tmp_path / "a.xlsx", [*form, names, parts, *rows], merges, heads=bold))
+    loads = [f"Loads of the day {name}" for name in parts[1:4] if name]
+    line = " | ".join(["No.", *loads, *(f"Results {name}" for name in parts[4:]), "Remark", "Kind"])
+    (block,) = (block for block in found if line in block)
+    assert sum(row.endswith("| 25 | Bo | dry | Sand") for row in block) == 7
+    texts = "\n".join(line for block in found for line in block)
+    assert all(texts.count(text) == 1 for text in ("Aldermouth", "Ada Lund", "The paper mill", "Dock Street"))
+
+
 def test_a_line_that_tells_equal_names_apart_stays_above_them(tmp_path):
     """The numbers in this line make it look like one of a form."""
     above = [None, 1250, "Sum", None, "Boats", None, None, "Ropes", None, None]

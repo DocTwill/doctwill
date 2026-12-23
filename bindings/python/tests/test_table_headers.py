@@ -648,6 +648,21 @@ def test_a_text_at_the_left_beside_groups_that_reach_down_does_not_part_them_fro
     assert found == (["Report of May", *boats, *ropes], [1, 2, 3])
 
 
+def test_a_form_above_the_names_ends_where_its_cells_and_theirs_cross(tmp_path):
+    """Groups of columns end where names do. Here two names stand below an answer and the next label."""
+    form = [("Harbour", 2, 1), ("Aldermouth", 3, 1), ("Inspector", 2, 1), ("Ada Lund", 2, 1)]
+    names = [("No.", 1, 2), ("Loads", 3, 1), ("Results", 4, 1), ("Remark", 1, 2)]
+    parts = ["Berth", "Day", "Tons", "Strength", "Needed", "Found", "Seen by"]
+    rows = [[f"{n}", *(f"{n}{c}" for c in range(8))] for n in range(1, 7)]
+    found = of_merged(tmp_path, [form, names, parts, *rows])
+    loads, results = [f"Loads / {name}" for name in parts[:3]], [f"Results / {name}" for name in parts[3:]]
+    assert found == (["No.", *loads, *results, "Remark"], [2, 3])
+    # The same cells are groups where the names end with them.
+    groups = [("Harbour", 2, 1), ("Loads", 3, 1), ("Results", 4, 1)]
+    found = of_merged(tmp_path, [groups, ["No.", *parts, "Remark"], *rows])
+    assert found[1] == [1, 2]
+
+
 def test_a_name_that_comes_again_behind_each_group_belongs_to_it(tmp_path):
     """Without the year there would be two totals. The price of all is only one."""
     groups = [("Yard", 1, 2), ("2023", 2, 1), "", ("2024", 2, 1), "", ""]
