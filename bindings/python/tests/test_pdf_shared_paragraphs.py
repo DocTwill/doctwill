@@ -53,3 +53,24 @@ def test_a_common_paragraph_in_a_narrow_column_stays(tmp_path):
     doc = notices(tmp_path / "narrow.pdf", lines)
     text = " ".join(doc.content.replace("*", "").split())
     assert text.count("for this year. The keeper of") == 6, aside(doc)
+
+
+@pytest.mark.parametrize("large", [11, 15])
+def test_what_stands_over_the_name_in_each_certificate_stays(tmp_path, large):
+    path = tmp_path / "certificates.pdf"
+    page = canvas(str(path), pagesize=(595, 842))
+    for n in range(6):
+        for y, face, size, line in [
+            (780, "Helvetica-Bold", 22, "CERTIFICATE"),
+            (740, "Helvetica", 11, "This is to certify that"),
+            (720, "Helvetica-Bold", large, f"{NAMES[n]} Harbourson"),
+            (700, "Helvetica", 11, "has taken part in the course of the harbour."),
+            (670, "Helvetica", 11, "Old Harbour, 4 May 2031"),
+        ]:
+            page.setFont(face, size)
+            page.drawCentredString(297, y, line)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("This is to certify that") == 6, aside(doc)
+    assert doc.content.count("has taken part in the course") == 6

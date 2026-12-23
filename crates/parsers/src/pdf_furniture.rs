@@ -1364,24 +1364,6 @@ impl Margins {
         parts.map(on).max().unwrap_or_default()
     }
 
-    /// Whether pages close by have a part of this line at its height, as the labels of a form stand at the
-    /// same place on each of them, with other words beside them.
-    fn labels(&self, row: &Row, page: usize) -> bool {
-        let own = self.page(page).unwrap_or_default().iter();
-        let own: HashSet<&String> = own
-            .filter(|m| m.under(row))
-            .flat_map(|m| &m.parts)
-            .collect();
-        let named = |part: &String| letters(part) >= MIN_LETTERS && own.contains(part);
-        let around = page.saturating_sub(AROUND)..=page.saturating_add(AROUND);
-        let mut pages = around.filter(|&j| {
-            let marks = self.page(j).filter(|_| j != page).unwrap_or_default();
-            let mut there = marks.iter().filter(|m| (m.y - row.y).abs() <= PLACE);
-            there.any(|m| m.parts.iter().any(named))
-        });
-        pages.nth(1).is_some()
-    }
-
     /// Whether the lowest line of page `page` is its number, wherever the text above it ends. The lowest
     /// lines of pages close by are numbers too then, at one place across the sheet, and two of them count
     /// on from it, page by page or, where a page takes two sheets, one after the other.
@@ -2443,12 +2425,6 @@ impl Furniture {
             wide && (r.size - body).abs() <= 0.15 * body && piece(r)
         };
         let full = |r: &Row| line(r) && text(r);
-        // A paragraph that all letters or notices of a file have is no running head: a line of it is as long as those
-        // of the text, or stands right below one that is.
-        let paragraph = |r: &Row| {
-            let above = |a: &&Row| line(a) && a.y > r.y && a.y - r.y <= APART * LEADING * r.size;
-            line(r) || rows.iter().any(|a| above(&a))
-        };
         let head = |r: &Row| (top - r.y) / height;
         // Two full lines are no rows of a table, so that a line with parts over them has no names of columns.
         let lines = |r: &Row| full(r) && after(r).is_some_and(|next| piece(next) && text(next));
@@ -2474,12 +2450,6 @@ impl Furniture {
                     && everywhere(r)
                     && text(next)
                 || !piece(r) && lines(next) && most(r, true)
-                || piece(r)
-                    && everywhere(r)
-                    && r.face() != next.face()
-                    && !paragraph(r)
-                    && text(next)
-                    && !margins.labels(next, page)
         };
         let mut head = edge(&rows, &order, pitch, head, cue, joined, over);
         // Under the title of a chapter, which not most pages have, a line with cells over two rows with as many

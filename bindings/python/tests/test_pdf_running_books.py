@@ -193,15 +193,17 @@ def test_the_names_of_columns_right_over_their_rows_stay(tmp_path):
     assert doc.content.count("The place where it was built") == 7
 
 
-def test_a_line_on_all_pages_right_over_short_lines(tmp_path):
+def test_a_line_on_all_pages_right_over_short_lines_stays(tmp_path):
+    """It can belong to them, as "This is to certify that" does over a name."""
+
     def each(page, n):
         text(page, n, lines=30, top=716, count=3)
         page.setFont("Helvetica-Bold", 10)
         page.drawString(100, 732, "ADA: 69084691O8-5D1")
 
     doc = draw(tmp_path / "act.pdf", 6, each)
-    assert doc.content.count("ADA: 69084691O8-5D1") == 1
-    assert aside(doc, "ADA: 69084691O8-5D1") == [2, 3, 4, 5, 6]
+    assert doc.content.count("ADA: 69084691O8-5D1") == 6
+    assert aside(doc, "ADA: 69084691O8-5D1") == []
 
 
 def test_the_title_of_a_form_right_over_its_labels_stays(tmp_path):
