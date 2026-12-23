@@ -7,31 +7,32 @@ use office_oxide::ir::Element;
 use std::collections::HashSet;
 
 /// The signatures in the language files of Office 16, one language per line.
-/// The last one of the first line is the form that Office 2016 wrote.
+/// Those behind the first two of a line are forms of Office 2016 or of single versions, from public files.
 const SIGNATURES: &str = "\
 Description automatically generated|AI-generated content may be incorrect|Description generated with
 自動產生的描述|AI 產生的內容可能不正確|可信度自動產生
 描述已自动生成|AI 生成的内容可能不正确
 自動的に生成された説明|AI 生成コンテンツは誤りを含む可能性があります
 자동 생성된 설명|AI 생성 콘텐츠는 정확하지 않을 수 있습니다
-Automatisch generierte Beschreibung|KI-generierte Inhalte können fehlerhaft sein
+Automatisch generierte Beschreibung|KI-generierte Inhalte können fehlerhaft sein|Beschreibung automatisch generiert|Zuverlässigkeit generierte Beschreibung
 Description générée automatiquement|Le contenu généré par l’IA peut être incorrect
-Descripción generada automáticamente|El contenido generado por IA puede ser incorrecto
+Descripción generada automáticamente|El contenido generado por IA puede ser incorrecto|Descripción generada con confianza
 Descripción generada de forma automática|El contenido generado por IA puede ser incorrecto
 Descrizione generata automaticamente|Il contenuto generato dall'IA potrebbe non essere corretto
-Descrição gerada automaticamente|O conteúdo gerado por IA pode estar incorreto
+Descrição gerada automaticamente|O conteúdo gerado por IA pode estar incorreto|Descrição gerada com alta confiança|Descrição gerada com muito alta confiança
 Descrição gerada automaticamente|Os conteúdos gerados por IA podem estar incorretos
 Automatisch gegenereerde beschrijving|Door AI gegenereerde inhoud is mogelijk onjuist|Beschrijving automatisch gegenereerd
-Automatisk genereret beskrivelse|AI-genereret indhold kan være ukorrekt
+Automatisk genereret beskrivelse|AI-genereret indhold kan være ukorrekt|Beskrivelsen er genereret automatisk
 Automatisk generert beskrivelse|KI-generert innhold kan være feil
 Automatiskt genererad beskrivning|AI-genererat innehåll kan vara felaktigt
 Kuvaus luotu automaattisesti|Tekoälyllä luotu sisältö voi olla virheellistä
 Opis wygenerowany automatycznie|Zawartość wygenerowana przez AI może być niepoprawna
-Popis byl vytvořen automaticky|Obsah generovaný pomocí AI může být nesprávný
+Popis byl vytvořen automaticky|Obsah generovaný pomocí AI může být nesprávný|Popis vygenerován s vysokou mírou spolehlivosti
 Automaticky generovaný popis|Obsah vygenerovaný pomocou AI môže byť nesprávny
-Automatikusan generált leírás|Előfordulhat, hogy az AI által létrehozott tartalom helytelen
+Automatikusan generált leírás|Előfordulhat, hogy az AI által létrehozott tartalom helytelen|Automatikusan létrehozott leírás
 Açıklama otomatik olarak oluşturuldu|Yapay zeka tarafından oluşturulmuş içerik yanlış olabilir|güvenilirlik düzeyiyle oluşturuldu
 Автоматически созданное описание|Содержимое, созданное искусственным интеллектом, может быть неверным
+Описанието е генерирано автоматично
 Περιγραφή που δημιουργήθηκε αυτόματα|Το περιεχόμενο που δημιουργείται από AI ενδέχεται να είναι εσφαλμένο
 Deskripsi dibuat secara otomatis|Konten yang dihasilkan AI mungkin salah
 คำอธิบายที่สร้างโดยอัตโนมัติ|เนื้อหาที่สร้างโดย AI อาจไม่ถูกต้อง
@@ -142,6 +143,12 @@ fn local_path(description: &str) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
 }
 
+/// The picture itself in place of its description, as a web page that it was copied from held it.
+fn picture_itself(text: &str) -> bool {
+    let scheme = text.get(..5);
+    scheme.is_some_and(|s| s.eq_ignore_ascii_case("data:")) && text.contains(";base64,")
+}
+
 /// Whether a description says what a reader would see, and is no guess of the program and no path.
 pub(crate) fn written(description: &str) -> bool {
     let text = description.trim();
@@ -158,6 +165,7 @@ pub(crate) fn written(description: &str) -> bool {
     !text.is_empty()
         && !local_path(text)
         && !image_name(text)
+        && !picture_itself(text)
         && !tags
         && !SIGNATURES.split(['\n', '|']).any(|s| text.contains(s))
 }
@@ -187,6 +195,9 @@ mod tests {
             "Линия Г. 2.Gif",
             "A picture containing diagram, black, text",
             "図表\n自動的に生成された説明",
+            "Ein Bild, das Text enthält.\n\nBeschreibung automatisch generiert.",
+            "Imagen que contiene texto\n\nDescripción generada con confianza alta",
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
         ] {
             assert!(!written(text), "{text}");
         }
@@ -205,6 +216,7 @@ mod tests {
             "Aufnahme (Garten.tiff)",
             "https://example.org/plant.jpg",
             "file formats",
+            "data: sales of 2025",
             "4.5 °C",
         ] {
             assert!(written(text), "{text}");

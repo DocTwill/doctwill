@@ -35,6 +35,8 @@ OMITTED = (
     "A picture containing computer, person, indoor",
     "A compressor\n\nDescription automatically generated",
     "一張含有 文字 的圖片\n\n自動產生的描述",
+    "Obsah obrázku mapa\n\nPopis vygenerován s vysokou mírou spolehlivosti",
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
 )
 
 
