@@ -7625,9 +7625,17 @@ impl<'doc> TextExtractor<'doc> {
                 (None, None) => current.font_name == span.font_name,
                 _ => false,
             };
+            // Fields of a row stand apart by several blanks. An outline that makes some of them
+            // bold does not part the run, or the row would be a line of text.
+            let fields = current.text.ends_with("  ") || span.text.starts_with("  ");
+            let weight = match (current.font_weight, span.font_weight) {
+                (first, next) if first == next || span.text.trim().is_empty() => first,
+                (_, next) if current.text.trim().is_empty() => next,
+                _ => FontWeight::Normal,
+            };
             let is_same_font = same_face
                 && (current.font_size - span.font_size).abs() < 0.01
-                && current.font_weight == span.font_weight
+                && (current.font_weight == span.font_weight || fields)
                 && current.is_italic == span.is_italic;
 
             // MCID identity: per ISO 32000-1:2008 §14.6, two adjacent
@@ -8138,6 +8146,10 @@ impl<'doc> TextExtractor<'doc> {
                     current.font_name = span.font_name.clone();
                     current.font_weight = span.font_weight;
                     current.is_italic = span.is_italic;
+                }
+
+                if is_same_font {
+                    current.font_weight = weight;
                 }
 
                 log::trace!(

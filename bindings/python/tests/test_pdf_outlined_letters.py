@@ -96,6 +96,29 @@ def test_the_width_is_that_on_the_page(tmp_path):
         assert (f"# {TITLE}\n" in page(tmp_path, around(title))) == bold
 
 
+def test_an_outline_around_some_columns_tears_no_table(tmp_path):
+    """The fields of a row stand apart by blanks of the same font, and only some of them are bold."""
+    rows = [("900 mm", "6 - 9 mm", "41 116 22 17", "2,4"), ("1000 mm", "6 - 9 mm", "41 116 22 18", "2,7")]
+    rows += [(f"{1050 + 50 * n} mm", "7 - 11 mm", f"41 116 22 {20 + n}", f"3,{n}") for n in range(6)]
+    parts = []
+    for n, row in enumerate(rows):
+        for column, field in enumerate(row):
+            x, end = 72 + 110 * column, 72 + 110 * (column + 1)
+            state = b"2 Tr 0.2857 w" if column % 2 == 0 else b"0 Tr"
+            # Blanks of 2.78 as far as the next field.
+            blanks = b" " * int((end - x - 5.2 * len(field)) / 2.78)
+            parts.append(
+                b"BT /F 10 Tf %s %d %d Td (%s%s) Tj ET\n" % (state, x, 700 - 14 * n, field.encode(), blanks)
+            )
+    text = page(tmp_path, b"".join(parts) + b"BT 0 Tr ET " + body(500))
+    lines = [
+        [field.strip(" *") for field in line.strip("|").split("|")]
+        for line in text.splitlines()
+        if "|" in line
+    ]
+    assert [tuple(line) for line in lines if len(line) == 4 and "mm" in line[0]] == rows
+
+
 CLAUSE = [
     " The harbour opens at six in the morning and closes",
     "when the last ferry has left. In winter the office is open on",
