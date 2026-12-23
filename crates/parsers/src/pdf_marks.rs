@@ -660,6 +660,10 @@ fn shown(text: &str) -> (Vec<char>, Vec<Star>) {
     (all, stars)
 }
 
+/// What tells a place: whether the marks of its text do not fit as they stand, and the letters before and
+/// behind it. One side can be left open.
+type Key = (bool, Option<Vec<char>>, Option<Vec<char>>);
+
 /// The places between two letters that have stars.
 #[derive(Default)]
 struct Gaps {
@@ -723,102 +727,59 @@ impl Gaps {
         stars: &'s [Star],
         odd: &[bool],
     ) -> (Vec<(usize, &'s Star)>, Vec<&'s Star>) {
-        let last = |letters: &[char], n: usize| letters[letters.len() - n..].to_vec();
-        let mut both: HashMap<(Vec<char>, Vec<char>), VecDeque<usize>> = HashMap::new();
-        let mut left: HashMap<(bool, Vec<char>), VecDeque<usize>> = HashMap::new();
-        let mut right: HashMap<(bool, Vec<char>), VecDeque<usize>> = HashMap::new();
+        let mut search = Search {
+            gaps: self,
+            all,
+            stars,
+            places: HashMap::new(),
+            used: vec![None; self.all.len()],
+            found: Vec::new(),
+            placed: vec![false; stars.len()],
+            apart: false,
+        };
         for (gap, (before, after)) in self.beside.iter().enumerate() {
             let before = last(before, NEAR.min(before.len()));
             let after = after[..NEAR.min(after.len())].to_vec();
             let odd = odd[self.all[gap].0];
+            let mut put = |key: Key| search.places.entry(key).or_default().push_back(gap);
             if before.len() == NEAR {
-                let places = left.entry((odd, before.clone())).or_default();
-                places.push_back(gap);
+                put((odd, Some(before.clone()), None));
             }
             if after.len() == NEAR {
-                let places = right.entry((odd, after.clone())).or_default();
-                places.push_back(gap);
+                put((odd, None, Some(after.clone())));
             }
-            both.entry((before, after)).or_default().push_back(gap);
+            put((odd, Some(before), Some(after)));
         }
-        let mut found = Vec::new();
-        // Two runs can have stars between the same letters, as many as the text has there: those of the next
-        // paragraph can have none of their own before them.
-        type Used = (Vec<bool>, Vec<Option<(usize, usize)>>);
-        let mut used: Used = (vec![false; stars.len()], vec![None; self.all.len()]);
-        let mut take = |used: &mut Used, n: usize, places: Option<&mut VecDeque<usize>>| {
-            let Some(places) = places else {
-                return;
-            };
-            let star = &stars[n];
-            let count: usize = star.rows.iter().map(|row| row.count).sum();
-            let free = |gap: &usize| {
-                let room = |(at, taken)| at == star.at && taken + count <= self.stars[*gap];
-                used.1[*gap].is_none_or(room)
-            };
-            while places.front().is_some_and(|gap| !free(gap)) {
-                places.pop_front();
-            }
-            let alike = |gap: usize| {
-                let (before, after) = &self.beside[gap];
-                let same = |(a, b): &(&char, &char)| a == b;
-                let left = before.iter().rev().zip(all[..star.at].iter().rev());
-                let right = after.iter().zip(&all[star.at..]);
-                left.take_while(same).count() + right.take_while(same).count()
-            };
-            let places = places.iter().copied().filter(free);
-            let best = places
-                .take(PLACES)
-                .max_by_key(|&gap| (alike(gap), std::cmp::Reverse(gap)));
-            if let Some(gap) = best {
-                let taken = used.1[gap].map_or(0, |(_, taken)| taken);
-                (used.0[n], used.1[gap]) = (true, Some((star.at, taken + count)));
-                found.push((gap, n));
-            }
-        };
-        // First the places that both sides tell, then those at the start or the end of a text, which
-        // have fewer letters beside them.
-        for length in (0..=2 * NEAR).rev() {
-            for (n, star) in stars.iter().enumerate() {
-                // A star at the end of its run belongs to the letters before it.
-                let (least, most) = (length.saturating_sub(NEAR), length.min(NEAR).min(star.at));
-                for before in least..=most {
-                    let before = match star.own[1] {
-                        0 => most + least - before,
-                        _ => before,
-                    };
-                    let after = length - before;
-                    if used.0[n] || after > all.len() - star.at {
-                        continue;
-                    }
-                    let key = (
-                        last(&all[..star.at], before),
-                        all[star.at..star.at + after].to_vec(),
-                    );
-                    take(&mut used, n, both.get_mut(&key));
-                }
-            }
-        }
-        // At last the stars at an end of their run: other words can stand beside them in the text. One that
-        // is a run of its own can be drawn anywhere, so only marks that do not fit without it tell its place.
+        // First the places that both sides tell, then those at the start or the end of a text, which have
+        // fewer letters beside them. A star that is a run of its own can belong to either side, and can be
+        // drawn anywhere: so marks that do not fit without it tell its place.
+        let alone = |star: &Star| star.own == [0, 0];
+        search.round(NEAR + 1..2 * NEAR + 1, &[true, false], &|_| true);
+        search.round(0..NEAR + 1, &[true, false], &|star| !alone(star));
+        search.round(0..NEAR + 1, &[true], &alone);
+        // Then the stars at an end of their run: other words can stand beside them in the text.
         for (n, star) in stars.iter().enumerate() {
-            let alone = star.own == [0, 0];
-            for odd in [true, false].into_iter().take(2 - usize::from(alone)) {
-                if !used.0[n] && star.own[1] == 0 && star.at >= NEAR {
-                    let key = (odd, last(&all[..star.at], NEAR));
-                    take(&mut used, n, left.get_mut(&key));
+            let mut keys = Vec::new();
+            for odd in [true, false].into_iter().take(2 - usize::from(alone(star))) {
+                if star.own[1] == 0 && star.at >= NEAR {
+                    keys.push((odd, Some(last(&all[..star.at], NEAR)), None));
                 }
-                if !used.0[n] && star.own[0] == 0 && all.len() - star.at >= NEAR {
-                    let key = (odd, all[star.at..star.at + NEAR].to_vec());
-                    take(&mut used, n, right.get_mut(&key));
+                if star.own[0] == 0 && all.len() - star.at >= NEAR {
+                    keys.push((odd, None, Some(all[star.at..star.at + NEAR].to_vec())));
                 }
             }
+            if !search.placed[n] {
+                search.take(n, keys);
+            }
         }
-        let lost = stars.iter().zip(&used.0).filter(|(_, used)| !**used);
-        let lost = lost.map(|(star, _)| star).collect();
-        found.sort_unstable();
-        let found = found.into_iter().map(|(gap, n)| (gap, &stars[n]));
-        (found.collect(), lost)
+        // At last those that a text has without the letters of their run.
+        search.apart = true;
+        search.round(0..NEAR + 1, &[true, false], &|_| true);
+        let lost = stars.iter().zip(search.placed);
+        let lost = lost.filter_map(|(star, placed)| (!placed).then_some(star));
+        search.found.sort_unstable();
+        let found = search.found.into_iter().map(|(gap, n)| (gap, &stars[n]));
+        (found.collect(), lost.collect())
     }
 
     /// A raised `1*` is often drawn behind the rest of its line, and has the letters of another place
@@ -861,6 +822,101 @@ impl Gaps {
             if line.faults() >= faults {
                 line.pieces = old;
             }
+        }
+    }
+}
+
+fn last(letters: &[char], n: usize) -> Vec<char> {
+    letters[letters.len() - n..].to_vec()
+}
+
+/// The search for the places of the stars of a page.
+struct Search<'a> {
+    gaps: &'a Gaps,
+    /// The letters of the page.
+    all: &'a [char],
+    stars: &'a [Star],
+    places: HashMap<Key, VecDeque<usize>>,
+    /// Where the stars that each place has got stand on the page, and how many these are.
+    used: Vec<Option<(usize, usize)>>,
+    /// The places, each with its star.
+    found: Vec<(usize, usize)>,
+    placed: Vec<bool>,
+    /// Whether a text can end between a star and the letters of its run.
+    apart: bool,
+}
+
+impl Search<'_> {
+    /// Looks for the places that have so many letters beside them, for each star without one.
+    fn round(&mut self, lengths: Range<usize>, odd: &[bool], which: &dyn Fn(&Star) -> bool) {
+        for length in lengths.rev() {
+            for (n, star) in self.stars.iter().enumerate() {
+                if self.placed[n] || !which(star) {
+                    continue;
+                }
+                let least = length.saturating_sub(NEAR.min(self.all.len() - star.at));
+                let mut sides: Vec<_> = (least..=length.min(NEAR).min(star.at)).collect();
+                // A star at the end of its run belongs to the letters before it.
+                if star.own[1] == 0 {
+                    sides.reverse();
+                }
+                let mut keys = Vec::with_capacity(sides.len() * odd.len());
+                for before in sides {
+                    let cut = |n: usize, own: usize| n == 0 && own > 0;
+                    if !self.apart
+                        && (cut(before, star.own[0]) || cut(length - before, star.own[1]))
+                    {
+                        continue;
+                    }
+                    let after = &self.all[star.at..star.at + length - before];
+                    let before = last(&self.all[..star.at], before);
+                    let key = |odd: &bool| (*odd, Some(before.clone()), Some(after.to_vec()));
+                    keys.extend(odd.iter().map(key));
+                }
+                self.take(n, keys);
+            }
+        }
+    }
+
+    /// Gives a star the first one of the places with these keys that have most letters beside them as the
+    /// page has.
+    fn take(&mut self, n: usize, keys: Vec<Key>) {
+        let star = &self.stars[n];
+        let count: usize = star.rows.iter().map(|row| row.count).sum();
+        // Two runs can have stars between the same letters, as many as the text has there: those of the
+        // next paragraph can have none of their own before them.
+        let free = |gap: &usize| {
+            let room = |(at, taken)| at == star.at && taken + count <= self.gaps.stars[*gap];
+            self.used[*gap].is_none_or(room)
+        };
+        let alike = |gap: usize| {
+            let (before, after) = &self.gaps.beside[gap];
+            let same = |(a, b): &(&char, &char)| a == b;
+            let left = before.iter().rev().zip(self.all[..star.at].iter().rev());
+            let right = after.iter().zip(&self.all[star.at..]);
+            left.take_while(same).count() + right.take_while(same).count()
+        };
+        let mut best: Option<(usize, usize)> = None;
+        for key in keys {
+            let Some(places) = self.places.get_mut(&key) else {
+                continue;
+            };
+            while places.front().is_some_and(|gap| !free(gap)) {
+                places.pop_front();
+            }
+            let near = places.iter().take(PLACES * PLACES).copied();
+            for gap in near.filter(free).take(PLACES) {
+                let alike = alike(gap);
+                if best.is_none_or(|(most, _)| most < alike) {
+                    best = Some((alike, gap));
+                }
+            }
+        }
+        if let Some((_, gap)) = best {
+            let taken = self.used[gap].map_or(0, |(_, taken)| taken);
+            self.used[gap] = Some((star.at, taken + count));
+            self.found.push((gap, n));
+            self.placed[n] = true;
         }
     }
 }
@@ -1413,6 +1469,33 @@ mod tests {
                 false
             )),
             ["In the old book*", "\\* Compare the **new** one"]
+        );
+        // So is this one, between a text in italics and a note, and this between a star of a cell and a note
+        // that ends with the same word.
+        assert_eq!(
+            blocks(&page(
+                &["34057, Korea", "*", "Corresponding author"],
+                &["*Daejeon 34057, Korea*", "*Corresponding author"],
+                false
+            )),
+            ["*Daejeon 34057, Korea*", "*Corresponding author"]
+        );
+        assert_eq!(
+            blocks(&page(
+                &["SHIFT + SAT*", "* ", "Press", " the key ", "SAT."],
+                &["SHIFT + SAT*", "* **Press** the key **SAT.**"],
+                false
+            )),
+            ["SHIFT + SAT*", "\\* **Press** the key **SAT.**"]
+        );
+        // A line of stars before a note in bold italics.
+        assert_eq!(
+            blocks(&page(
+                &["the property.", "* * * * *", "Note: The reader"],
+                &["the property.", "* * * * *", "***Note: The reader***"],
+                false
+            )),
+            ["the property.", "\\* * * * *", "***Note: The reader***"]
         );
         let read =
             |runs: &[&str], text: &str| blocks(&page(runs, &["Before", text], false))[1].to_owned();
