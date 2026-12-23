@@ -245,7 +245,7 @@ def test_a_list_that_names_half_of_the_codes(tmp_path):
     letters = sorted(set(TEXT) - {" "})
     codes = {c: ord(c) for c in letters}
     entries = b"/Encoding<</Differences[%s]>>/FirstChar 0/LastChar 255/Widths[%s]" % (
-        b"".join(b"%d/G%d" % (ord(c), ord(c)) for c in letters[::2]),
+        b" ".join(b"%d/G%d" % (ord(c), ord(c)) for c in letters[::2]),
         b" ".join(b"%d" % (drawn(chr(n))[0] if chr(n) in codes else 0) for n in range(256)),
     )
     font, more = cff(TEXT, [b"G%d" % ord(c) for c in letters], entries, codes.values())
