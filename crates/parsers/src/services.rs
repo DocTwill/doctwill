@@ -502,14 +502,8 @@ impl Services {
         // Guard the whole read, outside Office's retry of a damaged ZIP.
         // A panic must unwind past that retry before becoming an error.
         doctwill_core::reading(crate::route::label(route.format), || {
-            self.load_as(
-                path,
-                bytes.into(),
-                options,
-                route,
-                package,
-                [false, asks, false],
-            )
+            let asks = [false, asks, false];
+            self.load_as(path, bytes.into(), options, route, package, asks)
         })
     }
 
