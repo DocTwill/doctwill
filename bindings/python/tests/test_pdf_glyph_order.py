@@ -482,12 +482,13 @@ def test_many_fonts_with_one_program_of_crowded_glyphs(tmp_path, count):
 
 
 def listing(tables, codes):
-    """A program that lists so many tables, and so many lists of codes in its `cmap`. All lists are the same one."""
-    program = truetype({1: (600, [[(0, 0), (0, 700), (500, 700), (500, 0)]])})
+    """A program that lists so many tables, and so many lists of codes in its `cmap`. All lists are the same one, and
+    it has a glyph for each letter from B to H."""
+    program = truetype(dict.fromkeys(range(1, 8), (600, [[(0, 0), (0, 700), (500, 700), (500, 0)]])))
     count = unpack(">H", program[4:6])[0]
     records = [unpack(">4sIII", program[at : at + 16]) for at in range(12, 12 + 16 * count, 16)]
     own = {tag: program[start : start + size] for tag, _, start, size in records}
-    one = pack(">HHIIIIII", 12, 0, 28, 0, 1, 0x4E00, 0x4E00, 1)
+    one = pack(">HHIIIIII", 12, 0, 28, 0, 1, ord("B"), ord("H"), 1)
     own[b"cmap"] = pack(">HH", 0, codes) + pack(">HHI", 0, 4, 4 + 8 * codes) * codes + one
     own |= {b"%04x" % at: b"" for at in range(tables - len(own))}
     return sfnt(own)
