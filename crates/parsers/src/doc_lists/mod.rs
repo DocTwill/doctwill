@@ -357,7 +357,7 @@ impl Labels {
             self.pages = left(&doc).unwrap_or_default();
         }
         let symbols = symbols::Symbols::mark(&mut doc, table);
-        self.raised = raised::Raised::read(&doc, table).unwrap_or_default();
+        self.raised = raised::Raised::read(&doc, table, self.notes.stand()).unwrap_or_default();
         let stands = self.notes.stands();
         let needed = withheld.any || expanded || symbols.is_some() || stands || calmer;
         let needed = needed || tables.is_some();
