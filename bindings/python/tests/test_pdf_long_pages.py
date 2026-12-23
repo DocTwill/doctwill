@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+import time
 from pathlib import Path
 
 import doctwill
@@ -11,12 +13,13 @@ import pytest
 DRAWING = "0.9 G\n" + "".join(f"{n % 600} 10 m {n % 600} 11 l S\n" for n in range(16_000))
 
 
-def page(folder: Path, name: str, content: str) -> str:
+def page(folder: Path, name: str, content: str, size: str = "612 792") -> str:
     data = content.encode("latin-1")
     objects = [
         b"<</Type/Catalog/Pages 2 0 R>>",
         b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %b]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>"
+        % size.encode(),
         b"<</Length %d>>stream\n%b\nendstream" % (len(data), data),
         b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
     ]
@@ -91,3 +94,68 @@ def test_a_text_leaves_the_scale_of_the_one_before_it(tmp_path: Path, between: s
     long = doctwill.load(page(tmp_path, "long", DRAWING + text if last else text + DRAWING))
     assert long.content == short.content
     assert "The second line stands below it." in long.content
+
+
+def commands(kind: str, many: int) -> tuple[str, str]:
+    """The commands of a page with so many texts, each of them with `al` in it, and the size of the page."""
+    across = {"lines": 1, "leaders": 2, "cell": 2, "names first": 5, "ruled": 5, "table": 8}.get(kind, 10)
+    wide, high = 700, 12 * (many // across) + 60
+    draw, texts, lines = random.Random(3), [], []
+    for n in range(many):
+        row, column = divmod(n, across)
+        x, y, text, size = 40 + 50 * column, high - 30 - 12 * row, f"halo{n % 97}", 10
+        if kind == "gutter":
+            x += 60 * (column > 4)
+        elif kind == "table":
+            x, text = 40 + 70 * column, f"{n * 37 % 1000}al" if column else f"Total {row}"
+        elif kind == "ruled":
+            x, text = 40 + 90 * column, f"{n * 37 % 1000}al"
+            if column == 0 and row % 4 == 0:
+                lines.append(f"40 {y + 9.5} m 500 {y + 9.5} l S")
+        elif kind == "names first":
+            x, text = 40 + 90 * column, f"{n * 37 % 1000}al" if column else f"Hall {row % 97} of it"
+        elif kind == "leaders":
+            x, text = (440, f"{row}al") if column else (40, f"Hall {row} {'.' * 60}")
+        elif kind == "raised" and column % 2:
+            y, text, size = y + 3, "al", 6
+        elif kind == "covered" and n % 3 == 0:
+            lines.append(f"1 g {x - 1} {y - 3} 48 11 re f 0 g")
+        elif kind == "scattered":
+            x, y = 40 + 5000 * draw.random(), 40 + 5000 * draw.random()
+        elif kind == "one line":
+            x, y = 40 + 50 * n, 40
+        texts.append((column > 0, f"/F1 {size} Tf 1 0 0 1 {x:.2f} {y:.2f} Tm ({text}) Tj"))
+    if kind == "names first":
+        texts.sort(key=lambda text: text[0])
+    elif kind == "cell":
+        lines += [f"{x} 20 m {x} {high - 10} l S" for x in (35, 85, 180)]
+        lines += [f"35 {y} m 180 {y} l S" for y in (20, high - 10)]
+    elif kind == "scattered":
+        wide, high = 5100, 5100
+    elif kind == "one line":
+        wide, high = 50 * many + 80, 792
+    return "\n".join(["BT", *(text for _, text in texts), "ET", *lines, ""]), f"{wide} {high}"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        *("words", "lines", "gutter", "table", "ruled", "names first", "leaders"),
+        *("raised", "covered", "scattered", "cell", "one line"),
+    ],
+)
+@pytest.mark.parametrize("most", [20_000, 100_000])
+def test_the_time_for_a_page_grows_with_its_texts(tmp_path: Path, kind: str, most: int) -> None:
+    """Four times as many texts may take a little more than four times as long, but not sixteen times. Some rules
+    leave a page with very many texts alone, so that a smaller one is read as well."""
+
+    def seconds(many: int) -> float:
+        path = page(tmp_path, str(many), *commands(kind, many))
+        start = time.process_time()
+        content = doctwill.load(path).content
+        spent = time.process_time() - start
+        assert content.count("al") >= many * (0.6 if kind == "covered" else 0.99)
+        return spent
+
+    # A machine that is busy for a moment is asked again.
+    assert any(seconds(most) < 9 * seconds(most // 4) for _ in range(3))
