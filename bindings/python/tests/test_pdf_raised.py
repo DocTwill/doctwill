@@ -74,6 +74,10 @@ def read(tmp_path, *content, **options):
     [
         ([body(b"about 10"), up(b"3"), body(b" cells")], "about 10<sup>3</sup> cells"),
         ([body(b"a field of 25 m"), up(b"2"), body(b" of sand")], "25 m<sup>2</sup> of sand"),
+        (
+            [body(b"in many trials."), up(b"6,8-10,12,15,16,18,27,30,31"), body(b" They say")],
+            "in many trials.<sup>6,8-10,12,15,16,18,27,30,31</sup> They say",
+        ),
         ([body(b"at 1650 cm"), up(b"-1"), body(b" there")], "1650 cm<sup>-1</sup> there"),
         (
             [body(b"with CO"), down(b"2"), body(b" and H"), down(b"2"), body(b"O")],
@@ -101,6 +105,7 @@ def read(tmp_path, *content, **options):
     ids=[
         "power",
         "unit",
+        "references",
         "negative",
         "formula",
         "note",

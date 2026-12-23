@@ -66,6 +66,7 @@ const SMALLER: f32 = 0.85;
 const ALONE: f32 = 8.0;
 /// The most signs of such a run.
 const SIGNS: usize = 16;
+const LISTED: usize = 96;
 /// The most letters of an index. A longer word stands beside an initial or in
 /// another line of a heading.
 const LETTERS: usize = 6;
@@ -948,7 +949,13 @@ fn search(
         let signs = || own.iter().flat_map(|run| run.text.chars());
         let ink = signs().filter(|c| !unseen(*c));
         let foreign = |c: char| wide(c) || is_rtl_text(c as u32) || c.is_control();
-        if ink.take(SIGNS + 1).count() > SIGNS
+        let listed = |c: char| c.is_ascii_digit() || ",;-‐–—−()[]".contains(c);
+        let most = if ink.clone().take(LISTED).all(listed) {
+            LISTED
+        } else {
+            SIGNS
+        };
+        if ink.take(most + 1).count() > most
             || !signs().any(|c| c.is_alphanumeric() || sign(c))
             || signs().any(foreign)
             || own.iter().any(|run| music(run.text))
@@ -1650,6 +1657,21 @@ mod tests {
             ("or", 12., 0., -15.5),
         ]);
         assert_eq!(shown(&above), [(false, "0".into(), "x[0]".into())]);
+    }
+
+    #[test]
+    fn a_list_of_references_can_be_long() {
+        let line = |text| {
+            shown(&page(&[
+                ("in the trials", 10., 0., 0.),
+                (text, 7., 3.6, 0.),
+                (" of", 10., 0., 0.),
+            ]))
+        };
+        let long = "6,8–10,12,15,16,18,27,30,31,33–37,40,42";
+        assert_eq!(line(long)[0].1, long);
+        assert_eq!(line("held in the long summer"), []);
+        assert_eq!(line(&"1,".repeat(60)), []);
     }
     #[test]
     fn the_signs_before_a_run_and_the_parts_of_its_line() {
