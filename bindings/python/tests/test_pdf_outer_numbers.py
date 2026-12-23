@@ -123,3 +123,18 @@ def test_a_paper_and_its_volume_have_numbers_of_their_own(tmp_path):
     assert {text for _, text in aside(doc)} >= {
         text for n in range(1, 10) for text in (str(n), str(n + 208))
     } or all(f"{n} {n + 208}" in [text for _, text in aside(doc)] for n in range(1, 10))
+
+
+@pytest.mark.parametrize("far", [5.8, 40])
+def test_the_numbers_of_sheets_that_lie_askew_on_a_scanner(tmp_path, far):
+    """Between two lines that the text layer of the scan spells anew on every page."""
+
+    def number(page, n):
+        by = [0, 1, -1, 0.6, -0.7, 0.9, -0.4, 0.2, -0.9, 0.5][n - 1] * far
+        page.setFont("Helvetica", 10)
+        page.drawString(90, 772 + by / 4, f"On {words(n, 50, 4)}")
+        page.drawString(520 + by, 748 + by / 4, str(n + 96))
+        page.drawString(90, 724 + by / 4, f"By {words(n, 60, 3)}")
+
+    left = aside(book(tmp_path / "scan.pdf", 10, number, lines=30, top=660))
+    assert len(left) >= 6 if far < 10 else not left

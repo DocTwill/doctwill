@@ -114,16 +114,19 @@ fn advancing(bands: &[Vec<(Rect, String)>], page: usize, run: &TextSpan, n: usiz
 /// The most numbers with their word that a page is asked for: its own and those of the documents that it
 /// belongs to.
 const SAID: usize = 4;
+/// How far the number of a page moves on sheets that are laid on a scanner by hand.
+const MOVED: f32 = 12.;
 /// The most numbers alone, as a margin can hold a part of a table.
 const LONE: usize = 32;
 
 /// How many pages before and behind have the numbers before and behind at the place of `n`, one page
 /// after the other or, as left and right pages have places of their own, every second one.
-fn chain(bands: &[Vec<(Rect, String)>], page: usize, at: &Rect, n: usize) -> usize {
+/// It stands at most `far` from its place.
+fn chain(bands: &[Vec<(Rect, String)>], page: usize, at: &Rect, n: usize, far: f32) -> usize {
     let there = |r: &Rect| {
         let middle = r.x + r.width / 2. - at.x - at.width / 2.;
         let mut sides = [r.x - at.x, r.right() - at.right(), middle].into_iter();
-        (r.y - at.y).abs() <= PLACE && sides.any(|by| by.abs() <= PLACE)
+        (r.y - at.y).abs() <= far && sides.any(|by| by.abs() <= far)
     };
     let has = |j: usize, m: usize| {
         let mut runs = bands.get(j).into_iter().flatten();
@@ -217,11 +220,14 @@ impl Printed {
             ))
         });
         let bands = margins.runs.as_slice();
+        // On sheets that lie askew on a scanner it moves a little. Four pages around prove more than two.
+        let rows = |n, at: &Rect| match chain(bands, page, at, n, PLACE) {
+            few if few < FEW && chain(bands, page, at, n, MOVED) >= 2 * FEW => 2 * FEW,
+            rows => rows,
+        };
         // The numbers of notes can count on over a few pages by chance. That of the page does so over more.
         let on = alone.take(LONE);
-        let on: Vec<_> = on
-            .map(|(n, run)| (chain(bands, page, &run.3, n), run))
-            .collect();
+        let on: Vec<_> = on.map(|(n, run)| (rows(n, &run.3), run)).collect();
         let most = on.iter().fold(FEW, |most, (rows, _)| most.max(*rows));
         let on = on.into_iter().filter(|(rows, _)| *rows == most);
         found.extend(on.map(|(_, (header, size, text, at))| {
