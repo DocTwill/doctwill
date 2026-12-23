@@ -2640,7 +2640,15 @@ fn write<'p>(
         let contents = entries::settle(&mut out.doc, blocks.clone(), &|| pages);
         titles.leave(contents.lines, contents.entries);
         if let Some(current) = sheet.as_deref().filter(|_| !read) {
-            titles.read(&out.doc, &boxes, (current, height, &desk), blocks);
+            // What was read in a picture stands behind the text of the page, with the place of the
+            // picture. None of it is a title of the page.
+            let figure = |block: &usize| {
+                let reading = out.doc.blocks[*block].reading;
+                reading.is_some_and(|at| out.doc.readings[at].object == "picture")
+            };
+            let end = blocks.clone().find(figure).unwrap_or(blocks.end);
+            let texts = blocks.start..end;
+            titles.read(&out.doc, &boxes, (current, height, &desk), texts);
         }
         if let Some(turn) = upright.get(&i) {
             let blocks = first_block..out.doc.blocks.len();
