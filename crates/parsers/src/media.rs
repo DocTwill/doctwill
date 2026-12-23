@@ -552,6 +552,7 @@ pub(crate) fn drawn(
         frame: None,
         same_as: None,
         reason: None,
+        found: Default::default(),
     });
     let alike = session.drawn.entry(size).or_default();
     // Told once is told for every ground.

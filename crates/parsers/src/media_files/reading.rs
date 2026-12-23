@@ -168,6 +168,7 @@ impl Session<'_> {
                 start_block: out.doc.blocks.len(),
                 end_block: out.doc.blocks.len(),
                 sent: vec![],
+                found: Default::default(),
             };
             let reading = out.doc.readings.len();
             let item = &mut out

@@ -512,6 +512,74 @@ pub struct Reading {
     /// Why it was not read, in one sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// What the recognizer says about it beside its text.
+    #[serde(flatten)]
+    pub found: Found,
+}
+
+/// What a recognizer can say about a picture beside its text. Each part is empty where it says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Found {
+    /// `chart`, `table`, `diagram`, `form`, `photo`, `map`, `handwriting`, `formula`, `page` or
+    /// `other`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// `clear` if every word can be read for certain, `partly` if some cannot, `poor` if most cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legibility: Option<String>,
+    /// The words that can be read in another way as well.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unsure: Vec<Doubt>,
+    /// The numbers that are printed in a chart.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<ChartValue>,
+    /// The arrows and lines of a diagram.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
+    /// The boxes and round buttons of a form.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<TickBox>,
+}
+
+/// A word that was read in one way and can be read in another.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Doubt {
+    /// As it stands in the text. Empty if only a second reading has the other words.
+    pub read: String,
+    /// What it could be. Empty if nobody can say.
+    pub instead: String,
+    pub why: String,
+}
+
+/// A number at a bar, a point or a slice of a chart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartValue {
+    pub label: String,
+    pub value: String,
+    pub unit: String,
+    pub series: String,
+}
+
+/// A connection in a diagram.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Link {
+    pub from: String,
+    pub to: String,
+    /// What is written at it.
+    pub words: String,
+}
+
+/// A box to tick.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TickBox {
+    pub label: String,
+    /// `ticked`, `empty` or `unclear`.
+    pub state: String,
 }
 
 /// One picture as it went to the reader.

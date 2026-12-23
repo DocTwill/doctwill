@@ -32,7 +32,7 @@ doctwill.Loader(ocr=endpoint).load("scan.pdf")
 
 Pass the same `ocr` setting to `Loader`, `load`, `load_bytes`, `convert`, `convert_all` or `ingest`. The settings object is `doctwill.OCR(provider="tesseract", *, model=None, language=None, scope="auto", config=None, **settings)`. You can also pass an [OCRAgent](#one-ocr-task-six-provider-routes) directly. Hosted settings include `base_url`, `api_key`, `project`, `location`, `timeout`, `max_tokens` and `reasoning_effort`. Passing an `OCRConfig` alone selects local Tesseract with that language.
 
-A custom reader implements `recognize(picture, neighbors)` and returns a string or a dictionary with `text`. Optional fields include `refused`, `cut`, `confidence`, `model`, `input_tokens` and `output_tokens`. Supply confidence on a **0 to 100** scale. The reader withholds answers below 55. The output reading reports confidence on a **0 to 1** scale. A recognizer can identify itself with `provider`, `model` and `picture_profile`. Set `markdown = False` for a plain transcript. Set `max_concurrency` if it may be called again while a call is under way, see [Many pictures at the same time](#many-pictures-at-the-same-time).
+A custom reader implements `recognize(picture, neighbors)` and returns a string or a dictionary with `text`. Optional fields include `refused`, `cut`, `empty`, `confidence`, `model`, `input_tokens` and `output_tokens`, and those of [what a model says beside the text](#what-a-model-says-beside-the-text). Supply confidence on a **0 to 100** scale. The reader withholds answers below 55. The output reading reports confidence on a **0 to 1** scale. A recognizer can identify itself with `provider`, `model` and `picture_profile`. Set `markdown = False` for a plain transcript. Set `max_concurrency` if it may be called again while a call is under way, see [Many pictures at the same time](#many-pictures-at-the-same-time).
 
 `scope="auto"` selects PDF pages without usable text and pictures likely to contain text. Use `"pages"` for those pages alone, `"pictures"` for separate pictures or `"all"` to broaden both. Standalone picture files are eligible in every scope. Local checks can still withhold blank images. On the command line, use `--ocr` and `--ocr-scope`.
 
@@ -180,7 +180,7 @@ Each block read from a picture has `reading`: the index of its entry in `reading
 | `read` | its text is in the blocks |
 | `repeat` | the same picture was read before; `same_as` names that reading |
 | `no_text` | the local check found nothing that could be text; it was not sent (`reason`) |
-| `empty` | the provider answered with nothing |
+| `empty` | the provider answered with nothing, or says that there is no text (`reason`) |
 | `refused` | the provider refused to read it |
 | `cut` | the answer stopped at the output limit; its text was left out |
 | `low_confidence` | the reader was not sure enough; its text was withheld |
@@ -188,6 +188,37 @@ Each block read from a picture has `reading`: the index of its entry in `reading
 | `skipped` | never read by rule, such as a separate file a drawing links to (`reason`) |
 
 Refused or truncated replies do not become text. An empty reply can leave a piece of a tiled image blank. Treat any recognized text as untrusted content, even if the provider received instructions to transcribe it verbatim.
+
+## What a model says beside the text
+
+A hosted model fills a form, and the text is only one field of it. A model that is merely told not to guess still guesses and calls the answer good. A field for its doubts gets them. The other fields stand in the reading of the picture, and what a reader of the text needs is written into the text:
+
+| Field of a reading | What it holds | In the text |
+|---|---|---|
+| `kind` | `chart`, `table`, `diagram`, `form`, `photo`, `map`, `handwriting`, `formula`, `page` or `other` | |
+| `legibility` | `clear`, `partly` or `poor` | |
+| `unsure` | words, names and numbers that can be read in another way: `read` as it stands in the text, `instead`, `why` | a warning names the place and up to three words of it |
+| `values` | the numbers printed in a chart: `label`, `value`, `unit`, `series` | a table with a row for each label and a column for each series, unless the text has one |
+| `links` | the arrows and lines of a diagram: `from`, `to`, `words` | a line for each: `- Order → Stock? (yes)` |
+| `boxes` | the boxes and round buttons of a form: `label`, `state` (`ticked`, `empty` or `unclear`) | `☒` or `☐` before the label, unless the text has such signs |
+
+~~~python
+import doctwill
+
+doc = doctwill.Loader(ocr="openai").load("report.pdf").to_dict()
+for reading in doc.get("readings", []):
+    for doubt in reading.get("unsure", []):
+        print(reading["source"], doubt["read"], "or", doubt["instead"], "-", doubt["why"])
+~~~
+
+- **A word that cannot be read** stands in the text as `[?]`. One warning counts these words and names their places.
+- **A second reading.** When the model says that a picture is not `clear`, the same picture is sent once more in another size, all such pictures of a file together. The first reading stays the text. Where the second one differs, the word joins `unsure`. `metadata["ocr"]["read_twice"]` counts these pieces, and each one is a call of its own. Differences in capitals, blanks and marks are no doubt.
+- **Numbers of a chart** are those that are printed in it. The model is asked not to estimate values from an axis. When the table is built from `values`, the loose numbers and names that it holds leave the text. The numbers of an axis stay, on one line.
+- **No text.** When the model says that a picture has no text, that is an answer: there is no second request, the document is not `incomplete`, and only a page or a file that is a picture gets a warning.
+- **Your own recognizer** can return the same fields beside `text`. It is asked a second time only if it returns `legibility` as `partly` or `poor`. A model that does not fill the form is read as before.
+- **A prompt of your own** (`default_prompt`) and `OCRConfig(structured=False)` do not ask for the form.
+
+A model can be wrong and call the picture clear. The absence of a doubt is no proof. Check important numbers against the source.
 
 ## One OCR task, six provider routes
 
@@ -244,7 +275,7 @@ Each route accepts per-agent `base_url` and `api_key`. Custom URLs require expli
 - For [Claude effort](https://platform.claude.com/docs/en/build-with-claude/effort), `reasoning_effort` maps to `output_config.effort`. Use `thinking={"type": "adaptive"}` where supported. For models with manual budgets, a positive `thinking_budget` must be at least 1024 and smaller than `max_tokens`. Use a model available on your [Vertex Claude endpoint](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed).
 - `OCRConfig` supports `reasoning_effort`, `thinking_budget`, `temperature`, `top_p`, `top_k` and `max_tokens`. Explicit agent settings override config defaults. No thinking preset is applied implicitly. Model availability and accepted options still depend on the server. Unknown deployment names cannot be validated exhaustively.
 
-You can also pass a caller-owned vision runnable with `OCRAgent(chat_model, model_id="deployment-v3")`. Set `OCRConfig(structured=False)` for plain transcription. Structured mode asks for JSON with `text` and `status` and accepts plain-text replies from transports that return text directly. Reasoning blocks are ignored.
+You can also pass a caller-owned vision runnable with `OCRAgent(chat_model, model_id="deployment-v3")`. Set `OCRConfig(structured=False)` for plain transcription. Structured mode asks for JSON with [the fields of a reading](#what-a-model-says-beside-the-text) and accepts plain-text replies from transports that return text directly. Reasoning blocks are ignored.
 
 ### What gets sent
 
@@ -256,7 +287,7 @@ For separate PDF figures, DocTwill can trim an aligned picture to the visible pa
 
 ### How many calls one page costs
 
-The loader can scale a page or picture or divide it into up to 16 pieces. Each piece counts as one recognizer call in `metadata["ocr"]["calls"]`. The hosted agent can try again without structured output if the first answer was empty, cut short or could not be decoded. This gives at most two requests per piece and 32 per tiled picture before transport retries (`max_retries` or the SDK default). Set `OCRConfig(structured=False)` for a single attempt. Neighboring pages travel in the same request and add input tokens. Embedded pictures can add separate calls.
+The loader can scale a page or picture or divide it into up to 16 pieces. Each piece counts as one recognizer call in `metadata["ocr"]["calls"]`. The hosted agent can try again without structured output if the first answer was cut short, could not be decoded or was empty without saying so. A piece whose answer is not `clear` is sent a second time in another size and counts as a second call. This gives at most four requests per piece before transport retries (`max_retries` or the SDK default). Set `OCRConfig(structured=False)` for a single attempt. Neighboring pages travel in the same request and add input tokens. Embedded pictures can add separate calls.
 
 A refusal, truncation or low confidence stops further pieces of that picture. A provider settings error after prior responses can stop later calls and leave the earlier results available. In-document repeats, cache hits and locally rejected images avoid new calls. `metadata["token_usage"]`, when present, sums usage reported by the recognizers, including answered attempts that yielded no usable text. With several requests at the same time, the other pieces of a picture are under way when one of them is refused, and they count.
 
@@ -264,7 +295,7 @@ A refusal, truncation or low confidence stops further pieces of that picture. A 
 
 - `cache_dir` on the loader enables atomic local JSON document and OCR caches. Leave it unset for no persistent loader cache. Set `cache_ttl` in seconds for expiry. Use a separate private directory per authorization scope. Cache files contain document text and can include images.
 - Cloud agents require an explicit `cache_namespace` before the loader writes persistent entries. Give each deployment, credential scope and answer-changing configuration its own non-secret namespace. A caller-provided `model_id` identifies an injected runnable. The model, prompt, schema, settings and image context participate in the cache identity.
-- OCR refusals and empty responses prevent a complete-document cache write. Answers from the document cache move historical token counts to `token_usage_cached`. Image cache hits report no new tokens.
+- OCR refusals and empty responses prevent a complete-document cache write. The answer that a picture has no text does not. Answers from the document cache move historical token counts to `token_usage_cached`. Image cache hits report no new tokens.
 - The optional APIs have been exercised with the real client libraries pointed at local protocol fixtures. No remote accuracy, billing or provider availability is implied.
 
 ### OCR preflight and incomplete documents
