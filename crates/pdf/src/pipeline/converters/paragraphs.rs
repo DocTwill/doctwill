@@ -5,7 +5,7 @@
 //! writer has set in, or has not put on the line above although there was room, begins a
 //! paragraph also where all lines are equally far apart.
 use super::contents::leaders;
-use super::is_cjk_char;
+use super::{is_cjk_char, register};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use crate::text::ideographs;
@@ -114,6 +114,8 @@ struct Line {
     ring: bool,
     /// Whether it begins with the sign, the number or a label of an item.
     signed: bool,
+    /// What it says for an index.
+    words: register::Words,
 }
 
 /// A sign of Chinese or Japanese. Between the words of Korean stand blanks.
@@ -318,6 +320,7 @@ impl Line {
             dot: text.starts_with(DOTS),
             ring: text.starts_with(ring),
             signed: signed(text),
+            words: register::Words::of(text),
         }
     }
 
@@ -347,6 +350,7 @@ impl Line {
 
     fn add(&mut self, run: &Run) {
         let next = Self::of(0, run);
+        let wide = !self.leaders.0 && self.gap(run) > self.em.max(run.em);
         if self.open && self.gap(run) < 0.15 * self.em.max(run.em) {
             self.word += next.word;
             self.open = next.open;
@@ -376,6 +380,7 @@ impl Line {
         self.cjk.1 = next.cjk.1;
         self.stops |= next.stops;
         self.leaders = leaders(run.text, self.leaders.0);
+        self.words = self.words.with(next.words, wide);
     }
 
     /// Whether a line is the next one below in the same column.
@@ -714,5 +719,23 @@ fn columns(mut lines: Vec<Line>, parted: Vec<usize>, places: &mut [Option<Place>
         }
         Column::new(&lines[from..to]).places(places);
         from = to;
+    }
+    // The entries of an index are the same in all of its columns.
+    let row = |l: &Line| register::Row {
+        x0: l.x0,
+        x1: l.x1,
+        y: l.y,
+        em: l.em,
+        word: l.word,
+        led: l.leaders.1,
+        words: l.words,
+    };
+    for (i, begins) in register::turns(lines.iter().map(row)) {
+        if let Some(place) = &mut places[lines[i].first] {
+            place.turn = if begins { Turn::Entry } else { Turn::On };
+            place.second &= !begins;
+            place.amid &= !begins;
+            (place.on, place.full) = (!begins, !begins);
+        }
     }
 }
