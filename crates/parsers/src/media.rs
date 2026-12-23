@@ -565,7 +565,7 @@ fn pdf_text(
     )?;
     inner.table_style = out.table_style;
     inner.include_table_cells = out.include_table_cells;
-    match crate::pdf::parse(&mut inner, data.to_vec(), &mut session) {
+    match crate::pdf::parse(&mut inner, data.to_vec().into(), &mut session) {
         Ok(()) => (),
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
             return Err(Error::Io(error));

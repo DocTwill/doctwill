@@ -8,6 +8,7 @@ use super::{
     services::{Scope, Session, reading::Place},
     without_text::{Shows, WithoutText},
 };
+use bytes::Bytes;
 use doctwill_core::letters::{Letter, Tally};
 use doctwill_core::{Builder, Error, Kind, Limits, Result, Source, invalid, quietly};
 use doctwill_pdf::{
@@ -1225,7 +1226,7 @@ fn damaged(name: &str, what: &str, error: doctwill_pdf::Error) -> Error {
     }
 }
 
-fn open(bytes: Vec<u8>, name: &str) -> Result<(PdfDocument, usize)> {
+fn open(bytes: Bytes, name: &str) -> Result<(PdfDocument, usize)> {
     // Reusing metrics across independent font dictionaries changed word
     // boundaries depending on batch order. Keep per-document caches only.
     static FONT_POLICY: std::sync::Once = std::sync::Once::new();
@@ -1324,7 +1325,7 @@ pub(super) fn render_pages(
     limits: &Limits,
     mut emit: impl FnMut(image::RgbImage) -> Result<()>,
 ) -> Result<()> {
-    let (pdf, pages) = open(bytes, name)?;
+    let (pdf, pages) = open(bytes.into(), name)?;
     let rebuilt = pdf.xref_reconstructed();
     if pages > limits.max_blocks {
         return Err(Error::Limit("max_blocks", limits.max_blocks));
@@ -1376,7 +1377,7 @@ pub(super) fn render_pages(
     Ok(())
 }
 
-pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<()> {
+pub fn parse(out: &mut Builder, bytes: Bytes, session: &mut Session) -> Result<()> {
     let (pdf, pages) = open(bytes, &out.doc.metadata.filename)?;
     let rebuilt = pdf.xref_reconstructed();
     out.field("page_count", pages);

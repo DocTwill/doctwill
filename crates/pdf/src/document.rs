@@ -8,6 +8,7 @@ use crate::extractors::scopes::Key;
 use crate::layout::{slanted::body_len, slanted_lines, TextChar, TextSpan};
 use crate::object::{Held, Object, ObjectRef};
 use crate::parser::parse_object;
+use bytes::Bytes;
 
 use crate::pipeline::{
     converters::OutputConverter, MarkdownOutputConverter, ReadingOrderContext, TextPipeline,
@@ -737,7 +738,7 @@ pub struct PdfDocument {
     load_lock: Mutex<()>,
     /// The source is shared by all readers. A lookup has no shared cursor
     /// that another thread inspecting an XObject could move.
-    pub source_bytes: Vec<u8>,
+    pub source_bytes: Bytes,
     /// Live uncompressed objects in file order. This also bounds recovery
     /// when a stream declares the wrong length or is missing its terminator.
     object_offsets: Vec<u64>,
@@ -1444,8 +1445,8 @@ impl PdfDocument {
     /// # Errors
     ///
     /// Returns an error if the PDF data is invalid, unsupported, or cannot be parsed.
-    pub fn from_bytes(data: Vec<u8>) -> Result<Self> {
-        Self::open_bytes(data)
+    pub fn from_bytes(data: impl Into<Bytes>) -> Result<Self> {
+        Self::open_bytes(data.into())
     }
 
     /// Deprecated alias for `from_bytes`.
@@ -1472,7 +1473,7 @@ impl PdfDocument {
         Self::from_bytes(data)
     }
 
-    fn open_bytes(source_bytes: Vec<u8>) -> Result<Self> {
+    fn open_bytes(source_bytes: Bytes) -> Result<Self> {
         let mut reader = Cursor::new(&source_bytes[..]);
         // Parse header with lenient mode by default (handle PDFs with binary prefixes)
         let (major, minor, header_offset) = parse_header(&mut reader, true)?;
@@ -21476,7 +21477,7 @@ pub(crate) mod tree_tests {
 
     #[test]
     fn an_early_xref_entry_does_not_cut_off_the_previous_stream() {
-        let mut pdf = from_objects(&[
+        let pdf = from_objects(&[
             "<</Type/Catalog/Pages 2 0 R>>".into(),
             "<</Type/Pages/Count 0/Kids[]>>".into(),
             "<</Length 32>>\nstream\nabcdefghijklmnopqrstuvwxyz012345\nendstream".into(),
@@ -21485,8 +21486,9 @@ pub(crate) mod tree_tests {
         let offset = pdf.xref.get(4).unwrap().offset;
         let entry = format!("{offset:010} 00000 n");
         let pos = memchr::memmem::find(&pdf.source_bytes, entry.as_bytes()).unwrap();
-        pdf.source_bytes[pos..pos + 10].copy_from_slice(format!("{:010}", offset - 30).as_bytes());
-        let pdf = PdfDocument::from_bytes(pdf.source_bytes).unwrap();
+        let mut data = pdf.source_bytes.to_vec();
+        data[pos..pos + 10].copy_from_slice(format!("{:010}", offset - 30).as_bytes());
+        let pdf = PdfDocument::from_bytes(data).unwrap();
         assert_eq!(
             pdf.load_object(ObjectRef::new(3, 0))
                 .unwrap()
@@ -21615,7 +21617,7 @@ pub(crate) mod tree_tests {
             "<</Subtype/Image>>".into(),
             "(one endobj two)".into(),
         ]);
-        let mut raw = pdf.source_bytes;
+        let mut raw = pdf.source_bytes.to_vec();
         for byte in &mut raw {
             if *byte == b'\n' {
                 *byte = b'\r';

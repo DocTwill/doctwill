@@ -10,7 +10,7 @@ use std::{
     num::NonZero,
     panic::resume_unwind,
     sync::{
-        Condvar, Mutex, MutexGuard, PoisonError,
+        Condvar, LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering::Relaxed},
     },
     thread,
@@ -43,13 +43,24 @@ static HELPING: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Helpers(pub usize);
 
+/// Helpers that all documents of the process have together. The system reads files to tell how many
+/// processors there are, so it is asked once.
+static MOST: LazyLock<usize> = LazyLock::new(|| {
+    let cores = thread::available_parallelism().map_or(1, NonZero::get);
+    cores.min(THREADS) - 1
+});
+
 impl Helpers {
+    /// Whether another thread may help now.
+    pub fn free() -> bool {
+        HELPING.load(Relaxed) < *MOST
+    }
+
     pub fn claim(wanted: usize) -> Self {
         if wanted == 0 {
             return Self(0);
         }
-        let cores = thread::available_parallelism().map_or(1, NonZero::get);
-        let most = wanted.min(cores.min(THREADS) - 1);
+        let most = wanted.min(*MOST);
         let mut given = 0;
         let _ = HELPING.fetch_update(Relaxed, Relaxed, |busy| {
             given = most.min((THREADS - 1).saturating_sub(busy));

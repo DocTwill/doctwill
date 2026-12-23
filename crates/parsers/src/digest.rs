@@ -19,6 +19,24 @@ const ALONE: usize = 512 << 10;
 /// What is read between two questions whether anybody still wants the digest.
 const PIECE: usize = 1 << 20;
 
+/// Whether a digest is on its way. It takes no place among the helpers: a PDF asks for all of them
+/// for a whole pass over its pages, long before a large file has its digest.
+static MAKING: AtomicBool = AtomicBool::new(false);
+
+struct Making;
+
+impl Making {
+    fn claim() -> Option<Self> {
+        (Helpers::free() && !MAKING.swap(true, Relaxed)).then_some(Self)
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        MAKING.store(false, Relaxed);
+    }
+}
+
 /// A digest that is on its way.
 pub struct Digest {
     shared: Arc<Shared>,
@@ -52,15 +70,12 @@ impl Shared {
 }
 
 impl Digest {
-    /// Nothing for a small file, nor while enough threads help already: the caller makes it at once.
+    /// Nothing for a small file, nor while enough threads are at work already: the caller makes it at once.
     pub(crate) fn begin(file: &Bytes) -> Option<Self> {
         if file.len() < ALONE {
             return None;
         }
-        let helper = Helpers::claim(1);
-        if helper.0 == 0 {
-            return None;
-        }
+        let making = Making::claim()?;
         let shared = Arc::new(Shared {
             file: Mutex::new(Some(file.clone())),
             digest: OnceLock::new(),
@@ -68,7 +83,7 @@ impl Digest {
         });
         let (own, file) = (shared.clone(), file.clone());
         let work = move || {
-            let _helper = helper;
+            let _making = making;
             own.make(file);
         };
         Some(Self {
@@ -106,7 +121,7 @@ mod tests {
     use doctwill_core::Options;
     use std::path::Path;
 
-    /// Other tests of this process may have taken all helpers for a moment.
+    /// Other tests of this process may be at work for a moment.
     fn begun(file: &Bytes) -> Digest {
         loop {
             match Digest::begin(file) {
@@ -163,6 +178,21 @@ mod tests {
         assert_eq!((doc.content.trim(), &*doc.metadata.sha256), ("Words", ""));
         assert_eq!(digest.unwrap().finish(), known);
         let whole = services.load(Path::new("a.docx"), package, Options::default());
+        assert_eq!(whole.unwrap().metadata.sha256, known);
+        // The reader of a PDF shares the bytes of the file with it.
+        let page = (String::new(), "%".repeat(2 * ALONE));
+        let pdf = crate::pdf_update::sample::file(&[page], &[]);
+        let known = sha256(&pdf);
+        let (mut doc, mut digest) = begin("a.pdf", &pdf);
+        while digest.is_none() {
+            (doc, digest) = begin("a.pdf", &pdf);
+        }
+        assert_eq!(
+            (doc.metadata.size_bytes, &*doc.metadata.sha256),
+            (pdf.len(), "")
+        );
+        assert_eq!(digest.unwrap().finish(), known);
+        let whole = services.load(Path::new("a.pdf"), pdf, Options::default());
         assert_eq!(whole.unwrap().metadata.sha256, known);
         let (doc, digest) = begin("a.txt", &[b'a'; 2 * ALONE]);
         assert!(digest.is_none());

@@ -486,7 +486,8 @@ impl Services {
         notes: bool,
     ) -> Result<Read> {
         // The cache finds a document by the digest of its file.
-        let aside = self.cache_dir.is_none() && crate::office::reads(route.format);
+        let aside = self.cache_dir.is_none()
+            && (crate::office::reads(route.format) || route.format == doctwill_core::Format::Pdf);
         // The original container is the source of the digest and size.
         let (mut out, bytes, digest) = begun(path, route.format, bytes, options, aside)?;
         let bytes = workbook_input(&mut out, bytes, package);
