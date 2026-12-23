@@ -9,7 +9,7 @@ import time
 
 import doctwill
 import pytest
-from test_pdf_empty_glyphs import _boxes, _simple, _truetype
+from test_pdf_empty_glyphs import _boxes, _simple, _to_unicode, _truetype
 from test_pdf_hidden_text import BODY, STRIPS, _assert_no_leak, _form, _page, _picture, _stream, _t
 
 GROUND = "60 590 300 24 re f\n"
@@ -292,6 +292,52 @@ def test_a_letter_on_the_edge_of_a_box_is_read_once(tmp_path, side, edge):
 @pytest.mark.parametrize("name", COVERS)
 def test_a_cover_leaves_as_much_as_it_lets_through(tmp_path, name):
     _read(tmp_path, COVERS[name])
+
+
+def _letters(text, x=72.0):
+    """A text with a string for each letter, as some programs write it. Each is as wide as a digit."""
+    strings = (f"1 0 0 1 {x + 6.672 * n:.3f} 598 Tm ({letter}) Tj\n" for n, letter in enumerate(text))
+    return f"BT /F1 12 Tf\n{''.join(strings)}ET\n"
+
+
+def _title(places, letter="M"):
+    """Larger letters over some of these letters, each as wide as one of them."""
+    strings = (f"1 0 0 1 {72 + 6.672 * n:.3f} 597 Tm ({letter}) Tj\n" for n in places)
+    return f"BT /F2 16 Tf 41.7 Tz\n{''.join(strings)}ET\n"
+
+
+def _under_a_title(path, line, places, more=None):
+    content, resources, page, font, *others = _case(f"0 g\n{line}{_title(places)}", more=more)
+    # Its box is as wide as the letter.
+    font = font | {6: font[6].replace("500 " * 256, "1000 " * 256)}
+    return doctwill.load(_page(path / "page.pdf", content, resources, page, font, *others)).content
+
+
+# A number, its digits under larger letters, and whether it is read.
+NUMBERS = [("2650", [2], True), ("2650", [0, 1], True), ("2650", [0, 1, 2], False), ("26", [0], True)]
+NUMBERS += [("265", [0, 2], False), ("2650", [0, 1, 2, 3], False)]
+
+
+@pytest.mark.parametrize("number, covered, whole", NUMBERS)
+def test_a_number_under_a_title_is_read_whole_or_not_at_all(tmp_path, number, covered, whole):
+    # Without the digits that a letter of the title covers, it would be another number.
+    line = _letters("no.", 40) + _letters(number)
+    content = _under_a_title(tmp_path, line, covered)
+    assert content.count(number) == whole and "no." in content
+    assert whole or not re.search(r"\d", content)
+
+
+def test_a_covered_letter_does_not_join_two_words(tmp_path):
+    line = _letters("no 26 of 50")
+    content = _under_a_title(tmp_path, line, [3, 4])
+    assert "26" not in content and "no" in content.split() and "50" in content.split()
+
+
+def test_a_block_sign_takes_its_digits_away(tmp_path):
+    # It is there to hide them, so what stands beside it brings nothing back.
+    block = {9: _to_unicode(1, {ord("M"): "\u2588"})}
+    content = _under_a_title(tmp_path, _letters("2650"), [2], block)
+    assert "5" not in content and "2" in content
 
 
 @pytest.mark.parametrize("name", MASKS)

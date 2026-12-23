@@ -2,8 +2,9 @@
 //! a letter or to carry one, and letters that are larger than those of the text.
 use super::light::Mark;
 use super::shape::{cells, corners, count_cells, on, Area, Clip, Point, Shape};
-use super::{bits, Glyph, Ground, Near, Paint, Run, Walk, ALL, GLYPH, LOOK};
+use super::{bits, spaced_script, Glyph, Ground, Near, Paint, Run, Walk, ALL, GLYPH, LOOK};
 use std::cmp::Reverse;
+use std::collections::VecDeque;
 use std::ops::Range;
 
 /// How much larger than a text the letters are that it can stand on.
@@ -17,6 +18,11 @@ const NEAR: usize = 4096;
 /// them can stay free of what covers it: one of twenty.
 const ROWS: usize = 12;
 const FREE: usize = ROWS * ROWS / 20;
+/// How far apart two strings of one word can stand, in heights of the font, how much larger
+/// one of them can be, and how many strings on either side are looked at. A blank is wider.
+const TOUCH: f32 = 0.2;
+const ALIKE: f32 = 1.25;
+const STRINGS: usize = 32;
 /// The points of a letter that are looked at on strips. Half of them have to lie on one that
 /// it stands out from. No two are in one row or one column, as strips are often even.
 const POINTS: usize = 36;
@@ -171,6 +177,7 @@ impl Walk<'_> {
     pub(super) fn hide_finely(&mut self) {
         self.note_strips();
         self.note_runs();
+        let mut words = Vec::new();
         // The size of the largest letters that come after each text.
         let mut largest = vec![0.0f32; self.runs.len()];
         for index in (1..self.runs.len()).rev() {
@@ -187,6 +194,7 @@ impl Walk<'_> {
                 true => self.letters_over(index),
                 false => Vec::new(),
             };
+            let titled = signs.iter().all(|sign| self.is_written(*sign));
             let signs = signs.into_iter().map(|sign| self.letters_of(sign));
             let signs: Vec<_> = signs.collect();
             let run = &self.runs[index];
@@ -195,7 +203,9 @@ impl Walk<'_> {
                 |(_, sign): &&(usize, Paint)| sign.opaque().is_some() && sign.meets(&run.core);
             let signs = signs.filter(covers);
             let mut covers: Vec<_> = signs.map(|(_, sign)| Near::of(sign, &run.core)).collect();
+            let letters = covers.len();
             covers.extend(self.strips_over(run).into_iter().map(Near::part));
+            let titled = titled && covers.len() == letters;
             let points: usize = covers.iter().map(|cover| 1 + cover.paint().points()).sum();
             if points == 0 || !self.may(ROWS * ROWS * points) {
                 continue;
@@ -207,13 +217,136 @@ impl Walk<'_> {
                 let point = [x0 + (x1 - x0) * x, y0 + (y1 - y0) * y];
                 !covers.iter().any(|cover| cover.paint().holds(point))
             });
-            if free.count() <= FREE {
-                let run = &mut self.runs[index];
-                (run.points, run.pale) = (Some(vec![0; run.count]), None);
-                run.cut = run.cut.is_some().then(|| vec![0; run.count]);
-                run.core = Area::NONE;
+            if free.count() > FREE {
+                continue;
+            }
+            match titled {
+                true => words.push(index),
+                false => self.take_away(index),
             }
         }
+        self.hide_words(&words);
+    }
+
+    fn take_away(&mut self, index: usize) {
+        let run = &mut self.runs[index];
+        (run.points, run.pale) = (Some(vec![0; run.count]), None);
+        run.cut = run.cut.is_some().then(|| vec![0; run.count]);
+        run.core = Area::NONE;
+    }
+
+    /// Whether a text is written in letters, so that it hides what is under it by chance. The
+    /// black square of a font of symbols can be there to hide it.
+    fn is_written(&self, index: usize) -> bool {
+        let run = &self.runs[index];
+        let mut written = self.may(run.count);
+        run.kind.write(self.operands(run), |glyph| {
+            let sign = |c: char| !c.is_alphanumeric() && !c.is_ascii_punctuation();
+            let text = run.kind.text(&glyph);
+            let is_sign = text.is_none_or(|text| text.contains(sign));
+            written &= run.kind.blank(&glyph) || !is_sign;
+        });
+        written
+    }
+
+    /// Take away some texts that lie under the letters of a title. Each letter of a word can
+    /// be a string of its own, and a number says something else without one of them, as a 9
+    /// does for 90. So a word of which no more than half is covered stays whole, and of
+    /// another one nothing is left.
+    fn hide_words(&mut self, hidden: &[usize]) {
+        let mut done = 0;
+        for &index in hidden {
+            // The word of the text before it may hold this one.
+            if index < done {
+                continue;
+            }
+            let word = self.word_of(index);
+            done = word.last().map_or(done, |(last, _)| last + 1);
+            let letters = |hides: bool| -> usize {
+                let word = word
+                    .iter()
+                    .filter(|(run, _)| hides == hidden.binary_search(run).is_ok());
+                word.map(|(_, letters)| letters.len()).sum()
+            };
+            if letters(true) <= letters(false) {
+                continue;
+            }
+            for (run, letters) in word {
+                if letters.len() == self.runs[run].count {
+                    self.take_away(run);
+                    continue;
+                }
+                let run = &mut self.runs[run];
+                let points = run.points.get_or_insert_with(|| vec![ALL; run.count]);
+                points[letters].fill(0);
+            }
+        }
+    }
+
+    /// The strings that write one word, and which of the letters of each belong to it.
+    fn word_of(&self, index: usize) -> Vec<(usize, Range<usize>)> {
+        let mut word = VecDeque::from([(index, 0..self.runs[index].count)]);
+        for index in (0..index).rev().take(STRINGS) {
+            match self.goes_on_at(index, index + 1) {
+                Some((letters, _)) => word.push_front((index, letters)),
+                None => break,
+            }
+            if word[0].1.start > 0 {
+                break;
+            }
+        }
+        for index in (index..self.runs.len() - 1).take(STRINGS) {
+            match self.goes_on_at(index, index + 1) {
+                Some((_, letters)) => word.push_back((index + 1, letters)),
+                None => break,
+            }
+            if word
+                .back()
+                .is_some_and(|(run, letters)| letters.end < self.runs[*run].count)
+            {
+                break;
+            }
+        }
+        word.into()
+    }
+
+    /// The last letters of a string and the first ones of the next one, if these are parts of
+    /// one word.
+    fn goes_on_at(&self, index: usize, next: usize) -> Option<(Range<usize>, Range<usize>)> {
+        let (run, next) = (&self.runs[index], &self.runs[next]);
+        let seen = |run: &Run| !run.layer && !run.clips && self.may(run.count);
+        let alike = 1.0 / ALIKE..=ALIKE;
+        if run.frame != next.frame || !seen(run) || !seen(next) {
+            return None;
+        }
+        if !alike.contains(&(next.size() / run.size())) {
+            return None;
+        }
+        let ends = |run: &Run| {
+            let extent = run.kind.extent(self.operands(run));
+            [extent.low, extent.high].map(|along| on(&run.matrix, [along, run.kind.rise]))
+        };
+        let ([start, end], [next_start, next_end]) = (ends(run), ends(next));
+        let near = |a: Point, b: Point| (a[0] - b[0]).hypot(a[1] - b[1]) <= TOUCH * run.size();
+        // A line can run from the right to the left.
+        if !near(end, next_start) && !near(start, next_end) {
+            return None;
+        }
+        let last = run.words(self.operands(run)).pop()?;
+        let first = next.words(self.operands(next)).into_iter().next()?;
+        let word = |run: &Run, letters: &Range<usize>| {
+            let (mut glyphs, mut word) = (0.., true);
+            run.kind.write(self.operands(run), |glyph| {
+                if glyphs.next().is_some_and(|glyph| letters.contains(&glyph)) {
+                    let parts = |c: char| c.is_whitespace() || !spaced_script(c);
+                    let text = run.kind.text(&glyph);
+                    word &=
+                        !run.kind.blank(&glyph) && !text.is_some_and(|text| text.contains(parts));
+                }
+            });
+            word
+        };
+        (word(run, &last) && word(next, &first)).then_some((last, first))
     }
 
     /// The strips that are painted after a text and could cover all of it together.
