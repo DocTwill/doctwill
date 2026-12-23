@@ -1826,10 +1826,7 @@ fn words_for_a_password_count_in_any_language() {
     for name in names.split_whitespace() {
         assert!(values::private(name), "{name}");
         // Names come in small letters too.
-        assert!(
-            values::private(&name.to_lowercase()) || name.contains('İ'),
-            "{name}"
-        );
+        assert!(values::private(&name.to_lowercase()), "{name}");
     }
     let harmless = "설비번호 장비번호 비밀 번호 키 番号 暗号化 パス 品番キー 密度 授权日期 编码 金額 hasLower \
                     classIfRequested throwsifrequested parole heslogan passengers compass accessCount \
@@ -1886,12 +1883,100 @@ fn words_for_a_password_count_in_any_language() {
 }
 
 #[test]
+fn names_that_speak_of_a_password_by_their_capitals() {
+    for name in [
+        "gmailPw",
+        "strUserPin",
+        "cfgAdminPass",
+        "SAPPin",
+        "PINCode",
+        "oldPinCode",
+        "passCount",
+    ] {
+        assert!(values::private(name), "{name}");
+    }
+    for name in [
+        "UpWindow",
+        "SpinCount",
+        "compassNorth",
+        "HTTPInput",
+        "bookwork",
+    ] {
+        assert!(!values::private(name), "{name}");
+    }
+    for shape in [
+        "{} = \"LEAK\"\nMsgBox {}",
+        "{} = \"LEAK\"\nRange(\"A1\").Value = {}",
+        "{} = \"LEAK\"\nWorkbooks.Open ThisWorkbook.Path & \"\\\" & {} & \".xlsx\"",
+        "Const {} = \"LEAK\"\nRange(\"A1\").Value = {}",
+        "Dim {}\nIf {} = \"LEAK\" Then MsgBox \"SEEN\"",
+        "Dim {}\nIf {} = 90210 Then MsgBox \"SEEN\"",
+        "Dim {}(3)\n{}(1) = \"LEAK\"\nIf {}(2) = \"LEAK\" Then MsgBox \"SEEN\"",
+        "Dim {}\nSelect Case {}\nCase \"LEAK\"\nMsgBox \"SEEN\"\nEnd Select",
+        "Settings.{} = \"LEAK\"",
+        "{} = 90210",
+        "For Each {} In Array(\"LEAK\", \"b\")\nMsgBox \"SEEN\"\nNext",
+        "Set {} = CreateObject(\"Scripting.Dictionary\")\n{}.Add \"x\", \"LEAK\"",
+    ] {
+        for name in [
+            "gmailPw",
+            "strUserPin",
+            "SAPPwProd",
+            "txtHasloNowe",
+            "userPassword",
+        ] {
+            let code = format!("Sub Runs()\n{}\nEnd Sub", shape.replace("{}", name));
+            let text = &read(&code).unwrap()[0].description;
+            assert!(
+                !text.contains("LEAK") && !text.contains("90210"),
+                "{code}: {text}"
+            );
+            assert!(
+                !shape.contains("SEEN") || text.contains("SEEN"),
+                "{code}: {text}"
+            );
+        }
+    }
+    let p = read(
+        r#"Function GetUserPassword() As String
+GetUserPassword = "LEAK"
+End Function
+Function IsPasswordValid(entry) As Boolean
+IsPasswordValid = True
+End Function
+Sub Tests()
+Dim passCount As Long
+passCount = 0
+passCount = passCount + 1
+If passCount > 3 Then MsgBox "done"
+gmailPw = "LEAK"
+If gmailPw = "" Then MsgBox "none"
+End Sub"#,
+    )
+    .unwrap();
+    assert!(!p[0].description.contains("LEAK"), "{}", p[0].description);
+    let text = &p[1].description;
+    assert!(text.contains("sets the return value to true"), "{text}");
+    let text = &p[2].description;
+    for expected in [
+        "sets passCount to 0",
+        "adds 1 to passCount",
+        "if passCount is more than 3, shows a message “done”",
+        "sets gmailPw to a value that is not shown",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+}
+
+#[test]
 fn names_hold_all_characters_of_a_code_page() {
     let p = read(
         r#"Sub เพิ่มข้อมูล(№ As Long)
 ค่า = Sheets("Plan").Range("B1").Value
 Sheets("Plan").Cells(№, 2).Value = ค่า
 Me.Label€.Caption = "x"
+№Row = 4
+Sheets("Plan").Cells(№ROW, 3).Value = 1
 End Sub
 Sub Start1()
 เพิ่มข้อมูล 3
@@ -1900,11 +1985,12 @@ End Sub"#,
     .unwrap();
     let text = &p[0].description;
     for expected in [
-        "Macro Actions.เพิ่มข้อมูล (lines 1–5)",
+        "Macro Actions.เพิ่มข้อมูล (lines 1–7)",
         "Called by Actions.Start1",
         "Gets №",
         "writes ค่า to column B of sheet Plan, row №",
         "Label€.Caption",
+        "writes 1 to Plan!C4",
     ] {
         assert!(text.contains(expected), "{expected}: {text}");
     }

@@ -1282,7 +1282,8 @@ impl State {
             }
         }
     }
-    fn assign(&mut self, key: &str, args: &Words, context: &Context) {
+    fn assign(&mut self, word: &lex::Token, args: &Words, context: &Context) {
+        let key = word.key.as_ref();
         let append = self.places.append_source(args, context);
         if let Some(n) = self.places.values.number(args).filter(|_| args.len() < 3) {
             self.counts(key, Some(n));
@@ -1300,7 +1301,7 @@ impl State {
         if let Some(place) = append {
             self.places.append_rows.insert(key.into(), place);
         }
-        self.places.values.assignment(key, args, false);
+        self.places.values.assignment(word, args, false);
     }
     fn switch(&mut self, book: Book) {
         self.change(Update::Active);
@@ -1443,9 +1444,9 @@ impl State {
             && identifier(t.raw(1))
         {
             if global {
-                self.places.values.assignment(t.key(1), &t[at + 1..], true);
+                self.places.values.assignment(&t[1], &t[at + 1..], true);
             } else {
-                self.places.values.assignment(t.key(1), &t[at + 1..], false);
+                self.places.values.assignment(&t[1], &t[at + 1..], false);
             }
             if self.places.values.text(&t[1..2]).is_none() {
                 self.places.values.unknown.insert(t.key(1).into());
@@ -1729,12 +1730,16 @@ impl Line<'_> {
         });
     }
     /// A variable, a list or a constant gets a value. Steps that nothing else names are left out.
-    fn sets(&mut self, key: &str, text: String, uses: Vec<String>) {
-        let hidden = values::private(key) || self.state.places.values.secret(key);
+    fn sets(&mut self, word: &lex::Token, text: String, uses: Vec<String>) {
+        let (name, key) = (word.raw, word.key.as_ref());
+        let known = &self.state.places.values;
+        let hidden = values::private(key)
+            || known.secret(key)
+            || known.private(name) && values::shows(&text);
         let (text, uses) = match hidden {
             true => {
                 self.proc.untold.insert(self.number);
-                (format!("sets {key} to a value that is not shown"), vec![])
+                (format!("sets {name} to a value that is not shown"), vec![])
             }
             false => (text, uses),
         };
@@ -2525,7 +2530,9 @@ impl Line<'_> {
                         false,
                     )
                 } else {
-                    let told = self.gains(&display, &t[..3], rhs);
+                    let told = self.gains(&display, &t[..3], rhs).filter(|(text, _)| {
+                        !(self.state.places.values.private(t.raw(2)) && values::shows(text))
+                    });
                     self.covers(told.is_some(), rhs);
                     match told {
                         Some((text, uses)) => (text, uses, true),
@@ -2679,10 +2686,10 @@ impl Line<'_> {
             self.covers(told.is_some(), &t[at + 1..]);
             self.state.change(Update::Variable(t.key(0)));
             match told {
-                Some((text, uses)) => self.sets(t.key(0), text, uses),
+                Some((text, uses)) => self.sets(&t[0], text, uses),
                 None if self.state.places.holds(t.key(0)).is_some() => {
                     let text = format!("changes {} in a way that has no words here", t.raw(0));
-                    self.sets(t.key(0), text, vec![]);
+                    self.sets(&t[0], text, vec![]);
                     self.proc.untold.insert(self.number);
                 }
                 None => (),
@@ -2725,7 +2732,7 @@ impl Line<'_> {
                 let text = format!("sets {} to {}", t.raw(0), p.words());
                 let uses = p.uses.clone();
                 self.state.bind(key, p);
-                self.sets(key, text, uses);
+                self.sets(&t[0], text, uses);
                 if !told {
                     self.proc.untold.insert(self.number);
                 }
@@ -2738,7 +2745,7 @@ impl Line<'_> {
                     self.state.places.aliases.insert(key.into(), place);
                 }
                 self.proc.dynamic_lines.insert(self.number);
-                self.sets(key, format!("sets {} to {text}", t.raw(0)), uses);
+                self.sets(&t[0], format!("sets {} to {text}", t.raw(0)), uses);
             } else if rhs.key(0) == "createobject"
                 && rhs.raw(2).eq_ignore_ascii_case("\"ADODB.Connection\"")
                 || rhs.key(0) == "new" && rhs.key(1) == "adodb" && rhs.key(3) == "connection"
@@ -2771,13 +2778,17 @@ impl Line<'_> {
                         ("something that has no words here".to_owned(), vec![])
                     }),
                 };
-                self.sets(key, format!("sets {} to {what}", t.raw(0)), uses);
+                self.sets(&t[0], format!("sets {} to {what}", t.raw(0)), uses);
             }
         } else {
             let result = self.proc.kind == "function" && self.proc.name.eq_ignore_ascii_case(key);
             let told = self.gains(t.raw(0), &t[..1], rhs);
             self.covers(told.is_some(), rhs);
-            self.state.assign(key, rhs, self.context);
+            self.state.assign(&t[0], rhs, self.context);
+            // What a function gives whose name speaks of a password can be one.
+            let told = told.filter(|(text, _)| {
+                !(result && self.state.places.values.private(t.raw(0)) && values::shows(text))
+            });
             let known = told.is_some();
             let (text, uses) = told.unwrap_or_else(|| {
                 (
@@ -2793,7 +2804,7 @@ impl Line<'_> {
                     self.dynamic();
                 }
             } else {
-                self.sets(key, text, uses);
+                self.sets(&t[0], text, uses);
                 if !known {
                     self.proc.untold.insert(self.number);
                 }

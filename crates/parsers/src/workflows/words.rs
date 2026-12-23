@@ -9,7 +9,7 @@ use super::{
     lex::{Syntax, Token, Words, identifier, numeral},
     paths::{self, Masks},
     places::{Context, Held, Place, Places},
-    values::{GAP, HOME, OWN, asked, clean, plain, private, public, safe, safe_formula},
+    values::{GAP, HOME, OWN, asked, clean, plain, private, public, safe, safe_formula, shows},
 };
 use crate::folders::{
     self, Last,
@@ -243,8 +243,10 @@ pub(super) struct Teller<'a> {
     pub module: &'a str,
     /// The variables that the words name, in lower case.
     pub used: HashSet<String>,
-    /// All other names that stand there as in the code.
-    names: HashSet<String>,
+    /// One of the other names that stand there as in the code has to stay private.
+    kept: bool,
+    /// Only the capitals of a variable say that it may hold a password: `gmailPw`, `passCount`.
+    doubt: bool,
     /// Something has to stay untold, so that no other words are tried around it.
     lost: bool,
     /// All texts in quotes, one behind the other. The code may have cut a word into pieces. Where
@@ -278,7 +280,8 @@ impl<'a> Teller<'a> {
             symbols,
             module,
             used: HashSet::new(),
-            names: HashSet::new(),
+            kept: false,
+            doubt: false,
             lost: false,
             quotes: String::new(),
             told: String::new(),
@@ -289,16 +292,26 @@ impl<'a> Teller<'a> {
             bare: false,
         }
     }
+    /// A name stands in the words as in the code.
+    fn names(&mut self, name: &str) {
+        let values = &self.places.values;
+        self.kept = self.kept || values.private(name) || values.secret(&name.to_lowercase());
+    }
+    /// So does a variable.
+    fn uses(&mut self, raw: &str, key: &str) {
+        self.doubt = self.doubt || self.places.values.private(raw);
+        self.used.insert(key.to_owned());
+    }
     /// Whether the words may be shown as a whole. One name or text that has to stay private hides
     /// everything beside it, because what stands there can be the secret.
-    pub fn open(&self) -> bool {
+    pub fn open(&self, text: &str) -> bool {
         let values = &self.places.values;
         let hidden = |name: &String| {
             name != super::analysis::ACTIVE && (values.private(name) || values.secret(name))
         };
-        let kept = |name: &String| values.private(name) || values.secret(&name.to_lowercase());
         self.built.shows(&self.quotes, &self.told, self.texts < 2)
-            && (self.bare || !self.used.iter().any(hidden) && !self.names.iter().any(kept))
+            && (self.bare || !self.kept && !self.used.iter().any(hidden))
+            && !(self.doubt && shows(text))
     }
 
     /// An expression as a value.
@@ -370,7 +383,8 @@ impl<'a> Teller<'a> {
     /// What `Select Case` compares with its entries.
     pub fn subject(&mut self, t: &Words) -> Option<String> {
         let subject = self.all(t, 0)?.within(Level::Where);
-        (self.typed == 0 || !self.places.login).then_some(subject)
+        // The entries come later, without a look at the name in front of them.
+        (!self.doubt && (self.typed == 0 || !self.places.login)).then_some(subject)
     }
     /// What the subject has to be for the entries of one `Case`.
     pub fn cases(&mut self, x: &str, t: &Words) -> Option<String> {
@@ -549,14 +563,14 @@ impl<'a> Teller<'a> {
     fn aside(&mut self, t: &Words, depth: usize) -> Option<String> {
         let mut own = Teller::new(self.places, self.context, self.symbols, self.module);
         let said = own.all(t, depth + 1)?.within(Level::Join);
-        (own.open() && !own.lost).then_some(())?;
+        (own.open(&said) && !own.lost).then_some(())?;
         self.gap();
         self.quotes.push_str(&own.quotes);
         self.gap();
         self.texts += own.texts;
         self.typed += own.typed;
         self.used.extend(own.used);
-        self.names.extend(own.names);
+        self.doubt = self.doubt || own.doubt;
         Some(said)
     }
     /// One entry of a list that an expression gives. The code counts the parts of a text from 0.
@@ -687,7 +701,7 @@ impl<'a> Teller<'a> {
             )
         } else {
             identifier(t.raw(0)).then_some(())?;
-            self.names.insert(t.raw(0).to_owned());
+            self.names(t.raw(0));
             // Words for where the cells were would mislead after they have moved.
             if t.key(1) != "(" && !self.places.moved.contains(t.key(0)) {
                 self.used.insert(t.key(0).to_owned());
@@ -721,7 +735,7 @@ impl<'a> Teller<'a> {
         }
         let new = usize::from(t.key(0) == "new");
         identifier(t.raw(new)).then_some(())?;
-        self.names.insert(t.raw(new).to_owned());
+        self.names(t.raw(new));
         if new == 0 && t.key(1) != "(" {
             self.used.insert(t.key(0).to_owned());
         }
@@ -755,7 +769,7 @@ impl<'a> Teller<'a> {
                     self.typed += usize::from(last && matches!(t.key(i + 1), "value" | "text"));
                     // Its value is what everything else is asked for.
                     if !(last && t.key(i + 1) == "value" && !text.is_empty()) {
-                        self.names.insert(t.raw(i + 1).to_owned());
+                        self.names(t.raw(i + 1));
                         text.push_str(if text.is_empty() { "" } else { "." });
                         text.push_str(t.raw(i + 1));
                     }
@@ -765,7 +779,7 @@ impl<'a> Teller<'a> {
                 "!" if identifier(t.raw(i + 1)) || t.key(i + 1) == "bracket" => {
                     let name = t.raw(i + 1).trim_matches(['[', ']']);
                     public(name).then_some(())?;
-                    self.names.insert(name.to_owned());
+                    self.names(name);
                     text = format!("{text}!{}", t.raw(i + 1));
                     i += 2;
                 }
@@ -872,7 +886,7 @@ impl<'a> Teller<'a> {
         if t.key(1) == "." && t.key(3) != "(" && t.key(3) != "." {
             let name = format!("{key}.{}", t.key(2));
             if self.places.qualified.contains(&name) {
-                self.used.insert(name);
+                self.uses(t.raw(2), &name);
                 return Some((atom(format!("{}.{}", t.raw(0), t.raw(2)))?, 3));
             }
         }
@@ -883,7 +897,7 @@ impl<'a> Teller<'a> {
         self.typed += usize::from(self.places.typed.contains(key));
         // `x Is Nothing` asks about the variable, not about the cell that it holds.
         if t.key(1) == "is" && identifier(t.raw(0)) && constant(key).is_none() {
-            self.used.insert(key.to_owned());
+            self.uses(t.raw(0), key);
             return Some((atom(t.raw(0))?, 1));
         }
         if let Some((place, n)) = self.places.path(t, self.context) {
@@ -908,7 +922,7 @@ impl<'a> Teller<'a> {
             };
             if let Some(said) = said {
                 self.typed += usize::from(matches!(t.key(at + 1), "value" | "text"));
-                self.used.insert(name.to_lowercase());
+                self.uses(&name, &name.to_lowercase());
                 return Some((said, at + 2));
             }
         }
@@ -936,7 +950,7 @@ impl<'a> Teller<'a> {
                 }
             });
             let parts = parts.collect::<Option<Vec<_>>>()?.join(", ");
-            self.used.insert(key.to_owned());
+            self.uses(t.raw(0), key);
             let text = match declared {
                 Some(Held::List) => format!("the entry of {} for {parts}", t.raw(0)),
                 _ => format!("{}({parts})", t.raw(0)),
@@ -958,7 +972,7 @@ impl<'a> Teller<'a> {
             return self.member(t, declared?, depth);
         }
         if let Some(held) = declared {
-            self.used.insert(key.to_owned());
+            self.uses(t.raw(0), key);
             let mut said = atom(t.raw(0))?;
             said.flag = held == Held::Flag;
             return Some((said, 1));
@@ -1011,7 +1025,7 @@ impl<'a> Teller<'a> {
         if held != Held::List {
             return None;
         }
-        self.used.insert(t.key(0).to_owned());
+        self.uses(name, t.key(0));
         let args = list(t[3..].arguments().0);
         let end = if t.key(3) == "(" { t.after(3) } else { 3 };
         let said = match (what, &args[..]) {
@@ -1296,7 +1310,7 @@ impl<'a> Teller<'a> {
             ("lbound", [x]) => format!("the first index of {x}"),
             ("array", [_, ..]) => format!("the list {}", p.join(", ")),
             _ => {
-                self.names.insert(own.to_owned());
+                self.names(own);
                 // An array without a declaration looks the same.
                 self.used.insert(name.to_owned());
                 let all: Vec<_> = all.into_iter().map(|one| one.value().text).collect();

@@ -85,15 +85,19 @@ pub(super) fn numeral(s: &str) -> bool {
 /// Whether a name can hold a character. VBA takes every one of a code page outside of ASCII: `№`, the
 /// marks for tones of Thai, `Total€`.
 fn named(c: char) -> bool {
-    let sign = |c: char| !c.is_ascii() && !c.is_whitespace() && c != char::REPLACEMENT_CHARACTER;
-    c.is_alphanumeric() || c == '_' || sign(c)
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || c == '_';
+    }
+    !c.is_whitespace() && c != char::REPLACEMENT_CHARACTER
+}
+/// Whether one can begin with it.
+fn begins(c: char) -> bool {
+    c.is_ascii_alphabetic() || !c.is_ascii() && named(c) && !c.is_numeric()
 }
 
 pub(super) fn identifier(s: &str) -> bool {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    s.len() <= 1024
-        && s.starts_with(|c: char| c.is_alphabetic() || !c.is_ascii() && !c.is_numeric())
-        && (s.bytes().all(plain) || s.chars().all(named))
+    s.len() <= 1024 && s.starts_with(begins) && (s.bytes().all(plain) || s.chars().all(named))
 }
 
 fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
@@ -154,14 +158,14 @@ fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
             }
             // The type character in f$ is not part of the variable's name, and that in 0# not of
             // the number.
-            if (c.is_alphabetic() || numeral(word))
+            if (begins(c) || numeral(word))
                 && line[n..].starts_with(['$', '%', '@', '#', '&', '!'])
                 && !line[n + 1..].starts_with(|c| named(c) || matches!(c, '"' | '['))
             {
                 n += 1;
             }
             let small = |b: u8| b.is_ascii() && !b.is_ascii_uppercase();
-            if c.is_alphabetic() && !word.bytes().all(small) {
+            if begins(c) && !word.bytes().all(small) {
                 Cow::Owned(word.to_lowercase())
             } else {
                 Cow::Borrowed(word)

@@ -718,7 +718,7 @@ impl Places {
         self.work.set(left);
         let symbols = Symbols::default();
         let mut teller = self.teller(context, &symbols, "");
-        let mut text = teller.say(t).filter(|_| teller.open())?;
+        let mut text = teller.say(t).filter(|text| teller.open(text))?;
         let uses: Vec<_> = teller.used.into_iter().collect();
         if add != 0 {
             let simple = t.len() == 1;
