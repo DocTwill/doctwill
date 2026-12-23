@@ -367,10 +367,23 @@ fn ranked(rows: &[Row]) -> Option<Vec<Column>> {
     ranks.find(|cols| fits(rows, 0, cols))
 }
 
-/// Whether half of the rows, three at least, have three fields or more.
+/// Whether half of the rows, three at least, have three fields or more. A sum without a label counts with
+/// the row above it.
 fn wide(rows: &[Row]) -> bool {
     let wide = rows.iter().filter(|r| r.cells.len() >= 3).count();
-    wide >= 3 && wide * 2 >= rows.len()
+    let sums = rows
+        .windows(2)
+        .filter(|w| w[0].cells.len() > 1 && sum(&w[0], &w[1]));
+    wide >= 3 && wide * 2 >= rows.len() - sums.count()
+}
+
+/// Whether a row is nothing but an amount below one of the row above it.
+fn sum(above: &Row, row: &Row) -> bool {
+    let [Cell { lines, .. }] = &row.cells[..] else {
+        return false;
+    };
+    let last = |c: &Cell| c.lines.last().is_some_and(|last| below(last, &lines[0]));
+    lines.len() == 1 && above.cells.iter().any(last)
 }
 
 /// Whether nearly every row has a column for each of its fields, and hardly a field below the head
@@ -1201,39 +1214,38 @@ pub(super) fn band(rows: &[Row]) -> Option<(usize, usize)> {
     while let Some(n) = rows[from..].iter().position(solid) {
         let start = from + n;
         let (mut end, mut count) = (start, 1);
+        // The sums without a label since the start and since the last row. Each belongs to the row above.
+        let (mut sums, mut own) = (0, 0);
         for (j, row) in rows.iter().enumerate().skip(start + 1) {
             let solid = solid(row);
+            own += usize::from(rows[j - 1].cells.len() > 1 && sum(&rows[j - 1], row));
             // A line below a formula with its number is the text that goes on.
             let goes_on = || end + 1 == j && text_goes_on(&rows[end], &row.cells[0]);
             let text =
                 || row.cells[0].length() > 90 || caption(j) || formula(&rows[end]) || goes_on();
-            if j - end > 4 || !solid && text() || apart(j) {
+            if j - end - own > 4 || !solid && text() || apart(j) {
                 break;
             }
             if solid {
                 end = j;
                 count += 1;
+                sums += std::mem::take(&mut own);
             }
         }
-        if count >= 2 && count * 5 >= (end + 1 - start) * 2 {
+        if count >= 2 && count * 5 >= (end + 1 - start - sums) * 2 {
             let (from, mut to) = unnumbered(rows, start, end);
             // The sums below the last amount, which often have no label. The number of the page can end
             // there too, further down.
             let pitch = gap(end);
-            let sum = |j: usize| {
-                let [Cell { lines, .. }] = &rows.get(j)?.cells[..] else {
-                    return None;
-                };
-                let [line] = &lines[..] else {
-                    return None;
-                };
-                let over = |c: &Cell| c.lines.last().is_some_and(|last| below(last, line));
-                let text = line.text();
-                let page = text.len() <= 4 && text.bytes().all(|b| b.is_ascii_digit());
-                let near = gap(j) < if page { 1.3 } else { 2. } * pitch;
-                (near && rows[j - 1].cells.iter().any(over)).then_some(())
+            let own = |j: usize| {
+                let sum = rows.get(j).filter(|row| sum(&rows[j - 1], row));
+                sum.is_some_and(|row| {
+                    let text = cell_text(&row.cells[0]);
+                    let page = text.len() <= 4 && text.bytes().all(|b| b.is_ascii_digit());
+                    gap(j) < if page { 1.3 } else { 2. } * pitch
+                })
             };
-            while to > end && sum(to).is_some() {
+            while to > end && own(to) {
                 to += 1;
             }
             return Some((from, to));
@@ -1612,6 +1624,7 @@ pub(super) fn settle<'a>(mut rows: Vec<Row<'a>>) -> Vec<Row<'a>> {
             }
         } else if let Some(prev) = out.last_mut()
             && prev.cells.len() > 1
+            && !sum(prev, &r)
         {
             let (row, field) = (Band::of(std::slice::from_ref(prev)), Band::of(&[r.clone()]));
             if field.right_of(&row) && covers(&row, &field, rows.as_slice().iter()) {
@@ -1756,6 +1769,57 @@ mod tests {
             });
         let rows = tables.unwrap_or_default();
         rows.iter().map(|row| row.join("|")).collect()
+    }
+
+    #[test]
+    fn a_sum_without_a_label_counts_with_the_row_above_it() {
+        let terms: [&[(&str, f32)]; 9] = [
+            &[("DFT", 40.), ("111 Drawing", 75.), ("4", 267.), ("2", 340.)],
+            &[("DFT", 40.), ("151 Plans", 75.), ("5", 267.), ("3", 340.)],
+            &[("5", 340.)],
+            &[("Second term", 40.)],
+            &[("EGR 110 Work for all", 40.), ("3", 267.), ("2", 340.)],
+            &[("2", 340.)],
+            &[("Third term", 40.)],
+            &[("MEC", 40.), ("145 Metals", 75.), ("5", 267.), ("3", 340.)],
+            &[("3", 340.)],
+        ];
+        // Half of the rows have three fields or more, if the sums do not count.
+        assert_eq!(
+            table(&terms),
+            [
+                "DFT|111 Drawing|4|2",
+                "DFT|151 Plans|5|3",
+                "|||5",
+                "Second term|||",
+                "EGR 110 Work for all||3|2",
+                "|||2",
+                "Third term|||",
+                "MEC|145 Metals|5|3",
+                "|||3"
+            ]
+        );
+        // Four other rows can stand between two of a table, and the sum beside them. Dots before one
+        // number could also lead to a page.
+        let next: [&[(&str, f32)]; 8] = [
+            &[("ENG", 40.), ("114 Reports", 75.), ("3", 267.), ("3", 340.)],
+            &[("12", 335.)],
+            &[("Third term", 40.)],
+            &[("AVI", 40.), ("230 Frames........", 75.), ("7", 340.)],
+            &[("AMT", 40.), ("206 Radio.........", 75.), ("30", 262.)],
+            &[("AMT", 40.), ("212 Dials", 75.), ("25", 262.), ("1", 340.)],
+            &[
+                ("AMT", 40.),
+                ("214 Ice and rain", 75.),
+                ("20", 262.),
+                ("4", 340.),
+            ],
+            &[("15", 335.)],
+        ];
+        let rows = table(&next);
+        assert_eq!(rows.len(), 8, "{rows:?}");
+        assert_eq!(rows[..2], ["ENG|114 Reports|3|3", "|||12"]);
+        assert_eq!(rows[6..], ["AMT|214 Ice and rain|20|4", "|||15"]);
     }
 
     #[test]
