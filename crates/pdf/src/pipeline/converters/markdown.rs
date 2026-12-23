@@ -1363,10 +1363,6 @@ impl MarkdownOutputConverter {
                             }
                         }
 
-                        // Apply column-spanning-decimal split (issue 487
-                        // nougat_018): sailing-score cells emitted as a
-                        // single Tj "1.10" with sparse char_widths split
-                        // into two tokens "1 10".
                         let mut processed_text = String::new();
                         crate::document::PdfDocument::push_span_text(&mut processed_text, span);
                         let mut text = processed_text.replace('|', "\\|").replace('\n', " ");
@@ -2494,11 +2490,8 @@ impl MarkdownOutputConverter {
                 continue;
             }
 
-            // Apply column-spanning-decimal / char_widths-boundary split
-            // (issue 487 nougat_018).  Mirrors `push_span_text` in the text
-            // extractor so sailing-score cells like "1.10" (sparse cw,
-            // really `1` + `10` in adjacent columns) split into two tokens
-            // for markdown output too.
+            // Apply the char_widths-boundary split, as `push_span_text` does
+            // in the text extractor.
             let mut text_str = String::new();
             crate::document::PdfDocument::push_span_text(&mut text_str, &span.span);
             // Modified by DocTwill: the star of a note is no mark of emphasis, and no more is one between two
@@ -2819,9 +2812,6 @@ impl MarkdownOutputConverter {
                     if !result.ends_with(' ') && !result.ends_with('\n') {
                         result.push(' ');
                     }
-                    // Apply column-spanning-decimal / char_widths-boundary
-                    // split (issue 487 nougat_018): orphan score spans
-                    // emitted as "25.10" with sparse cw split into "25 10".
                     let mut processed = String::new();
                     crate::document::PdfDocument::push_span_text(&mut processed, &orphan.span);
                     result.push_str(&processed);
