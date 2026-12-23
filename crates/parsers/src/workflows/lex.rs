@@ -82,11 +82,18 @@ pub(super) fn numeral(s: &str) -> bool {
             .is_none_or(|n| digits(n.strip_prefix(['+', '-']).unwrap_or(n)))
 }
 
+/// Whether a name can hold a character. VBA takes every one of a code page outside of ASCII: `№`, the
+/// marks for tones of Thai, `Total€`.
+fn named(c: char) -> bool {
+    let sign = |c: char| !c.is_ascii() && !c.is_whitespace() && c != char::REPLACEMENT_CHARACTER;
+    c.is_alphanumeric() || c == '_' || sign(c)
+}
+
 pub(super) fn identifier(s: &str) -> bool {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     s.len() <= 1024
-        && s.starts_with(char::is_alphabetic)
-        && (s.bytes().all(plain) || s.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        && s.starts_with(|c: char| c.is_alphabetic() || !c.is_ascii() && !c.is_numeric())
+        && (s.bytes().all(plain) || s.chars().all(named))
 }
 
 fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
@@ -125,10 +132,8 @@ fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
         } else if c == '[' {
             n = line.find(']')? + 1;
             Cow::Borrowed("bracket")
-        } else if c.is_alphanumeric() || c == '_' {
-            n = line
-                .find(|v: char| !v.is_alphanumeric() && v != '_')
-                .unwrap_or(line.len());
+        } else if named(c) {
+            n = line.find(|v| !named(v)).unwrap_or(line.len());
             // `1E-07` is one number.
             if c.is_ascii_digit()
                 && line[..n].ends_with('E')
@@ -151,8 +156,7 @@ fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
             // the number.
             if (c.is_alphabetic() || numeral(word))
                 && line[n..].starts_with(['$', '%', '@', '#', '&', '!'])
-                && !line[n + 1..]
-                    .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '"' | '[' | '_'))
+                && !line[n + 1..].starts_with(|c| named(c) || matches!(c, '"' | '['))
             {
                 n += 1;
             }
@@ -169,7 +173,7 @@ fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
             Cow::Borrowed(&line[..n])
         };
         out.push(Token {
-            raw: if c.is_alphanumeric() {
+            raw: if named(c) {
                 line[..n].trim_end_matches(['$', '%', '@', '#', '&', '!'])
             } else {
                 &line[..n]

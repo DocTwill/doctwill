@@ -1886,6 +1886,31 @@ fn words_for_a_password_count_in_any_language() {
 }
 
 #[test]
+fn names_hold_all_characters_of_a_code_page() {
+    let p = read(
+        r#"Sub เพิ่มข้อมูล(№ As Long)
+ค่า = Sheets("Plan").Range("B1").Value
+Sheets("Plan").Cells(№, 2).Value = ค่า
+Me.Label€.Caption = "x"
+End Sub
+Sub Start1()
+เพิ่มข้อมูล 3
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for expected in [
+        "Macro Actions.เพิ่มข้อมูล (lines 1–5)",
+        "Called by Actions.Start1",
+        "Gets №",
+        "writes ค่า to column B of sheet Plan, row №",
+        "Label€.Caption",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+}
+
+#[test]
 fn numbers_before_statements_change_nothing_but_the_places_of_jumps() {
     let numbered = r#"Sub Check()
 10
