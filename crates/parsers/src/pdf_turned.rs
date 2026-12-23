@@ -736,7 +736,8 @@ fn headed(blocks: &[&Block], floors: &mut [usize], body: f32) {
     titles.into_iter().for_each(|i| floors[i] += 1);
 }
 
-/// Whether each part is a single line at the head or the foot of the page, above or below all of its text.
+/// Whether each part is a single line at the head or the foot of the page, above or below all of its text,
+/// or an entry of two lines beside such lines at the foot, as a bar with the chapters of a report has it.
 fn edges(parts: &[Part], body: f32) -> Vec<bool> {
     let top = |r: &Rect| r.y + r.height;
     let (head, foot) = parts.iter().fold((f32::MIN, f32::MAX), |(head, foot), p| {
@@ -744,7 +745,16 @@ fn edges(parts: &[Part], body: f32) -> Vec<bool> {
     });
     let edge = BAND * body;
     let line = |r: &Rect| r.height <= 1.6 * body && (r.y >= head - edge || top(r) <= foot + edge);
-    parts.iter().map(|p| line(&p.rect)).collect()
+    let lines = parts
+        .iter()
+        .map(|p| &p.rect)
+        .filter(|r| line(r) && top(r) <= foot + edge);
+    let bar = lines.map(top).reduce(f32::max);
+    let within = |r: &Rect| bar.is_some_and(|bar| top(r) <= bar + 1.);
+    parts
+        .iter()
+        .map(|p| line(&p.rect) || within(&p.rect))
+        .collect()
 }
 
 /// A line that is written upwards at the side of a page: it stands beside the floors of the page.
@@ -1231,6 +1241,26 @@ mod tests {
         let view = view.replace("## Those", "Those").replace("## Head", "Head");
         let order = better(&parts, &view, &at(11., 792.)).expect("a better order");
         assert!(order.painted);
+    }
+
+    #[test]
+    fn an_entry_of_two_lines_in_a_bar_at_the_foot_belongs_to_it() {
+        let page = |lines: &[(&str, [f32; 4])]| edges(&painted(lines), 9.);
+        let bar = [
+            ("A drawing with many names", [28., 209., 499., 523.]),
+            ("Start", [72., 128., 26., 35.]),
+            ("Our", [179., 249., 26., 35.]),
+            ("Plan", [197., 230., 15., 24.]),
+            ("Water & Air", [420., 464., 15., 35.]),
+            ("People", [523., 590., 26., 35.]),
+        ];
+        assert_eq!(page(&bar), [false, true, true, true, true, true]);
+        // Two lines alone are a text.
+        assert_eq!(page(&[bar[0], bar[4]]), [false, false]);
+        // And so are more lines, whatever stands beside the last ones.
+        let mut long = bar;
+        long[4].1[3] = 46.;
+        assert_eq!(page(&long), [false, true, true, true, false, true]);
     }
 
     #[test]
