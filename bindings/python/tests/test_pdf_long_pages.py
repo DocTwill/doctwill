@@ -72,3 +72,22 @@ def test_a_word_that_is_also_a_command_ends_no_text(tmp_path: Path, line: str, l
     assert long.content == short.content
     assert line in long.content and "The bridge stays closed until noon." in long.content
     assert not long.warnings
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        "ET Q\nEMC /P <</MCID 1>> BDC q 4 0 0 4 0 0 cm BT",
+        "(Q) Tj ET Q\nEMC\n/P <</MCID 1>> BDC\nq 4 0 0 4 0 0 cm\nBT",
+    ],
+    ids=["one-line", "lines"],
+)
+@pytest.mark.parametrize("last", [False, True], ids=["before-the-drawing", "after-it"])
+def test_a_text_leaves_the_scale_of_the_one_before_it(tmp_path: Path, between: str, last: bool) -> None:
+    """The scale of the first text was set before its tag. In both scales the second text would stand above the page."""
+    first = "q 4 0 0 4 0 0 cm\n/P <</MCID 0>> BDC BT /F1 3 Tf 18 180 Td (The first line is as wide as the page.) Tj"
+    text = f"{first} {between} /F1 3 Tf 18 170 Td (The second line stands below it.) Tj ET Q\nEMC\n"
+    short = doctwill.load(page(tmp_path, "short", text))
+    long = doctwill.load(page(tmp_path, "long", DRAWING + text if last else text + DRAWING))
+    assert long.content == short.content
+    assert "The second line stands below it." in long.content

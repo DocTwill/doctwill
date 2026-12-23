@@ -511,6 +511,8 @@ pub struct FontInfo {
     /// The order of the glyphs, if they prove one. It is looked for when a code
     /// has no text by any other way.
     pub(super) glyph_order: std::sync::OnceLock<Option<super::glyph_order::GlyphOrder>>,
+    /// The steps that the document has left to look at the forms of glyphs.
+    pub(super) glyph_steps: super::Allowance,
     pub(super) type1_low_slots: u32,
     pub(crate) code_to_cid: Option<Arc<super::cid_encoding::EncodingMap>>,
     /// Font weight from FontDescriptor (400 = normal, 700 = bold)
@@ -2177,6 +2179,7 @@ impl FontInfo {
             blank_procedures,
             drawn_glyphs,
             glyph_order: std::sync::OnceLock::new(),
+            glyph_steps: doc.glyph_steps.clone(),
             tex_slots,
             standard_tt_gids: StandardTrueTypeGids::None,
             substituted,

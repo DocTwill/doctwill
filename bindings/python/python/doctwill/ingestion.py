@@ -7,7 +7,6 @@ import json
 import os
 import re
 import sys
-import zipfile
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -66,6 +65,13 @@ class IngestedDocument:
 
 
 _ordinary = count_tokens
+
+
+def _broken_zip():
+    """The error of a broken ZIP archive. Few files need its module, which takes long to load."""
+    from zipfile import BadZipFile
+
+    return BadZipFile
 
 
 # A list cut short ("and 3 more") names too few slides to tell.
@@ -576,7 +582,7 @@ def ingest(
                     result = IngestedDocument(name, "unsupported", warnings=[str(exc)])
                 except LimitError as exc:
                     result = IngestedDocument(name, "limit", warnings=[str(exc)])
-                except (DocumentError, OSError, ValueError, KeyError, IndexError, zipfile.BadZipFile) as exc:
+                except (DocumentError, OSError, ValueError, KeyError, IndexError, _broken_zip()) as exc:
                     result = IngestedDocument(name, "failed", warnings=[str(exc)])
                 except Exception as exc:  # noqa: BLE001 - one file never ends the run
                     result = IngestedDocument(name, "failed", warnings=[f"{_named(exc)}: {exc}"])
