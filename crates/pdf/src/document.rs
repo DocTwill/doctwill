@@ -9992,6 +9992,23 @@ impl PdfDocument {
         }
     }
 
+    /// Modified by DocTwill: the runs of a page, each with the web address to
+    /// which it leads. A run is cut where the words of a link begin or end.
+    pub fn linked_spans(
+        &self,
+        page_index: usize,
+        spans: &[TextSpan],
+    ) -> Vec<(TextSpan, Option<std::sync::Arc<str>>)> {
+        let runs = spans.iter().cloned().enumerate();
+        let mut runs = runs
+            .map(|(at, span)| crate::pipeline::OrderedTextSpan::new(span, at))
+            .collect();
+        self.apply_link_annotations_to_ordered_spans(page_index, &mut runs, None);
+        runs.into_iter()
+            .map(|run| (run.span, run.link_uri))
+            .collect()
+    }
+
     /// Apply struct-tree-scope `/ActualText` to a vector of ordered
     /// spans, in place. Mirrors [`Self::apply_actualtext_to_spans`]
     /// over the converters' [`crate::pipeline::OrderedTextSpan`]

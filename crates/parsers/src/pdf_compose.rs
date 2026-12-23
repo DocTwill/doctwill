@@ -74,6 +74,10 @@ impl Links {
         self.areas.push((area, at));
     }
 
+    pub fn addresses(&self) -> &[String] {
+        &self.addresses
+    }
+
     /// The address of an area.
     pub fn address(&self, at: usize) -> &str {
         &self.addresses[at]

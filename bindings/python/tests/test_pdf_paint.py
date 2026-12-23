@@ -237,7 +237,7 @@ def test_link_over_two_lines_is_one_link(tmp_path):
     assert "published in the [annual" in text
 
 
-def test_a_link_in_a_table_leaves_its_field_plain(tmp_path):
+def test_a_link_in_a_table_stays_with_its_field(tmp_path):
     path = tmp_path / "linked.pdf"
     page = canvas(path)
     page.setFont("Helvetica", 8)
@@ -248,7 +248,9 @@ def test_a_link_in_a_table_leaves_its_field_plain(tmp_path):
     page.save()
     doc = doctwill.load(path)
     assert doc.metadata.get("reflowed_pages") == [1]
-    assert rows(doc.content) == TABLE
+    # As in Word and PowerPoint, the address follows the words of the field.
+    linked = [[f"[{v}](https://example.org/budget)" if v == "1,200,000" else v for v in row] for row in TABLE]
+    assert rows(doc.content) == linked
 
 
 def test_numbered_steps_stay_items(tmp_path):

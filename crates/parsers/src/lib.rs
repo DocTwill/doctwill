@@ -79,6 +79,7 @@ mod pdf_held;
 mod pdf_layers;
 mod pdf_ligatures;
 mod pdf_lines;
+mod pdf_linked;
 mod pdf_marks;
 mod pdf_numbers;
 mod pdf_parts;

@@ -1669,6 +1669,7 @@ fn write<'p>(
     let mut words = super::pdf_divided::Divided::default();
     let mut wrapped = super::pdf_wrapped::Wrapped::default();
     let mut raised = super::pdf_raised::Raised::default();
+    let mut linked = super::pdf_linked::Linked::default();
     let mut signs = super::pdf_marks::Signs::default();
     let mut titles = super::pdf_titles::Titles::default();
     let mut recovered = Vec::new();
@@ -2330,6 +2331,15 @@ fn write<'p>(
                 out.block(&side.text, Kind::Text, Source::Page { page }, None)?;
             }
         }
+        // On a page that was turned the areas of the links are not.
+        let first = out.doc.blocks.get(first_block).map(|block| block.start);
+        if let Some(first) = first.filter(|_| !read && !upright.contains_key(&i)) {
+            let links = notes.links(pdf, i);
+            let text = &out.doc.content[first..];
+            linked.read(page, links.addresses(), text, &spans, |runs| {
+                pdf.linked_spans(i, runs)
+            });
+        }
         let at = match upright.get(&i) {
             Some(turn) if !turn.shown => corners.get(i).copied().unwrap_or_default(),
             _ => corner(pdf, i),
@@ -2445,6 +2455,7 @@ fn write<'p>(
     if raised.mark(&mut out.doc, out.limits.max_output_bytes) {
         values::settle(&mut out.doc);
     }
+    linked.mark(&mut out.doc, out.limits.max_output_bytes);
     signs.finish(&mut out.doc, &converted, out.limits.max_output_bytes);
     Ok(())
 }
