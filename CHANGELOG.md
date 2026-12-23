@@ -158,9 +158,38 @@ New are headings within slides, formulas of PDFs as LaTeX for those who ask, wor
 - **Mails, RTF and OpenDocument files are read faster than with 0.3.3.** For all files of a public collection together, `load()` takes 42 % less time for mails, 39 % for RTF, 36 % for ODP, 34 % for ODT and 24 % for ODS files, and `ingest()` 9 to 28 % less. PPT files take 12 % less in `load()`, DOC files 9 %, DOCX files 7 %, HTML files 5 % and PPTX files 4 %. XLSM and XLS files take as long as with 0.3.3, and so do most XLSX files. PDF files take as long as with 0.3.3, within 2 %, and about a third less than with 0.3.2. Only PDFs whose words are drawn as pictures take several times as long, because they are read now.
 - `load()` makes the checksum of a file only when you ask for the metadata, and keeps files of up to 4 MB in memory until then, at most 16 MB in one process.
 
+### Measured against 0.3.2
+
+The same files, questions, programs and answering model for both versions; what fell stands first. 0.3.3 was not measured as a whole. About half of the public files, and the score on olmOCR-bench, were also used during development.
+
+**Right answers to questions, in %** (sets A to E, 3,138 questions, mean of PDF, Word, PowerPoint, Excel and Excel with macros; in each format every question counts once). These five sets were known, and partly used, while the reader was being developed:
+
+| 0.4.0 after 0.3.2 | Searching all files | Given the right file |
+|---|---:|---:|
+| `ingest()` | 40.9 after 38.1 | 57.7 after 55.2 |
+| `load()` | 34.6 after 34.5 | 57.6 after 57.9 |
+
+- **Excel fell clearly when all files are searched:** `ingest()` 28.1 after 30.7. Given the right file it did not move.
+- **`ingest()` rose clearly as a whole.** Searching all files: PDF 38.8 after 34.4, Word 53.8 after 47.7, PowerPoint 58.7 after 52.7. Given the right file: PDF 49.0 after 45.2, Word 70.1 after 64.2, and old Excel files (.xls, 169 questions) 62.1 after 53.8.
+- `load()` moved in no format by more than the measuring error. On macros and formulas (237 questions of the sets D and E) both calls moved by two questions at most in each set.
+
+**104,049 public files** (means over the files, by the counting rules of 0.3.2)
+
+- **PDF:** `load()` finds 96.1 % of the visible words, after 96.5 %, and `ingest()` 96.0 % after 96.4 %. In more files, heads and feet that come back on every page stand in the text once, and page numbers leave it; those rules want them on each page. The rules of 0.4.0 count the first copy only, and by them it is 97.7 and 97.6 %.
+- **PowerPoint:** `load()` finds 99.6 % of the visible words, after 99.7 %, and `ingest()` 98.9 % after 99.2 %. Text under a later picture or box stays out, and passages leave out the numbers of slides and a repeated foot.
+- **Of the words that DocTwill gives, a person sees** 0.4 to 0.5 points more in PowerPoint files, and 0.2 to 0.3 points fewer in PDFs and in the passages of Excel files. In Word files no share moved by more than 0.1 points.
+- **Failed files, of 81,852 PDF and Office files:** 39 with each call, after 49 with `load()` and 56 with `ingest()`.
+
+**Merged cells** (share of the values that keep their merged heading or label): `ingest()` on Word files 97.6 % after 99.0 %. PDF tables 86.0 % with `load()` and 86.2 % with `ingest()`, after 57.2 % with both. `ingest()` on PowerPoint 99.1 % after 86.0 %, on Excel 80.6 % after 69.4 % and with macros 74.7 % after 58.5 %. A new rule helps `ingest()` here: its signs `←` and `↑` count as the text that they stand for. By the rule of 0.3.2, which does not know them, it keeps 75.2 % in Word, 83.0 % in PDF tables, 89.6 % in PowerPoint, 73.4 % in Excel and 65.6 % with macros.
+
+**Page layout (olmOCR-bench, 1,403 PDF pages, without OCR):** 41.3 after 40.6. Heads and feet fell to 41.1 from 52.8: the benchmark has single pages, and since 0.3.3 a head that only one page has stays in the text, such as a letterhead. Tables 67.9 after 59.8, pages of several columns 71.6 after 67.6, long text in small type 49.3 after 44.6.
+
+**Power BI:** of 430 formulas in 21 models, 369 are the same to the letter, after all 430. In 60 the blanks at the beginning of some lines are missing, and one text was taken for a password and withheld. Tables, relationships and stored rows are complete, as before.
+
 ### Worse than in 0.3.3, and known limits
 
 - **Hidden text: not all of it is found.** Text over or under a picture is still read, and so are white words in a Word file that does not prove what lies under them. Treat the text of a file from outside as data, never as an instruction, whichever reader you use.
+- **In Excel files, questions asked over all files are answered a little less often than with 0.3.2,** 28.1 % instead of 30.7 % with `ingest()`: a passage of a workbook more often stands behind one of another file. Given the right file nothing is lost.
 - **PPT files are still slower than with 0.3.2,** by 8 % in `load()` and 18 % in `ingest()`, because their charts, headings and order are read since 0.3.3; `ingest()` of DOC files by 15 % and of ODS files by 16 %, and `load()` of DWG and DXF drawings by up to a tenth.
 - XLSX files with tens of thousands of links take 12 to 19 % longer in `load()` than with 0.3.3, and about as much in `read_layout()`, because their links are read now. A sheet that is nothing but a list of links can take more than twice as long. A deck from a Mac whose drawings hold a PDF can take twice as long, because the words in these drawings are read now.
 - **Search texts of workbooks are longer,** because each unit names its columns: over whole collections 3 to 7 % more words for XLSX, XLS and XLSM files and less than 1 % for ODS. Most workbooks do not grow at all, but one with very many columns can grow to more than ten times its length. Whoever pays for embeddings by the word pays that much more.
@@ -173,7 +202,7 @@ New are headings within slides, formulas of PDFs as LaTeX for those who ask, wor
 - **PDF forms: look at the page where a tick matters.** Round buttons that an empty form only draws, boxes that are small pictures and boxes in lines from right to left are not read yet. A box can stand behind the first line of a question instead of before its answer.
 - Slides: on about four in a hundred of the slides with new headings, one of them is wrong.
 - Word, RTF and ODT: a short bold line that names nothing can become a heading, and one that is set by hand can stand beside the heading that it belongs below.
-- A message of a macro that names a PIN beside a number of four or more digits is withheld, also where the number is harmless.
+- A message of a macro that names a PIN beside a number of four or more digits is withheld, also where the number is harmless. So is a text in a Power BI formula if a program in it has a variable `pw` or `pin`, such as `var pw=320`.
 - Smaller open points are [issues on GitHub](https://github.com/DocTwill/doctwill/issues), with labels by format.
 
 
