@@ -91,6 +91,9 @@ pub(super) fn settle(
             .is_some_and(|(before, value)| value < before);
         if !falls && next - last <= TITLES + 1 {
             parts.extend(next - above(last + 1, next)..next);
+            // No other line there is a title of the text either: "21. **The Mill**".
+            let line = |i: &usize| doc.blocks[*i].kind == Kind::Text && !named(*i);
+            parts.extend((last + 1..next).filter(line));
         }
     }
     for &i in parts
@@ -208,6 +211,7 @@ mod tests {
             "The Flood\t19",
             "The Boats\t23",
             "**Part III**",
+            "4. **The Weir**",
             "The Bridge\t31",
             "## Notes",
             "The miller has no notes.",
@@ -216,7 +220,7 @@ mod tests {
         let mut want = blocks;
         (want[1], want[3], want[4]) = ("**Part I**", "**Part II**", "*The River*");
         assert_eq!(texts, want);
-        assert_eq!(parts, [1, 3, 4, 7]);
+        assert_eq!(parts, [1, 3, 4, 7, 8]);
     }
 
     #[test]
@@ -264,7 +268,7 @@ mod tests {
         for blocks in [&lists[..], &prices, &two, &text] {
             let (texts, parts) = lines(blocks);
             assert_eq!(texts, blocks);
-            assert!(parts.is_empty(), "{blocks:?}");
+            assert!(parts.iter().all(|&i| blocks[i] == "d"), "{blocks:?}");
         }
     }
 
@@ -293,6 +297,7 @@ mod tests {
         want[4] = "The Dam *(old)*\t**12**";
         want[5] = "The Friends of the Mill e.V.\t14";
         assert_eq!(texts, want);
-        assert_eq!(parts, [2, 3, 4, 5]);
+        // The others are no titles of the text either.
+        assert_eq!(parts, [2, 3, 4, 5, 7, 9, 10, 11]);
     }
 }
