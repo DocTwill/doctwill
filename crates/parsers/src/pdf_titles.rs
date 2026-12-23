@@ -1542,7 +1542,7 @@ fn running_below(lines: &[Line], (words, title, print): (&str, Place, &Print)) -
 }
 
 /// Whether a text is as long as a line of running text, or half as long and ends as a sentence does.
-fn running(text: &str) -> bool {
+pub(super) fn running(text: &str) -> bool {
     let count = letters(text);
     let sentence = text.trim_end().trim_end_matches(CLOSING).ends_with(STOPS);
     count >= RUNNING || count * 2 >= RUNNING && sentence

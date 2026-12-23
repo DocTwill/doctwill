@@ -1,0 +1,356 @@
+//! The text around the ruled tables of a page, as the first view reads it.
+//!
+//! Such a page is read in the order of its painting. Where that reading breaks a printed line, or the
+//! painting has no order, each run around the tables was a block of its own: every line of a paragraph,
+//! and every word of a line that is set wide. The first view reads what stands outside the tables as it
+//! reads a page without any.
+use super::{Desk, Positions, clean_key, compose::displayed, links, paint, row_order};
+use crate::pdf_numbers::Values;
+use doctwill_core::quietly;
+use doctwill_pdf::{PdfDocument, geometry::Rect, layout::TextSpan};
+use std::{borrow::Cow, collections::HashMap};
+
+/// Some paragraphs of the page, one of its tables, or a line of its furniture.
+#[derive(Debug, PartialEq)]
+pub(super) enum Piece {
+    Text(String),
+    Table(usize),
+    Line(Rect, String),
+}
+
+/// So many headings are the labels of a drawing where hardly any running text stands among them.
+const LABELS: usize = 10;
+/// How often tables are compared with the runs and paragraphs of one page.
+const MAX_PAIRS: usize = 1 << 22;
+
+/// The runs outside the tables, which stand in `areas`, and what the first view makes of them, with the
+/// tables in their places. None if it has lost a letter of `texts`, which are these runs one by one.
+pub(super) fn read(
+    pdf: &PdfDocument,
+    page: usize,
+    spans: &[TextSpan],
+    areas: &[Rect],
+    texts: &[String],
+    desk: &Desk,
+) -> Option<(Vec<TextSpan>, Vec<Piece>)> {
+    // Running heads and page numbers are no part of the paragraphs beside them.
+    let lines: Vec<(Rect, bool)> = desk.lines().collect();
+    let count = areas.len().max(lines.len());
+    if count.checked_mul(spans.len() + count)? > MAX_PAIRS {
+        return None;
+    }
+    let outside = |s: &TextSpan| {
+        let at = paint::centre(s);
+        !areas.iter().any(|r| r.contains_point(&at))
+    };
+    let line = |s: &TextSpan| {
+        let at = paint::centre(s);
+        lines.iter().position(|(r, _)| r.contains_point(&at))
+    };
+    // What the lines of the page do not make a table is a chart as often.
+    let view = quietly(|| pdf.part_markdown(page, |s| outside(s) && line(s).is_none()));
+    let view = view.ok()?.ok()?;
+    let view = links::joined(&view).unwrap_or(view);
+    // The runs of the page are without the points that it does not draw.
+    let view = crate::pdf_points::text(pdf, page, view);
+    let (mut apart, mut rest) = (vec![Vec::new(); lines.len()], Vec::new());
+    for s in spans.iter().filter(|s| outside(s)) {
+        match line(s) {
+            Some(at) => apart[at].push(s),
+            None => rest.push(s.clone()),
+        }
+    }
+    let spans = rest;
+    let view = in_rows(&spans, &view).unwrap_or(view);
+    let view = crate::pdf_signs::restore(&spans, &view).unwrap_or(view);
+    let view = crate::pdf_spaces::restore(pdf, page, &spans, &view).unwrap_or(view);
+    let view = unlabelled(&view).unwrap_or(view);
+    let furniture = lines.iter().zip(apart).map(|((rect, above), mut runs)| {
+        runs.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        let words: Vec<&str> = runs.iter().map(|s| s.text.trim()).collect();
+        (*above, *rect, words.join(" "))
+    });
+    let (heads, feet): (Vec<_>, Vec<_>) = furniture.partition(|l| l.0);
+    let shown = heads.iter().chain(&feet).map(|l| l.2.as_str());
+    if !complete(texts, shown.chain([view.as_str()])) {
+        return None;
+    }
+    let mut positions = Positions::new(&spans, clean_key);
+    // A paragraph without a place of its own stands behind the one before.
+    let mut last = Rect::new(0., f32::MAX, 0., 0.);
+    let mut paragraphs = Vec::new();
+    for text in parted(&spans, &view, areas) {
+        last = positions.start(&text).unwrap_or(last);
+        paragraphs.push((last, text));
+    }
+    let places: Vec<Rect> = paragraphs.iter().map(|p| p.0).collect();
+    let runs: Vec<Rect> = spans.iter().map(|s| s.bbox).collect();
+    let pieces = |lines: Vec<(bool, Rect, String)>| {
+        let lines = lines.into_iter().filter(|l| !l.2.is_empty());
+        lines.map(|(_, rect, text)| Piece::Line(rect, text))
+    };
+    let mut out: Vec<Piece> = pieces(heads).collect();
+    for at in order(&places, &runs, areas) {
+        match (at.checked_sub(places.len()), out.last_mut()) {
+            (Some(table), _) => out.push(Piece::Table(table)),
+            (None, Some(Piece::Text(text))) => {
+                text.push_str("\n\n");
+                text.push_str(&paragraphs[at].1);
+            }
+            (None, _) => out.push(Piece::Text(paragraphs[at].1.to_string())),
+        }
+    }
+    out.extend(pieces(feet));
+    Some((spans, out))
+}
+
+/// The paragraphs of the view. It knows of no table and joins the items of a list that stand above and below one, so
+/// such a list falls into the items between the tables.
+fn parted<'a>(spans: &[TextSpan], view: &'a str, areas: &[Rect]) -> Vec<Cow<'a, str>> {
+    let paragraphs = || view.split("\n\n").filter(|p| !p.trim().is_empty());
+    let several = |p: &str| p.trim().contains('\n') && !p.contains("```");
+    if !paragraphs().any(several) {
+        return paragraphs().map(Cow::from).collect();
+    }
+    let mut positions = Positions::new(spans, clean_key);
+    let mut out = Vec::new();
+    for text in paragraphs() {
+        let (mut from, mut at) = (0, 0);
+        let mut above: Option<Rect> = None;
+        for line in text.split_inclusive('\n') {
+            let place = positions.start(line);
+            let table = |(a, b)| areas.iter().any(|t| between(&a, t, &b));
+            if several(text) && above.zip(place).is_some_and(table) {
+                out.push(list(&text[from..at]));
+                from = at;
+            }
+            above = place.or(above);
+            at += line.len();
+        }
+        out.push(match from {
+            0 => text.into(),
+            _ => list(&text[from..]),
+        });
+    }
+    out
+}
+
+/// Some items of a list as a list of their own, whose first item stands at the edge.
+fn list(items: &str) -> Cow<'_, str> {
+    let items = items.trim_end_matches('\n');
+    let inset = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let first = inset(items);
+    if first == 0 {
+        return items.into();
+    }
+    let lines = items.split_inclusive('\n');
+    lines
+        .map(|line| &line[inset(line).min(first)..])
+        .collect::<String>()
+        .into()
+}
+
+/// Whether a table stands below one line and above another one.
+fn between(above: &Rect, table: &Rect, below: &Rect) -> bool {
+    let middle = table.y + 0.5 * table.height;
+    let beside = |r: &Rect| r.x < table.x + table.width && table.x < r.x + r.width;
+    above.y >= middle && below.y + below.height <= middle && (beside(above) || beside(below))
+}
+
+/// The view with the rows of its values in order. A reading by lines that falls into more pieces than the
+/// view tears its paragraphs.
+fn in_rows(spans: &[TextSpan], view: &str) -> Option<String> {
+    let values = Values::positioned(spans, None);
+    let rows = row_order::recover(spans, view, &values, || None)?;
+    let pieces = |text: &str| text.matches("\n\n").count();
+    (pieces(&rows) <= pieces(view)).then_some(rows)
+}
+
+/// The view of a drawing without its headings: the words of a map, a plan or a poster differ in size, and
+/// no text stands below them.
+fn unlabelled(view: &str) -> Option<String> {
+    let head = |p: &&str| p.starts_with('#');
+    let (heads, rest): (Vec<_>, Vec<_>) = view.split("\n\n").partition(head);
+    let text = rest.iter().filter(|p| crate::pdf_titles::running(p));
+    if heads.len() < LABELS || heads.len() <= 4 * text.count() {
+        return None;
+    }
+    let words = |line: &'_ str| line.trim_start_matches('#').trim_start().to_owned();
+    let plain = |p: &str| match head(&p) {
+        true => p.lines().map(words).collect::<Vec<_>>().join("\n"),
+        false => p.to_owned(),
+    };
+    Some(
+        view.split("\n\n")
+            .map(plain)
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    )
+}
+
+/// Whether what is shown has all letters and digits of the texts. The letter "o" alone is the sign of an item,
+/// for which it has a dash.
+fn complete<'a>(texts: &[String], shown: impl Iterator<Item = &'a str>) -> bool {
+    let mut left: HashMap<char, usize> = HashMap::new();
+    for text in shown {
+        for c in crate::pdf_lines::letters(&displayed(text)) {
+            *left.entry(c).or_default() += 1;
+        }
+    }
+    let texts = texts.iter().filter(|t| t.trim() != "o");
+    texts.flat_map(|t| crate::pdf_lines::letters(t)).all(|c| {
+        let n = left.get_mut(&c).filter(|n| **n > 0);
+        n.map(|n| *n -= 1).is_some()
+    })
+}
+
+/// The order of paragraphs and tables on a page: the paragraphs by their number, the tables behind them.
+/// A table without a run beside it parts the page: what stands above it comes before it, in the order of
+/// the view, and the rest behind. A table in a column stands where the fewest paragraphs of that column
+/// are on the wrong side of it.
+fn order(paragraphs: &[Rect], runs: &[Rect], areas: &[Rect]) -> Vec<usize> {
+    let top = |r: &Rect| r.y + r.height;
+    let middle = |r: &Rect| r.y + 0.5 * r.height;
+    let level = |a: &Rect, b: &Rect| {
+        top(a).min(top(b)) - a.y.max(b.y) > 0.5 * a.height.min(b.height).max(1.)
+    };
+    let mut tables: Vec<usize> = (0..areas.len()).collect();
+    tables.sort_by(|&a, &b| {
+        let (a, b) = (&areas[a], &areas[b]);
+        middle(b).total_cmp(&middle(a)).then(a.x.total_cmp(&b.x))
+    });
+    let (parting, inner): (Vec<usize>, Vec<usize>) =
+        (tables.into_iter()).partition(|&i| !runs.iter().any(|r| level(r, &areas[i])));
+    let band = |r: &Rect| parting.partition_point(|&i| middle(&areas[i]) > top(r));
+    let mut bands: Vec<Vec<usize>> = vec![Vec::new(); parting.len() + 1];
+    for (at, r) in paragraphs.iter().enumerate() {
+        bands[band(r)].push(at);
+    }
+    let place = |at: usize| (paragraphs.get(at)).unwrap_or_else(|| &areas[at - paragraphs.len()]);
+    for i in inner {
+        let table = &areas[i];
+        let (left, right) = (table.x, table.x + table.width);
+        let list = &mut bands[band(table)];
+        let mut first = None;
+        // How many more paragraphs are on the wrong side than at the start of the list.
+        let (mut wrong, mut fewest, mut best) = (0, 0, None);
+        for (at, r) in list.iter().map(|&at| place(at)).enumerate() {
+            if r.x >= right || left >= r.x + r.width {
+                continue;
+            }
+            first = first.or(Some(at));
+            wrong += if top(r) <= middle(table) { 1 } else { -1 };
+            if wrong < fewest {
+                (fewest, best) = (wrong, Some(at + 1));
+            }
+        }
+        let beside = || list.iter().rposition(|&at| place(at).x < left);
+        let at = best.or(first).or_else(|| beside().map(|at| at + 1));
+        list.insert(at.unwrap_or(0), paragraphs.len() + i);
+    }
+    let mut parting = parting.into_iter().map(|i| paragraphs.len() + i);
+    let bands = bands.into_iter();
+    bands
+        .flat_map(|b| b.into_iter().chain(parting.next()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(x: f32, y: f32, width: f32, height: f32) -> Rect {
+        Rect::new(x, y, width, height)
+    }
+
+    #[test]
+    fn a_table_beside_text_stands_in_its_column() {
+        let left = [at(50., 700., 200., 12.), at(50., 450., 200., 12.)];
+        let right = [at(300., 700., 200., 12.), at(300., 400., 200., 12.)];
+        let texts = [left, right].concat();
+        let table = [at(300., 440., 200., 100.)];
+        assert_eq!(order(&texts, &texts, &table), [0, 1, 2, 4, 3]);
+        // The same table where nothing of its column stands above it, and where the column is empty.
+        let texts = [left.to_vec(), right[1..].to_vec()].concat();
+        assert_eq!(order(&texts, &texts, &table), [0, 1, 3, 2]);
+        assert_eq!(order(&left, &left, &table), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_table_without_text_beside_it_parts_the_page() {
+        let table = at(50., 300., 500., 100.);
+        let (above, below) = (at(50., 700., 200., 12.), at(50., 200., 200., 12.));
+        assert_eq!(order(&[above, below], &[above, below], &[table]), [0, 2, 1]);
+        assert_eq!(order(&[below, above], &[below, above], &[table]), [1, 2, 0]);
+        let second = at(50., 100., 500., 50.);
+        assert_eq!(
+            order(&[above, below], &[above, below], &[second, table]),
+            [0, 3, 1, 2]
+        );
+        assert_eq!(order(&[], &[], &[second, table]), [1, 0]);
+    }
+
+    #[test]
+    fn a_table_stands_between_the_line_above_it_and_the_line_below() {
+        let table = at(50., 300., 500., 100.);
+        let (above, below) = (at(60., 420., 200., 12.), at(60., 270., 200., 12.));
+        assert!(between(&above, &table, &below));
+        assert!(!between(&below, &table, &above));
+        assert!(!between(&above, &table, &at(60., 402., 200., 12.)));
+        // The list of another column goes on beside the table.
+        let beside = |y: f32| at(560., y, 40., 12.);
+        assert!(!between(&beside(420.), &table, &beside(270.)));
+    }
+
+    #[test]
+    fn the_items_behind_a_table_begin_a_list_at_the_edge() {
+        let items = "    - in the third level\n      - below it\n    - beside it\n- in the first\n";
+        let shown = "- in the third level\n  - below it\n- beside it\n- in the first";
+        assert_eq!(list(items), shown);
+        assert_eq!(list("- one\n  - two\n"), "- one\n  - two");
+    }
+
+    #[test]
+    fn a_page_number_that_comes_first_draws_no_table_to_it() {
+        let number = at(290., 20., 10., 12.);
+        let texts = [number, at(50., 700., 500., 12.), at(50., 600., 500., 12.)];
+        let beside = at(20., 330., 10., 12.);
+        let runs = [&texts[..], &[beside]].concat();
+        assert_eq!(
+            order(&texts, &runs, &[at(50., 300., 500., 100.)]),
+            [0, 1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn a_view_with_all_letters_is_complete() {
+        let texts = ["1. Flour from the mill".to_owned(), "o".to_owned()];
+        assert!(complete(
+            &texts,
+            ["# 1. **Flour** from the mill", ""].into_iter()
+        ));
+        assert!(complete(
+            &texts,
+            ["1. Flour from", "the mill and more"].into_iter()
+        ));
+        assert!(!complete(&texts, ["1. Flour from the mil"].into_iter()));
+        assert!(!complete(&texts, ["Flour from the mill"].into_iter()));
+    }
+
+    #[test]
+    fn the_labels_of_a_drawing_are_no_headings() {
+        let labels: Vec<String> = (0..LABELS)
+            .map(|i| format!("## Way {i}\n# to the mill"))
+            .collect();
+        let plain = labels.join("\n\n").replace(['#'], "").replace("\n ", "\n");
+        assert_eq!(
+            unlabelled(&labels.join("\n\n")).as_deref(),
+            Some(plain.trim())
+        );
+        assert_eq!(unlabelled(&labels[1..].join("\n\n")), None);
+        let text = "Every baker of the town buys flour from the mill by the river, because no other mill grinds it. ";
+        let page = |n: usize| format!("{}\n\n{}", labels.join("\n\n"), vec![text; n].join("\n\n"));
+        assert!(unlabelled(&page(2)).is_some());
+        assert_eq!(unlabelled(&page(3)), None);
+    }
+}
