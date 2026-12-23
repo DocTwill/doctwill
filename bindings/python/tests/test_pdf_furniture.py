@@ -2145,6 +2145,27 @@ def test_a_sentence_with_the_words_of_a_title_keeps_them(tmp_path, said):
     assert kept <= {"Harbour Engine", "Harbour Engine Repair Manual"} and kept
 
 
+@pytest.mark.parametrize("pages", [1, 3])
+def test_a_block_of_code_keeps_its_end_when_the_page_number_leaves(tmp_path, pages):
+    path = tmp_path / "register.pdf"
+    page = canvas(path)
+    for n in range(1, pages + 1):
+        page.setFont("Courier", 10)
+        for i in range(54):
+            page.drawString(72, 720 - 12 * i, f"TOTAL-{n}-{i} = QUAY({i}) + {boat(n, i)}")
+        page.drawString(72, 60, "Certified on 10/25/2019 at the harbour office")
+        page.drawString(450, 60, f"Page {n}")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    numbers = [p for p, _, words in furniture(doc) if f"Page {p}" in words]
+    assert numbers == list(range(1, pages + 1))
+    assert doc.content.count("Certified on") == 1
+    fences = [i for i, line in enumerate(doc.content.split("\n")) if line.startswith("```")]
+    assert len(fences) == 2 * pages and fences[0] == 0
+    assert doc.content.rstrip().endswith("\n```")
+
+
 def test_what_small_pages_repeat_in_their_text_stays(tmp_path):
     # The labels of a card, and the column heads of a table.
     path = tmp_path / "cards.pdf"

@@ -845,6 +845,21 @@ fn marks_of(runs: &[(Rect, String)]) -> Vec<Mark> {
         .collect()
 }
 
+/// The lines of a block of code, without its fences.
+fn coded(text: &str) -> Option<&str> {
+    let lines = text.strip_prefix("```\n")?.strip_suffix("\n```")?;
+    let fence = |line: &str| line.trim_start().starts_with("```");
+    (!lines.lines().any(fence)).then_some(lines)
+}
+
+/// What is left of these lines, between fences.
+fn fenced(lines: String) -> String {
+    match lines.trim().is_empty() {
+        true => lines,
+        false => format!("```\n{lines}\n```"),
+    }
+}
+
 /// The words and the numbers of a line, in lower case, each apart.
 fn words(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -2066,6 +2081,10 @@ impl Furniture {
         if text.trim_start().starts_with(['|', '<']) {
             return self.take_table(text, &rect?);
         }
+        // The foot of a page can be the last line of a block of code.
+        if let Some(lines) = coded(text) {
+            return Some(fenced(self.take(lines, rect)?));
+        }
         if let Some(mut rest) = self.take_line(text, rect) {
             // Each round uses a line of furniture up, or the paragraph.
             while !rest.trim().is_empty()
@@ -3122,6 +3141,22 @@ mod tests {
         let at = Some(run(72., 760., 8., "Travel Notes").bbox);
         assert_eq!(page.take("# TRAVEL NOTES", at).as_deref(), Some(""));
         assert_eq!(page.take("Travel Notes 1", at).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_block_of_code_keeps_its_fences() {
+        assert_eq!(coded("```\na\n\nb\n```"), Some("a\n\nb"));
+        assert_eq!(fenced("a\n\nb".into()), "```\na\n\nb\n```");
+        assert_eq!(fenced(" ".into()), " ");
+        for text in [
+            "```",
+            "```\n```",
+            "```\na",
+            "a\n```",
+            "```\na\n ```\nb\n```",
+        ] {
+            assert_eq!(coded(text), None, "{text}");
+        }
     }
 
     #[test]
