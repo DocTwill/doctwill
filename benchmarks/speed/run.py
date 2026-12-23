@@ -68,9 +68,11 @@ def local(name):
 has_text = local("worker").has_text
 
 ENGINES = ("doctwill", "tika", "xberg", "markitdown", "pymupdf4llm", "docling")
-EXTRA = ("doctwill-ingest", "tika-macros")
+EXTRA = ("doctwill-ingest", "tika-macros", "doctwill-before", "doctwill-ingest-before")
 PDF_ONLY = {"pymupdf4llm"}
-ENV_OF = {"doctwill-ingest": "doctwill", "tika-macros": "tika"}
+# doctwill-before is the DocTwill release before the one that is measured, from its published wheel, in an environment of
+# its own (setup.sh): the changelog compares the two on the same machines and files.
+ENV_OF = {"doctwill-ingest": "doctwill", "tika-macros": "tika", "doctwill-ingest-before": "doctwill-before"}
 SEED = 20261216
 DEV = frozenset("0123")
 WARMUP_FORMATS = ("pdf", "docx", "xlsx", "pptx")

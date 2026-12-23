@@ -87,6 +87,8 @@ pub struct Unit {
     pub(super) area: Option<[(u32, u32); 2]>,
     /// Whether the stretch shows its titles and names itself.
     pub(super) top: bool,
+    /// The title of the sheet as the text has it behind the name, if the table stands further down.
+    pub(super) over: String,
 }
 
 /// A passage of a workbook and the evidence it stands on.
@@ -115,32 +117,60 @@ pub struct Packet {
     /// What the text, the index and the units start with, where other passages of the sheet do so
     /// as well.
     pub(super) lead: String,
+    /// The title of the sheet as it stands behind that, if the table stands further down.
+    pub(super) over: String,
     /// What the text and the whole packet take of the limits.
     pub(super) cost: (usize, usize),
 }
 
 impl Packet {
-    /// A text of this packet without the name of its sheet, below another one of that sheet.
-    fn rest<'t>(&self, text: &'t str) -> &'t str {
+    /// A text of this packet below another one of its sheet: without the name of the sheet, and
+    /// without its title `over` if the other one shows it.
+    fn rest<'t>(&self, text: &'t str, over: &str) -> Cow<'t, str> {
         let Some(rest) = text.strip_prefix(self.lead.as_str()) else {
-            return text;
+            return text.into();
         };
         let rest = rest.strip_prefix('!').unwrap_or(rest);
-        rest.trim_start_matches(" › ").trim_start_matches('\n')
+        // The address of the cells can stand before the title.
+        let cells = match rest.len() + self.lead.len() < text.len() {
+            true => rest.find([' ', '\n']).unwrap_or(rest.len()),
+            false => 0,
+        };
+        match rest[cells..].strip_prefix(over) {
+            Some(below) if cells > 0 && !over.is_empty() => {
+                format!("{}{below}", &rest[..cells]).into()
+            }
+            Some(below) if cells == 0 => title_of(below).into(),
+            _ => title_of(rest).into(),
+        }
     }
 
-    fn absorb(&mut self, next: Packet) {
+    /// Whether the text shows the title of the sheet that stands above the other one as well.
+    fn tells(&self, next: &Self) -> bool {
+        !next.over.is_empty() && self.text.contains(&next.over)
+    }
+
+    fn absorb(&mut self, mut next: Packet) {
+        let over = match self.tells(&next) {
+            true => std::mem::take(&mut next.over),
+            false => String::new(),
+        };
         if self.index.is_some() || next.index.is_some() {
             let mut index = self.index.take().unwrap_or_else(|| self.text.clone());
             index.push_str("\n\n");
-            index.push_str(next.rest(next.index.as_deref().unwrap_or(&next.text)));
+            index.push_str(&next.rest(next.index.as_deref().unwrap_or(&next.text), &over));
             self.index = Some(index);
+        }
+        if !over.is_empty() {
+            for unit in next.units.iter_mut().filter(|unit| unit.top) {
+                (unit.top, unit.names) = (false, format!("{}{over}", next.lead));
+            }
         }
         self.text.push_str("\n\n");
         let at = self.text.len();
-        let rest = next.rest(&next.text);
+        let rest = next.rest(&next.text, &over);
         let dropped = next.text.len() - rest.len();
-        self.text.push_str(rest);
+        self.text.push_str(&rest);
         self.cost.0 += next.cost.0;
         self.cost.1 += next.cost.1;
         let cited = self.evidence.len();
@@ -265,6 +295,11 @@ fn searched(packet: &mut Packet) {
     }
 }
 
+/// What stands below the name of a sheet, without the sign or the line end between them.
+fn title_of(rest: &str) -> &str {
+    rest.trim_start_matches(" › ").trim_start_matches('\n')
+}
+
 /// Two texts that differ only in their line ends and spaces say the same.
 fn gist(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -315,6 +350,7 @@ impl Open {
             names: self.names,
             area: None,
             top: self.top,
+            over: String::new(),
         })
     }
 }
@@ -757,10 +793,13 @@ impl<'m> Maker<'m> {
     }
 
     /// The names above a stretch as far as there is room, the nearest ones first. Those of the
-    /// columns leave the titles above them up to a third of it.
-    fn names(&self, names: &str) -> String {
+    /// columns leave the titles above them up to a third of it. `over` is the title of the sheet.
+    fn names(&self, names: &str, over: &str) -> String {
         if names.len() <= NAMES || self.count(names) <= NAMES {
             return names.to_owned();
+        }
+        if !over.is_empty() && names.contains(over) {
+            return self.names(&names.replacen(over, "", 1), "");
         }
         let (titles, columns) = names.rsplit_once('\n').unwrap_or(("", names));
         let most = NAMES - 1 - self.line(titles).min(NAMES / 3);
@@ -771,16 +810,35 @@ impl<'m> Maker<'m> {
         let brief = brief.flatten();
         let columns = brief.as_deref().unwrap_or(columns);
         let mut room = NAMES;
-        let lines = [columns].into_iter().chain(titles.rsplit('\n'));
-        let lines = lines.filter(|line| {
-            let cost = self.line(line);
-            let fits = (1..=room).contains(&cost);
-            room -= if fits { cost } else { 0 };
-            fits
-        });
-        let mut lines: Vec<_> = lines.collect();
+        let mut lines = Vec::new();
+        for (n, line) in [columns].into_iter().chain(titles.rsplit('\n')).enumerate() {
+            let line = match self.line(line) {
+                cost if cost <= room => Some(line.into()),
+                _ if n > 0 => self.nearest(line, room),
+                _ => None,
+            };
+            let line = line.filter(|line: &Cow<'_, str>| !line.is_empty());
+            if let Some(line) = line {
+                room -= self.line(&line);
+                lines.push(line);
+            }
+        }
         lines.reverse();
         lines.join("\n")
+    }
+
+    /// A line of titles that has no room without the outer ones, up to the first one with which it has.
+    /// The name of the sheet stays.
+    fn nearest(&self, line: &str, room: usize) -> Option<Cow<'static, str>> {
+        let (sheet, mut rest) = line.split_once(" › ")?;
+        while let Some((_, nearer)) = rest.split_once(" › ") {
+            let short = format!("{sheet} › {nearer}");
+            if self.line(&short) <= room {
+                return Some(short.into());
+            }
+            rest = nearer;
+        }
+        None
     }
 
     /// Adds the names that a text writes as one word in the words that people use for them, where
@@ -810,13 +868,17 @@ impl<'m> Maker<'m> {
     /// Joins small passages of data that stand next to each other on one sheet, from this one on.
     pub fn join(&mut self, from: usize) {
         let mut joined: Vec<Packet> = Vec::new();
-        for packet in self.packets.split_off(from) {
+        for mut packet in self.packets.split_off(from) {
+            let told = joined.last().is_some_and(|last| last.tells(&packet));
+            let again = if told { self.count(&packet.over) } else { 0 };
             if let Some(last) = joined.last_mut()
                 && last.kind == packet.kind
                 && last.sheet == packet.sheet
-                && last.cost.0 + packet.cost.0 < self.size
-                && last.cost.1 + packet.cost.1 <= self.budget
+                && last.cost.0 + packet.cost.0 < self.size + again
+                && last.cost.1 + packet.cost.1 <= self.budget + 2 * again
             {
+                packet.cost.0 = packet.cost.0.saturating_sub(again);
+                packet.cost.1 = packet.cost.1.saturating_sub(2 * again);
                 last.absorb(packet);
             } else {
                 joined.push(packet);
@@ -877,7 +939,14 @@ impl<'m> Maker<'m> {
             }
             let mut joined: Vec<(Unit, usize)> = Vec::new();
             for unit in take(&mut packet.units) {
-                let cost = self.count(&unit.text);
+                let mut cost = self.count(&unit.text);
+                let over = joined
+                    .last()
+                    .filter(|(last, _)| last.text.contains(&unit.over));
+                let over = over.map_or("", |_| &*unit.over);
+                if !over.is_empty() {
+                    cost = cost.saturating_sub(self.count(over));
+                }
                 match joined.last_mut() {
                     Some((last, used))
                         if *used + cost < self.unit
@@ -886,7 +955,7 @@ impl<'m> Maker<'m> {
                             ) =>
                     {
                         last.text.push_str("\n\n");
-                        last.text.push_str(packet.rest(&unit.text));
+                        last.text.push_str(&packet.rest(&unit.text, over));
                         last.span.end = unit.span.end.max(last.span.end);
                         last.cites.end = unit.cites.end.max(last.cites.end);
                         *used += cost + 1;
@@ -918,7 +987,7 @@ impl<'m> Maker<'m> {
                 }
                 // Most units have the names of the one before.
                 if unit.names != known.0 {
-                    let names = self.names(&unit.names);
+                    let names = self.names(&unit.names, &unit.over);
                     known = (take(&mut unit.names), names);
                 }
                 unit.names.clone_from(&known.1);

@@ -1,5 +1,6 @@
 //! The entries of a table of contents, told from the words of a line: a title, a row of leaders and
 //! the number of a page.
+use doctwill_core::letters::Letter;
 
 /// The points of a row of leaders. A full stop and an ellipsis are four.
 const ROW: usize = 5;
@@ -14,7 +15,7 @@ const FALLS: usize = 8;
 /// page behind it, as in an entry of a table of contents. `before` tells whether the text stands
 /// behind such a row.
 pub fn leaders(text: &str, before: bool) -> (bool, bool) {
-    let mut rest = text.trim_end_matches(char::is_alphanumeric);
+    let mut rest = text.trim_end_matches(char::is_letter_or_digit);
     let number = &text[rest.len()..];
     let digits = number.ends_with(char::is_numeric);
     let roman = || number.chars().all(|c| "ivxlcIVXLC".contains(c));
@@ -29,7 +30,7 @@ pub fn leaders(text: &str, before: bool) -> (bool, bool) {
     // "S-1", "A–3" and "4-12" are the numbers of pages as well.
     let part = rest.strip_suffix(['-', '\u{2010}', '\u{2011}', '–']);
     if let Some(part) = part.filter(|_| digits) {
-        let before = part.trim_end_matches(char::is_alphanumeric);
+        let before = part.trim_end_matches(char::is_letter_or_digit);
         let letters = part[before.len()..].chars().count();
         if (1..=PART).contains(&letters) {
             rest = before;
@@ -87,7 +88,7 @@ impl Row {
 pub fn values(line: &str) -> impl Iterator<Item = usize> + '_ {
     let (mut row, mut title) = (Row::default(), false);
     line.char_indices().filter_map(move |(at, c)| {
-        let word = c.is_alphanumeric();
+        let word = c.is_letter_or_digit();
         let value = title && word && row.whole();
         title |= word;
         // A bracket or the sign of a currency can stand before the value.
@@ -118,9 +119,67 @@ fn page(text: &str) -> Option<(&str, Option<u32>)> {
     page.then(|| (&rest[title.len()..], number.parse().ok()))
 }
 
+/// The number of a page in a field of its own, and the letters of its annex or chapter before it.
+/// The first page stands for a range of pages. A roman number has no value here.
+pub fn number(text: &str) -> Option<(&str, Option<u32>)> {
+    let text = text.trim_matches(|c: char| c == '*' || c.is_whitespace());
+    let digits = |t: &str| (1..=PART).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit());
+    if digits(text) {
+        return Some(("", text.parse().ok()));
+    }
+    let Some(at) = text.find(['-', '\u{2010}', '\u{2011}', '–']) else {
+        // One capital can be a mark or the name of a class.
+        let roman = |set: &str| text.chars().all(|c| set.contains(c));
+        let roman = !text.is_empty() && roman("ivxlc") || text.len() > 1 && roman("IVXLC");
+        return roman.then_some(("", None));
+    };
+    let (part, last) = (text[..at].trim_end(), &text[at..]);
+    let last = last.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let letters = part.chars().count();
+    if !digits(last) || !(1..=PART).contains(&letters) || !part.chars().all(char::is_alphanumeric) {
+        return None;
+    }
+    let (first, last) = (part.parse::<u32>().ok(), last.parse::<u32>().ok());
+    if first.is_some() && first < last {
+        return Some(("", first));
+    }
+    Some((part, last))
+}
+
+/// The number of a page that a text begins with behind a row of leaders, and the words after it.
+pub fn leading(text: &str) -> Option<(&str, &str)> {
+    let signs = |c: char| sign(c).is_some() || c.is_whitespace() || c == '*';
+    let rest = text.trim_start_matches(signs);
+    let mut row = Row::default();
+    let leaders = text[..text.len() - rest.len()].chars();
+    if !leaders.filter(|&c| c != '*').any(|c| row.goes_on(c)) {
+        return None;
+    }
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let page = rest[..end].trim_end_matches('*');
+    number(page)?;
+    Some((page, rest[end..].trim_start()))
+}
+
+/// The last entry in a text, with what stands before it, and the words behind the number of its
+/// page: they begin the next entry.
+pub fn parted(text: &str) -> Option<(&str, &str)> {
+    let at = values(text).last()?;
+    let end = at + text[at..].find(char::is_whitespace)?;
+    let (before, rest) = (&text[..end], text[end..].trim_start());
+    (!rest.is_empty() && entry(before.trim_end_matches('*'))).then_some((before, rest))
+}
+
 /// Whether a text is an entry of a table of contents.
 pub fn entry(text: &str) -> bool {
     page(text).is_some()
+}
+
+/// Whether a text is an entry as it is written out: a tab stands before the number of its page.
+pub fn written(text: &str) -> bool {
+    (text.rsplit_once('\t')).is_some_and(|(title, page)| {
+        title.contains(char::is_alphanumeric) && number(page).is_some()
+    })
 }
 
 /// Whether a text is no heading because of its leaders: it is an entry, or the end of one that has

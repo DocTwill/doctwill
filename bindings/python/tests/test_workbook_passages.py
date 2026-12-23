@@ -692,6 +692,46 @@ def test_an_empty_row_beside_a_taller_name_parts_no_names(tmp_path, bold):
         assert "Site | Line | Persons Met | Persons Counted" in unit["text"], unit["text"][:300]
 
 
+@pytest.mark.parametrize("full", [True, False])
+def test_the_fields_of_a_form_beside_its_label_are_no_names(tmp_path, full):
+    f = tmp_path / "t.xlsx"
+    fields = [("File number", "YARD-18"), ("Short name", ""), ("Partners", "one"), ("Language", "English")]
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Form")
+        sheet.merge_range("A1:A5", "Call for yards")
+        sheet.merge_range("B1:C1" if full else "B1:D1", "Only for the office")
+        for r, (field, value) in enumerate(fields, 1):
+            sheet.write_row(r, 1, [field, value or "Heron" if full else value])
+        sheet.write_row("A6", ["Papers for the bank", "Edition of spring", "second round"])
+        sheet.write_row("A7", ["Papers for the town", "Edition of autumn", "first round"])
+    (doc,) = doctwill.ingest(f)
+    lines = [line for packet in rows(doc) for line in packet["text"].split("\n")]
+    assert "Call for yards | File number | YARD-18" in lines
+    assert "Call for yards | Language | English" in lines
+
+
+@pytest.mark.parametrize("deep", [4, 6])
+def test_names_of_words_beside_a_label_stand_out_by_their_look(tmp_path, deep):
+    f = tmp_path / "t.xlsx"
+    boats = [
+        ("Heron", "Ann Moe", "at sea"),
+        ("Plover", "Ben Oak", "in the yard"),
+        ("Teal", "Cleo Ash", "at sea"),
+    ]
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Boats"), book.add_format({"bold": True})
+        sheet.merge_range(0, 0, deep - 1, 0, "Coast")
+        sheet.merge_range("B1:D1", "Boats of the week", bold)
+        sheet.write_row("B2", ["Boat", "Captain", "State"], bold)
+        for r in range(2, 9):
+            sheet.write_row(r, 1, boats[r % 3])
+        sheet.merge_range(deep, 0, 8, 0, "Lake")
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    assert packet["evidence"][0]["header_rows"] == [1, 2]
+    assert "Coast | Heron | Ann Moe | at sea" in packet["text"].split("\n")
+
+
 def test_hidden_content_stays_out(tmp_path):
     f = tmp_path / "hidden.xlsx"
     with writer.Workbook(f) as book:

@@ -43,7 +43,7 @@ def test_a_small_table_shares_its_passage_with_the_paragraphs_beside_it():
     after = graph.add("normal", long("Dopo"), {"page": 3}, head)
     first, shared, last = passages(graph)
     assert shared.text == (
-        f"Consumi\nEnergia usata nel 2019, in megawattora:\n{ENERGY}\nFonte: letture mensili dei contatori."
+        f"Consumi\nEnergia usata nel 2019, in megawattora:\n{ENERGY}\n\nFonte: letture mensili dei contatori."
     )
     assert shared.block_ids == [intro, table, source] and [s["page"] for s in shared.sources] == [2, 2, 2]
     # Each block has its place in the text.
@@ -53,6 +53,42 @@ def test_a_small_table_shares_its_passage_with_the_paragraphs_beside_it():
     }
     assert first.block_ids == [before] and last.block_ids == [after]
     assert first.places is None and first.text.startswith("Consumi\nPrima")
+
+
+def test_an_empty_line_ends_the_rows_of_a_table():
+    # Markdown reads a line right below a row as one more row, also the names of another table.
+    foot = "|  |  |\n| --- | --- |\n| Ufficio | piano 3 |"
+    graph = DocumentGraph("relazione.docx", "d")
+    head = graph.add("heading", "Consumi", {"page": 1})
+    graph.add("normal", foot, {"page": 1}, head)
+    graph.add("table", ENERGY, {"page": 1}, head)
+    graph.add("normal", "Fonte: contatori.", {"page": 1}, head)
+    graph.add("normal", "Letture mensili.", {"page": 1}, head)
+    (shared,) = passages(graph)
+    assert shared.text == f"Consumi\n{foot}\n\n{ENERGY}\n\nFonte: contatori.\nLetture mensili."
+    texts = [shared.text[a:b] for a, b in shared.places.values()]
+    assert texts == [foot, ENERGY, "Fonte: contatori.", "Letture mensili."]
+    # So does a heading that the document gives no level, and each slide has its own empty line already.
+    for place, line in (({"page": 1}, "Personale\n"), ({"slide": 2}, "Personale\n")):
+        graph = DocumentGraph("relazione.pptx", "d")
+        head = graph.add("heading", "Consumi", {"page": 1} if "page" in place else {"slide": 1})
+        graph.add("table", ENERGY, {"page": 1} if "page" in place else {"slide": 1}, head)
+        other = graph.add("heading", "Personale", place)
+        graph.add("normal", "Due turni.", place, other)
+        (shared,) = passages(graph)
+        assert shared.text == f"Consumi\n{ENERGY}\n\n{line}Due turni."
+
+
+def test_the_empty_line_below_a_table_counts_too():
+    joined = 0
+    for words in range(1, 48):
+        graph = DocumentGraph("relazione.pdf", "d")
+        graph.add("table", ENERGY, {"page": 1})
+        graph.add("normal", " ".join(["due"] * words), {"page": 1})
+        found = passages(graph, 48)
+        assert all(count_tokens(chunk.text) <= 48 for chunk in found)
+        joined += len(found) == 1
+    assert 0 < joined < 47
 
 
 def test_a_table_of_a_whole_unit_stays_alone():
@@ -93,7 +129,7 @@ def test_the_lines_right_above_and_right_below_a_table_are_its_own():
     graph.add("table", ENERGY, page)
     graph.add("normal", "Fonte: contatori del 2019.", page)
     assert [c.text for c in passages(graph)] == [
-        f"Energia usata nel {year}:\n{ENERGY}\nFonte: contatori del {year}." for year in (2018, 2019)
+        f"Energia usata nel {year}:\n{ENERGY}\n\nFonte: contatori del {year}." for year in (2018, 2019)
     ]
 
 
@@ -150,7 +186,7 @@ def test_a_table_leaves_the_title_of_the_text_below_it():
     graph.add("normal", TITLE, page)
     after = graph.add("normal", long("Dopo"), page)
     shared, last = passages(graph)
-    assert shared.text == f"{ENERGY}\nFonte: contatori."
+    assert shared.text == f"{ENERGY}\n\nFonte: contatori."
     assert last.text.startswith(f"{TITLE}\nDopo") and last.block_ids[-1] == after
     # A title that announces a short text comes with it, and one that announces nothing stays.
     for texts in ([TITLE, "Sono dodici."], [TITLE]):
@@ -158,7 +194,7 @@ def test_a_table_leaves_the_title_of_the_text_below_it():
         for kind, text in (("table", ENERGY), *(("normal", text) for text in texts)):
             graph.add(kind, text, page)
         (shared,) = passages(graph)
-        assert shared.text == "\n".join([ENERGY, *texts])
+        assert shared.text == "\n".join([ENERGY, "", *texts])
 
 
 def test_a_title_goes_to_the_table_below_it_also_where_the_table_has_little_room():
@@ -209,7 +245,7 @@ def test_the_line_right_above_a_large_table_is_its_title():
     chunks = list(graph.chunks(700, measure=count_tokens, pack_neighbors=True))
     parts = [c for c in chunks if table in c.block_ids]
     # The small table before it has its own title and its note, and leaves the title of the next one alone.
-    assert [c.text for c in chunks if c.places] == [f"Consumi\nLe pompe\n{ENERGY}\nFonte: contatori."]
+    assert [c.text for c in chunks if c.places] == [f"Consumi\nLe pompe\n{ENERGY}\n\nFonte: contatori."]
     # Each part says what its rows are about.
     assert len(parts) > 1
     for part in parts:
@@ -260,7 +296,7 @@ def test_a_table_takes_the_text_of_its_own_slide_first():
     graph.add("text", "Prossimi passi", {"slide": 3})
     graph.add("text", long("Passi"), {"slide": 3})
     texts = [c.text for c in passages(graph)]
-    assert texts[1] == f"Energia usata nel 2019\n{ENERGY}\nFonte: contatori"
+    assert texts[1] == f"Energia usata nel 2019\n{ENERGY}\n\nFonte: contatori"
     assert texts[0].startswith("Agenda\nAgenda, frase 1") and texts[2].startswith("Prossimi passi\nPassi")
 
 
@@ -286,7 +322,7 @@ def test_a_shared_passage_keeps_the_kind_and_the_cells_of_its_table_and_names_ea
     doc, packet = _page(tmp_path, "Źródło: liczniki.")
     text = packet["text"]
     assert packet["category"] == "data" and packet["context"] == ["Zużycie"]
-    assert text.startswith("# Zużycie\nEnergia zużyta w 2019 roku") and text.endswith("\nŹródło: liczniki.")
+    assert text.startswith("# Zużycie\nEnergia zużyta w 2019 roku") and text.endswith("\n\nŹródło: liczniki.")
     assert [c["text"] for c in packet["data"]["cells"]] == [
         "Zakład",
         "Energia",
@@ -317,6 +353,9 @@ def test_the_search_finds_the_table_and_the_text_beside_it_each_for_itself(tmp_p
     assert above["text"].startswith("Zużycie\nEnergia zużyta w 2019") and above["text"].endswith("i kosztem.")
     assert table["text"] == "Zużycie\nZakład  Energia\nPółnoc\nPołudnie"
     assert below["text"] == "Zużycie\n" + note
+    # The empty line below the table is part of neither.
+    a, b = packet["evidence"][1]["span"]
+    assert [u["span"] for u in (table, below)] == [[a, b], [b + 2, len(text)]]
     # It cites its own block, and a hit gives the whole passage, which holds what belongs together.
     ids = [e["id"] for e in packet["evidence"]]
     assert [u["source_ids"] for u in packet.units] == [[key] for key in ids]
@@ -348,7 +387,7 @@ def test_a_passage_without_room_for_its_citations_comes_apart_at_the_table(tmp_p
     agent = AgentDocument(doc, graph)
     options = {"max_text_size": 200, "measure": len, "graph_aided": True, "pack_neighbors": True}
     (whole,) = agent.chunks(4000, **options)
-    assert whole["text"] == f"Consumi\nP0\nP1\nP2\n{ENERGY}\nV0\nV1\nV2" and whole["kind"] == "table"
+    assert whole["text"] == f"Consumi\nP0\nP1\nP2\n{ENERGY}\n\nV0\nV1\nV2" and whole["kind"] == "table"
     packets = list(agent.chunks(700, **options))
     assert [p["text"] for p in packets] == [
         "Consumi\nP0\nP1\nP2",
@@ -376,7 +415,7 @@ def test_a_caption_and_a_label_beside_a_table_keep_their_own_lines():
         LayoutChunk(f"Notes\n{texts[notes]}", [notes], [page], None, 2),
     ]
     (shared,) = join(graph, parts, 4096, count_tokens)
-    assert shared.text == f"{texts[intro]}\nTabella 1: due impianti\n{ENERGY}\nNotes\n{texts[notes]}"
+    assert shared.text == f"{texts[intro]}\nTabella 1: due impianti\n{ENERGY}\n\nNotes\n{texts[notes]}"
     assert shared.block_ids == [intro, table, caption, notes]
     # The table stands with its caption, and each of the others on its own lines.
     assert {key: shared.text[a:b] for key, (a, b) in shared.places.items()} == {
@@ -493,6 +532,54 @@ def test_the_text_of_each_slide_and_speaker_notes_stay_units_of_their_own_beside
     text = "\n".join(text for _, text, *_ in texts)
     packet = ChunkPacket({"text": text, "kind": "table", "category": "data", "evidence": evidence})
     assert [u["source_ids"] for u in packet.units] == [["text"], ["table"], ["notes"]]
+
+
+def _packet(texts):
+    """A stored passage of a table and what stands beside it, each as (ID, text, slide), where one without an ID is a
+    heading line or empty."""
+    evidence, at = [], 0
+    for key, text, slide in texts:
+        if key:
+            place = {"id": key, "kind": "table" if text == ENERGY else "normal", "span": [at, at + len(text)]}
+            evidence.append(place if slide is None else {**place, "slide": slide})
+        at += len(text) + 1
+    text = "\n".join(text for _, text, _ in texts)
+    return ChunkPacket({"text": text, "kind": "table", "category": "data", "evidence": evidence})
+
+
+def test_a_heading_stands_above_the_units_on_both_sides_of_an_empty_line():
+    # The header of a Word file can hold a table, which the reader gives as text right above the first table.
+    letterhead = "\n".join(["|  |  |", "| --- | --- |", *(f"| Ufficio {k} | piano {k} |" for k in range(12))])
+    packet = _packet(
+        [
+            (None, "Consumi", None),
+            ("letterhead", letterhead, None),
+            (None, "", None),
+            ("table", ENERGY, None),
+            (None, "", None),
+            ("note", long("Nota", 90), None),
+        ]
+    )
+    assert [u["source_ids"] for u in packet.units] == [["letterhead"], ["table"], ["note"]]
+    assert all(u["text"].startswith("Consumi\n") for u in packet.units)
+    text = packet["text"]
+    assert [text[slice(*u["span"])] for u in packet.units[1:]] == [ENERGY, long("Nota", 90)]
+    # An empty line has no word to search for.
+    assert "\n\n" not in passage(packet) and passage(packet).count("Ufficio") == 12
+
+
+def test_a_heading_does_not_stand_above_the_text_of_the_next_slide():
+    packet = _packet(
+        [
+            (None, "Consumi", None),
+            ("table", ENERGY, 1),
+            (None, "", None),
+            ("next", long("Turni", 90), 2),
+        ]
+    )
+    table, below = packet.units
+    assert table["text"].startswith("Consumi\n") and table["source_ids"] == ["table"]
+    assert below["text"] == long("Turni", 90) and below["source_ids"] == ["next"]
 
 
 def test_the_unit_of_a_small_table_begins_with_the_line_right_above_it():

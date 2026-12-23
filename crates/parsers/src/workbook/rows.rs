@@ -2,7 +2,7 @@
 use super::{
     layout::{Line, Table, cell_at},
     model::{Book, Cell, Formula, Kind, Sheet},
-    packet::{CELL, Maker, Packet, letters, node, placed, range},
+    packet::{CELL, Maker, Packet, Unit, letters, node, placed, range},
 };
 use crate::{
     folders,
@@ -333,6 +333,9 @@ struct Frame<'a> {
     sheet: usize,
     table: &'a Table<'a>,
     titles: Vec<String>,
+    /// The title of the sheet that stands above this table further up, and as it stands in the head.
+    over: Vec<String>,
+    shared: String,
     /// The sheet and the titles, in one line.
     head: String,
     sheet_id: String,
@@ -406,7 +409,10 @@ pub(super) fn passages<'a, 'm>(
     told: &'a Mutex<Told>,
 ) {
     let name = &book.sheets[sheet].name;
-    let (head, titles) = heading(maker, table, clip);
+    let (mut head, titles) = heading(maker, table, clip);
+    let over = title_above(maker, table, &head, &titles);
+    let shared: String = over.iter().map(|title| format!(" › {title}")).collect();
+    head.insert_str(clip(name, TITLE).len(), &shared);
     let (&left, &right) = (
         table.columns.first().unwrap(),
         table.columns.last().unwrap(),
@@ -419,6 +425,8 @@ pub(super) fn passages<'a, 'm>(
         table,
         head,
         titles,
+        over,
+        shared,
         sheet_id: sheet_id.into(),
         table_id: maker.id(),
         range: range((first, left), (last, right)),
@@ -606,6 +614,26 @@ pub(super) fn heading(
         titles.push(title);
     }
     (head, titles)
+}
+
+/// The title of the sheet above a table further down, as far as there is room beside its own ones.
+fn title_above(maker: &Maker<'_>, table: &Table<'_>, head: &str, titles: &[String]) -> Vec<String> {
+    let mut over: Vec<String> = Vec::new();
+    let (mut bytes, mut cost) = (head.len(), 0);
+    for cell in &table.over {
+        let title = clip(table.sheet.shown(cell), TITLE);
+        let again = titles.contains(&title) || over.contains(&title);
+        if title.is_empty() || again || title.to_lowercase() == table.sheet.name.to_lowercase() {
+            continue;
+        }
+        bytes += title.len();
+        cost += maker.count(&title);
+        if bytes > ABOVE || maker.count(head) + cost > maker.size / 4 {
+            break;
+        }
+        over.push(title);
+    }
+    over
 }
 
 impl<'a> Frame<'a> {
@@ -944,8 +972,15 @@ impl<'a> Frame<'a> {
             let (texts, empty) = group.iter().fold((0, 0), count);
             empty > 0 && texts * 5 < group.len() * 2
         };
+        let wide = |cell: &Cell| (sheet.merge(cell)).filter(|area| table.places(area).len() > 1);
+        let lone = match line.cells {
+            [cell] => wide(cell),
+            _ => None,
+        };
+        // A heading alone over at least half of the columns is no value of its first one.
+        let heading = lone.is_some_and(|area| 2 * table.places(area).len() >= table.columns.len());
         // Most cells of the row are empty, so that the values name their columns themselves.
-        let sparse = named && (self.paired || (group.len() > 3 && sparse()));
+        let sparse = named && (self.paired || (group.len() > 3 && !heading && sparse()));
         let placed = match self.placed {
             Some(row) => line.row >= row,
             None => named && !sparse,
@@ -955,14 +990,9 @@ impl<'a> Frame<'a> {
             && line.cells[0].kind == Kind::Text;
         // A text over several columns: one from the left edge is a heading or the label of the row, and no
         // value of the first column.
-        let wide = |cell: &Cell| (sheet.merge(cell)).filter(|area| table.places(area).len() > 1);
         let first = line.cells.first();
         let label = first.filter(|cell| cell.column == table.columns[0]);
         let label = label.and_then(wide).is_some();
-        let lone = match line.cells {
-            [cell] => wide(cell),
-            _ => None,
-        };
         // A sign stands where a merged cell reaches and its text is not repeated, so that an empty cell
         // is always one without a text. In a wider table nobody counts the columns, and nobody asks how
         // far a remark or a title over the whole table reaches.
@@ -972,7 +1002,7 @@ impl<'a> Frame<'a> {
         // from above has its name as well, and one below the same name as the place before needs none.
         let sign = |cell: &Cell, column, i| {
             let first = cell.column == column;
-            let told = placed || first || lone.is_some() || table.is_apart(i);
+            let told = placed || first || table.is_apart(i);
             let here = || group.binary_search(&table.position(cell.column)).is_ok();
             let above = cell.row < line.row && !short(cell) && (placed || first);
             let sign = if above { doctwill_core::ABOVE } else { SAME };
@@ -1007,7 +1037,7 @@ impl<'a> Frame<'a> {
                 });
             }
             let start = text.len();
-            let names = sign != Some(SAME) && !(label && i == 0);
+            let names = sign != Some(SAME) && !(label && i == 0) && !heading;
             if sparse && names && !table.names[i].is_empty() {
                 text.push_str(&self.book.untagged(table.name(i, 120)));
                 text.push_str(": ");
@@ -1238,9 +1268,11 @@ impl<'a> Frame<'a> {
         let mut packet = self.packet(maker, group, rows, top, &text, over);
         packet.lead = text[..self.lead(&text)].to_owned();
         let first = top.header;
-        let (index, units) = self.index(
+        let (index, mut units) = self.index(
             maker, group, names, above, under, rows, &starts, &text, first,
         );
+        self.share(&mut units);
+        packet.over.clone_from(&self.shared);
         packet.cost = (cost.0, 2 * cost.0 + cost.1);
         packet.index = Some(index);
         packet.units = units;
@@ -1355,6 +1387,27 @@ impl<'a> Frame<'a> {
         match text.starts_with(&name) {
             true => name.len(),
             false => 0,
+        }
+    }
+
+    /// A line about this table without the title of the sheet.
+    fn nearer(&self, line: &str) -> String {
+        let (sheet, rest) = line.split_at(self.lead(line));
+        format!(
+            "{sheet}{}",
+            rest.strip_prefix(&*self.shared).unwrap_or(rest)
+        )
+    }
+
+    /// Notes the title of the sheet in the units that begin with it.
+    fn share(&self, units: &mut [Unit]) {
+        if self.shared.is_empty() {
+            return;
+        }
+        for unit in units {
+            if unit.text[self.lead(&unit.text)..].starts_with(&self.shared) {
+                unit.over.clone_from(&self.shared);
+            }
         }
     }
 
@@ -1559,7 +1612,7 @@ impl<'a> Frame<'a> {
             },
         ];
         let mut context = vec![sheet.clone()];
-        context.extend(self.titles.iter().cloned());
+        context.extend(self.over.iter().chain(&self.titles).cloned());
         let mut packet = Packet {
             category: "data",
             kind: "row",
@@ -1751,6 +1804,8 @@ impl<'a> Frame<'a> {
                 }
             }
             packet.lead = packet.text[..self.lead(&packet.text)].to_owned();
+            self.share(&mut packet.units);
+            packet.over.clone_from(&self.shared);
             let cost = maker.count(&packet.text);
             packet.cost = (cost, maker.budget);
             maker.packets.push(packet);

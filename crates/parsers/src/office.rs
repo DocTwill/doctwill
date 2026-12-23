@@ -17,7 +17,7 @@ pub(crate) mod encoding;
 #[path = "office_fields.rs"]
 mod fields;
 #[path = "office_frames.rs"]
-mod frames;
+pub(crate) mod frames;
 #[path = "office_heads.rs"]
 mod heads;
 #[path = "office_held.rs"]
@@ -651,6 +651,18 @@ fn read(
         *bytes = padded.into();
         streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
             .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
+    }
+    if let Some(deck) = &streams
+        && let Some((copy, texts)) = crate::ppt_runs::lighter(bytes, &deck.main)?
+    {
+        *bytes = copy.into();
+        let texts = match texts {
+            1 => "1 text".into(),
+            _ => format!("{texts} texts"),
+        };
+        out.warn(format!(
+            "Links and raised letters in {texts} were not read: the letters there change too often."
+        ));
     }
     let (mut whole, mut guesses, mut runs) = (None, None, Vec::new());
     if matches!(kind, Office::Docx | Office::Pptx) && !session.media() {

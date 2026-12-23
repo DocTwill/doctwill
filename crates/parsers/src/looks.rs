@@ -61,6 +61,133 @@ const COLON: usize = 5;
 const DIGITS: usize = 3;
 const UNIT: usize = 3;
 
+/// Words of a place before a date, and letters of the small words in one: `New York`, `den`.
+const PLACE: usize = 3;
+const MINOR: usize = 3;
+/// Letters of a day of the week in Chinese or Japanese: `星期二`.
+const WEEKDAY: usize = 3;
+/// How the first line of a letter speaks to its reader, whoever that is.
+const ADDRESSES: &[&str] = &[
+    "to whom it may concern",
+    "sehr geehrte",
+    "madame, monsieur",
+    "geachte ",
+    "prezad",
+    "szanown",
+    "уважаем",
+    "敬啟者",
+    "敬启者",
+    "親愛的",
+    "亲爱的",
+    "尊敬的",
+    "各位",
+    "拝啓",
+    "謹啓",
+    "前略",
+    "존경하는",
+    "친애하는",
+];
+/// Words that do so alone or before one of the readers below: `Dear Ms Doe`, `Hello`, `Hi all`.
+const GREETINGS: &[&str] = &[
+    "dear",
+    "hi",
+    "hello",
+    "hey",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "liebe",
+    "lieber",
+    "hallo",
+    "guten tag",
+    "guten morgen",
+    "cher",
+    "chers",
+    "chère",
+    "chères",
+    "bonjour",
+    "estimado",
+    "estimada",
+    "estimados",
+    "estimadas",
+    "hola",
+    "gentile",
+    "gentili",
+    "cari",
+    "buongiorno",
+    "olá",
+    "caros",
+    "beste",
+    "大家好",
+    "您好",
+    "你好",
+    "안녕하세요",
+];
+const READERS: &[&str] = &[
+    // English
+    "all",
+    "colleagues",
+    "dr",
+    "everybody",
+    "everyone",
+    "folks",
+    "friends",
+    "madam",
+    "miss",
+    "mr",
+    "mrs",
+    "ms",
+    "prof",
+    "professor",
+    "sir",
+    "sirs",
+    "team",
+    "there",
+    // German and Dutch
+    "alle",
+    "allemaal",
+    "collega",
+    "collega's",
+    "eltern",
+    "frau",
+    "freunde",
+    "heer",
+    "herr",
+    "kollege",
+    "kollegen",
+    "kollegin",
+    "kolleginnen",
+    "leser",
+    "leserinnen",
+    "mevrouw",
+    "mitglieder",
+    "zusammen",
+    // French, Spanish, Portuguese, Italian
+    "ami",
+    "amigos",
+    "amis",
+    "clientes",
+    "colega",
+    "colegas",
+    "colleghi",
+    "collègue",
+    "collègues",
+    "dott",
+    "madame",
+    "monsieur",
+    "señor",
+    "señora",
+    "señores",
+    "signor",
+    "signora",
+    "sr",
+    "sra",
+    "todos",
+    "tous",
+    "à",
+    "a",
+];
+
 /// The deepest level of a heading.
 const DEEPEST: usize = 6;
 
@@ -112,18 +239,21 @@ pub(crate) struct Line<'a> {
     linked: usize,
     large: usize,
     small: usize,
+    /// Letters of a script without capitals
+    uncased: usize,
     raised: bool,
     colon: bool,
     /// The words of the longest line and of all, where several lines are read as one.
     joined: Option<(usize, usize)>,
 }
 
-/// How many capital letters, small letters, and other letters and digits a text has, as
-/// `is_uppercase`, `is_lowercase` and `is_alphanumeric` say it, and whether it has a colon.
+/// How many capital letters, small letters, digits of ASCII, and other letters and digits a text
+/// has, as `is_uppercase`, `is_lowercase` and `is_alphanumeric` say it, and whether it has a colon.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Signs {
     large: usize,
     small: usize,
+    digits: usize,
     others: usize,
     colon: bool,
 }
@@ -176,7 +306,7 @@ impl Signs {
     fn count(&mut self, [large, small, digits, colons]: [u8; 4]) {
         self.large += usize::from(large);
         self.small += usize::from(small);
-        self.others += usize::from(digits);
+        self.digits += usize::from(digits);
         self.colon |= colons > 0;
     }
 
@@ -253,11 +383,6 @@ impl<'a> Line<'a> {
 
     /// Add the next run of its text.
     pub fn push(&mut self, text: &'a str, run: Run) {
-        let signs = Signs::of(text);
-        let (large, small) = (signs.large, signs.small);
-        let letters = large + small + signs.others;
-        self.colon |= signs.colon;
-        self.raised |= run.raised && !text.trim().is_empty();
         if self.text.is_empty() {
             self.text = Cow::Borrowed(text);
         } else if self.letters <= LONG {
@@ -269,6 +394,31 @@ impl<'a> Line<'a> {
             }
             self.text.to_mut().push_str(text);
         }
+        self.count(text, run);
+    }
+
+    /// The same with a text that the reader does not keep.
+    pub fn add(&mut self, text: &str, run: Run) {
+        if self.letters <= LONG {
+            let end = text.char_indices().nth(4 * LONG).map(|(end, _)| end);
+            self.text
+                .to_mut()
+                .push_str(&text[..end.unwrap_or(text.len())]);
+        }
+        self.count(text, run);
+    }
+
+    /// Whether it is too long for a heading.
+    pub fn is_long(&self) -> bool {
+        self.letters > LONG
+    }
+
+    fn count(&mut self, text: &str, run: Run) {
+        let signs = Signs::of(text);
+        let (large, small) = (signs.large, signs.small);
+        let letters = large + small + signs.digits + signs.others;
+        self.colon |= signs.colon;
+        self.raised |= run.raised && !text.trim().is_empty();
         if letters == 0 {
             return;
         }
@@ -280,6 +430,7 @@ impl<'a> Line<'a> {
         self.linked += of(run.link);
         self.large += if run.capitals { large + small } else { large };
         self.small += if run.capitals { 0 } else { small };
+        self.uncased += signs.others;
         self.size.count(run.size, letters);
         self.color.count(run.color, letters);
     }
@@ -304,9 +455,15 @@ impl<'a> Line<'a> {
         self.bold * 20 >= self.letters * 19
     }
 
+    /// Whether it is written in capitals. `ICAO` alone does not make that of a line in Arabic.
     fn is_large(&self) -> bool {
         let cased = self.large + self.small;
-        cased > 1 && self.large * 10 >= cased * 9
+        cased > 1 && self.large * 10 >= cased * 9 && cased >= self.uncased
+    }
+
+    /// Whether it is a short text by its end. In capitals it can be a name: `ROE AND SONS, INC.`
+    fn sentence(&self) -> bool {
+        self.letters >= SENTENCE && !self.is_large() && stops(self.text())
     }
 
     /// Whether it is a text that a line above it can name.
@@ -315,7 +472,7 @@ impl<'a> Line<'a> {
             return all > WHOLE;
         }
         matches!(self.kind, Kind::Paragraph | Kind::Entry(..))
-            && (self.letters >= TEXT || self.letters >= SENTENCE && stops(self.text()))
+            && (self.letters >= TEXT || self.sentence())
             && (self.letters >= HEAVY || !self.is_bold())
     }
 
@@ -365,6 +522,7 @@ impl<'a> Line<'a> {
         self.linked += next.linked;
         self.large += next.large;
         self.small += next.small;
+        self.uncased += next.uncased;
         self.raised |= next.raised;
         self.colon |= next.colon;
     }
@@ -628,6 +786,88 @@ struct Page<'a> {
     last: usize,
 }
 
+/// Paragraphs of a longer row in the style that Word keeps for the title of a document are text in
+/// large type, such as a form.
+pub(crate) const TITLES: usize = 4;
+
+/// Which lines in that style are text, by how many of them stand in a row.
+pub(crate) fn forms(lines: usize, title: impl Fn(usize) -> bool) -> Vec<usize> {
+    let titles: Vec<usize> = (0..lines).filter(|at| title(*at)).collect();
+    let rows = titles.chunk_by(|above, below| above + 1 == *below);
+    let long = rows.filter(|row| row.len() > TITLES);
+    long.flatten().copied().collect()
+}
+
+/// A stated heading with more words than this is text. Titles of laws, of data and of questions in
+/// a survey reach 40 words, and beyond that nothing but text was found.
+const STATED: usize = 40;
+/// A stated heading with more words than this is text if it ends as a sentence does. Below it, one
+/// in three with a stop at its end still is a title.
+const CLAUSE: usize = 16;
+
+/// Which headings that a file states are text by their length, their end or their place. Files give
+/// a style for headings to whole clauses, to the entries of lists, and some to all of their text.
+pub(crate) fn texts(lines: &[Line]) -> Vec<usize> {
+    struct Head {
+        at: usize,
+        level: u8,
+        /// It has more words than half a clause and ends as a sentence does, and nothing speaks for a
+        /// title: capitals, or a number and text right below.
+        clause: bool,
+        stops: bool,
+        bullet: bool,
+        long: bool,
+    }
+    let mut heads = Vec::new();
+    // How many headings each level has, and how many of them are text by themselves.
+    let mut levels = HashMap::<u8, (usize, usize)>::new();
+    for (at, line) in lines.iter().enumerate() {
+        let Kind::Heading(level) = line.kind else {
+            continue;
+        };
+        let text = line.text();
+        let words = count(text);
+        if words == 0 {
+            continue;
+        }
+        let stops = stops(text);
+        let bullet = (line.number.as_deref()).is_some_and(|n| !n.contains(char::is_alphanumeric));
+        let named = matches!(
+            lines.get(at + 1).map(|below| below.kind),
+            Some(Kind::Paragraph | Kind::Entry(..) | Kind::Table)
+        );
+        let numbered = !bullet && number_of(line).is_some();
+        let title = line.large > line.small || numbered && words <= CLAUSE * 3 / 2 && named;
+        let sentence = words > CLAUSE && (stops || sentence_inside(text));
+        let long = line.is_long() || words > STATED || sentence && !title;
+        let level_of = levels.entry(level).or_default();
+        level_of.0 += 1;
+        level_of.1 += usize::from(long);
+        heads.push(Head {
+            at,
+            level,
+            clause: words > CLAUSE / 2 && stops && !title,
+            stops,
+            bullet,
+            long,
+        });
+    }
+    // A bullet makes an entry of a list, unless it adorns a title that stands alone.
+    let twins = |at: usize| match heads.get(at..at + 2) {
+        Some([a, b]) => a.bullet && b.bullet && a.at + 1 == b.at,
+        _ => false,
+    };
+    let text = |at: &usize| {
+        let head = &heads[*at];
+        // A style that serves for text in one of three cases says little about the others.
+        let (all, long) = levels[&head.level];
+        let entry = head.bullet && (head.stops || twins(*at) || *at > 0 && twins(at - 1));
+        head.long || long * 3 >= all && head.clause || entry
+    };
+    let texts = (0..heads.len()).filter(text);
+    texts.map(|at| heads[at].at).collect()
+}
+
 /// The lines that are headings, with their levels. All lines have to show something.
 pub(crate) fn headings(mut lines: Vec<Line>) -> Vec<Found> {
     let body = Body::of(&lines);
@@ -723,6 +963,15 @@ impl<'a> Page<'a> {
             && (at + 1..=at + NAMES).all(|at| self.plain(at) || entry(at))
     }
 
+    /// Whether a line stands right below another entry of its list that looks the same. Such lines
+    /// are the points of the list, whatever follows the last one.
+    fn point(&self, at: usize) -> bool {
+        at > 0 && {
+            let (above, own) = (&self.lines[at - 1], &self.lines[at]);
+            next_entry(above, own) && !above.runs() && above.look() == own.look()
+        }
+    }
+
     /// Which lines can be headings by their words and their look, whatever stands around them.
     fn candidates(&self) -> Vec<bool> {
         // Who speaks: `ANNA:`, again and again.
@@ -763,6 +1012,7 @@ impl<'a> Page<'a> {
                 && (seen.stands_out() || seen.depth > 0)
                 && !(person(seen.words) && !self.proven(at))
                 && !(boxed(seen) && !(named && self.proven(at)))
+                && !self.point(at)
                 && !(speaks(seen) && calls[seen.words] >= ROW)
                 && seen.name.is_none_or(|name| {
                     let (_, others, beside) = names[name];
@@ -819,6 +1069,18 @@ impl<'a> Page<'a> {
         }
         self.number(&can, &mut chosen);
         let title = self.title(&can, &chosen);
+        // A title in the look of the headings below it is one of them, whatever stands below it.
+        if let Some((first, seen)) = title.first().and_then(|at| Some((*at, self.seen(*at)?)))
+            && let Some(group) = groups.get(&seen.look).filter(|_| seen.strong)
+        {
+            let good = group.proven + usize::from(!self.proven(first));
+            if group.proven > 0 && good >= LIKE && good * 2 >= group.all {
+                let alike = known.iter().filter(|(_, other)| other.look == seen.look);
+                for (at, _) in alike.filter(|(at, _)| *at > first) {
+                    chosen[*at] = true;
+                }
+            }
+        }
         let mut titled = vec![false; can.len()];
         for &at in &title {
             titled[at] = true;
@@ -1007,12 +1269,15 @@ impl<'a> Page<'a> {
     fn loudest(&self, can: &[bool], chosen: &[bool]) -> Vec<usize> {
         let known = || (0..self.first).filter_map(|at| Some((at, self.seen(at)?)));
         let Some((first, _)) = known().find(|(_, seen)| seen.stands_out()) else {
-            // A single line above the first text names it, even if it looks like that text.
+            // A single line above the first text names it, even if it looks like that text. A date or
+            // a form of address begins a letter.
             let names = self.first == 1
                 && self.proven(0)
-                && known().all(|(_, seen)| {
+                && known().all(|(at, seen)| {
                     let line = !seen.stops && seen.count <= SHORT && !seen.words.contains('\n');
-                    seen.title && line && seen.name.is_none() && !person(seen.words)
+                    let title = seen.title && line && seen.name.is_none();
+                    let text = self.lines[at].text();
+                    title && !person(seen.words) && !day(text) && !greets(text)
                 });
             return if names { vec![0] } else { Vec::new() };
         };
@@ -1089,6 +1354,7 @@ impl<'a> Page<'a> {
                 && !chosen[top - 1]
                 && let (Some(above), Some(below)) = (self.seen(top - 1), self.seen(top))
                 && above.stands_out()
+                && !next_entry(&self.lines[top - 1], &self.lines[top])
                 && (above.look == below.look || above.strong && above.look.size >= below.look.size)
             {
                 top -= 1;
@@ -1165,8 +1431,13 @@ impl<'a> Page<'a> {
             } else if let Some(known) = stated.level(seen.depth) {
                 level = known;
             } else if seen.depth > 1 {
-                while open.pop_if(|(depth, _)| *depth >= seen.depth).is_some() {}
-                level = open.last().map_or(level, |(_, up)| level.max(up + 1));
+                // `3.2` stands beside `3.1`, too.
+                let mut beside = None;
+                while let Some((depth, level)) = open.pop_if(|(depth, _)| *depth >= seen.depth) {
+                    beside = (depth == seen.depth).then_some(level);
+                }
+                let below = |(_, up): &(usize, usize)| level.max(up + 1);
+                level = beside.unwrap_or(open.last().map_or(level, below));
             }
             if seen.depth > 0 {
                 open.push((seen.depth, level));
@@ -1434,7 +1705,7 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
     let (mut letters, mut digits, mut commas) = (0, 0, 0);
     let (mut round, mut square, mut open) = (0, 0, false);
     // Signs that ask for a closer look
-    let (mut stops, mut points, mut lines, mut place) = (0, 0, 0, false);
+    let (mut stops, mut points, mut lines, mut place, mut year) = (0, 0, 0, false, false);
     for c in words.chars() {
         match c {
             'a'..='z' | 'A'..='Z' => letters += 1,
@@ -1452,6 +1723,7 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
             '_' => lines += 1,
             '/' | '@' => place = true,
             _ => {
+                year |= c == '年';
                 letters += usize::from(c.is_alphabetic());
                 digits += usize::from(c.is_numeric());
             }
@@ -1471,7 +1743,7 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
         && !words.ends_with([',', ';', '，', '；', '،', '/', '&', '-', '–', '—', '('])
         // Who shouts names nothing: `Please turn over!!`
         && !(words.ends_with("!!") || words.ends_with("！！"))
-        && !(words.ends_with([':', '：']) && count > COLON && !numbered)
+        && !(words.ends_with([':', '：']) && (count > COLON && !numbered || greets(words)))
         && !(stops > 0 && sentence_inside(words))
         // The names of authors, with the numbers of their notes
         && commas < 3
@@ -1479,7 +1751,7 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
         && !((place || stops > 0) && address(words))
         && !(open && cites(words))
         && !quoted()
-        && !(digits > 4 && dated(words))
+        && !((digits > 4 || year) && dated(words))
 }
 
 /// Whether nothing but an amount stands behind a colon.
@@ -1526,23 +1798,105 @@ fn cites(text: &str) -> bool {
 
 /// Whether a text is a date: a year, another number, and two other words at the most.
 fn dated(text: &str) -> bool {
+    if eastern(text) {
+        return true;
+    }
     let numbers = text.split(|c: char| !c.is_numeric());
     let numbers: Vec<_> = numbers.filter(|part| !part.is_empty()).take(6).collect();
     let year = |part: &&str| part.len() == 4 && (part.starts_with("19") || part.starts_with("20"));
     let words = text
         .split_whitespace()
         .filter(|word| word.contains(char::is_alphabetic) && !word.contains(char::is_numeric));
-    numbers.len() >= 2 && numbers.iter().any(year) && words.take(3).count() < 3
+    let few = || match text.contains(unspaced) {
+        // `2019年度第3回議事録` has more words than a date.
+        true => {
+            let sign = |c: &char| !c.is_numeric() && !matches!(c, '年' | '月' | '日');
+            count(&text.chars().filter(sign).collect::<String>()) < 3
+        }
+        false => words.take(3).count() < 3,
+    };
+    numbers.len() >= 2 && numbers.iter().any(year) && few()
+}
+
+/// Whether a text is a date in Chinese or Japanese, perhaps with a place or a reign before it and
+/// the day of the week behind it: `令和6年3月12日（火）`
+fn eastern(text: &str) -> bool {
+    let number = |c: char| c.is_numeric() || "元一二三四五六七八九十".contains(c);
+    let (Some((before, rest)), true) = (text.split_once('年'), text.contains('日')) else {
+        return false;
+    };
+    let Some((month, rest)) = rest.split_once('月') else {
+        return false;
+    };
+    let Some((day, behind)) = rest.split_once('日') else {
+        return false;
+    };
+    let place = before.trim_end().trim_end_matches(number);
+    let numbers = |text: &str| !text.trim().is_empty() && text.trim().chars().all(number);
+    let behind = behind.trim_matches(|c: char| !c.is_alphanumeric());
+    let week = behind.contains(['曜', '期', '週', '周']);
+    place.len() < before.trim_end().len()
+        && count(place) <= PLACE
+        && numbers(month)
+        && numbers(day)
+        && behind.chars().count() <= if week { WEEKDAY } else { 1 }
+}
+
+/// Whether a line is only a date, perhaps behind a place or a day of the week: a day, one long word
+/// for the month, a year. `Berlin, den 12. März 2024`
+fn day(line: &str) -> bool {
+    let place = |text: &str| !text.contains(char::is_numeric) && count(text) <= PLACE;
+    let date = match line.split_once(',') {
+        Some((before, date)) if place(before) => date,
+        _ => line,
+    };
+    let (mut days, mut years, mut short, mut long) = (0, 0, 0, 0);
+    for word in date.split_whitespace() {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let digits = word.bytes().take_while(u8::is_ascii_digit).count();
+        let small = word[digits..].chars().count() <= MINOR && !word.contains(char::is_uppercase);
+        match digits {
+            4 if word.len() == 4 => years += 1,
+            1 | 2 if small => days += 1,
+            _ if word.is_empty() => {}
+            0 if small => short += 1,
+            _ => long += 1,
+        }
+    }
+    days == 1 && years == 1 && long <= 1 && long + short > 0
+}
+
+/// Whether a line speaks to its reader, as the first one of a letter or a post does.
+fn greets(line: &str) -> bool {
+    let line = line.to_lowercase();
+    let signs = |c: char| !c.is_alphanumeric() && c != '\'';
+    let greeting = |start: &&str| {
+        let Some(rest) = line.strip_prefix(*start) else {
+            return false;
+        };
+        let mut readers = rest.split(signs).filter(|word| !word.is_empty());
+        let first = readers.next();
+        rest.is_empty()
+            || rest.starts_with(signs)
+                && (first.is_none_or(|word| READERS.contains(&word))
+                    || *start == "dear" && (line.ends_with(':') || readers.next().is_none()))
+    };
+    ADDRESSES.iter().any(|start| line.starts_with(start))
+        || GREETINGS.iter().any(greeting)
+        // To all customers, to all shareholders: `お客様各位`
+        || line.ends_with("各位")
+}
+
+/// Whether a letter belongs to a script without spaces between the words.
+fn unspaced(c: char) -> bool {
+    c >= '\u{e00}'
+        && matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+            | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+            | '\u{20000}'..='\u{3ffff}')
 }
 
 /// The words of a text. Scripts without spaces have about one in two letters.
 pub(crate) fn count(text: &str) -> usize {
-    let unspaced = |c: char| {
-        c >= '\u{e00}'
-            && matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
-                | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
-                | '\u{20000}'..='\u{3ffff}')
-    };
     // `at` is the place of a sign in its word.
     let (mut at, mut words, mut letters, mut single) = (0, 0, 0, true);
     for c in text.chars() {
@@ -1622,7 +1976,8 @@ mod tests {
             let signs = Signs {
                 large: large.into(),
                 small: small.into(),
-                others: (!large && !small && c.is_alphanumeric()).into(),
+                digits: c.is_ascii_digit().into(),
+                others: (!large && !small && c.is_alphanumeric() && !c.is_ascii_digit()).into(),
                 colon: matches!(c, ':' | '：'),
             };
             assert_eq!(Signs::of(c.encode_utf8(&mut [0; 4])), signs, "{c:?}");
@@ -1631,10 +1986,105 @@ mod tests {
             let signs = Signs {
                 large: 2 * count,
                 small: 2 * count,
-                others: 2 * count,
+                digits: count,
+                others: count,
                 colon: count > 0,
             };
             assert_eq!(Signs::of(&"Ab1: Äß二 —".repeat(count)), signs);
+        }
+    }
+
+    #[test]
+    fn a_letter_begins_with_a_date_or_a_form_of_address() {
+        for text in [
+            "12 March 2024",
+            "March 12, 2024",
+            "3rd May 2023",
+            "le 12 mars 2024",
+            "Monday, 4 March 2024",
+            "New York, May 3, 2023",
+            "Berlin, den 12. März 2024",
+            "Madrid, 3 de mayo de 2023",
+            "3 мая 2023 г.",
+        ] {
+            assert!(day(text), "{text}");
+        }
+        for text in [
+            "Minutes of 3 May 2023",
+            "Minutes 3 May 2023",
+            "Procurement Act 2023",
+            "5. Procurement Act 2023",
+            "Dropped, 3 lines",
+            "Apollo 11",
+            "1984",
+            "May 2024",
+            "2001: A Space Odyssey",
+            "Version 3.2, May 2023",
+        ] {
+            assert!(!day(text), "{text}");
+        }
+        for text in [
+            "Dear Ms Doe",
+            "Dear Jane",
+            "Dear Harbour Office:",
+            "Hi all",
+            "HELLO",
+            "Hello everyone!",
+            "Good morning everyone",
+            "To whom it may concern",
+            "Sehr geehrter Herr Müller",
+            "Liebe Kolleginnen und Kollegen",
+            "Chers collègues",
+            "Bonjour à tous",
+            "Estimados colegas",
+            "Beste collega’s",
+            "Уважаемые коллеги",
+            "敬啟者",
+            "親愛的王先生",
+            "各位同仁",
+            "大家好！",
+            "拝啓",
+            "お客様各位",
+            "안녕하세요",
+        ] {
+            assert!(greets(text), "{text}");
+        }
+        for text in [
+            "Dear Colleague Letter",
+            "Dearborn Quay Survey",
+            "Hello World",
+            "Welcome to the quay!",
+            "Hi-Fi Systems",
+            "Highways",
+            "Good Practice Guide",
+            "Good Morning Vietnam",
+            "Liebe und Tod in Venedig",
+            "Estimados de costos",
+            "Bestellung 12/2024",
+            "致各位股东的信",
+            "會議記錄",
+        ] {
+            assert!(!greets(text), "{text}");
+        }
+        for text in [
+            "中華民國113年3月12日",
+            "令和6年3月12日（火）",
+            "令和元年5月1日",
+            "2024年3月12日 星期二",
+            "臺北市，民國113年3月12日",
+            "二〇二四年三月十二日",
+            "12 March 2024",
+        ] {
+            assert!(dated(text), "{text}");
+        }
+        for text in [
+            "令和6年3月12日理事会",
+            "令和6年3月分報告書",
+            "2024年3月12日会議記録",
+            "2019年度第3回議事録",
+            "一年の月と日",
+        ] {
+            assert!(!dated(text), "{text}");
         }
     }
 

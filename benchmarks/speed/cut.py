@@ -1,19 +1,24 @@
-"""How the blocks of the run on all public files were cut (rule 13 of ../claims/CONDITIONS-032.md). Prints totals only.
+"""How the blocks of the run on all public files are cut (rule 13 of ../claims/CONDITIONS-032.md and CONDITIONS-033.md).
+Prints totals only.
 
 python cut.py plan    checks every file in ~/parts/*.tar by its SHA-256 (its name) and writes to ~/kit: blocks.json
                       (block -> format, files in the block's own order), queue.tsv (block, format, files, bytes, order
                       of the readers) and warm.json (format -> the warm-up list). It reads ~/kit/facts.jsonl.gz (for
                       each file its format, the readers that did not finish it before, and whether it may warm up a
-                      reader) and ~/kit/sample.txt (the hashes of the 2,000 files timed before).
+                      reader), ~/kit/sample.txt (the hashes of the 2,000 files timed before) and ~/kit/blocks.csv (the
+                      blocks of the run before, with the time that each took: ../speed/results/all-files-0.3.2).
 python cut.py tars    ~/blocks/BLOCK.tar: files/NAME, manifest.jsonl (file, format, bytes, sha256, skip) and block.json;
                       warm-FORMAT.tar the same way. run.py takes such a folder as its corpus.
 
-It ran on 22 December 2026 as it stands here; new are only this text, the line breaks, one import on each line, two
-notes for the linter and the condition before the last line. middling_first was a program of its own there: it ran once
-after `plan`, before any public file was timed, and `tars` then packed the warm-up lists again."""
+It first ran on 22 December 2026, for DocTwill 0.3.2. For the next release the files, the blocks, the warm-up lists and
+the order of the seven ways of reading are the same. New are the two ways of reading of the release before (BEFORE) and the
+order in which the blocks are handed out: after the 12 of the 2,000 files the longest first, by the time that each block
+took in the run before, so that the run ends earlier."""
 
+import calendar
 import collections
 import concurrent.futures as cf
+import csv
 import gzip
 import hashlib
 import io
@@ -21,10 +26,14 @@ import json
 import os
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 H = Path.home()
 READERS = ("doctwill", "doctwill-ingest", "tika", "xberg", "markitdown", "docling", "pymupdf4llm")
+# DocTwill's release before, for the changelog. Each of its two ways of reading stands beside that of the new release, after
+# it in one block and in front of it in the next, so that the two meet the machine in the same state.
+BEFORE = {"doctwill": "doctwill-before", "doctwill-ingest": "doctwill-ingest-before"}
 # a reader that takes no file of a format is not started for it (statuses of the reading of all files; pymupdf4llm reads PDF only)
 NOT = {
     "docx": {"pymupdf4llm"},
@@ -37,27 +46,31 @@ NOT = {
     "dxf": {"pymupdf4llm", "docling"},
     "dwg": {"pymupdf4llm", "docling", "markitdown", "xberg"},
 }
-LONGEST = (
-    "pdf",
-    "xlsm",
-    "doc",
-    "ppt",
-    "pptx",
-    "xls",
-    "docx",
-    "xlsx",
-    "dxf",
-    "dwg",
-)  # expected seconds a file, from the 2,000 files
+FORMATS = ("pdf", "xlsm", "doc", "ppt", "pptx", "xls", "docx", "xlsx", "dxf", "dwg")
 SIZE, WARM = 250, 200
 h = lambda s: hashlib.sha256(f"time-all:{s}".encode()).hexdigest()
 
 
 def order(fmt, i):
+    """The ways of reading of the i-th block of a format: turned by one place from block to block, and reversed after each
+    full turn"""
     ways = [w for w in READERS if w not in NOT.get(fmt, ())]
-    k = i % len(ways)
+    turn, k = divmod(i, len(ways))
     turned = ways[k:] + ways[:k]
-    return turned[::-1] if (i // len(ways)) % 2 else turned
+    if turn % 2:
+        turned.reverse()
+    found = []
+    for w in turned:
+        both = [w, BEFORE[w]] if w in BEFORE else [w]
+        found += both[::-1] if (k + turn) % 2 else both
+    return found
+
+
+def took(path):
+    """block -> the seconds that it took in the run before"""
+    at = lambda s: calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
+    with open(path, newline="") as f:
+        return {r["block"]: at(r["ended"]) - at(r["began"]) for r in csv.DictReader(f)}
 
 
 def check(part):
@@ -107,7 +120,7 @@ def plan():
     for s, r in facts.items():
         groups[r["format"], s in sample].append(s)
     blocks, queue, warm = {}, [], {}
-    for fmt in LONGEST:
+    for fmt in FORMATS:
         # the last hex digit 0-7 is the development half (benchmarks/harvest/halves.py)
         pool = sorted(
             (
@@ -132,14 +145,16 @@ def plan():
                     "files": [name_of[s] for s in part],
                 }
                 number += 1
+    seconds = took(H / "kit/blocks.csv")
+    assert seconds.keys() == blocks.keys()
     for b, v in blocks.items():
-        queue.append((0 if v["sample"] else 1, LONGEST.index(v["format"]), h("queue:" + b), b, v))
+        queue.append((0 if v["sample"] else 1, -seconds[b], b, v))
     queue.sort(key=lambda q: q[:3])
     (H / "kit/blocks.json").write_text(json.dumps(blocks))
     (H / "kit/warm.json").write_text(json.dumps(warm))
     (H / "kit/where.json").write_text(json.dumps(where))
     with open(H / "kit/queue.tsv", "w") as f:
-        for _, _, _, b, v in queue:
+        for _, _, b, v in queue:
             f.write(
                 f"{b}\t{v['format']}\t{len(v['files'])}\t{sum(where[n][2] for n in v['files'])}\t{','.join(v['order'])}\n"
             )
