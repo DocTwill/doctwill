@@ -504,19 +504,23 @@ impl<'p> Page<'p> {
             return found;
         }
         let mut open = Vec::new();
+        // The words of a link can close a bracket that they do not open: `[].](https://example.org)`.
+        let mut closed = None;
         let mut at = 0;
         while let Some(next) = text[at..].find(['[', ']']) {
             at += next;
             if text[at..].starts_with('[') {
                 open.push(at);
-            } else if let Some(start) = open.pop()
-                && let Some(length) = self.address(&text[start..], at - start)
-            {
-                found.extend([(start, 1), (at, length)]);
-                // No link holds another one.
-                open.clear();
-                at += length;
-                continue;
+            } else if let Some(start) = open.pop().or(closed) {
+                if let Some(length) = self.address(&text[start..], at - start) {
+                    found.extend([(start, 1), (at, length)]);
+                    // No link holds another one.
+                    open.clear();
+                    closed = None;
+                    at += length;
+                    continue;
+                }
+                closed = Some(start);
             }
             at += 1;
         }
@@ -1440,6 +1444,15 @@ mod tests {
             (
                 format!("[[1]{one}[[2]{one}"),
                 format!("[\\[1\\]\\[2\\]{one}"),
+            ),
+            // A bracket that the words only close.
+            (
+                format!("Read [[https://a.example/x{one}[].{one}"),
+                format!("Read [[https://a.example/x\\].{one}"),
+            ),
+            (
+                format!("[a] and [b] c{one}"),
+                format!("[a] and [b\\] c{one}"),
             ),
         ] {
             assert_eq!(ours(&text), wanted, "{text}");
