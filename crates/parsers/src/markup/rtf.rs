@@ -1,9 +1,11 @@
 //! RTF as paragraphs, headings, lists, notes, links and tables.
+mod above;
 mod destinations;
 mod table;
 mod text;
 use super::Plan;
 use crate::services::Session;
+use above::Head;
 use doctwill_core::{
     Builder, Error, Kind, Limits, Result, Source, invalid, marks, scripts::Script,
 };
@@ -161,7 +163,10 @@ enum Part {
     /// With the number of the mark in the text, or zero.
     Note(usize),
     Comment,
-    Margin,
+    /// The lines above a page, or below it
+    Margin {
+        above: bool,
+    },
     Frame,
     /// The table syntax survived, but the shape text destination did not.
     RecoveredTable,
@@ -354,6 +359,7 @@ struct Reader<'a> {
     recovered: bool,
     math: Vec<Math>,
     margins: Vec<Block>,
+    heads: Vec<Head>,
     title: String,
     problem: Option<String>,
     /// The picture being read (with OCR, or EMF/WMF metafiles without OCR).
@@ -431,6 +437,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         recovered: false,
         math: Vec::new(),
         margins: vec![],
+        heads: vec![],
         title: String::new(),
         problem: None,
         picture: None,
@@ -476,23 +483,22 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         out.field("title", title);
     }
     let body = reader.flows.pop().map(|flow| flow.blocks);
-    // Headers and footers of several sections often repeat, also with another layout for the
-    // pages on the left and on the right.
     let mut seen = HashSet::new();
-    reader.margins.retain(|block| match block {
-        Block::Text { text, .. } => seen.insert(same(text)),
-        Block::Table(plan) => {
-            let cells = plan.rows.iter().flatten().map(|(_, text)| text.as_str());
-            let words = same(&cells.collect::<Vec<_>>().join(" "));
-            !plan.nested.is_empty() || !words.is_empty() && seen.insert(words)
-        }
-        Block::Picture { .. } => true,
-    });
-    let parts = [
+    let mut margins: Vec<_> = reader.margins.into_iter().map(Some).collect();
+    let body = above::join(
         body.unwrap_or_default(),
+        &mut margins,
+        reader.heads,
+        &mut seen,
+    );
+    let margins = margins.into_iter().flatten();
+    let parts = [
+        body,
         reader.notes,
         reader.comments,
-        reader.margins,
+        margins
+            .filter(|block| above::is_new(block, &mut seen))
+            .collect(),
     ];
     if reader.metafiles {
         let mut cut = HashSet::new();
@@ -1165,6 +1171,9 @@ impl Reader<'_> {
         // The sign for old readers can be a word.
         let text = match word {
             "tab" => "\t",
+            // Tabs that stand at an edge or in the middle of the page, whatever its width.
+            "pmartabql" | "pmartabqc" | "pmartabqr" => "\t",
+            "pindtabql" | "pindtabqc" | "pindtabqr" => "\t",
             "emdash" => "—",
             "endash" => "–",
             "bullet" => "•",
@@ -1691,7 +1700,8 @@ impl Reader<'_> {
             "header" | "headerl" | "headerr" | "headerf" | "footer" | "footerl" | "footerr"
             | "footerf" => {
                 if body {
-                    self.enter(Part::Margin);
+                    let above = word.starts_with("header");
+                    self.enter(Part::Margin { above });
                 } else {
                     self.state.place = Place::Skip;
                 }
@@ -1859,7 +1869,8 @@ impl Reader<'_> {
         self.state.nested = false;
         self.state.in_object = false;
         self.state.end = End::Flow(part);
-        let margin = part == Part::Margin || part == Part::Frame && self.flow().margin;
+        let margin =
+            matches!(part, Part::Margin { .. }) || part == Part::Frame && self.flow().margin;
         self.flows.push(Flow {
             margin,
             ..Flow::default()
@@ -1898,7 +1909,26 @@ impl Reader<'_> {
                     self.comments.append(&mut blocks);
                 }
             }
-            Part::Margin => self.margins.append(&mut blocks),
+            Part::Margin { above } => {
+                let start = self.margins.len();
+                self.margins.append(&mut blocks);
+                let blocks = start..self.margins.len();
+                // Between two sections every table is closed.
+                if let [
+                    Flow {
+                        blocks: body,
+                        tables,
+                        ..
+                    },
+                ] = &self.flows[..]
+                    && above
+                    && tables.is_empty()
+                    && matches!(self.margins[blocks.clone()], [.., Block::Table(_)])
+                {
+                    let below = body.len();
+                    self.heads.push(Head { below, blocks });
+                }
+            }
             Part::Frame => self.flow().frames.append(&mut blocks),
             Part::RecoveredTable => {
                 blocks.retain(|block| matches!(block, Block::Table(_)));
@@ -2013,7 +2043,12 @@ impl Reader<'_> {
             }
             match flow.tables.last_mut() {
                 Some(parent) => {
-                    parent.cell.nested.extend(plans);
+                    for plan in plans {
+                        match plan.list() {
+                            Some(list) => texts.push(list),
+                            None => parent.cell.nested.push(plan),
+                        }
+                    }
                     for text in texts.into_iter().filter(|t| !t.is_empty()) {
                         if !parent.cell.text.is_empty() {
                             parent.cell.text.push('\n');
@@ -2093,7 +2128,10 @@ impl Reader<'_> {
             for block in frames {
                 match block {
                     Block::Text { text, .. } => lines.push(text),
-                    Block::Table(plan) => cell.nested.push(plan),
+                    Block::Table(plan) => match plan.list() {
+                        Some(list) => lines.push(list),
+                        None => cell.nested.push(plan),
+                    },
                     // A picture in a cell is read before its table.
                     picture @ Block::Picture { .. } => pictures.push(picture),
                 }
