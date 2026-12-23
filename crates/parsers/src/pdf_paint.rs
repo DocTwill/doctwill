@@ -6,6 +6,7 @@
 //! while every step is also the natural next position on the page, and leave
 //! the first view alone unless it separates text which both witnesses join.
 use crate::pdf_sheet::Blank;
+use doctwill_core::letters::Letter;
 use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
     geometry::{Point, Rect},
@@ -114,26 +115,26 @@ fn ink(c: char) -> bool {
 // another column. The character before a merged run can be as wide as the gap:
 // it counts as a common letter then, or as the square of a Chinese character.
 fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
-    let seen: Vec<bool> = span.text.chars().map(ink).collect();
-    let n = seen.len();
+    let n = span.char_x_offsets.len();
     if n == 0
         || span.rotation_degrees != 0.
-        || span.char_x_offsets.len() != n
         || span.char_widths.len() != n
+        || span.text.chars().count() != n
     {
         return None;
     }
     let em = size(span);
-    let mut out: Vec<(f32, f32)> = span
-        .char_x_offsets
-        .iter()
-        .zip(&span.char_widths)
-        .zip(span.text.chars())
-        .map(|((x, w), c)| {
-            let glyph = if cjk(c) { em } else { 0.6 * em };
-            (*x, x + if *w > 1.3 * em { glyph } else { *w })
-        })
-        .collect();
+    let mut seen = Vec::with_capacity(n);
+    let mut out: Vec<(f32, f32)> = Vec::with_capacity(n);
+    for ((x, w), c) in (span.char_x_offsets.iter().zip(&span.char_widths)).zip(span.text.chars()) {
+        let width = match *w > 1.3 * em {
+            true if cjk(c) => em,
+            true => 0.6 * em,
+            false => *w,
+        };
+        seen.push(ink(c));
+        out.push((*x, x + width));
+    }
     // The first word starts with the box, and no word ends behind it. The box
     // can be too wide, unless the next run starts exactly where it ends. Its
     // first letter with a width starts the word: a soft hyphen in front of it
@@ -234,7 +235,7 @@ fn bits<'a>(span: &'a TextSpan, next: Option<&TextSpan>, out: &mut Vec<Bit<'a>>)
             if open.is_none() {
                 (open, word) = (Some((at, n, *x0)), false);
             }
-            word |= c.is_alphanumeric();
+            word |= c.is_letter_or_digit();
             end = at + c.len_utf8();
             right = *x1;
         }
@@ -273,7 +274,12 @@ fn bits<'a>(span: &'a TextSpan, next: Option<&TextSpan>, out: &mut Vec<Bit<'a>>)
 // then most of them stand beside a single letter.
 fn part_words(bits: &mut [Bit], moves: &mut Vec<usize>) {
     let word = |part: Option<&str>| {
-        part.is_some_and(|w| w.chars().filter(|c| c.is_alphanumeric()).nth(1).is_some())
+        part.is_some_and(|w| {
+            w.chars()
+                .filter(|c| c.is_letter_or_digit())
+                .nth(1)
+                .is_some()
+        })
     };
     let between = moves.iter().filter(|&&i| {
         word(bits[i - 1].text.split_whitespace().next_back())
@@ -472,7 +478,7 @@ impl<'a> Bit<'a> {
 
 /// How wide a letter can be in ems.
 fn widest(c: char) -> f32 {
-    if cjk(c) || !c.is_alphanumeric() || matches!(c, 'm' | 'w' | 'M' | 'W') {
+    if cjk(c) || !c.is_letter_or_digit() || matches!(c, 'm' | 'w' | 'M' | 'W') {
         1.
     } else {
         0.8
@@ -825,6 +831,8 @@ impl<'a> Group<'a> {
             && drop > 0.45 * em
             && drop < 3.3 * em
             && shared(cell.x0, cell.x1) >= 0.5 * narrow
+            // An entry of contents ends with the number of its page: "4.1" below it begins the next one.
+            && !super::contents::entry(&[last])
         {
             row.cells.last_mut().unwrap().push(p.clone());
         } else if low - p.y > 0.45 * em
@@ -1342,7 +1350,7 @@ fn beside_word(p: &Piece, b: &Bit) -> bool {
             && off <= 0.1 * b.em
             && (0.88 * b.em..1.15 * b.em).contains(&w.em)
             && (-0.3 * b.em..b.em).contains(&gap)
-            && w.text.chars().filter(|c| c.is_alphabetic()).take(2).count() == 2
+            && w.text.chars().filter(|c| c.is_letter()).take(2).count() == 2
     })
 }
 
@@ -1635,7 +1643,7 @@ impl Joints {
     fn write(&mut self, p: &Piece) {
         for b in &p.bits {
             self.text
-                .extend(b.text.chars().filter(|c| c.is_alphanumeric()));
+                .extend(b.text.chars().filter(|c| c.is_letter_or_digit()));
         }
     }
 
@@ -1646,7 +1654,7 @@ impl Joints {
     /// The place between two texts.
     pub fn between(&mut self, before: &str, after: &str) {
         self.close();
-        let letters = |c: &char| c.is_alphanumeric();
+        let letters = |c: &char| c.is_letter_or_digit();
         let last = before.chars().rev().filter(letters).take(WINDOW);
         let last: Vec<char> = last.collect();
         if last.is_empty() {
@@ -1693,9 +1701,12 @@ impl Joints {
     /// How often the letters around each place stand on the page, and in the other reading.
     fn found(&mut self, text: &str, rows: bool, grids: bool) -> HashMap<&[char], (usize, usize)> {
         self.close();
+        if self.windows.is_empty() {
+            return HashMap::new();
+        }
         let page: Vec<char> = text
             .chars()
-            .filter(|c| c.is_alphanumeric() || rows && *c == '\n')
+            .filter(|c| c.is_letter_or_digit() || rows && *c == '\n')
             .collect();
         // A key of the last eight characters tells most places on the page
         // apart from the few that count.
@@ -1802,7 +1813,7 @@ pub(crate) mod tests {
             let windows: Vec<_> = (0..size % 33).map(|n| (n, n + WINDOW)).collect();
             let other = String::from_iter(other);
             for rows in [false, true] {
-                let kept = |c: &char| c.is_alphanumeric() || rows && *c == '\n';
+                let kept = |c: &char| c.is_letter_or_digit() || rows && *c == '\n';
                 let page: Vec<_> = other.chars().filter(kept).collect();
                 let mut left: Vec<_> = page.windows(WINDOW).collect();
                 let mut lost = 0;

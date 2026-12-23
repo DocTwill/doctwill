@@ -154,12 +154,13 @@ def test_split_cells_in_split_cells_and_beside_each_other():
 @pytest.mark.parametrize("kind", ["own", "beside"])
 def test_a_table_in_a_cell_stays_a_table(kind):
     # One of its own, or one that shares its cell with a text
-    inner = table([cell("11"), cell("12")], split=kind == "beside", columns=2)
+    rows = [cell("Coal"), cell("Ore")], [cell("11"), cell("12")]
+    inner = table(*rows, split=kind == "beside", columns=2)
     content = inner if kind == "own" else f"{inner}<text:p>Text</text:p>"
     doc, tables = read(odt(table([cell("Region"), cell(content)], columns=2)))
     assert [[text for *_, text in cells] for cells in tables] == [
         ["Region"] if kind == "own" else ["Region", "Text"],
-        ["11", "12"],
+        ["Coal", "Ore", "11", "12"],
     ]
     assert doc.tables[1]["parent_cell"] == {"table_index": 0, "row": 1, "column": 2}
 

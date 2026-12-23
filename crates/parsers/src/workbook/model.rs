@@ -64,6 +64,8 @@ pub(crate) struct Look {
     /// Text centred over the empty cells to its right, which Excel treats like a merge.
     pub spread: bool,
     pub indent: u8,
+    /// The size of the type in tenths of a point, or 0 where the file gives none.
+    pub size: u16,
 }
 
 impl Look {
@@ -79,6 +81,9 @@ impl Look {
                 .map(|color| color.to_argb() & 0xff_ffff),
             spread: layout.is_some_and(|a| a.horizontal == HorizontalAlignment::CenterContinuous),
             indent: layout.and_then(|a| a.indent).unwrap_or(0),
+            size: (style.font.as_ref())
+                .and_then(|font| font.size)
+                .map_or(0, |size| (size * 10.0) as u16),
         }
     }
 }

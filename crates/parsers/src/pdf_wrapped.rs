@@ -25,6 +25,7 @@
 //! the file writes the hyphens inside its lines as plain ones.
 use super::pdf_furniture::{Row, rows};
 use doctwill_core::Document;
+use doctwill_core::letters::Letter;
 use doctwill_pdf::layout::TextSpan;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -80,7 +81,7 @@ const FIRST: [&str; 5] = ["cross", "low", "non", "self", "well"];
 const LAST: [&str; 4] = ["based", "making", "related", "term"];
 
 fn letter(c: char) -> bool {
-    c.is_alphabetic() || unicode_mark(c)
+    c.is_letter() || unicode_mark(c)
 }
 
 /// A combining mark, which belongs to the letter before it.
@@ -350,6 +351,32 @@ fn plain(word: &str) -> String {
         .collect()
 }
 
+/// Which words a set can have, told by the first and the last byte of a word and
+/// by its length: most words of a text are in no set. A capital letter of ASCII
+/// counts as its small one.
+#[derive(Default)]
+struct Likely(Vec<u64>);
+
+impl Likely {
+    fn place(word: &str) -> (usize, u64) {
+        let bytes = word.as_bytes();
+        let edge = |byte: Option<&u8>| usize::from(byte.map_or(0, |b| b & 31));
+        let place = edge(bytes.first()) << 9 | edge(bytes.last()) << 4 | bytes.len() & 15;
+        (place / 64, 1 << (place % 64))
+    }
+
+    fn add(&mut self, word: &str) {
+        self.0.resize(256, 0);
+        let (at, bit) = Self::place(word);
+        self.0[at] |= bit;
+    }
+
+    fn has(&self, word: &str) -> bool {
+        let (at, bit) = Self::place(word);
+        self.0.get(at).is_some_and(|bits| bits & bit != 0)
+    }
+}
+
 /// How often words stand in the text, apart from those that have a hyphen.
 #[derive(Default)]
 struct Alone {
@@ -359,9 +386,8 @@ struct Alone {
     names: HashMap<String, u32>,
     /// As they are written.
     exact: HashMap<String, u32>,
-    /// The lengths of these words by their first letter, for those in ASCII:
-    /// most words of a text are none of them.
-    sizes: [u64; 32],
+    /// Those of these words that are in ASCII.
+    likely: Likely,
     /// First parts of divided words, and last ones.
     beginnings: Unmet,
     endings: Unmet,
@@ -372,6 +398,7 @@ struct Alone {
 #[derive(Default)]
 struct Unmet {
     parts: HashSet<String>,
+    likely: Likely,
     /// Their lengths by the letter at the outer edge: few words have one of them.
     sizes: [u64; 32],
 }
@@ -388,6 +415,7 @@ impl Unmet {
 
     fn want(&mut self, part: String, edge: Option<char>) {
         self.sizes[Self::slot(edge)] |= 1 << part.len().min(63);
+        self.likely.add(&part);
         self.parts.insert(part);
     }
 
@@ -398,6 +426,7 @@ impl Unmet {
             let size = sizes.trailing_zeros() as usize;
             sizes &= sizes - 1;
             if let Some((part, rest)) = at(size)
+                && self.likely.has(part)
                 && long(rest)
             {
                 self.parts.remove(part);
@@ -419,8 +448,7 @@ impl Alone {
     /// Count this word.
     fn want(&mut self, word: String) {
         if word.is_ascii() {
-            let (slot, size) = Self::size(&word);
-            self.sizes[slot] |= size;
+            self.likely.add(&word);
         }
         self.words.entry(word).or_default();
     }
@@ -448,11 +476,6 @@ impl Alone {
         }
     }
 
-    fn size(word: &str) -> (usize, u64) {
-        let first = word.as_bytes().first().copied().unwrap_or(0);
-        (usize::from(first & 31), 1 << word.len().min(63))
-    }
-
     fn count(&mut self, text: &str) {
         let mut from = 0;
         for word in hyphened(text, true) {
@@ -465,10 +488,8 @@ impl Alone {
     /// Count the words of a text without words that have a hyphen.
     fn count_plain(&mut self, text: &str) {
         for word in text.split(|c| !letter(c)).filter(|word| !word.is_empty()) {
-            let ascii = word.is_ascii();
-            let (slot, size) = Self::size(word);
             self.meet(word);
-            if ascii && self.sizes[slot] & size == 0 {
+            if word.is_ascii() && !self.likely.has(word) {
                 continue;
             }
             // Half a word at the end of one paragraph and at the start of the
@@ -1141,6 +1162,22 @@ mod tests {
         let text = text.replace('-', "\u{ad}");
         let closed = text.replace("\u{ad} all", "\u{ad}all");
         assert_eq!(read(&lines, 1, &text), closed);
+    }
+
+    #[test]
+    fn a_word_that_a_set_has_is_always_likely() {
+        let mut likely = Likely::default();
+        assert!(!likely.has("water"));
+        let words = ["water", "a", "groß", "überein", "internationalization"];
+        for word in words {
+            likely.add(word);
+        }
+        for word in words.into_iter().chain(["Water", "WATER", "A"]) {
+            assert!(likely.has(word), "{word}");
+        }
+        for word in ["", "later", "waters", "wate", "b"] {
+            assert!(!likely.has(word), "{word}");
+        }
     }
 
     #[test]
