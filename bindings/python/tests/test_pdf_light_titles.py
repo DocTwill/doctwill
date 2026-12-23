@@ -137,3 +137,15 @@ def test_a_label_of_a_drawing_above_its_caption_is_no_title(tmp_path):
         TEXT,
     ]
     assert headings(page_of(tmp_path / "labels.pdf", parts)) == []
+
+
+def test_a_line_to_write_on_is_no_heading(tmp_path):
+    """A line to write on heads nothing in larger letters either, and the field above it is no title."""
+    names = ["Notes of the clerk", "Boats and captains"]
+    form = [
+        [("Harbour clerk: Emily Smith", "Helvetica-Bold", 11)],
+        [("Decided by: ____________________ on 30 June", "Helvetica-Bold", 11)],
+        [("Signature: ______________", "Helvetica-Bold", 16)],
+    ]
+    path = page_of(tmp_path / "form.pdf", [*titled(names, "Helvetica-Bold", 11), *form, TEXT])
+    assert headings(path) == names

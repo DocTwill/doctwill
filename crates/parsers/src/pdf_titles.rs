@@ -64,6 +64,8 @@ const NEXT: usize = 3;
 const LARGER: f32 = 0.4;
 /// How many times its size a line in light type is at most below the name that it goes with.
 const TIGHT: f32 = 1.5;
+/// A line to write on.
+const BLANK: &str = "____";
 
 const OPENING: [char; 11] = ['"', '\'', '“', '‘', '«', '„', '¿', '¡', '「', '『', '《'];
 const CLOSING: [char; 11] = ['"', '\'', '”', '’', '»', '“', ')', ']', '」', '』', '》'];
@@ -991,10 +993,19 @@ impl<'a> Lists<'a> {
     /// or below it.
     fn field(&self, title: &Title) -> bool {
         let field = |block| line(self.doc, block).is_some_and(|words| field(&words));
+        // A line to write on, "Date: ____", counts though it is no line of a list.
+        let blank = |block| {
+            let words = plain(self.doc, block);
+            words.is_some_and(|(words, marked)| marked && words.contains(BLANK))
+        };
         let Row { above, below, .. } = title.row;
+        let (before, behind) = (title.block.wrapping_sub(1), title.block + 1);
         !title.sure
             && field(title.block)
-            && (above > 0 && field(title.block - 1) || below > 0 && field(title.block + 1))
+            && (above > 0 && field(before)
+                || below > 0 && field(behind)
+                || blank(before)
+                || blank(behind))
     }
 
     /// Whether a title that no text follows is a line of another list: a name below a letter, a term with
@@ -1101,7 +1112,7 @@ fn title(text: &str) -> bool {
         && !(notes(words) || sentences(words) || person(words))
         && !words.ends_with(NOTES)
         && !words.contains('@')
-        && !["://", "www.", "....", "]("]
+        && !["://", "www.", "....", "](", BLANK]
             .iter()
             .any(|mark| words.contains(mark))
         && !caption(text)

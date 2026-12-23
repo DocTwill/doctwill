@@ -208,8 +208,8 @@ pub(super) fn titled<'a>(
 }
 
 /// Whether a line is the title of nothing, whatever its letters and its tag are: an address on the
-/// net alone, or letters without a neighbour, as the notes of a song and what is left of a scan that
-/// nobody could read. Capitals that are set apart make a word.
+/// net alone, letters without a neighbour, as the notes of a song and what is left of a scan that
+/// nobody could read, or a line to write on, "Signature: ____". Capitals that are set apart make a word.
 pub fn heads_nothing(line: &str) -> bool {
     let line = line.trim();
     let shown = line
@@ -220,6 +220,9 @@ pub fn heads_nothing(line: &str) -> bool {
         .get(..4)
         .is_some_and(|w| w.eq_ignore_ascii_case("www."));
     if !line.contains(char::is_whitespace) && (www || line.contains("://") || line.contains('@')) {
+        return true;
+    }
+    if line.contains("____") {
         return true;
     }
     let mut words = line.split(|c: char| !c.is_alphabetic());
