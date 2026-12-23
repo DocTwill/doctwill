@@ -196,6 +196,48 @@ def test_a_word_beside_a_large_letter_stays_a_word(tmp_path):
     assert "<su" not in text, text
 
 
+@pytest.mark.parametrize(
+    ("rise", "tab"),
+    [
+        (3.2, 22),  # a tab of two and a half em, as Word sets it
+        (3.2, 11),  # the addresses of a paper
+        (4.6, 14),  # so high that the number stood in a paragraph of its own
+    ],
+)
+def test_the_number_of_a_note_stands_a_tab_before_it(tmp_path, rise, tab):
+    notes = [
+        (b"28", b"17 CFR 240.17Ad-22\\(e\\)\\(2\\)."),
+        (b"29", b"See Notice of Filing, 86 Fed. Reg. at 12058-59."),
+    ]
+    lines = [
+        runs(60, 120 - 14 * at, (number, 6, rise), (text, 9, 0, tab))
+        for at, (number, text) in enumerate(notes)
+    ]
+    page = runs(60, 700, body(b"The rule says so and the notes below give the source."))
+    text = read(tmp_path, page, *lines)
+    assert "<sup>28</sup> 17 CFR 240.17Ad-22(e)(2)." in text, text
+    assert "<sup>29</sup> See Notice of Filing, 86 Fed. Reg." in text, text
+
+
+def test_a_raised_number_sign_begins_a_note(tmp_path):
+    # At the start of a line it would begin a heading, so it stood behind a backslash, or was gone.
+    page = runs(60, 700, body(b"The rule says so and the notes below give the source."))
+    note = runs(60, 120, (b"#", 6, 3.2), (b"Compared to the untreated group.", 9, 0, 11))
+    text = read(tmp_path, page, note)
+    assert "the source. <sup>#</sup> Compared to the untreated group." in text, text
+
+
+def test_a_small_number_beside_the_middle_of_its_line_is_no_note(tmp_path):
+    # A list or the legend of a map, whose numbers stand in boxes.
+    names = [b"Hawke Bay Today", b"Baker Tilly Staples Rodway", b"Bramwell Bate Lawyers"]
+    lines = [
+        runs(60, 700 - 20 * at, (b"%d" % (at + 5), 7, 1.4), (name, 11, 0, 24))
+        for at, name in enumerate(names)
+    ]
+    text = read(tmp_path, *lines)
+    assert "Baker Tilly Staples Rodway" in text and "<su" not in text, text
+
+
 def test_an_index_and_the_exponent_behind_it_are_two_runs(tmp_path):
     # ReportLab changes only the rise between them.
     text = read(

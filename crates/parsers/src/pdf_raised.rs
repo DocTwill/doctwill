@@ -641,6 +641,11 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
         if between.ends_with("[^") {
             return None;
         }
+        // A `#` before a space would begin a heading, so the converter wrote a backslash before it. Behind a tag
+        // it begins none.
+        if between.ends_with('\\') && content[text.clone()].starts_with('#') {
+            space = text.start - 1..text.start;
+        }
     } else {
         let ends = between.chars().filter(|c| *c == '\n').count();
         // A star can be a sign of the page and a mark of Markdown, and an accent
@@ -978,6 +983,11 @@ mod tests {
                 "^1^ Department of",
                 "1 Department of",
                 "<sup>1</sup> Department of",
+            ),
+            (
+                "^#^ Compared to the",
+                "\\# Compared to the",
+                "<sup>#</sup> Compared to the",
             ),
             (
                 "a value 0.45^***^ here",

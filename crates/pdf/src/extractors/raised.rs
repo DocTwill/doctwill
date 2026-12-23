@@ -46,6 +46,19 @@ const TOUCH: [f32; 2] = [-0.06, 0.06];
 const APART: f32 = 0.45;
 /// Where its word begins behind it: "¹ Department" has a space.
 const BEFORE: [f32; 2] = [-0.1, 0.4];
+/// The same where the number opens its line: a tab stands between it and its note.
+/// Two columns are farther apart. A letter there can be one of a formula.
+const TAB: f32 = 3.0;
+const TAB_LETTER: f32 = 1.0;
+/// It stands at least this far above the line. The number of a list or of a cell
+/// that is set in the middle of a line of larger letters stands lower.
+const CLEAR: f32 = 0.2;
+/// It is smaller than its text by this much. The number of an equation is not, nor is
+/// that of a pin in a circuit, and both can stand half a line higher than other text.
+const SMALLER: f32 = 0.85;
+/// And it stands at least this far behind what has its own height, or it is the last
+/// number of a row, such as the price or the page behind a name.
+const ALONE: f32 = 8.0;
 /// The most signs of such a run.
 const SIGNS: usize = 16;
 /// The most letters of an index. A longer word stands beside an initial or in
@@ -617,6 +630,20 @@ fn leads(signs: impl Iterator<Item = char> + Clone) -> bool {
             .any(|(a, b)| a.is_alphabetic() && b.is_alphabetic())
 }
 
+/// Whether a run can be the number of a note that stands a tab before it: up to three
+/// digits, a small letter, or signs. `j=1` below a sum is none, and neither is 0.1.
+fn numbers(signs: impl Iterator<Item = char>) -> bool {
+    let text: String = signs.take(SIGNS).collect();
+    let own = text.trim_matches(|c| "()[]（）［］.,*∗†‡§¶#".contains(c));
+    let digit = |c: char| c.is_ascii_digit() || ('①'..='⑳').contains(&c);
+    match own.chars().count() {
+        0 => !text.is_empty(),
+        1 => own.contains(|c: char| digit(c) || c.is_ascii_lowercase()),
+        2..=3 => own.chars().all(digit),
+        _ => false,
+    }
+}
+
 /// Whether a run is a phrase: two words, or more, of two letters or more. Each letter
 /// of them can be a run of its own.
 fn phrase(runs: &[Run]) -> bool {
@@ -652,6 +679,10 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
         let alike = (last.size - group.size).abs() <= group.size * ALIKE;
         (alike && between((group.left - last.right) / group.size, BEHIND)).then_some(last.left)
     });
+    let tab = || match signs(runs, group).any(char::is_alphabetic) {
+        true => TAB_LETTER,
+        false => TAB,
+    };
     let mut best: Option<(bool, f32, usize)> = None;
     for row in near() {
         let line = &runs[row.clone()];
@@ -662,6 +693,17 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
             _ => (i, false),
         });
         let sides = [last, (at < line.len()).then_some((at, true))];
+        // Nothing stands before the group in this line and on its own height, or between
+        // it and the word.
+        let opens = |last: Option<(usize, bool)>, word: &Run| {
+            let clear = |run: Option<&Run>, space: f32| {
+                run.is_none_or(|run| group.left - run.right > word.size * space)
+            };
+            let own = group.runs.start.checked_sub(1).map(|i| &runs[i]);
+            clear(last.map(|(i, _)| &line[i]), PART)
+                && clear(own.filter(|run| run.row == first.row), ALONE)
+                && !rows.parted(runs, word.row, (group.right, word.left), word.size)
+        };
         // The space up to what follows on this line.
         let next = |em: f32| line.get(at).map(|next| (next.left - group.right) / em);
         // A stop has no mark before it.
@@ -675,7 +717,18 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
             };
             let (gap, reach) = match before {
                 false => ((group.left - word.right) / word.size, behind),
-                true => ((word.left - group.right) / word.size, BEFORE),
+                true => {
+                    let gap = (word.left - group.right) / word.size;
+                    let small = group.size <= word.size * SMALLER;
+                    let clear = first.y - word.y >= word.size * CLEAR;
+                    // The next cell of a table has often no letters.
+                    let note = word.text.contains(char::is_alphabetic);
+                    let far = gap > BEFORE[1] && small && clear && note;
+                    match far && numbers(signs(runs, group)) && opens(last, word) {
+                        true => (gap, [BEFORE[0], tab()]),
+                        false => (gap, BEFORE),
+                    }
+                }
             };
             let gap = match link {
                 Some(left) if !before && gap > reach[1] => (left - word.right) / word.size,
@@ -715,7 +768,12 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
                         || closing(word.text).is_some_and(closed)
                         || lower && signs(runs, group).all(char::is_numeric)
                 }
-                true => word.text.starts_with(char::is_alphanumeric) && mark(),
+                // The text of a note can begin with a quotation.
+                true => {
+                    let opens = |c: char| gap > BEFORE[1] && "“”\"„«»‘([<".contains(c);
+                    let begins = |c: char| c.is_alphanumeric() || opens(c);
+                    word.text.starts_with(begins) && mark()
+                }
             };
             let bears = bears && !music(word.text);
             let nearer = best.is_none_or(|b| (before, gap.abs()) < (b.0, b.1));
@@ -1078,7 +1136,12 @@ impl Scripts {
         let skip = !(bears || drawn) || items.iter().any(rtl);
         for (at, group) in items.iter().enumerate() {
             let own = &runs[group.runs.start];
-            if group.left - end > own.size * PART {
+            // The number of a note belongs to it across the tab.
+            let last = at
+                .checked_sub(1)
+                .and_then(|i| runs[items[i].runs.start].base);
+            let note = last.is_some_and(|(word, before)| before && group.runs.contains(&word));
+            if group.left - end > own.size * PART && !note {
                 part = self.close(part);
             }
             end = end.max(group.right);
@@ -1110,8 +1173,12 @@ impl Scripts {
             }
             let word = &runs[base];
             // The number before a note or an address keeps its own height: there it
-            // has a space before the text.
-            if !before && share.is_none() && joins(runs, group, base) {
+            // has a space before the text. Before a tab it needs none.
+            let goes = match before {
+                true => word.left - group.right > word.size * BEFORE[1],
+                false => share.is_none() && joins(runs, group, base),
+            };
+            if goes {
                 let own = runs[group.runs.clone()].iter();
                 self.bases.extend(own.map(|run| (run.span, word.span)));
             }
@@ -1534,6 +1601,61 @@ mod tests {
         assert_eq!(mean("ab"), [(true, "ab".into(), "2881[ab]".into())]);
         assert_eq!(mean("net"), []);
         assert_eq!(line("16", 5., 5.), []);
+    }
+
+    #[test]
+    fn the_number_of_a_note_stands_a_tab_before_it() {
+        let note = |mark, rise, tab| {
+            shown(&page(&[
+                (mark, 6.5, rise, 0.),
+                ("17 CFR 240.17", 10., 0., tab),
+            ]))
+        };
+        let text = "[28]17CFR24017";
+        assert_eq!(note("28", 3.3, 25.), [(true, "28".into(), text.into())]);
+        assert_eq!(note("*", 3.3, 25.).len(), 1);
+        assert_eq!(note("a", 3.3, 8.).len(), 1);
+        assert_eq!(note("(1)", 3.3, 25.).len(), 1);
+        assert_eq!(note("②", 3.3, 25.).len(), 1);
+        // Another column, the number of a list, a letter of a formula, and a lowered
+        // number.
+        assert_eq!(note("28", 3.3, 35.), []);
+        assert_eq!(note("28", 1.5, 25.), []);
+        assert_eq!(note("a", 3.3, 25.), []);
+        assert_eq!(note("j=1", 3.3, 8.), []);
+        assert_eq!(note("0.1", 3.3, 8.), []);
+        assert_eq!(note("L", 3.3, 8.), []);
+        assert_eq!(note("2019", 3.3, 8.), []);
+        assert_eq!(note("28", -1.5, 25.), []);
+        // Behind other text the number does not open the line.
+        let inside = page(&[
+            ("the text", 10., 0., 0.),
+            ("28", 6.5, 3.3, 8.),
+            ("17 CFR 240.17", 10., 0., 8.),
+        ]);
+        assert_eq!(shown(&inside), []);
+        // Another cell of the row stands between them, or is all that follows.
+        let cells = page(&[
+            ("48", 6.5, 3.3, 0.),
+            ("37", 7., -0.5, 10.),
+            ("BARBER JR", 10., 0., 2.),
+        ]);
+        assert_eq!(shown(&cells), []);
+        for (size, next) in [(6.5, "40"), (9., "EN")] {
+            let number = page(&[("45", size, 5., 0.), (next, 10., 0., 20.)]);
+            assert_eq!(shown(&number), []);
+        }
+        // Two prices, or two columns of notes.
+        let row = |space| {
+            shown(&page(&[
+                ("12", 6.5, 3.3, 0.),
+                ("24", 6.5, 3.3, space),
+                ("Ginger beer", 10., 0., 20.),
+            ]))
+        };
+        assert_eq!((row(40.).len(), row(120.).len()), (0, 1));
+        let quoted = page(&[("6", 6.5, 3.3, 0.), ("„Kreditwesengesetz“", 10., 0., 20.)]);
+        assert_eq!(shown(&quoted).len(), 1);
     }
 
     #[test]
