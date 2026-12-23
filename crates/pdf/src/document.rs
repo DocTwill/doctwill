@@ -882,6 +882,8 @@ pub struct PdfDocument {
     /// or be served from cache, so diagnostics belong to the document.
     unmapped_fonts: Mutex<HashMap<usize, UnmappedRuns>>,
     default_off: std::sync::OnceLock<HashSet<String>>,
+    /// How many pages there are, once they are counted. Modified by DocTwill.
+    pages_counted: std::sync::OnceLock<usize>,
     substitute_fonts: Mutex<HashMap<usize, Vec<String>>>,
     /// Borrow tables from the structure tree using a single index.
     table_elements_cache: std::sync::OnceLock<crate::structure::table_extractor::TableIndex>,
@@ -1702,6 +1704,7 @@ impl PdfDocument {
             mc_actualtext_mcids: Mutex::new(HashMap::new()),
             unmapped_fonts: Mutex::default(),
             default_off: std::sync::OnceLock::new(),
+            pages_counted: std::sync::OnceLock::new(),
             substitute_fonts: Mutex::default(),
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
@@ -4021,6 +4024,19 @@ impl PdfDocument {
     /// - The /Pages entry is missing or invalid
     /// - The page tree root does not contain a /Count entry
     pub fn page_count(&self) -> Result<usize> {
+        // Modified by DocTwill: the pages of a damaged file are looked for one by
+        // one, so that their number is kept.
+        if let Some(count) = self.pages_counted.get() {
+            return Ok(*count);
+        }
+        let count = self.count_pages()?;
+        if count > 0 {
+            let _ = self.pages_counted.set(count);
+        }
+        Ok(count)
+    }
+
+    fn count_pages(&self) -> Result<usize> {
         // Standard /Count reader, then a manual page-tree scan on failure.
         let primary: Result<usize> = match self.get_page_count_standard() {
             Ok(count) => {

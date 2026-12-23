@@ -10,6 +10,7 @@
 use crate::error::{Error, Result};
 use crate::object::{Dict, Object};
 use crate::parser::parse_object;
+use memchr::{memchr2, memmem};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 
@@ -244,14 +245,14 @@ pub fn find_xref_offset<R: Read + Seek>(reader: &mut R) -> Result<u64> {
 
         let mut buf = Vec::new();
         reader.take(read_size).read_to_end(&mut buf)?;
-        let content = String::from_utf8_lossy(&buf);
 
-        if let Some(pos) = content.rfind("startxref") {
-            let after_keyword = &content[pos + 9..]; // 9 = len("startxref")
+        if let Some(pos) = memmem::rfind(&buf, b"startxref") {
+            let after_keyword = &buf[pos + 9..]; // 9 = len("startxref")
 
-            // Split lines manually to handle CR, LF, and CRLF line endings.
-            // Standard .lines() only handles LF and CRLF, not standalone CR.
-            for line in split_lines(after_keyword) {
+            // The offset stands in one of the first lines. Megabytes of other
+            // objects can follow them in a file that was put together badly.
+            for line in lines_of(after_keyword) {
+                let line = String::from_utf8_lossy(line);
                 // Trim NUL padding as well as whitespace: a padded file leaves the
                 // offset line looking like "189089\0\0\0..." and `str::trim` alone
                 // does not strip NULs, so the all-digits check below would fail.
@@ -1127,6 +1128,20 @@ fn read_int(bytes: &[u8]) -> u64 {
     result
 }
 
+/// The lines of some bytes, each when it is asked for. A line ends with LF, CR LF or CR.
+fn lines_of(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = bytes;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let (line, tail) = rest.split_at(memchr2(b'\r', b'\n', rest).unwrap_or(rest.len()));
+        let tail = tail.strip_prefix(b"\r\n").or_else(|| tail.get(1..));
+        rest = tail.unwrap_or_default();
+        Some(line)
+    })
+}
+
 /// Split a string into lines, handling all PDF line ending styles (LF, CRLF, CR).
 ///
 /// Standard .lines() only handles LF and CRLF, but some PDFs use
@@ -1248,4 +1263,34 @@ fn read_until_trailer<R: Read + Seek>(reader: &mut R) -> std::io::Result<(Vec<St
 /// Find the position of a byte pattern in a byte slice.
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn the_offset_has_a_line_of_its_own() {
+        let offset = |tail: &[u8]| {
+            let file = [b"%PDF-1.4\n", tail].concat();
+            find_xref_offset(&mut Cursor::new(file)).ok()
+        };
+        assert_eq!(offset(b"startxref\r189\r%%EOF"), Some(189));
+        assert_eq!(offset(b"startxref\r\n189\0\0\0\n%%EOF\n\0\0"), Some(189));
+        assert_eq!(offset(b"startxref\xff\n7 0\n\n 189 \n12\n"), Some(189));
+        assert_eq!(offset(b"startxref\n1\nstartxref\n189"), Some(189));
+        assert_eq!(offset(b"startxref\n12 0 obj\n"), None);
+    }
+
+    #[test]
+    fn lines_end_with_each_of_three_signs() {
+        let parts = ["", "a", "\r", "\n", "\r\n", "b c"];
+        for number in 0..parts.len().pow(5) {
+            let part = |place| parts[number / parts.len().pow(place) % parts.len()];
+            let text: String = (0..5).map(part).collect();
+            let lines = lines_of(text.as_bytes()).map(|line| String::from_utf8_lossy(line));
+            assert!(lines.eq(split_lines(&text)), "{text:?}");
+        }
+    }
 }
