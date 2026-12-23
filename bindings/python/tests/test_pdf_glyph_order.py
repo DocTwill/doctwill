@@ -222,6 +222,38 @@ def test_a_list_that_names_a_code_or_two(tmp_path, listed):
     assert not warnings
 
 
+@pytest.mark.parametrize("width", [0, 278, 750])
+@pytest.mark.parametrize("again", ["at their characters", "at other codes"])
+@pytest.mark.parametrize("form", [b"G%d", b"C%d", b"G%02X"])
+def test_glyphs_that_the_program_has_at_other_codes_too(tmp_path, form, again, width):
+    """The file names some codes of 256, and gives a width that means nothing to the others."""
+    letters = sorted(set(TEXT) - {" "})
+    codes = {c: code for code, c in enumerate(dict.fromkeys(TEXT.replace(" ", "")), 1)}
+    widths = {code: drawn(c)[0] for c, code in codes.items()}
+    entries = b"/Encoding<</Differences[1/%s]>>/FirstChar 0/LastChar 255/Widths[%s]" % (
+        b"/".join(form % ord(c) for c in codes),
+        b" ".join(b"%d" % widths.get(code, width) for code in range(256)),
+    )
+    own = [ord(c) for c in letters] if again == "at their characters" else range(100, 100 + len(letters))
+    font, more = cff(TEXT, [form % ord(c) for c in letters], entries, own)
+    text, warnings = read(tmp_path / "again.pdf", font, shown(TEXT, codes), more)
+    assert text == TEXT
+    assert not warnings
+
+
+def test_a_list_that_names_half_of_the_codes(tmp_path):
+    letters = sorted(set(TEXT) - {" "})
+    codes = {c: ord(c) for c in letters}
+    entries = b"/Encoding<</Differences[%s]>>/FirstChar 0/LastChar 255/Widths[%s]" % (
+        b"".join(b"%d/G%d" % (ord(c), ord(c)) for c in letters[::2]),
+        b" ".join(b"%d" % (drawn(chr(n))[0] if chr(n) in codes else 0) for n in range(256)),
+    )
+    font, more = cff(TEXT, [b"G%d" % ord(c) for c in letters], entries, codes.values())
+    text, warnings = read(tmp_path / "half.pdf", font, shown(TEXT, codes), more)
+    assert text == TEXT
+    assert not warnings
+
+
 def test_signs_in_the_places_where_other_alphabets_have_letters(tmp_path):
     text = f"{TEXT} [one] | two"
     codes, names = names_of(text, b"G%02X")

@@ -602,6 +602,9 @@ pub struct FontInfo {
     /// CFF byte_code → glyph_id mapping for embedded CFF subset fonts.
     /// Allows direct glyph rendering without Unicode cmap.
     pub cff_gid_map: Option<HashMap<u8, u16>>,
+    /// Those of its bytes that the encoding of the file does not name, and only the program
+    /// has a glyph for.
+    pub(super) program_codes: std::collections::BTreeSet<u8>,
     /// CID → GID mapping read from a **CID-keyed** CFF's charset.
     ///
     /// ISO 32000-1:2008 §9.7.4.2 (`docs/spec/pdf.md`:18641-18644): when the
@@ -1999,6 +2002,7 @@ impl FontInfo {
             None
         };
 
+        let mut program_codes = std::collections::BTreeSet::new();
         let cff_gid_map = if subtype != "Type0" {
             embedded_font_data.as_ref().and_then(|data| {
                 let mut places = super::cff_encoding::parse_cff_gid_mapping_with_pdf_encoding(
@@ -2012,8 +2016,9 @@ impl FontInfo {
                 if let Some(places) = places.as_mut().filter(|_| inherit_program) {
                     let own = super::cff_encoding::parse_cff_gid_mapping(data);
                     for (byte, place) in own.into_iter().flatten() {
-                        if !diff_glyph_names.contains_key(&byte) {
-                            places.entry(byte).or_insert(place);
+                        if !diff_glyph_names.contains_key(&byte) && !places.contains_key(&byte) {
+                            places.insert(byte, place);
+                            program_codes.insert(byte);
                         }
                     }
                 }
@@ -2250,6 +2255,7 @@ impl FontInfo {
             cid_default_width,
             has_explicit_dw,
             cff_gid_map,
+            program_codes,
             cff_cid_to_gid,
             multi_char_map: diff_multi_char_map,
             byte_to_char_table: std::sync::OnceLock::new(),

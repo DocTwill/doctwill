@@ -166,11 +166,34 @@ pub(super) struct GlyphOrder {
 }
 
 impl GlyphOrder {
+    /// The codes that the file names are read first and by themselves. A font program can
+    /// have the same glyphs once more for other codes, and the file gives those a width that
+    /// is not theirs.
     fn new(font: &FontInfo) -> Option<Self> {
         if is_pictures(&font.base_font) {
             return None;
         }
-        let mut glyphs = shown_glyphs(font)?;
+        let named = Self::of(font, shown_glyphs(font, false)?);
+        if font.program_codes.is_empty() {
+            return named;
+        }
+        let all = shown_glyphs(font, true).and_then(|glyphs| Self::of(font, glyphs));
+        match (named, all) {
+            (Some(mut named), Some(all)) => {
+                let differs =
+                    |(key, c): (&u16, &char)| named.text.get(key).is_some_and(|own| own != c);
+                if !all.text.iter().any(differs) {
+                    for (key, c) in all.text {
+                        named.text.entry(key).or_insert(c);
+                    }
+                }
+                Some(named)
+            }
+            (named, all) => named.or(all),
+        }
+    }
+
+    fn of(font: &FontInfo, mut glyphs: Vec<Shown>) -> Option<Self> {
         if glyphs.len() < LEAST {
             return None;
         }
