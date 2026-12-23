@@ -17,10 +17,10 @@ def inner(town):
 
 # A list in a cell is a table of its own. The label `North` covers two rows.
 PORTS = [
-    ["Region", "Port", "Trade"],
-    [("North", 2), "Bergen", inner("Bergen")],
-    ["Tromso", inner("Tromso")],
-    ["South", "Genoa", inner("Genoa")],
+    ["Region", "Port", "Ships", "Trade"],
+    [("North", 2), "Bergen", 12, inner("Bergen")],
+    ["Tromso", 7, inner("Tromso")],
+    ["South", "Genoa", 31, inner("Genoa")],
 ]
 
 
@@ -102,6 +102,11 @@ def test_a_table_inside_of_one_inside_says_both_places(tmp_path):
         # An amount and a long text are no labels.
         (
             [["Port", "Tons", "Note", "Trade"], ["Ulm", 5, "far " * 40, inner("Ulm")], ["Hof", 6, "", ""]],
+            "Ulm › Trade",
+        ),
+        # Nor are several amounts in one cell.
+        (
+            [["Port", "Tons", "Share", "Trade"], ["Ulm", "5", "1,10E+001 111,00%", inner("Ulm")], ["Hof"]],
             "Ulm › Trade",
         ),
         # The first pair is a label and its value, as the others are: the label says it all.
