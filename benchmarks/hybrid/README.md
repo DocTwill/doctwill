@@ -13,7 +13,8 @@ when it was chosen, and what else changed.
 | Words | BM25, k1 1.2, b 0.75; Chinese, Japanese, Thai, Lao, Khmer and Burmese as pairs of characters |
 | Together | the first 100 of each, reciprocal rank fusion, k 60 |
 | Order | Qwen3-Reranker-4B over the first 30; the others follow as the fusion has them |
-| The model gets | the first passages until 8,000 characters are full; the last one is cut there |
+| Shared text | what two passages of one request share stands there once: a window shares its last 32 words with the next one of its file, and excerpts of `ingest()` in one packet can overlap |
+| The model gets | the first passages until 8,000 characters are full, counted without the shared text; the last one is cut there |
 
 Nothing is tuned: each number is common practice or the default on a model's page.
 
@@ -23,7 +24,7 @@ You need the reader's texts and a set of questions; [questions/README.md](../que
 files of a set. Python 3.12, and a graphics card with 12 GB or more for anything but a trial.
 
 ```sh
-pip install torch==2.14.0 transformers==5.25.1 accelerate numpy huggingface-hub
+pip install torch==2.14.0 transformers==5.25.1 numpy huggingface-hub
 hf download microsoft/harrier-oss-v1-0.6b --revision f9b9dc8d367d443f2479d27aa5d8d2850c0774ee --local-dir harrier
 hf download Qwen/Qwen3-Reranker-4B --revision 22e683669bc0f0bd69640a1354a6d0aebcfeede5 --local-dir reranker
 python benchmarks/questions/ask.py data/b texts out --search new --encoder harrier --reranker reranker
@@ -41,4 +42,5 @@ second reader with the same passages costs nothing for them.
 | `vectors.py` | vectors kept by the hash of their text, and the exact search over them |
 | `models.py` | the encoder and the reranker, used as their pages say |
 | `fusion.py` | the fusion, the final order, and the budget of characters |
+| `joined.py` | the windows with their places in the text, and the passages for the model with shared text once; for `ingest()` the example of [its documentation](../../docs/ingestion.md), which a test holds equal to it |
 | `test_hybrid.py` | tests on made-up texts; they need no model and no card |

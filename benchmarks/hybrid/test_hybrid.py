@@ -1,5 +1,6 @@
 """The search of the second question test on made-up texts and numbers; no model, no network, no graphics card."""
 
+import inspect
 import json
 import math
 import random
@@ -9,11 +10,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "chunking/rag")]
 import bm25
 import find
 import fusion
+import joined
 import models
+import prepare
 import vectors
 
 
@@ -167,6 +171,70 @@ class Fake:
 
     def scores(self, ids, yes, no):
         return np.array([float(one.count(ord("z"))) for one in ids], np.float32)
+
+
+def test_the_places_of_the_windows():
+    draw = random.Random(8)
+    known = [
+        "alpha",
+        "1,234",
+        "3.5",
+        "東京都",
+        "x_y",
+        "ไทย",
+        "|",
+        "---",
+        "&amp;",
+        "<td>b</td>",
+        "\n\n",
+        "  ",
+        "naïve",
+    ]
+    for size in (0, 1, 200, 254, 255, 256, 257, 258, 479, 480, 481, 700, 3000):
+        for words in ([f"w{i}" for i in range(size)], [draw.choice(known) for _ in range(size)]):
+            text = prepare.text_clean(" ".join(words) + draw.choice(["", " ", "\n--\n"]), True)
+            cut = [text[a:b] for a, b in joined.places(text)]
+            assert cut == list(prepare.chunks(text, False))
+
+
+def test_neighbouring_windows_share_nothing():
+    word = [str(i) for i in range(1000, 3000)]
+    windows = joined.Windows({"b.pdf": " ".join(word), "a.pdf": "short  text"}, lambda text: text)
+    assert windows.files == ["a.pdf", *["b.pdf"] * 9] and windows.passages[0] == "short text"
+    assert windows.passages[1].split() == word[:256] and windows.passages[2].split() == word[224:480]
+    everything = 100_000
+    texts, files = windows.given([3, 0, 5, 2], everything)
+    assert files == ["b.pdf", "a.pdf", "b.pdf"]  # 2 joins 3 at the better place; 5 has no neighbour
+    assert texts[0].split() == word[224:704] and texts[2].split() == word[896:1152]
+    texts, files = windows.given([1, 0, 3, 2], everything)  # 2 closes the gap between 1 and 3
+    assert files == ["b.pdf", "a.pdf"] and texts[0].split() == word[:704]
+    apart = len(windows.passages[1]) + len(windows.passages[2])
+    texts, files = windows.given([1, 2, 0, 5], apart)  # the next hits fill the room of the 32 shared words
+    assert files == ["b.pdf", "a.pdf", "b.pdf"] and sum(map(len, texts)) == apart
+    assert windows.given([], 10) == ([], [])
+
+
+def test_the_example_of_the_documentation():
+    guide = (HERE.parents[1] / "docs/ingestion.md").read_text(encoding="utf-8")
+    assert inspect.getsource(joined.handed) in guide
+
+
+def test_excerpts_of_one_packet_are_joined():
+    text = "".join(f"line {i:02}\n" for i in range(40))
+
+    def unit(start, end, names="# Title\n"):
+        return {
+            "excerpt_span": [start, end],
+            "lead": len(names),
+            "excerpt": names + text[start:end],
+            "excerpt_source_ids": [],
+        }
+
+    one, two = ({"id": "c1", "text": text} for _ in range(2))  # two documents number their packets alike
+    hits = [("a", one, unit(80, 160)), ("b", two, unit(0, 80)), ("a", one, unit(120, 200))]
+    assert joined.excerpts(hits) == ["# Title\n" + text[80:200], "# Title\n" + text[:80]]
+    again = [hits[0], hits[0], hits[1]]  # an excerpt that the model has already takes no room
+    assert joined.excerpts(again, 100) == ["# Title\n" + text[80:160], "# Title\n" + text[:4]]
 
 
 def test_find_in_both_ways(tmp_path, monkeypatch):

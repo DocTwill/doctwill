@@ -19,8 +19,9 @@ checked. Needs Python 3.12 or later, numpy and model2vec; the README names the v
 
 The second search (--search new) is that of rule 21 of benchmarks/claims/CONDITIONS-040.md; its programs are in
 benchmarks/hybrid, whose README names the two models and the packages. Vectors, BM25 and a reranker order the windows,
-and the answer model gets the first ones until 8,000 characters are full. It leaves out the files that our public lists
-mark "left out", with their questions. What it computes is kept in OUT/work, so a run that stopped goes on.
+and the answer model gets the first ones until 8,000 characters are full; what two windows share stands there once. It
+leaves out the files that our public lists mark "left out", with their questions. What it computes is kept in OUT/work,
+so a run that stopped goes on.
 """
 
 import argparse
@@ -80,7 +81,8 @@ def left_out():
 
 
 def first_search(a, panel, texts, files, asked, fmt):
-    """scope -> for every question the places of the three nearest windows; and the windows as (file, text)."""
+    """scope -> for every question the places of the three nearest windows; how many windows there are; and what makes
+    of such places the passages for the model and the file of each."""
     import prepare  # found through rag.py
 
     model = prepare.load_model(a.encoder)
@@ -92,7 +94,11 @@ def first_search(a, panel, texts, files, asked, fmt):
         scope: [[int(k) for k in row[:count] if k >= 0] for row in ranks[theirs]]
         for scope, theirs in panel.SCOPES.items()
     }
-    return order, windows, lambda found: [t[:size] for t in found]
+    return (
+        order,
+        len(windows),
+        lambda hits: ([windows[k][1][:size] for k in hits], [windows[k][0] for k in hits]),
+    )
 
 
 def new_search(a, panel, texts, files, asked, fmt):
@@ -101,13 +107,14 @@ def new_search(a, panel, texts, files, asked, fmt):
 
     sys.path.insert(0, str(BASE / "hybrid"))
     import find
-    import fusion
+    import joined
 
-    windows = [(f, fusion.short(w)) for f, w in panel.text_windows(prepare, texts, not a.plain)]
+    read = {f: t for f, t in texts.items() if f.rsplit(".", 1)[-1] not in panel.IMAGE}
+    windows = joined.Windows(read, lambda text: prepare.text_clean(text, not a.plain))
     place = {f: i for i, f in enumerate(files)}
-    owners = [place[f] for f, _ in windows]
-    order = find.find([w for _, w in windows], owners, files, asked, a.encoder, a.reranker, a.out / "work")
-    return order, windows, fusion.filled
+    owners = [place[f] for f in windows.files]
+    order = find.find(windows.passages, owners, files, asked, a.encoder, a.reranker, a.out / "work")
+    return order, len(windows.passages), windows.given
 
 
 def main():
@@ -144,8 +151,7 @@ def main():
     requests = []
     for scope in panel.SCOPES:
         for q, hits in zip(asked, order[scope]):
-            passages = given([windows[k][1] for k in hits])
-            documents = [windows[k][0] for k in hits[: len(passages)]]
+            passages, documents = given(hits)
             requests.append(request(a.name, scope, q, documents, passages, a.data.resolve().name))
     random.Random(SEED).shuffle(requests)
     requests.sort(
@@ -160,7 +166,7 @@ def main():
     ):
         with (a.out / f"{name}.jsonl").open("w", encoding="utf-8") as f:
             f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in lines)
-    print(f"{len(texts):,} texts of {len(files):,} files, {len(windows):,} windows")
+    print(f"{len(texts):,} texts of {len(files):,} files, {windows:,} windows")
     print(
         f"{len(asked):,} questions, {sum(c['sent'] for _, c in requests):,} requests in {a.out / 'tasks.jsonl'}"
     )
