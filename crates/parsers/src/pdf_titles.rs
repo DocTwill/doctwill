@@ -717,6 +717,11 @@ impl Parts<'_> {
             return None;
         }
         let print = self.print(place, PLAIN)?;
+        // The list of the annexes: "A. Scope", "B. Terms".
+        let below = line_below(&self.drawn.frame.lines, place, &print);
+        if below.is_some_and(|below| follows(&words, &below)) {
+            return None;
+        }
         let capitals = !words.contains(char::is_lowercase) && words.contains(char::is_uppercase);
         // A font of its own over running text: a line of a sentence can have another one below it as well.
         let own = || {
@@ -744,7 +749,7 @@ impl Parts<'_> {
             return None;
         }
         let count = numbers(words);
-        let next = |line: &str| count.is_some() && numbers(line) == count;
+        let next = |line: &str| count.is_some() && numbers(line) == count || follows(words, line);
         if let Some((step, above, words)) = line_above(lines, place, print) {
             // A line of a list or a table of contents has the next one above it.
             let alike = above.face == print.face && (above.size - print.size).abs() < 0.5;
@@ -1669,6 +1674,19 @@ fn numbers(line: &str) -> Option<usize> {
     let word = line.split_whitespace().next()?.trim_end_matches(['.', ')']);
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     word.split('.').all(digits).then(|| word.split('.').count())
+}
+
+/// Whether two lines begin with two letters that follow each other, as those of a list do: "A. Scope" and
+/// "B. Terms".
+fn follows(words: &str, next: &str) -> bool {
+    let letter = |text: &str| {
+        let text = text.strip_prefix('(').unwrap_or(text).as_bytes();
+        let ends = matches!(text.get(1), Some(b'.' | b')'));
+        text.first()
+            .copied()
+            .filter(|b| ends && b.is_ascii_alphabetic())
+    };
+    letter(words).is_some_and(|b| letter(next) == Some(b + 1))
 }
 
 /// Whether words hold a sign of a formula.

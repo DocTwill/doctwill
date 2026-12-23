@@ -189,3 +189,15 @@ def test_japanese_titles_have_wide_digits_and_a_font_without_serifs(tmp_path):
     # In the type of the text they are items.
     parts = [part for name in names for part in ([(name, serif, 11)], text)]
     assert headings(page_of(tmp_path / "items.pdf", [text, *parts])) == []
+
+
+@pytest.mark.parametrize(("letters", "found"), [("ABC", 0), ("abc", 0), ("BDF", 2)])
+def test_the_first_item_of_a_list_with_letters_is_no_title(tmp_path, letters, found):
+    """Its number can be set in another font than those of the next ones."""
+    rest = "and everything belonging to them, along the quay as well as throughout the older books"
+    items = [
+        [(f"{letter}. {name} {rest}", "Times-Roman", 11 if i else 12.5)]
+        for i, (letter, name) in enumerate(zip(letters, NAMES, strict=True))
+    ]
+    path = page_of(tmp_path / "list.pdf", [TEXT, *items, TEXT, *items, TEXT])
+    assert len(headings(path)) == found
