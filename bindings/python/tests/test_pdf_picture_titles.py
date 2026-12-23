@@ -63,17 +63,17 @@ def test_a_title_below_or_above_its_picture(page):
     page.prose(350)
     page.turn()
     # Text right above the title, and a picture below it.
-    page.prose(72)
-    page.text(200, 110, "Figure 2. The house from above")
-    page.image(150, 122, 450, 300)
-    page.prose(340)
+    page.prose(200)
+    page.text(200, 238, "Figure 2. The house from above")
+    page.image(150, 250, 450, 400)
+    page.prose(440)
     page.turn()
     # The next picture is that of nobody: a sentence begins with the number of another one.
     page.image(150, 72, 450, 200)
     page.text(72, 220, "Figure 2 shows the house from above, and the plants stand in it in four rows.")
     assert page.figures() == [
         (1, [150, 110, 450, 300], "Figure 1. Growth of the plants"),
-        (2, [150, 122, 450, 300], "Figure 2. The house from above"),
+        (2, [150, 250, 450, 400], "Figure 2. The house from above"),
         (3, [150, 72, 450, 200], None),
     ]
 
