@@ -1129,6 +1129,19 @@ impl Composer<'_> {
 
     /// The items of a list in large type are no headings.
     fn lists(&mut self) {
+        // A title stands above something. Lines of one look that follow each other do not.
+        let look = |line: &(usize, String, bool)| self.looks.get(&line.0).map(|(look, _)| *look);
+        let alike = self.typed.chunk_by(|a, b| {
+            let same = look(a).zip(look(b)).is_some_and(|(a, b)| {
+                (a.size - b.size).abs() < 0.1 * a.size
+                    && a.bold == b.bold
+                    && (a.x - b.x).abs() < 0.5 * a.size
+            });
+            b.0 == a.0 + 1 && !a.2 && !b.2 && same
+        });
+        for (at, text, _) in alike.filter(|lines| lines.len() >= 3).flatten() {
+            self.parts[*at].body = Body::Text(no_title(text).into_owned());
+        }
         if !self.typed.iter().any(|(_, _, numbered)| *numbered) {
             return;
         }

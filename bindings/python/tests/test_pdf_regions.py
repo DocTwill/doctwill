@@ -128,6 +128,19 @@ def test_a_form_that_paints_all_its_names_before_its_values_keeps_them_together(
     assert fields(doc.content) == CATCH
 
 
+def test_lines_of_one_look_below_each_other_are_no_headings(tmp_path):
+    """The dishes of a menu are set as large as the title above the text, but nothing stands below any of them."""
+    dishes = ["Soupe de poissons", "Moules du jour", "Filet de bar au beurre", "Tarte aux pommes"]
+    content = t(44, 80, "Le port en hiver", 12) + b"".join(
+        t(44, 100 + 12 * i, line, 9) for i, line in enumerate(WEST)
+    )
+    content += b"".join(t(44, 230 + 26 * i, dish, 12) for i, dish in enumerate(dishes))
+    content += grid(44, 400, [210, 136, 136], CATCH, 18)
+    lines = doctwill.load(page(tmp_path / "menu.pdf", content)).content.split("\n")
+    assert [line.lstrip("# ") for line in lines if line.startswith("#")] == ["Le port en hiver"]
+    assert [line for line in lines if line in dishes] == dishes
+
+
 def test_the_cells_of_a_row_that_a_page_cuts_are_no_titles(tmp_path):
     """The end of a table on the next page has no line around it, and larger type than the notes in it."""
     cells = ["Secteur Affaires", "Service commun", "Bureau central", "Proces verbal", "Risque moyen"]
