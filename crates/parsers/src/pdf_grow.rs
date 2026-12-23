@@ -441,8 +441,7 @@ impl<'a> Reading<'a> {
 
 /// Whether some tables are better than the one that some lines show with the same words. More values
 /// stand in a field of their own there. Or they have as many, and lines of text are rows of several
-/// fields there, or they are several tables with names of their own, and one has no use for all
-/// columns.
+/// fields there, or they are several tables with names of their own.
 fn improve(lines: &[Line], tables: &[&[Vec<String>]]) -> bool {
     let filled = |f: &&String| !f.trim().is_empty();
     let values = |rows: &[Vec<String>]| {
@@ -459,7 +458,6 @@ fn improve(lines: &[Line], tables: &[&[Vec<String>]]) -> bool {
             .peekable();
         names.peek().is_some() && names.all(|f| label(f))
     };
-    let wide = |rows: &[Vec<String>]| rows.first().map_or(0, Vec::len);
     let rows = lines.iter().filter(|l| l.kind == Kind::Row);
     let rows = rows.filter(|l| !rule(l.text)).map(|l| cells(l.text));
     let rows: Vec<Vec<String>> = rows.collect();
@@ -482,12 +480,10 @@ fn improve(lines: &[Line], tables: &[&[Vec<String>]]) -> bool {
     let titles = (tables.first()).map_or(0, |t| t.iter().take_while(title).count());
     let ends = tables.last().into_iter().flat_map(|t| t.iter().rev());
     let ends = ends.take(below).filter(|row| fields(row) > 1).count();
-    let less = |table: &&[Vec<String>]| wide(table) < wide(&rows);
-    let several = || tables.iter().all(named) && tables.iter().any(less);
     above > titles
         || texts(&lines[first..last]) > 0
         || ends * 2 > below
-        || tables.len() > 1 && several()
+        || tables.len() > 1 && tables.iter().all(named)
 }
 
 /// A table in the lines of a view.

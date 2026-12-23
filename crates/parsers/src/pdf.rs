@@ -50,8 +50,6 @@ mod entire;
 mod entries;
 #[path = "pdf_figure.rs"]
 mod figure;
-#[path = "pdf_fragments.rs"]
-mod fragments;
 #[path = "pdf_gaps.rs"]
 mod gaps;
 #[path = "pdf_grow.rs"]
@@ -82,7 +80,7 @@ mod pictures;
 #[path = "pdf_ranks.rs"]
 mod ranks;
 #[path = "pdf_several.rs"]
-mod several;
+pub(super) mod several;
 #[path = "pdf_side_by_side.rs"]
 mod side_by_side;
 #[path = "pdf_titled.rs"]
@@ -2012,35 +2010,54 @@ fn write<'p>(
             // The text around the grids, as it was painted or as the first view reads it.
             let (mut composed, mut outer) = (None, None);
             if !regions.is_empty() {
-                let areas: Vec<_> = regions.iter().map(|r| r.bbox).collect();
-                let ctx = compose::Context {
-                    regions: &areas,
-                    links: &notes.links(pdf, i),
-                    view: Some(&md),
-                    listed: &listed,
-                    marks: Some(&pdf.heading_marks(i)),
-                    height,
-                    blanks: blanks(sheet.as_ref()),
-                    boxes: sheet.as_ref().map_or(&[], Sheet::boxes),
-                    pages: &|| pages,
-                    contents: false,
-                };
-                let texts = around(&spans, &regions);
-                let first: Vec<String> = texts.iter().map(|t| t.1.clone()).collect();
+                let (links, marks) = (notes.links(pdf, i), pdf.heading_marks(i));
                 let runs = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
-                // The first view of the text around the tables, if somebody asks for it.
-                let outside = OnceCell::new();
-                let read = || {
-                    outside
-                        .get_or_init(|| outside::read(pdf, i, &spans, &areas, &first, &desk, notes))
-                        .as_ref()
+                let compose = |regions: &[ruled::Region], last: bool| {
+                    let areas: Vec<_> = regions.iter().map(|r| r.bbox).collect();
+                    let texts = around(&spans, regions);
+                    let first: Vec<String> = texts.iter().map(|t| t.1.clone()).collect();
+                    let ctx = compose::Context {
+                        regions: &areas,
+                        links: &links,
+                        view: Some(&md),
+                        listed: &listed,
+                        marks: Some(&marks),
+                        height,
+                        blanks: blanks(sheet.as_ref()),
+                        boxes: sheet.as_ref().map_or(&[], Sheet::boxes),
+                        pages: &|| pages,
+                        contents: false,
+                    };
+                    // The first view of the text around the tables, if somebody asks for it.
+                    let outside = OnceCell::new();
+                    let read = || outside::read(pdf, i, &spans, &areas, &first, &desk, notes);
+                    let view = || Some(outside::text(&outside.get_or_init(read).as_ref()?.1));
+                    let laid = compose::ruled(&runs, &ctx, &first);
+                    let laid = laid.and_then(|laid| laid.unless(view));
+                    let view = match laid {
+                        None if last => outside.into_inner().unwrap_or_else(read),
+                        _ => None,
+                    };
+                    (texts, laid, view)
                 };
-                let text = || Some(outside::text(&read()?.1));
-                composed = compose::ruled(&runs, &ctx, &first).and_then(|page| page.unless(text));
-                if composed.is_none() {
-                    read();
-                    outer = outside.into_inner().flatten();
+                // The tables of amounts stand behind the grids. Each can be a part of a larger table,
+                // which the page has if it is read without them.
+                let grids = regions
+                    .iter()
+                    .take_while(|r| !r.column_rules.is_empty())
+                    .count();
+                let whole = (grids < regions.len())
+                    .then(|| compose(&regions[..grids], false))
+                    .filter(|(_, laid, _)| {
+                        let tables = laid.iter().flatten().filter_map(compose::Part::table);
+                        let tables: Vec<_> = tables.collect();
+                        super::pdf_aligned::within(&regions[grids..], &tables, cell_limit)
+                    });
+                if whole.is_some() {
+                    regions.truncate(grids);
                 }
+                let texts;
+                (texts, composed, outer) = whole.unwrap_or_else(|| compose(&regions, true));
                 let beside = match (&composed, &outer) {
                     (Some(parts), _) => loose::tables(parts),
                     (None, Some((_, pieces))) => pieces.iter().map(loose::rows).sum(),
@@ -2072,12 +2089,13 @@ fn write<'p>(
                         bare = other.bare || settled.reflowed;
                         listed = other.listed;
                         regions.clear();
+                        composed = None;
                         md.clone_from(&settled.text);
                         finish = Some((settled.text, last));
                     }
                 }
             }
-            if regions.is_empty() {
+            if regions.is_empty() && composed.is_none() {
                 let before = &out.doc.content[previous_byte..first_byte];
                 let mut tagged = false;
                 // The text that the tags hide is welcome, but not another order
@@ -2199,8 +2217,7 @@ fn write<'p>(
                         &mut boxes,
                     )?;
                 }
-            } else if let Some(mut parts) = composed {
-                fragments::join(&mut parts, &mut regions, sheet.as_ref(), cell_limit);
+            } else if let Some(parts) = composed {
                 if reflowed.last() != Some(&page) {
                     reflowed.push(page);
                 }

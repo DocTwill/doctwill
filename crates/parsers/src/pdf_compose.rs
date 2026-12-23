@@ -50,6 +50,14 @@ impl Part {
             _ => None,
         }
     }
+
+    /// The rows of a table that was painted without rules.
+    pub fn table(&self) -> Option<&[Vec<String>]> {
+        match &self.body {
+            Body::Table(rows, _) => Some(rows),
+            _ => None,
+        }
+    }
 }
 
 /// Addresses of a page, and the areas which lead to them.
