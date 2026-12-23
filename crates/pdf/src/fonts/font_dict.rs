@@ -513,6 +513,8 @@ pub struct FontInfo {
     pub(super) glyph_order: std::sync::OnceLock<Option<super::glyph_order::GlyphOrder>>,
     /// The signs of a Type 3 font that names its glyphs by their characters.
     signs_by_name: std::sync::OnceLock<HashMap<u8, String>>,
+    /// The letters that the font tells, by their pictures.
+    pub(super) pictures: std::sync::OnceLock<Option<super::letter_pictures::Pictures>>,
     /// The steps that the document has left to look at the forms of glyphs.
     pub(super) glyph_steps: super::Allowance,
     pub(super) type1_low_slots: u32,
@@ -2183,6 +2185,7 @@ impl FontInfo {
             drawn_glyphs,
             glyph_order: std::sync::OnceLock::new(),
             signs_by_name: std::sync::OnceLock::new(),
+            pictures: std::sync::OnceLock::new(),
             glyph_steps: doc.glyph_steps.clone(),
             tex_slots,
             standard_tt_gids: StandardTrueTypeGids::None,
@@ -5037,10 +5040,18 @@ impl FontInfo {
                 return cached.clone();
             }
         }
-        let result = self
-            .char_to_unicode_uncached(char_code, width)
-            .or_else(|| self.blank_for_width(char_code, width))
-            .or_else(|| self.text_by_order(char_code, width))
+        let result = match self.char_to_unicode_uncached(char_code, width) {
+            // A list can also tell that it knows no letter for a glyph.
+            Some(none) if none == "\u{fffd}" => {
+                self.text_by_picture(char_code, width).or(Some(none))
+            }
+            Some(text) => Some(text),
+            None => self
+                .blank_for_width(char_code, width)
+                .or_else(|| self.text_by_order(char_code, width))
+                .or_else(|| self.text_by_picture(char_code, width)),
+        };
+        let result = result
             .map(|s| normalize_cjk_radical_forms(&s))
             .map(one_hyphen)
             .map(|s| self.sign_drawn(char_code, s));
