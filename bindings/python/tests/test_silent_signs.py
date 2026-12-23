@@ -25,6 +25,11 @@ def doors(path):
     parts += [found.chunks, found.warnings, found.metadata, list(found.records())]
     for output in ("markdown", "html", "json", "text"):
         parts.append(doctwill.convert(path, to=output))
+    for mode in ("tables", "physical")[: 1 + (path.suffix == ".xlsx")]:
+        workflows = path.suffix == ".xlsx"
+        graph = doctwill.read_layout(path, sheet_mode=mode, include_workflows=workflows)
+        agent = doctwill.read_agent(path, sheet_mode=mode, include_workflows=workflows)
+        parts += [graph.to_dict(), graph.chunks(4000), agent.to_dict(), agent.chunks(4000)]
     return doc, found, json.dumps(parts, ensure_ascii=False, default=str)
 
 
