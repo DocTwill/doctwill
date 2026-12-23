@@ -201,6 +201,48 @@ def test_a_number_that_does_not_count_on_stays_in_its_text(tmp_path):
     assert blocks(tmp_path) == [" ".join(texts)]
 
 
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "below a table"])
+@pytest.mark.parametrize("runs", [1, 3])
+def test_leaders_between_words_part_the_signs_of_a_list(tmp_path, runs, below):
+    signs = [
+        ("U", "the tension of the net at the place of the works in the year of the test"),
+        ("Pr", "the power that the works have named for each of the wheels of the mill"),
+        ("n", "the number of the turns of the wheel in an hour of a day without a storm"),
+        ("Ld", "the length of the ditch from the pond of the mill to the wheel of the inn"),
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 760.0
+    canvas.setFont(FONT, SIZE)
+    lines = []
+    for sign, meaning in signs:
+        parts = [f"{sign} ", "." * (14 - 2 * len(sign)), f" {meaning}"]
+        lines.append("".join(parts))
+        x = LEFT
+        for part in ["".join(parts)] if runs == 1 else parts:
+            canvas.drawString(x, y, part)
+            x += canvas.stringWidth(part, FONT, SIZE)
+        y -= 13.2
+    canvas.save()
+    assert blocks(tmp_path)[below:] == lines
+
+
+def test_blanks_to_fill_in_do_not_part_a_text(tmp_path):
+    lines = [
+        "The owner of the mill, born in .................. in the year of .............., lends the wheel to",
+        "the owner of the inn, who lives in .................. and pays on the first day of each month",
+        "of the year the sum of .................. in coins to the owner of the mill or to the family of",
+        "the owner, as long as both of them live in the town of .................. or in one near to it.",
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    y = 760.0
+    for line in lines:
+        canvas.drawString(LEFT, y, line)
+        y -= 13.2
+    canvas.save()
+    assert blocks(tmp_path) == [" ".join(lines)]
+
+
 def test_lines_that_get_longer_fill_no_column(tmp_path):
     """Each of them is the widest of the lines above it."""
     items = [

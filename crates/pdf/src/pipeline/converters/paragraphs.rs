@@ -4,7 +4,7 @@
 //! step to a line is measured against the step of lines that surely go on, and a line that its
 //! writer has set in, or has not put on the line above although there was room, begins a
 //! paragraph also where all lines are equally far apart.
-use super::contents::leaders;
+use super::contents::{leaders, values};
 use super::is_cjk_char;
 use super::marks::is_note;
 use crate::layout::TextSpan;
@@ -30,6 +30,8 @@ const HANG: f32 = 6.;
 const INDENT: f32 = 3.;
 /// The letters that a label before an item can have.
 const LABEL: usize = 8;
+/// The letters of a sign that leaders part from what it stands for.
+const SIGN: usize = 4;
 /// The lines before and behind one in the order of reading that can be its neighbours in print.
 const REACH: usize = 400;
 /// The lines that go on in other letters where these say nothing about the end of a title.
@@ -120,6 +122,10 @@ struct Line {
     bare: (bool, bool),
     /// Whether leaders stand behind its last word, and a number behind them.
     leaders: (bool, bool),
+    /// How many rows of leaders stand between its words, and whether one stands behind a sign that it
+    /// begins with, as in "kV ........ kilovolt".
+    rows: usize,
+    sign: bool,
     /// Whether it begins with a middle dot of Japanese or Korean, and whether with a number that has
     /// a ring or brackets of its own.
     dot: bool,
@@ -289,6 +295,17 @@ fn numbered(text: &str) -> Option<(char, u32)> {
     (whole && digits > 0).then(|| Some((sign, rest[..digits].parse().ok()?)))?
 }
 
+/// How many rows of leaders stand between the words of a text, and the letters before the first one.
+fn rows(text: &str) -> (usize, Option<usize>) {
+    match text.find("....") {
+        Some(at) => (
+            values(text).count(),
+            Some(text[..at].trim().chars().count()),
+        ),
+        None => (0, None),
+    }
+}
+
 /// Whether a text has a comma or a stop behind a word. Those within a number are none.
 fn marks(text: &str) -> bool {
     let mark = |c| matches!(c, '.' | ',' | ':' | ';' | '!' | '?' | '،' | '؛' | '؟' | '۔');
@@ -352,6 +369,7 @@ impl Line {
             head.contains("://") || head.contains('@') || head.starts_with("www.")
         };
         let said = Said::of(text);
+        let (rows, before) = rows(text);
         Self {
             first,
             x0: run.x0,
@@ -377,6 +395,8 @@ impl Line {
             stops: said.stops,
             bare: (text.starts_with(|c| caseless(c) && !han(c)), said.bare),
             leaders: leaders(text, false),
+            rows,
+            sign: before.is_some_and(|letters| letters <= SIGN),
             dot: text.starts_with(DOTS),
             ring: text.starts_with(ring),
             signed: signed(text),
@@ -430,6 +450,8 @@ impl Line {
         if self.top - self.y <= 0.35 * self.em {
             self.top = self.y;
         }
+        let (rows, before) = rows(run.text);
+        self.sign |= before.is_some_and(|letters| self.count + letters <= SIGN);
         self.count += next.count;
         self.x0 = self.x0.min(run.x0);
         self.x1 = self.x1.max(run.x1);
@@ -446,6 +468,8 @@ impl Line {
         self.hyphen = next.hyphen;
         self.comma = next.comma;
         self.bold.1 = run.bold && (self.bold.1 || !self.lettered);
+        let value = self.leaders.0 && self.lettered && run.text.contains(char::is_alphanumeric);
+        self.rows += usize::from(value) + rows;
         self.lettered |= letters;
         self.cjk.1 = next.cjk.1;
         self.stops |= next.stops;
@@ -701,8 +725,13 @@ impl<'a> Column<'a> {
         let dot = b.dot && b.count > 2;
         // Within a sentence such a number names an item.
         let ring = b.ring && a.ended;
+        // Of two lines with one row of leaders between their words each is an entry, as in a list of
+        // signs. In a text the blanks to fill in stand anywhere, and before the number of a page
+        // the leaders can stand in the last line of an entry.
+        let one = |i: usize| (self.lines.get(i)).is_some_and(|l| l.rows == 1 && !l.leaders.1);
+        let led = one(i) && (!b.small || b.sign) && (one(i - 1) || one(i + 1));
         // A text that goes on in small letters behind a number does not end with the next one.
-        if a.leaders.1 && (!b.small || b.leaders.1) || back || dot || ring {
+        if a.leaders.1 && (!b.small || b.leaders.1) || back || dot || ring || led {
             return Turn::Entry;
         }
         let (sure, pitch) = (self.steps[i].is_some(), self.pitch(i, |l| l.alike(em)));
