@@ -287,6 +287,7 @@ def test_a_docx_file_whose_rows_leave_out_many_columns(tmp_path, n):
     rows = row((n // 2, "Berth"), (n - n // 2, "Boat"), (1, "Crew")) + row((1, "4 people"), left=n) * 1000
     file = tmp_path / "table.docx"
     file.write_bytes(word(f"<w:tbl>{rows}</w:tbl>{paragraph('End.')}"))
+    # On Linux `ru_maxrss` begins with the peak of the program that starts this one, which is pytest.
     read = (
         "import resource, sys, doctwill\n"
         "table = doctwill.load(sys.argv[1], include_table_cells=True, max_cells=2_000_000).tables[0]\n"
