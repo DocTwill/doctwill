@@ -238,6 +238,33 @@ pub(super) fn decode(page: u16, bytes: &[u8]) -> String {
     bytes.iter().map(safe).collect()
 }
 
+/// So many different words tell their code page. With half of them, one project of thirty would get
+/// letters of another one.
+const WORDS: usize = 16;
+
+/// Code page zero is the one of the computer that wrote the project. Its words say which it was, by
+/// the rule for text files that do not name one either.
+fn guessed(codes: &[(usize, Vec<u8>)]) -> Option<u16> {
+    let part = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
+    let lines = codes
+        .iter()
+        .flat_map(|(_, code)| code.split(|byte| *byte == b'\n'));
+    let (mut words, mut sample) = (HashSet::new(), vec![]);
+    for line in lines.filter(|line| !line.is_ascii()) {
+        sample.extend_from_slice(line);
+        sample.push(b'\n');
+        if words.len() < WORDS {
+            let all = line.split(|byte| !part(*byte));
+            words.extend(
+                all.filter(|word| !word.is_ascii())
+                    .map(<[u8]>::to_ascii_lowercase),
+            );
+        }
+    }
+    (words.len() >= WORDS)
+        .then(|| codepage::from_encoding(crate::route::guess_encoding(&sample)))?
+}
+
 pub(super) fn read(bytes: Vec<u8>) -> Option<Project> {
     read_in(&bytes, "")
 }
@@ -271,6 +298,7 @@ fn read_in(bytes: &[u8], prefix: &str) -> Option<Project> {
     let mut page = None;
     let mut count = None;
     let mut modules = Vec::new();
+    let mut unsure = Vec::new();
     let mut seen = HashSet::new();
     let (mut name, mut part, mut offset, mut standard) = (None, None, None, None);
     while !data.is_empty() {
@@ -296,6 +324,9 @@ fn read_in(bytes: &[u8], prefix: &str) -> Option<Project> {
                     return None;
                 }
                 left = left.checked_sub(code.len())?;
+                if page == Some(0) && !raw.is_ascii() {
+                    unsure.push((modules.len(), raw));
+                }
                 modules.push(Module {
                     form: file.is_storage(format!("{prefix}{name}")),
                     name,
@@ -309,6 +340,12 @@ fn read_in(bytes: &[u8], prefix: &str) -> Option<Project> {
     }
     if modules.len() != count? || modules.is_empty() {
         return None;
+    }
+    if let Some(found) = guessed(&unsure) {
+        page = Some(found);
+        for (at, raw) in unsure {
+            modules[at].code = decode(found, &raw);
+        }
     }
     modules.sort_by(|a, b| a.name.cmp(&b.name));
     let mut text = vec![];

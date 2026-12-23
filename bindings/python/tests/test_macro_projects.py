@@ -117,6 +117,47 @@ def test_an_unknown_code_page_keeps_what_is_safe(tmp_path):
     assert "writes to Data!B2" in told["Module1.Second"] and "�" not in text
 
 
+GERMAN = (
+    "Größe Übersicht Änderung geändert ausgewählt möchten prüfen Gültigkeit löschen zurück Menü Währung "
+    "können ungültig Beträge Schlüssel ausfüllen nächste"
+)
+POLISH = (
+    "użytkownik błąd zakończone proszę dzień miesiąc ilość wartość są można usunąć złożone część główna "
+    "śrubka źródło książka łącznie"
+)
+RUSSIAN = (
+    "ошибка файл найден выберите значение лист данные сохранить отчет сумма дата строка готово нет год "
+    "месяц цена"
+)
+JAPANESE = "シート データ 入力 エラー 日付 保存 ファイル 選択 実行 完了 単価 数量 計算 確認 削除 合計 品名"
+
+
+@pytest.mark.parametrize(
+    "codec, words",
+    [("cp1252", GERMAN), ("cp1250", POLISH), ("cp1251", RUSSIAN), ("cp932", JAPANESE), ("utf-8", POLISH)],
+)
+def test_the_words_of_a_project_tell_the_code_page_that_it_does_not_name(tmp_path, codec, words):
+    # Code page 0 is the one of the computer that wrote the project.
+    path = tmp_path / "none.xlsm"
+    words = [*words.split(), "Übung" if codec == "cp1252" else "Plan"]
+    code = "".join(CODE.format(name=f"Step{i}", word=word) for i, word in enumerate(words))
+    code += f"Sub {words[0]}()\r\nEnd Sub\r\n"
+    path.write_bytes(macro_book(project(("Module1", code), page=0, codec=codec)))
+    told, text = macros(path)
+    for i, word in enumerate(words):
+        assert f"“{word}”" in told[f"Module1.Step{i}"] and word in text
+    assert f"Module1.{words[0]}" in told
+
+
+def test_few_words_do_not_tell_a_code_page(tmp_path):
+    path = tmp_path / "few.xlsm"
+    code = CODE.format(name="First", word="Cena") + CODE.format(name="Second", word="Příjem")
+    path.write_bytes(macro_book(project(("Module1", code), page=0, codec="cp1250")))
+    told, text = macros(path)
+    assert "“Cena”" in told["Module1.First"]
+    assert "writes to Data!B2" in told["Module1.Second"] and "jem" not in text
+
+
 def test_a_container_whose_names_stand_in_another_order(tmp_path):
     # Shorter names come first in a compound file. Some programs put capital letters first.
     path = tmp_path / "order.xlsm"
