@@ -48,6 +48,8 @@ mod compose;
 mod contents;
 #[path = "pdf_covers.rs"]
 mod covers;
+#[path = "pdf_crowded.rs"]
+mod crowded;
 #[path = "pdf_entire.rs"]
 mod entire;
 #[path = "pdf_entries.rs"]
@@ -585,7 +587,8 @@ fn page_text(
     let md = settled.as_deref().unwrap_or(md);
     let mut positions = Positions::new(spans, key);
     desk.headings(md);
-    let tables = (paint_rows, &mut merged, &known);
+    let printed = crowded::Printed::of(spans);
+    let tables = (paint_rows, &mut merged, &known, &printed);
     paragraphs(out, &mut positions, md, tables, place, desk, boxes)
 }
 
@@ -631,7 +634,12 @@ fn paragraphs(
     out: &mut Builder,
     positions: &mut Positions,
     md: &str,
-    (paint_rows, merged, known): (bool, &mut merged::Tables, &gaps::Page),
+    (paint_rows, merged, known, printed): (
+        bool,
+        &mut merged::Tables,
+        &gaps::Page,
+        &crowded::Printed,
+    ),
     (page, height): (usize, f32),
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
@@ -716,7 +724,11 @@ fn paragraphs(
             for line in lines {
                 out.block(&line, Kind::Text, Source::Page { page }, None)?;
             }
-        } else if kind != Kind::Table || !merged.draw(out, paragraph, page)? {
+        } else if kind != Kind::Table || !merged.draw(out, paragraph, page, printed)? {
+            let parted = (kind == Kind::Table)
+                .then(|| printed.text(paragraph))
+                .flatten();
+            let paragraph = parted.as_deref().unwrap_or(paragraph);
             let titled = (kind == Kind::Table)
                 .then(|| titled::split(paragraph))
                 .flatten();
@@ -762,6 +774,7 @@ fn outside_page(
     let pages = || pages;
     let known = gaps::Page::new(&view, &pages, drawn).placed(&spans);
     let mut positions = Positions::new(&spans, clean_key);
+    let printed = crowded::Printed::of(&spans);
     let mut regions: Vec<_> = regions.into_iter().map(Some).collect();
     for piece in pieces {
         let first = out.doc.blocks.len();
@@ -769,7 +782,7 @@ fn outside_page(
             Piece::Text(text) => {
                 let settled = apart::settle(&text, &known);
                 let text = settled.as_deref().unwrap_or(&text);
-                let (tables, place) = ((false, &mut merged, &known), (page, height));
+                let (tables, place) = ((false, &mut merged, &known, &printed), (page, height));
                 paragraphs(out, &mut positions, text, tables, place, desk, boxes)?;
                 for block in &out.doc.blocks[first..] {
                     tracker.text(&out.doc.content[block.start..block.end]);
@@ -2267,6 +2280,10 @@ fn write<'p>(
                     }
                 }
             }
+            let printed = crowded::Printed::of(&spans);
+            for region in &mut regions {
+                printed.drawn(&mut region.fields, &mut region.merges);
+            }
             if regions.is_empty() && composed.is_none() {
                 let before = &out.doc.content[previous_byte..first_byte];
                 let mut tagged = false;
@@ -2317,6 +2334,7 @@ fn write<'p>(
                 let mut merged = merged::Tables::of(pdf, i).with(shapes);
                 if let Some(mut parts) = painted {
                     merged.give(&mut parts);
+                    printed.parts(&mut parts);
                     painted_page(
                         out,
                         parts,
@@ -2349,7 +2367,8 @@ fn write<'p>(
                         &mut boxes,
                     )?;
                 }
-            } else if let Some(parts) = composed {
+            } else if let Some(mut parts) = composed {
+                printed.parts(&mut parts);
                 if reflowed.last() != Some(&page) {
                     reflowed.push(page);
                 }

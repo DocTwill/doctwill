@@ -126,7 +126,7 @@ fn ink(c: char) -> bool {
 // and shift the text up to the next match, and a short run can be found in
 // another column. The character before a merged run can be as wide as the gap:
 // it counts as a common letter then, or as the square of a Chinese character.
-fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Rc<[(f32, f32)]>> {
+pub(crate) fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Rc<[(f32, f32)]>> {
     let n = span.char_x_offsets.len();
     if n == 0
         || span.rotation_degrees != 0.
@@ -221,7 +221,7 @@ pub(crate) fn words(span: &TextSpan) -> Option<Vec<(f32, f32)>> {
 
 /// The size of the letters. A tiny sign can be joined with the large letters behind it, and the box has
 /// the height of the larger ones.
-fn size(span: &TextSpan) -> f32 {
+pub(crate) fn size(span: &TextSpan) -> f32 {
     let (size, height) = (span.font_size.abs(), span.bbox.height);
     let joined = height > 2. * size && span.rotation_degrees == 0.;
     (if joined { height } else { size }).clamp(1., 200.)
