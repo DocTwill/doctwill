@@ -7,6 +7,7 @@ use super::{
     office::sheet_title,
     room::{self, End, Gauge, Lost, Merged},
     services::Session,
+    sheet_links::Links,
     unseen::{Unseen, secret},
     usual_cells::{Next, Sheets},
     visibility::{Hidden, WorksheetIndex, worksheets},
@@ -534,6 +535,12 @@ fn read(
         let cells = usual.cells(&mut book, name, hidden)?;
         let look = || self::sides(cells.styles());
         hidden.frames.look(|| sides.get_or_init(look).clone());
+        // The passages of a workbook have the words of a link alone.
+        let linked = session.book.is_none();
+        let mut places = match linked {
+            true => Links::read(&hidden.rest, &hidden.relations),
+            false => Links::default(),
+        };
         let mut last = None;
         let mut inputs = super::spreadsheet_links::RowInputs::default();
         let mut shared = Shared::default();
@@ -584,6 +591,8 @@ fn read(
                 if let Some(f) = formula.as_ref() {
                     if !shows {
                         empty_text.insert((r, c));
+                    } else if linked {
+                        places.formula((r, c), f);
                     }
                     if let Some(book) = &mut session.book {
                         book.formula((r, c), f, array, template.unwrap_or(0));
@@ -695,7 +704,11 @@ fn read(
         remaining = bands
             .iter()
             .fold(remaining, |n, b| n.saturating_sub(b.area()));
+        for (&from, &to) in &moved {
+            places.follow(from, to);
+        }
         let mut found = Found {
+            links: places,
             name,
             hidden,
             open,
@@ -885,6 +898,8 @@ fn read(
 /// What the first reading of a sheet tells the second one, which writes its tables.
 struct Found<'a> {
     name: &'a str,
+    /// The links on its cells
+    links: Links,
     hidden: &'a Hidden,
     /// Cells without a stored result, each with its formula.
     open: HashMap<(u32, u32), String>,
@@ -1013,15 +1028,16 @@ impl Found<'_> {
                                     }
                                 }
                                 None => {
-                                    let Some(rest) = room.checked_sub(text.len()) else {
-                                        return Ok(Err(gauge.full(r)));
-                                    };
-                                    room = rest;
                                     let look = styles.get(*style);
                                     let stored = value.filter(|_| out.include_table_cells);
                                     let stored = stored.and_then(|value| {
                                         display::stored(value, look, opts, &text)
                                     });
+                                    let text = self.links.on((r, c), text);
+                                    let Some(rest) = room.checked_sub(text.len()) else {
+                                        return Ok(Err(gauge.full(r)));
+                                    };
+                                    room = rest;
                                     values.push((c, text, stored));
                                 }
                             }

@@ -562,6 +562,9 @@ fn blip(entry: &[u8]) -> Option<Blip<'_>> {
     })
 }
 
+/// Excel writes at most 65,530 links for a sheet.
+const LINKS: usize = 1 << 16;
+
 /// What a sheet shows, as far as its records say it.
 #[derive(Default)]
 pub(super) struct Shown {
@@ -594,6 +597,8 @@ pub(super) struct Shown {
     objects: Vec<Object>,
     /// What somebody wrote about cells.
     pub notes: Vec<Note>,
+    /// The links on cells. No sound sheet has more of them than this many ([`LINKS`]).
+    pub links: Vec<super::xls_book::Link>,
     /// Where the records of the sheet begin, and what kind of sheet they say it is.
     pub start: usize,
     pub kind: Option<u16>,
@@ -814,6 +819,10 @@ impl Shown {
                                 .map(|(&font, &fmt)| (u16::from(font), u16::from(fmt))),
                         );
                     }
+                }
+                // HLINK (MS-XLS 2.4.140)
+                0x01b8 if biff == Biff::Unicode && sheet.links.len() < LINKS => {
+                    sheet.links.extend(super::xls_book::link(data));
                 }
                 // CODENAME (BIFF8)
                 0x01ba if biff == Biff::Unicode => {

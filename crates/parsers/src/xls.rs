@@ -14,6 +14,7 @@ use super::{
     display::{self, Style},
     merged_start::{Moved, put_back, uncover},
     room::{self, Budget, End, Gauge},
+    sheet_links::Links,
     unseen::Unseen,
     visibility::left_out,
     xls_book::plots::Plots,
@@ -217,6 +218,20 @@ fn table(
 ) -> Result<()> {
     let mut spans = bands::apart(out, name, merges(sheet));
     let moved = uncover(&mut spans, shown);
+    let mut links = Links::default();
+    for link in &shown.links {
+        let [top, bottom, left, right] = link.area;
+        let area = Dimensions {
+            start: (top, left),
+            end: (bottom, right),
+        };
+        if let Some(address) = link.outside().filter(|_| top <= bottom && left <= right) {
+            links.add(area, &address);
+        }
+    }
+    for (&from, &to) in &moved {
+        links.follow(from, to);
+    }
     let copy;
     let (sheet, below) = match moved.is_empty() {
         true => (sheet, Vec::new()),
@@ -303,7 +318,8 @@ fn table(
                 unseen.under(first);
             }
         }
-        written(out, looks, sheet, name, shown, &bands, unseen, behind)
+        let written = (looks, sheet, &links);
+        self::written(out, written, name, shown, &bands, unseen, behind)
     })?;
     if let Some(end) = end {
         budget.cells = before + held;
@@ -320,8 +336,7 @@ fn table(
 #[allow(clippy::too_many_arguments)]
 fn written(
     out: &mut Builder,
-    looks: &Looks,
-    sheet: &Sheet,
+    (looks, sheet, links): (&Looks, &Sheet, &Links),
     name: &str,
     shown: &Shown,
     bands: &[Band],
@@ -346,6 +361,7 @@ fn written(
                 let Some((text, stored)) = looks.text(&mut unseen, sheet, at, value, cells) else {
                     continue;
                 };
+                let text = links.on((r, c as u32), text);
                 let Some(rest) = room.checked_sub(text.len()) else {
                     return Ok(Err(gauge.full(r)));
                 };

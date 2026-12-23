@@ -1369,8 +1369,9 @@ impl<'a> Styles<'a> {
         lines: &mut Vec<String>,
         aside: &mut Vec<Element<'a>>,
         depth: usize,
+        links: bool,
     ) -> Result<()> {
-        self.placed_lines(node, None, lines, aside, depth, false)
+        self.placed_lines(node, None, lines, aside, depth, links)
     }
 
     /// The lines of a table in a cell if it is a small list, and the pictures and notes in it.
@@ -2614,7 +2615,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
         let (mut lines, mut aside) = (Vec::new(), Vec::new());
         for child in node.children().filter(|n| n.is_element()) {
             self.styles
-                .lines(child, &mut lines, &mut aside, depth + 1)?;
+                .lines(child, &mut lines, &mut aside, depth + 1, false)?;
         }
         let text = lines.join("\n\n");
         if !text.trim().is_empty() {
