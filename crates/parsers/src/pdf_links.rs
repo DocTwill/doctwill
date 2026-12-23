@@ -53,7 +53,7 @@ impl Annotations {
 }
 
 /// A reading as the page shows it: its links without their addresses.
-pub(super) fn shown(md: &str) -> Cow<'_, str> {
+pub fn shown(md: &str) -> Cow<'_, str> {
     if md.contains("](") {
         LINK.replace_all(md, "$1")
     } else {
@@ -63,6 +63,9 @@ pub(super) fn shown(md: &str) -> Cow<'_, str> {
 
 /// A reading without the addresses of its links, and these addresses.
 pub(super) fn apart(md: &str) -> (Cow<'_, str>, HashSet<&str>) {
+    if !md.contains("](") {
+        return (Cow::Borrowed(md), HashSet::new());
+    }
     let addresses = LINK.captures_iter(md).filter_map(|m| m.get(2));
     let addresses = addresses.map(|address| address.as_str()).collect();
     (shown(md), addresses)
@@ -74,6 +77,8 @@ pub(super) fn apart(md: &str) -> (Cow<'_, str>, HashSet<&str>) {
 /// side by side, with at most a space or a line break between them, become
 /// one; a link without words adds none.
 pub(super) fn joined(md: &str) -> Option<String> {
+    // One link alone has none beside it.
+    md.match_indices("](").nth(1)?;
     let mut out = String::new();
     // The end of the last link, its address, and whether it has no words.
     let (mut at, mut last): (usize, Option<(usize, &str, bool)>) = (0, None);

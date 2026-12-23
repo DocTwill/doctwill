@@ -6,9 +6,10 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 /// PDF object representation.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq)]
 pub enum Object {
     /// Null object
+    #[default]
     Null,
     /// Boolean value
     Boolean(bool),

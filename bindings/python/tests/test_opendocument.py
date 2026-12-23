@@ -486,7 +486,7 @@ def test_cells_under_a_merge_may_be_left_out():
         row(cell("a", number_columns_spanned=2, number_rows_spanned=2), "b"), row("c"), row("d", "e", "f")
     )
     doc = load("odt", short)
-    assert '<th rowspan="2" colspan="2">a</th><th>b</th>' in doc.content
+    assert '<td rowspan="2" colspan="2">a</td><td>b</td>' in doc.content
     assert doc.content == load("odt", complete).content
 
 
@@ -970,7 +970,7 @@ def test_ods_consolidation_and_blank_runs_do_not_take_the_tree_budget():
 
     ranges = "&apos;Table A&apos;.B3:B4 " * 200_000
     setting = f'<table:consolidation table:source-cell-range-addresses="{ranges}"/>'
-    # Packed once: a second package can have another time in it, and so another hash.
+    # Packed once: an archive holds the time, and with it another hash.
     data = packaged(setting)
     doc = doctwill.load_bytes("range.ods", data)
     assert "There" in doc.content and "Last" in doc.content
