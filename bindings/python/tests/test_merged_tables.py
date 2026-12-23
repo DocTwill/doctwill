@@ -187,6 +187,9 @@ def test_nested_word_grid_keeps_parent_cell(tmp_path):
     assert len(d.tables) == 2 and d.content.count("Revenue") == 1
     assert d.tables[1]["parent_cell"] == {"table_index": 0, "row": 2, "column": 2}
     assert d.tables[1]["cells"][0] == {"row": 1, "column": 1, "rowspan": 2, "colspan": 2, "text": "Revenue"}
+    assert re.search(
+        r'<td>Figures\n<table>\n<tr><t. rowspan="2" colspan="2">Revenue<', doctwill.convert(path, to="html")
+    )
 
 
 def test_empty_worksheet_ranges_are_metadata_only(tmp_path):

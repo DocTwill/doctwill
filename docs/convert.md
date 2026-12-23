@@ -65,7 +65,7 @@ Raised and lowered text has tags in Markdown, HTML and XML and in passages: `10<
 
 Text that is crossed out is `<del>` in HTML and XML. In Markdown, passages and plain text it is `~~40~~ 35`, because without the signs both prices would read as valid.
 
-XML turns on workbook formulas. JSON also turns on structured table cells and workflow facts. Plain text, HTML and XML render the Markdown's words in order, removing layout marks such as heading hashes and table pipes. Plain text writes raised and lowered text as `10³`, `CO₂` or `56^(a)`. Plain text displays `A & B`. HTML and XML escape it in their markup. Links, code languages and ordered-list numbers can be represented in HTML and XML attributes. Plain text writes a link target after its label, as in `text (https://...)`, when the label does not already show it. Adjacent links to one target name it once.
+XML turns on workbook formulas. JSON also turns on structured table cells and workflow facts. Plain text, HTML and XML render the Markdown's words in order, removing layout marks such as heading hashes and table pipes. HTML and XML put a table that stands in a cell of another one into that cell. Markdown and plain text give it behind the table around it. Plain text writes raised and lowered text as `10³`, `CO₂` or `56^(a)`. Plain text displays `A & B`. HTML and XML escape it in their markup. Links, code languages and ordered-list numbers can be represented in HTML and XML attributes. Plain text writes a link target after its label, as in `text (https://...)`, when the label does not already show it. Adjacent links to one target name it once.
 
 ## Chunks
 
@@ -217,7 +217,7 @@ This abridged example uses a separate [test workbook](../bindings/python/tests/t
 | `item` | `number` | Entry text, then nested lists |
 | `table` | `columns`, `range`; `entity`, `layer`, `handle` for a drawing table | `row` elements |
 | `row` | `number` (sheet or file row), `header` for a row that names the columns and for a title right above it | `cell` elements |
-| `cell` | `column`, `address`, `rowspan`, `colspan`, `formula` | Cell text. A position that a span covers has no cell. |
+| `cell` | `column`, `address`, `rowspan`, `colspan`, `formula` | Cell text, then the tables in the cell, each below its caption. A position that a span covers has no cell. |
 | `pre` | `language`, `line` | Code or a data record, verbatim |
 | `figure` | `width`, `height`, `src`, `title` | A picture's placeholder or alternative text, or nothing for a picture that is not read and that nobody described |
 | `strong`, `em`, `del`, `code`, `link` (`href`, `title`), `sup`, `sub`, `br` | | Inline marks |

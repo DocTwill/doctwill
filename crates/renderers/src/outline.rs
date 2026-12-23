@@ -1,15 +1,16 @@
 //! The blocks of a document read back into places and items for the HTML, XML
 //! and text writers. The Markdown stays the one rendering of record: this only
-//! reads what it says, so every output shows the same words in the same order.
+//! reads what it says, so every output shows the same words in the same order. Only a table in a cell
+//! of another one stands behind that one in Markdown, and in its cell in HTML and XML.
 use crate::definitions::Definitions;
 use crate::inline::{self, Marks, Span};
 use doctwill_core::{
-    Block, Document, Format, Kind, Result, Source, Table, comments::Comments, plain::described,
-    scripts,
+    Block, Document, Format, Kind, Result, Source, comments::Comments, plain::described, scripts,
 };
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// The page, sheet, slide or drawing layout a block belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +152,12 @@ pub struct Cell<'a> {
     pub address: Option<String>,
     pub formula: Option<&'a str>,
     pub spans: Vec<Span<'a>>,
+    /// The tables that stand in it, each below its caption.
+    pub items: Vec<Item<'a>>,
 }
+
+/// Tables stand in cells of each other down to this depth. The writers call themselves for each step.
+const DEEPEST: usize = 32;
 
 /// The items of one place, in reading order.
 pub struct Part<'a> {
@@ -181,8 +187,13 @@ pub fn marks(format: Format) -> Marks {
     }
 }
 
-/// Read the document place by place and hand each place to `emit`.
-pub fn walk<'a>(doc: &'a Document, mut emit: impl FnMut(Part<'a>) -> Result<()>) -> Result<()> {
+/// Read the document place by place and hand each place to `emit`. With `inside`, a table in a cell of
+/// another one stands in that cell.
+pub fn walk<'a>(
+    doc: &'a Document,
+    inside: bool,
+    mut emit: impl FnMut(Part<'a>) -> Result<()>,
+) -> Result<()> {
     let mut walker = Walker::new(doc);
     let mut starts: Vec<(usize, usize)> = doc
         .tables
@@ -197,12 +208,16 @@ pub fn walk<'a>(doc: &'a Document, mut emit: impl FnMut(Part<'a>) -> Result<()>)
         if next_table < starts.len() && starts[next_table].0 <= i {
             // A table and any table that begins inside it, each in full.
             let mut end = i;
-            while next_table < starts.len() && starts[next_table].0 <= end.max(i) {
-                let table = &doc.tables[starts[next_table].1];
-                walker.table(table, &mut emit)?;
-                end = end.max(table.end_block);
+            while let Some(&(start, number)) = starts.get(next_table) {
+                let above = end.max(i)..start;
+                if !above.is_empty() && !(inside && walker.captioned(above.clone(), number)) {
+                    break;
+                }
+                walker.table(number, above, inside, &mut emit)?;
+                end = end.max(doc.tables[number].end_block);
                 next_table += 1;
             }
+            walker.close_tables();
             i = end.max(i + 1);
             continue;
         }
@@ -223,6 +238,8 @@ struct Walker<'a> {
     /// Lines of a pipe table being read, and whether a table block wrote them.
     pipes: Vec<(usize, usize, Option<usize>)>,
     pipes_are_table: bool,
+    /// The last table of the text and those in its cells, in their order.
+    tables: Vec<Inner<'a>>,
     code: Option<(usize, usize)>,
     /// The page on which a row of backticks began code that has not ended.
     fenced: Option<usize>,
@@ -240,6 +257,16 @@ struct Run<'a> {
     start: usize,
     end: usize,
     object: Option<Object<'a>>,
+}
+
+struct Inner<'a> {
+    /// Its place in `Document.tables`.
+    number: usize,
+    captions: Vec<Item<'a>>,
+    grid: Grid<'a>,
+    /// The place of the table around it in `Walker::tables`, and its row and cell there.
+    cell: Option<[usize; 3]>,
+    depth: usize,
 }
 
 struct Level<'a> {
@@ -275,6 +302,7 @@ impl<'a> Walker<'a> {
             lists: Vec::new(),
             pipes: Vec::new(),
             pipes_are_table: false,
+            tables: Vec::new(),
             code: None,
             fenced: None,
             last: usize::MAX,
@@ -800,6 +828,7 @@ impl<'a> Walker<'a> {
                     address: None,
                     formula: None,
                     spans: self.cell(pipe_text(raw, self.marks)),
+                    items: Vec::new(),
                 })
                 .collect();
             rows.push(Row {
@@ -816,28 +845,95 @@ impl<'a> Walker<'a> {
         }));
     }
 
-    /// A table recorded in `Document.tables`, read from its row blocks.
-    fn table(
-        &mut self,
-        table: &'a Table,
-        emit: &mut impl FnMut(Part<'a>) -> Result<()>,
-    ) -> Result<()> {
+    /// Where a table stands, and the picture that it was read from.
+    fn stands(&self, number: usize) -> (Place<'a>, Option<usize>) {
         let doc = self.doc;
-        let end = table.end_block.min(doc.blocks.len());
-        let start = table.start_block.min(end);
-        let blocks = &doc.blocks[start..end];
+        let table = &doc.tables[number];
+        let blocks = table.start_block..table.end_block;
+        let first = doc.blocks.get(blocks.start).filter(|_| !blocks.is_empty());
         let place = match &table.source {
             Source::Document
             | Source::Element { .. }
             | Source::Lines { .. }
-            | Source::Row { .. } => blocks
-                .first()
-                .map_or(Place::Document, |b| Place::of(&b.source)),
+            | Source::Row { .. } => first.map_or(Place::Document, |b| Place::of(&b.source)),
             source => Place::of(source),
         };
-        self.enter(place, emit)?;
-        self.close();
-        self.read_from(blocks.first().and_then(|b| b.reading));
+        (place, first.and_then(|b| b.reading))
+    }
+
+    /// The cell around a table that follows the one of this cell or the last one in its cells: the place
+    /// of its table in `tables`, its row and itself, and how deep the table in it stands.
+    fn around(&self, number: usize) -> Option<([usize; 3], usize)> {
+        let cell = self.doc.tables[number].parent_cell.as_ref()?;
+        let before = self.tables.last()?.number < number;
+        let at = (self.tables).binary_search_by_key(&cell.table_index, |table| table.number);
+        let at = at.ok().filter(|_| before)?;
+        let around = &self.tables[at];
+        let row = cell.row.checked_sub(1)?;
+        let cells = &around.grid.rows.get(row)?.cells;
+        let place = cells.binary_search_by_key(&cell.column, |cell| cell.column);
+        let (place, depth) = (place.ok()?, around.depth + 1);
+        let here = self.stands(number) == (self.place, self.reading);
+        (here && depth <= DEEPEST).then_some(([at, row, place], depth))
+    }
+
+    /// Whether these blocks behind a table are the caption of the next one, which stands in a cell.
+    fn captioned(&self, blocks: Range<usize>, number: usize) -> bool {
+        let here = |block: &Block| {
+            block.kind == Kind::Caption
+                && (Place::of(&block.source), block.reading) == (self.place, self.reading)
+        };
+        self.doc.blocks[blocks].iter().all(here) && self.around(number).is_some()
+    }
+
+    /// Puts the tables in cells into their cells, and the one around them into the text.
+    fn close_tables(&mut self) {
+        let inner = self.tables.len() > 1;
+        // A table stands behind the one around it, so nothing is missing in the last one.
+        while let Some(mut table) = self.tables.pop() {
+            if inner {
+                let cells = table.grid.rows.iter_mut().flat_map(|row| &mut row.cells);
+                cells.for_each(|cell| cell.items.reverse());
+            }
+            let grid = Item::Table(table.grid);
+            match table.cell {
+                Some([at, row, cell]) => {
+                    let cell = &mut self.tables[at].grid.rows[row].cells[cell];
+                    cell.items.push(grid);
+                    cell.items.extend(table.captions.into_iter().rev());
+                }
+                None => self.items.push(grid),
+            }
+        }
+    }
+
+    /// A table recorded in `Document.tables`, read from its row blocks. The blocks `above` are the caption
+    /// of one that stands in a cell.
+    fn table(
+        &mut self,
+        number: usize,
+        above: Range<usize>,
+        inside: bool,
+        emit: &mut impl FnMut(Part<'a>) -> Result<()>,
+    ) -> Result<()> {
+        let doc = self.doc;
+        let table = &doc.tables[number];
+        let end = table.end_block.min(doc.blocks.len());
+        let start = table.start_block.min(end);
+        let blocks = &doc.blocks[start..end];
+        let around = inside.then(|| self.around(number)).flatten();
+        let mut captions = Vec::new();
+        if around.is_some() {
+            let at = self.items.len();
+            above.into_iter().try_for_each(|b| self.block(b, emit))?;
+            captions = self.items.split_off(at);
+        } else {
+            let (place, reading) = self.stands(number);
+            self.close_tables();
+            self.enter(place, emit)?;
+            self.close();
+            self.read_from(reading);
+        }
         let sheet = match &table.source {
             Source::Sheet { sheet, .. } | Source::Cell { sheet, .. } => Some(sheet.as_str()),
             _ => None,
@@ -957,6 +1053,7 @@ impl<'a> Walker<'a> {
                         address,
                         formula,
                         spans,
+                        items: Vec::new(),
                     });
                 }
                 rows.push(Row {
@@ -966,12 +1063,20 @@ impl<'a> Walker<'a> {
                 });
             }
         }
-        self.items.push(Item::Table(Grid {
+        let grid = Grid {
             range: table.range.as_deref(),
             columns: table.columns,
             object: Object::of(&table.source),
             rows,
-        }));
+        };
+        let (cell, depth) = around.unzip();
+        self.tables.push(Inner {
+            number,
+            captions,
+            grid,
+            cell,
+            depth: depth.unwrap_or(0),
+        });
         self.last = blocks.last().map_or(self.last, |b| b.end);
         Ok(())
     }
