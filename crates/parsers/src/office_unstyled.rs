@@ -23,8 +23,8 @@ pub(super) struct Styled {
     plain: u32,
     /// The look of each level. Of several styles for one, that of most paragraphs.
     levels: HashMap<u8, Run>,
-    /// The reader of old files does not say how styles look.
-    known: bool,
+    /// The look of a level that is missing here is not known.
+    partial: bool,
 }
 
 impl Styled {
@@ -32,10 +32,7 @@ impl Styled {
         let head = |element: &Element| matches!(element, Element::Heading(_));
         let mut elements = sections.iter().flat_map(|section| &section.elements);
         let Some(sheet) = doc.styles.as_ref().filter(|_| elements.any(head)) else {
-            return Self {
-                known: true,
-                ..Self::default()
-            };
+            return Self::default();
         };
         let mut uses = HashMap::<&str, usize, RandomState>::default();
         for block in &doc.body.elements {
@@ -69,11 +66,20 @@ impl Styled {
         };
         let levels = most.into_iter();
         Self {
-            known: true,
             plain: look(None).size,
             levels: levels
                 .map(|(level, (_, style))| (level, look(Some(style))))
                 .collect(),
+            partial: false,
+        }
+    }
+
+    /// The looks of an old file, whose runs state no size if it is that of the usual text.
+    pub(super) fn old(levels: HashMap<u8, Run>) -> Self {
+        Self {
+            plain: 0,
+            levels,
+            partial: true,
         }
     }
 
@@ -219,7 +225,7 @@ impl<'a> Reader<'a> {
             }
             Element::Heading(h) => {
                 line.centred = h.alignment == Some(ParagraphAlignment::Center);
-                line.unsure = !styled.known;
+                line.unsure = styled.partial && !styled.levels.contains_key(&h.level);
                 fill(&mut line, &h.content, |run| styled.run(h.level, run));
             }
             _ => {}

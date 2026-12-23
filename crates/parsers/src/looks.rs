@@ -207,7 +207,7 @@ pub(crate) enum Kind {
 }
 
 /// How a run of text looks.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Run {
     pub bold: bool,
     pub italic: bool,
@@ -232,7 +232,7 @@ pub(crate) struct Line<'a> {
     pub other: bool,
     /// Its style is the one for the title of a document.
     pub title: bool,
-    /// Nobody knows how its style looks, only what its letters say themselves.
+    /// The file does not say how its style looks, only how its letters do.
     pub unsure: bool,
     text: Cow<'a, str>,
     size: Most<u32>,
