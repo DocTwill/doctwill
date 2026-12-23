@@ -628,6 +628,35 @@ def test_names_end_where_their_merged_cells_end(tmp_path, rows, names, header, m
     assert of_merged(tmp_path, rows, marked) == (names, header)
 
 
+COUNT = ["", "(1)", "(2)", "(3)", "(4)"]
+KINDS = ["", "OLS", "IV", "OLS", "IV"]
+WAGES = ["", ("Log of wage", 2, 1), ("Hours of work", 2, 1)]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        [COUNT],
+        [["Variable", *COUNT[1:]]],
+        [["", "Model 1", "Model 2", "Model 3", "Model 4"]],
+        [COUNT, KINDS],
+        [WAGES, COUNT],
+        [WAGES, COUNT, KINDS],
+        [["", ("Dependent variable", 4, 1)], COUNT],
+    ],
+)
+@pytest.mark.parametrize("star", ["*", "†", "\u2217", "<sup>*</sup>"])
+def test_numbers_with_the_stars_of_a_test_are_values(tmp_path, names, star):
+    rows = [
+        ["Education", f"0.081{star}{star}", f"0.112{star}", "0.104", f"0.093{star}"],
+        ["", "(0.012)", "(0.031)", "(0.029)", "(0.041)"],
+        ["Experience", f"-0.022{star}", "0.019", f"-0.020{star}{star}", "0.018"],
+        ["", "(0.010)", "(0.011)", "(0.012)", "(0.013)"],
+        ["Observations", "1,204", "1,204", "988", "988"],
+    ]
+    assert of_merged(tmp_path, [*names, *rows])[1] == [*range(1, len(names) + 1)]
+
+
 def test_numbers_in_brackets_name_columns_only_if_they_count_them(tmp_path):
     def of(*numbers):
         rows = [["Harbours", *numbers], *([f"Berths {n}", f"{n}7", f"{n}2", f"{n}9"] for n in range(3, 9))]
