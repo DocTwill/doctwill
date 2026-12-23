@@ -590,7 +590,12 @@ impl<'a> Scene<'a> {
                 filled.push(at);
             }
             let file = self.file(package, shape);
-            pictures.push(Picture { id, share, file });
+            pictures.push(Picture {
+                id,
+                share,
+                file,
+                dark: false,
+            });
         }
         if !pictures.is_empty() {
             self.pictures.insert(self.part.clone(), pictures);

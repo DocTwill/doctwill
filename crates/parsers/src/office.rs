@@ -990,6 +990,7 @@ fn read(
             }
             let start = out.doc.blocks.len();
             let id = ids.next().copied().flatten();
+            session.dark = signs.dark(index, id);
             if slides
                 && !session.media()
                 && let Element::Image(image) = &item

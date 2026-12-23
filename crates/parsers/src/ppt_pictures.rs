@@ -40,10 +40,10 @@ const USER_EDIT_ATOM: u16 = 0x0FF5;
 const CURRENT_USER_ATOM: u16 = 0x0FF6;
 const ENCRYPTED: u32 = 0xF3D1_C4DF;
 const PERSIST_DIRECTORY_ATOM: u16 = 0x1772;
-const BSTORE: u16 = 0xF001;
+pub(crate) const BSTORE: u16 = 0xF001;
 pub(crate) const GROUP: u16 = 0xF003;
 pub(crate) const SHAPE: u16 = 0xF004;
-const FBSE: u16 = 0xF007;
+pub(crate) const FBSE: u16 = 0xF007;
 /// The records that hold a picture ([MS-ODRAW] 2.2.23).
 const PICTURES: [u16; 8] = [
     0xF01A, 0xF01B, 0xF01C, 0xF01D, 0xF01E, 0xF01F, 0xF029, 0xF02A,
@@ -69,9 +69,9 @@ const FILL: u16 = 0x0186;
 const FILL_TYPE: u16 = 0x0180;
 const PICTURE_FILLS: [u32; 2] = [2, 3];
 /// The flags of a fill: `fFilled`, and the bit that says it is set.
-const FILL_FLAGS: u16 = 0x01BF;
-const FILLED: u32 = 0x0000_0010;
-const USES_FILLED: u32 = 0x0010_0000;
+pub(crate) const FILL_FLAGS: u16 = 0x01BF;
+pub(crate) const FILLED: u32 = 0x0000_0010;
+pub(crate) const USES_FILLED: u32 = 0x0010_0000;
 /// The flags of a group or shape, and `fHidden` together with the bit that says it is set.
 pub(crate) const FLAGS: u16 = 0x03BF;
 pub(crate) const HIDDEN: u32 = 0x0002_0002;
@@ -79,10 +79,10 @@ const USES_HIDDEN: u32 = 0x0002_0000;
 /// `OfficeArtFSP.grfPersistent` bits 2 and 3 (`fPatriarch`, `fDeleted`, [MS-ODRAW] §2.2.40).
 pub(crate) const PATRIARCH: u8 = 0x04;
 /// `OfficeArtFSP.fBackground`, in its second byte: the shape is the background of its slide.
-const BACKGROUND: u8 = 0x04;
+pub(crate) const BACKGROUND: u8 = 0x04;
 /// What a slide shows of its master ([MS-PPT] 2.5.10 `slideFlags`): its shapes, its background.
 pub(crate) const MASTER_OBJECTS: u16 = 0x0001;
-const MASTER_BACKGROUND: u16 = 0x0004;
+pub(crate) const MASTER_BACKGROUND: u16 = 0x0004;
 /// The type of a shape that shows a picture in a rectangle ([MS-ODRAW] `msosptPictureFrame`).
 const PICTURE_FRAME: u16 = 75;
 const DELETED: u8 = 0x08;

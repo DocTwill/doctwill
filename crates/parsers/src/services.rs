@@ -779,6 +779,8 @@ pub(crate) struct Session<'a> {
     pub(crate) package: Option<crate::office::joined::Joined<bytes::Bytes>>,
     /// The metafiles whose text is not read because parts of it may be hidden.
     pub(crate) drawn_hidden: std::collections::HashSet<String>,
+    /// Whether the picture in hand surely stands on a dark ground.
+    pub(crate) dark: bool,
     /// Repairs of a package are behind this pass. It reads what there is.
     pub settled: bool,
 }
@@ -808,6 +810,7 @@ impl<'a> Session<'a> {
             cut: None,
             package: None,
             drawn_hidden: Default::default(),
+            dark: false,
             settled: false,
         }
     }
