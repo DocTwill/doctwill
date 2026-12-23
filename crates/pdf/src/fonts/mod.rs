@@ -26,6 +26,7 @@ mod glyph_forms;
 mod glyph_likeness;
 mod glyph_order;
 pub(crate) mod known_texts;
+mod letter_codes;
 mod letter_pictures;
 mod letter_size;
 mod outline_edges;

@@ -411,6 +411,7 @@ struct RawPage {
     drawings: Vec<Vec<TextSpan>>,
     glyphs: Option<Vec<TextChar>>,
     raised: Option<Scripts>,
+    figures: Vec<(usize, f32)>,
 }
 
 /// What a page gives before any reader looks at it.
@@ -439,6 +440,7 @@ struct PendingPage {
     drawings: Vec<Vec<TextSpan>>,
     glyphs: Option<PendingGlyphs>,
     raised: Option<Scripts>,
+    figures: Vec<(usize, f32)>,
 }
 
 impl PendingPage {
@@ -448,6 +450,7 @@ impl PendingPage {
             drawings: self.drawings,
             glyphs: self.glyphs.map(PendingGlyphs::into_chars),
             raised: self.raised,
+            figures: self.figures,
         }
     }
 }
@@ -593,6 +596,7 @@ impl PendingSpans {
             drawings,
             glyphs,
             raised,
+            figures,
         } = raw;
         if spans.is_empty() && drawings.is_empty() {
             return;
@@ -601,7 +605,8 @@ impl PendingSpans {
         // Allow for the hash bucket, slack in the index and allocator headers.
         let mut bytes = 4 * std::mem::size_of::<(usize, PendingPage)>()
             + spans.len() * std::mem::size_of::<TextSpan>()
-            + raised.as_ref().map_or(0, Scripts::bytes);
+            + raised.as_ref().map_or(0, Scripts::bytes)
+            + figures.capacity() * std::mem::size_of::<(usize, f32)>();
         for drawing in &drawings {
             bytes += drawing.capacity() * std::mem::size_of::<TextSpan>()
                 + 4 * std::mem::size_of::<Vec<TextSpan>>();
@@ -635,6 +640,7 @@ impl PendingSpans {
                 drawings,
                 glyphs,
                 raised,
+                figures,
             },
         );
     }
@@ -10975,7 +10981,7 @@ impl PdfDocument {
         if let Some(chars) = page.glyphs {
             self.cache_chars(page_index, chars);
         }
-        let spans = self.postprocess_spans(page_index, page.spans)?;
+        let spans = self.postprocess_spans(page_index, page.spans, &page.figures)?;
         let rest = PageRest {
             drawings: Arc::new(page.drawings),
             raised: page.raised.map(Arc::new),
@@ -11510,6 +11516,7 @@ impl PdfDocument {
         &self,
         page_index: usize,
         raw_spans: Vec<crate::layout::TextSpan>,
+        figures: &[(usize, f32)],
     ) -> Result<Vec<crate::layout::TextSpan>> {
         let mut spans = raw_spans;
 
@@ -11696,7 +11703,9 @@ impl PdfDocument {
         // ground truth keeps in ASCII; gating on token-internal
         // context keeps the desired cases without regressing the
         // affiliation-block pages.
-        Self::apply_super_sub_script_substitutions(&mut spans);
+        // On a page that is turned round, what stood above is below.
+        let figures = if half_turn { &[] } else { figures };
+        Self::apply_super_sub_script_substitutions(&mut spans, figures);
 
         // Resolve spacing accents while the actual positions and design
         // advances of the page's glyphs are available.
@@ -12132,7 +12141,13 @@ impl PdfDocument {
     /// or single-letter superscript callouts (e.g. footnote "a")
     /// fall through unchanged so the existing citation-handling
     /// path stays in control.
-    fn apply_super_sub_script_substitutions(spans: &mut [crate::layout::TextSpan]) {
+    ///
+    /// Modified by DocTwill: `figures` tells how far the runs that were put on
+    /// the line of their word were drawn above it, by number.
+    fn apply_super_sub_script_substitutions(
+        spans: &mut [crate::layout::TextSpan],
+        figures: &[(usize, f32)],
+    ) {
         fn super_for_char(c: char) -> Option<char> {
             Some(match c {
                 '0' => '\u{2070}',
@@ -12193,7 +12208,7 @@ impl PdfDocument {
         sorted_by_y
             .sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[a].bbox.y, spans[b].bbox.y));
         let band_anchor = Self::compute_band_anchors(spans, &sorted_by_y, LINE_BAND_PT);
-        // Spatial index: bucket spans by Y-band so `span_is_token_internal`
+        // Spatial index: bucket spans by Y-band so `rise_in_token`
         // queries only nearby spans instead of all of them (its same-line
         // neighbour scan was O(n) per candidate → O(n²) on dense pages).
         let y_index = Self::build_y_band_index(spans, LINE_BAND_PT);
@@ -12210,8 +12225,9 @@ impl PdfDocument {
             if !raised && !lowered {
                 continue;
             }
-            let map: fn(char) -> Option<char> = if raised { super_for_char } else { sub_for_char };
-            if spans[i].text.is_empty() || !spans[i].text.chars().all(|c| map(c).is_some()) {
+            if spans[i].text.is_empty()
+                || !spans[i].text.chars().all(|c| super_for_char(c).is_some())
+            {
                 continue;
             }
             // Leave a signed numeric exponent (scientific unit notation such as
@@ -12235,9 +12251,25 @@ impl PdfDocument {
             // runs keeps the chemistry / exponent cases that the
             // GT does want as Unicode (S², H₂O, k₁) and skips the
             // trailing footnote callouts.
-            if !Self::span_is_token_internal(spans, i, &y_index, LINE_BAND_PT) {
+            let Some(above) = Self::rise_in_token(spans, i, &y_index, LINE_BAND_PT) else {
                 continue;
-            }
+            };
+            // Modified by DocTwill: the largest letters within four points can
+            // be those of the column beside this one, or the pieces of a bracket
+            // around two lines. The word before the run tells its side.
+            let level = curr_fs * 0.05;
+            let above = match above.abs() > level {
+                true => above,
+                false => figures
+                    .binary_search_by_key(&spans[i].sequence, |(number, _)| *number)
+                    .map_or(0.0, |at| figures[at].1),
+            };
+            let map: fn(char) -> Option<char> = match above.abs() > level {
+                true if above > 0.0 => super_for_char,
+                true => sub_for_char,
+                // It stands on the line of that word.
+                false => continue,
+            };
             let substituted: String = spans[i].text.chars().map(|c| map(c).unwrap()).collect();
             spans[i].text = substituted;
         }
@@ -12339,12 +12371,14 @@ impl PdfDocument {
         (k - 2..=k + 2).flat_map(move |b| y_index.get(&b).into_iter().flatten().copied())
     }
 
-    fn span_is_token_internal(
+    /// Modified by DocTwill: how far it stands above the word before it, or
+    /// `None` without such neighbours.
+    fn rise_in_token(
         spans: &[crate::layout::TextSpan],
         i: usize,
         y_index: &HashMap<i32, Vec<usize>>,
         band: f32,
-    ) -> bool {
+    ) -> Option<f32> {
         let curr = &spans[i];
         let curr_y = curr.bbox.y;
         let curr_x = curr.bbox.x;
@@ -12356,7 +12390,7 @@ impl PdfDocument {
             .max(1.0);
         let neighbour_fs_min = body_fs * 0.85;
         let max_em = body_fs;
-        let mut has_left = false;
+        let mut left: Option<(f32, f32)> = None;
         let mut has_right = false;
         for j in Self::y_band_candidates(y_index, curr_y, band) {
             if j == i {
@@ -12384,7 +12418,10 @@ impl PdfDocument {
                     .next_back()
                     .is_some_and(|c| c.is_alphabetic())
             {
-                has_left = true;
+                let gap = dx_left.abs();
+                if left.is_none_or(|(least, _)| gap < least) {
+                    left = Some((gap, curr_y - s.bbox.y));
+                }
             }
             let dx_right = s.bbox.x - curr_right;
             if s.bbox.x > curr_x
@@ -12395,7 +12432,7 @@ impl PdfDocument {
                 has_right = true;
             }
         }
-        has_left && has_right
+        left.filter(|_| has_right).map(|(_, above)| above)
     }
 
     /// Return all extraction warnings accumulated since this document was opened.
@@ -16274,6 +16311,7 @@ impl PdfDocument {
                 glyphs,
                 drawings,
                 raised: extractor.take_raised(),
+                figures: extractor.take_figures(),
             },
             reusable,
         ))
@@ -21651,6 +21689,31 @@ pub(crate) mod tree_tests {
             let original = [mark, letter].map(|hex| u8::from_str_radix(hex, 16).unwrap() as char);
             assert_eq!(chars(&apart), String::from_iter(original), "{mark}");
             assert_eq!(chars(&joined), expected.to_string(), "{mark}");
+        }
+    }
+
+    /// Modified by DocTwill.
+    #[test]
+    fn a_small_figure_is_raised_or_lowered_by_the_word_before_it() {
+        let run = |x: f32, y: f32, size: f32, text: &str| {
+            format!("BT /F {size} Tf 1 0 0 1 {x} {y} Tm ({text}) Tj ET ")
+        };
+        for (rise, expected) in [(-1.5, "H₃C"), (0.0, "H3C"), (3.5, "H³C")] {
+            // The line of the column beside it is a little lower.
+            let data = run(40.0, 700.0, 10.0, "H")
+                + &run(45.0, 700.0 + rise, 7.0, "3")
+                + &run(48.5, 700.0, 10.0, "C")
+                + &run(300.0, 697.5, 10.0, "It holds for a year");
+            let pdf = from_objects(&[
+                "<</Type/Catalog/Pages 2 0 R>>".into(),
+                "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>".into(),
+                format!("<</Length {}>>\nstream\n{data}\nendstream", data.len()),
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 255/Widths[".to_owned() + &"500 ".repeat(224) + "]>>",
+            ]);
+            let spans = pdf.extract_spans(0).unwrap();
+            let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+            assert!(text.contains(expected), "{rise}: {text}");
         }
     }
 
