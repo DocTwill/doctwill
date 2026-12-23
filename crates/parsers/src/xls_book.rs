@@ -428,10 +428,21 @@ struct Cell {
 }
 
 /// A link on some cells: the first and last row and column, and where it leads.
-struct Link {
-    area: [u32; 4],
-    address: Option<String>,
+pub(super) struct Link {
+    pub area: [u32; 4],
+    pub address: Option<String>,
     place: Option<String>,
+}
+
+impl Link {
+    /// Where it leads outside of the workbook
+    pub fn outside(&self) -> Option<String> {
+        let address = self.address.as_ref()?;
+        Some(match &self.place {
+            Some(place) if !address.contains('#') => format!("{address}#{place}"),
+            _ => address.clone(),
+        })
+    }
 }
 
 /// A formula that belongs to an area of cells.
@@ -777,7 +788,7 @@ impl Globals {
 
 /// A link (MS-XLS 2.4.140 and MS-OSHARED 2.3.7.1): the text that it shows and the name of a window
 /// come first, then its address and the place inside the file.
-fn link(data: &[u8]) -> Option<Link> {
+pub(super) fn link(data: &[u8]) -> Option<Link> {
     /// Text up to its first zero.
     fn text(bytes: &[u8]) -> String {
         let units = bytes.as_chunks::<2>().0.iter();

@@ -7,8 +7,9 @@ use super::{
     turns::{Place, calm_places},
 };
 use doctwill_core::Result;
+use std::ops::Range;
 
-/// Files of Word 6 and 95 for Windows, and of the same versions for the Macintosh.
+/// Files of Word 6 and 95 for Windows, and of the Japanese, Korean and Chinese ones of these versions.
 pub(super) fn wrote(magic: u16) -> bool {
     matches!(magic, 0xa5dc | 0xa697..=0xa699)
 }
@@ -232,14 +233,7 @@ pub(super) fn expand(doc: &mut [u8]) -> bool {
     if !crate::office::fields::has_doc_keyword(doc) {
         return false;
     }
-    let width = width(doc);
-    let places = pieces(doc, |_| Props::default()).and_then(|pieces| {
-        let place = |(start, len, _): (usize, usize, Props)| {
-            Some(start..start.checked_add(len.checked_mul(width?)?)?)
-        };
-        pieces.into_iter().map(place).collect::<Option<Vec<_>>>()
-    });
-    let (Some(places), Some(width)) = (places, width) else {
+    let (Some(places), Some(width)) = (places(doc), width(doc)) else {
         return false;
     };
     let len = doc.len();
@@ -285,7 +279,18 @@ pub(super) fn calm(doc: &mut [u8]) -> Result<Vec<String>> {
     calm_places(doc, &[], places, shared, false)
 }
 
-/// Whether a file was written on a Macintosh, where some codes have values of another size.
+/// The places of the text in the stream.
+pub(super) fn places(doc: &[u8]) -> Option<Vec<Range<usize>>> {
+    let width = width(doc)?;
+    let place = |(start, len, _): (usize, usize, Props)| {
+        Some(start..start.checked_add(len.checked_mul(width)?)?)
+    };
+    let pieces = pieces(doc, |_| Props::default())?;
+    pieces.into_iter().map(place).collect()
+}
+
+/// Whether a file was written by one of the East Asian versions, where some codes, those of the fonts for each
+/// script, have values of another size. The shared reader takes their numbers for the ones of the Macintosh.
 fn macintosh(doc: &[u8]) -> Option<bool> {
     Some(matches!(word(doc, 0)?, 0xa697..=0xa699))
 }
