@@ -778,7 +778,7 @@ fn person(text: &str) -> bool {
 }
 
 /// Whether a word names a part of a text, as "Chapter" does.
-fn names_part(word: &str) -> bool {
+pub fn names_part(word: &str) -> bool {
     let word = word.to_lowercase();
     PARTS.split(' ').any(|name| name == word)
 }

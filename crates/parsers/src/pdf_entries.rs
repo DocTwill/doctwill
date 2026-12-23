@@ -1,15 +1,24 @@
-//! The titles of parts that stand between the entries of contents. Such a title is a heading where its
-//! part begins. In the contents it is a line, as the entries around it are.
+//! What stands between the entries of contents. The title of a part is a heading where its part begins.
+//! In the contents it is a line, as the entries around it are. A line that ends with a number between
+//! those of the entries around it is an entry as well.
 use super::{contents::Order, gaps};
+use crate::pdf_titles::names_part;
 use doctwill_core::{Document, Kind};
 use doctwill_pdf::pipeline::converters::{number, written};
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ops::{Range, RangeInclusive},
+};
 
 /// So many lines above an entry can be the titles of its part, of its chapter and of its section.
 const TITLES: usize = 3;
+/// So many lines between two entries can be entries too.
+const LINES: usize = 8;
+/// The most letters of such a line, in bytes.
+const LINE: usize = 300;
 
-/// The lines of a page that are the titles of parts in its contents. Those that were headings are in
-/// bold type now. The name of a list stays what it is.
+/// Mends the contents of a page. The lines of it that are titles of parts or entries, and no titles of
+/// the text. Those that were headings are in bold type now. The name of a list stays what it is.
 pub(super) fn settle(
     doc: &mut Document,
     blocks: Range<usize>,
@@ -35,11 +44,26 @@ pub(super) fn settle(
     if order.again * 2 > order.values || !page.lists(&order) {
         return HashSet::new();
     }
+    let mut lines = BTreeMap::new();
+    for pair in entries.clone().windows(2) {
+        let [(last, before), (next, value)] = [pair[0], pair[1]];
+        let (Some(mut low), Some(high)) = (before, value) else {
+            continue;
+        };
+        for i in (last + 1..next).filter(|_| next - last <= LINES + 1) {
+            if let Some((line, value)) = entry(text(i), low..=high) {
+                low = value;
+                lines.insert(i, line);
+                entries.push((i, Some(value)));
+            }
+        }
+    }
+    entries.sort_unstable();
     let named = |i: usize| gaps::name(text(i));
     let bold = |text: &str| text.starts_with("**") && text.ends_with("**");
     let title = |i: &usize| {
         let title = doc.blocks[*i].kind == Kind::Heading || bold(text(*i));
-        title && !named(*i)
+        title && !named(*i) && !lines.contains_key(i)
     };
     // How many titles stand right above an entry.
     let above = |from: usize, entry: usize| {
@@ -63,33 +87,66 @@ pub(super) fn settle(
             parts.extend(next - above(last + 1, next)..next);
         }
     }
-    let mut titles: Vec<usize> = parts.iter().copied().collect();
-    titles.retain(|&i| doc.blocks[i].kind == Kind::Heading);
-    titles.sort_unstable();
-    plain(doc, &titles);
+    for &i in parts
+        .iter()
+        .filter(|i| doc.blocks[**i].kind == Kind::Heading)
+    {
+        let words = text(i).trim_start_matches(['#', ' ']);
+        let sign = if words.contains('*') { "" } else { "**" };
+        lines.insert(i, [sign, words, sign].concat());
+    }
+    parts.extend(lines.keys());
+    write(doc, &lines);
     parts
 }
 
-/// Write some headings as lines in bold type, and move the blocks behind them to match.
-fn plain(doc: &mut Document, titles: &[usize]) {
-    let Some(&first) = titles.first() else {
+/// An entry whose number stands only a blank or a few points behind its title, as it is written, and
+/// that number if it is one of `pages`. "Chapter 1" has none, and neither has an entry with several.
+fn entry(text: &str, pages: RangeInclusive<u32>) -> Option<(String, u32)> {
+    let text = text.trim_start_matches('#').trim();
+    let digits = |c: char| c.is_ascii_digit();
+    let (_, last) = text.rsplit_once(char::is_whitespace)?;
+    let page = last.trim_matches('*');
+    if text.len() > LINE || text.contains(['\n', '\t']) || !page.chars().all(digits) {
+        return None;
+    }
+    let value = page.parse().ok().filter(|page| pages.contains(page))?;
+    let before = &text[..text.len() - last.len()];
+    let mut title = before.trim_end_matches([' ', '.', '…', '·', '_']);
+    // The point of "e. V." and "U.S." is none of the leaders.
+    if title
+        .rsplit(' ')
+        .next()
+        .is_some_and(|word| word.contains('.'))
+    {
+        title = &before[..title.len() + usize::from(before[title.len()..].starts_with('.'))];
+    }
+    let mut words = title.split_whitespace();
+    let word = words.clone().next_back()?.trim_matches('*');
+    let several = words.any(|word| word.parse().is_ok_and(|page| pages.contains(&page)));
+    let row = title.contains("...") || title.ends_with([',', ';', '+', '&', '-', '–', '/']);
+    if several || row || names_part(word) || !title.contains(char::is_alphabetic) {
+        return None;
+    }
+    Some((format!("{title}\t{last}"), value))
+}
+
+/// Write some blocks as other lines, and move the blocks behind them to match.
+fn write(doc: &mut Document, lines: &BTreeMap<usize, String>) {
+    let Some((&first, _)) = lines.first_key_value() else {
         return;
     };
     let from = doc.blocks[first].start;
     let old = doc.content.split_off(from);
-    let mut titles = titles.iter().peekable();
     // Where the text that is still to be copied begins, and how much shorter it is so far.
     let (mut at, mut less) = (from, 0isize);
     for (i, block) in doc.blocks.iter_mut().enumerate().skip(first) {
         let (start, end) = (block.start, block.end);
         block.start = start.saturating_add_signed(-less);
-        if titles.next_if(|title| **title == i).is_some() {
+        if let Some(line) = lines.get(&i) {
             doc.content.push_str(&old[at - from..start - from]);
-            let words = old[start - from..end - from].trim_start_matches(['#', ' ']);
-            let sign = if words.contains('*') { "" } else { "**" };
-            let line = [sign, words, sign].concat();
+            doc.content.push_str(line);
             less += (end - start) as isize - line.len() as isize;
-            doc.content.push_str(&line);
             at = end;
             (block.kind, block.level) = (Kind::Text, None);
         }
@@ -179,5 +236,33 @@ mod tests {
             assert_eq!(texts, blocks);
             assert!(parts.is_empty(), "{blocks:?}");
         }
+    }
+
+    #[test]
+    fn a_line_with_a_number_between_two_pages_is_an_entry() {
+        let blocks = [
+            "# Contents",
+            "The Mill\t4",
+            "## 2 The River and its Bridges after the Flood 9",
+            "**The Boats of the Miller .. 12**",
+            "The Dam *(old)* **12**",
+            "The Friends of the Mill e.V. . 14",
+            "The Flood\t19",
+            "Chapter 20",
+            "The Nets\t21",
+            // Two entries, an index and a year.
+            "The Roof 22 The Barn 23",
+            "Miller, Jane.....187, 23",
+            "The Harvest of 1920",
+            "The Bread\t25",
+        ];
+        let (texts, parts) = lines(&blocks);
+        let mut want = blocks;
+        want[2] = "2 The River and its Bridges after the Flood\t9";
+        want[3] = "**The Boats of the Miller\t12**";
+        want[4] = "The Dam *(old)*\t**12**";
+        want[5] = "The Friends of the Mill e.V.\t14";
+        assert_eq!(texts, want);
+        assert_eq!(parts, [2, 3, 4, 5]);
     }
 }

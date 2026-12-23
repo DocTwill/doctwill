@@ -256,3 +256,11 @@ def test_a_heading_between_prices_stays(tmp_path):
     bread, cakes = list(zip(TITLES, (14, 9, 21))), list(zip(TITLES, (5, 17, 8)))
     found = headed(tmp_path, ["Bread", *bread, "Cakes", *cakes])
     assert [line.lstrip("# ") for line in found if line.startswith("#")] == ["Bread", "Cakes"]
+
+
+def test_a_number_can_stand_right_behind_a_long_title(tmp_path):
+    long = "The Repairs in the Winter after the Flood and What the Village Paid for Them"
+    lines = [*zip(TITLES[:2], (4, 9)), (long, 12), *zip(TITLES[2:], (15, 30))]
+    name, *found = page(tmp_path, ["Contents", *(entry(*line) for line in lines)], step=26)
+    assert name == "Contents"
+    assert found == [f"{title}\t{n}" for title, n in lines]
