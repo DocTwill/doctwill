@@ -3149,6 +3149,37 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
     })
 }
 
+/// The tables of a page that was read line by line, without a first or a last row that was cut: the rest of
+/// its line stands as another text over the columns of the table.
+fn uncut(parts: Vec<Part>) -> Vec<Part> {
+    let all: Vec<Rect> = parts.iter().map(|part| part.rect).collect();
+    let whole = |(n, part): (usize, Part)| {
+        let (rect, Body::Table(mut rows, merges)) = (part.rect, part.body) else {
+            return None;
+        };
+        let count = rows.len();
+        let line = rect.height / count.max(1) as f32;
+        let cut = |y: f32| {
+            all.iter().enumerate().any(|(m, other)| {
+                let shared = (other.y + other.height).min(y + line) - other.y.max(y);
+                let over = other.x < rect.x + rect.width && other.x + other.width > rect.x;
+                m != n && over && shared > 0.5 * line.min(other.height)
+            })
+        };
+        if cut(rect.y) {
+            rows.pop();
+        }
+        if cut(rect.y + rect.height - line) && !rows.is_empty() {
+            rows.remove(0);
+        }
+        // A table with fields over several places is not cut.
+        let kept = rows.len() == count || rows.len() > 1 && merges.is_empty();
+        let body = Body::Table(rows, merges);
+        kept.then_some(Part { rect, body })
+    };
+    parts.into_iter().enumerate().filter_map(whole).collect()
+}
+
 /// Replace a view of the page which separates what was painted together. A view that follows the tags
 /// of the page, `tagged`, has the right order: only contents speak against it, where they are most of
 /// the page.
@@ -3179,10 +3210,12 @@ pub(super) fn recover(
         ..Plain::default()
     };
     // Blocks that break a printed line are read line by line, so that the
-    // rest of the page keeps its repair.
+    // rest of the page keeps its repair. A page that follows its tags keeps its
+    // lines and gets only the tables, so its blocks stay whole.
+    let stays = tagged && !contents::shown(view);
     let read = |plain: &Plain| {
         let reading = Reading::of(spans, &ctx, plain)?;
-        let (covers, cut) = (reading.evidence.covers, reading.kept.broken());
+        let (covers, cut) = (reading.evidence.covers, reading.kept.broken() && !stays);
         let reading = match cut {
             true => Reading::by_line(spans, &ctx, plain, &reading.kept.breaks)?,
             false => reading,
@@ -3211,7 +3244,11 @@ pub(super) fn recover(
         Some(Better::View(titled, Better::Page(parts).tables()))
     };
     if kept.broken() {
-        return tables(parts, None);
+        // A label in the margin can be a field of the whole table that the view has elsewhere.
+        let lines = || Reading::by_line(spans, &ctx, &plain, &kept.breaks);
+        let pieces = stays.then(lines).flatten().map(|page| uncut(page.parts));
+        let parts = parts.into_iter().chain(pieces.into_iter().flatten());
+        return tables(parts.collect(), None);
     }
     let parts = grow::add(parts, view);
     let behind = evidence.behind;
@@ -4020,6 +4057,37 @@ pub(super) mod tests {
     fn want() -> Vec<Vec<String>> {
         let row = |r: &[&str; 4]| r.iter().map(|f| f.to_string()).collect();
         TABLE.iter().map(row).collect()
+    }
+
+    #[test]
+    fn a_row_that_another_text_goes_on_with_is_cut_from_its_table() {
+        let row = |fields: [&str; 2]| fields.map(String::from).to_vec();
+        let part = |x: f32, y: f32, width: f32, height: f32, body: Body| Part {
+            rect: Rect::new(x, y, width, height),
+            body,
+        };
+        // Three rows of ten points each.
+        let table = |merges: Vec<Merge>| {
+            let rows = vec![row(["Dover", "5"]), row(["Ely", "7"]), row(["Hull", "9"])];
+            part(200., 100., 100., 30., Body::Table(rows, merges))
+        };
+        // The number of rows that are left of the table, if any, beside a text `y` points up the page.
+        let left = |y: f32, merges: Vec<Merge>| {
+            let text = part(50., y, 180., 10., Body::Text("4 May".into()));
+            let parts = uncut(vec![text, table(merges)]);
+            parts.iter().filter_map(Part::table).map(<[_]>::len).next()
+        };
+        assert_eq!(left(150., vec![]), Some(3));
+        assert_eq!(left(120., vec![]), Some(2));
+        assert_eq!(left(100., vec![]), Some(2));
+        let over = Merge {
+            row: 2,
+            column: 1,
+            rowspan: 1,
+            colspan: 2,
+        };
+        assert_eq!(left(150., vec![over]), Some(3));
+        assert_eq!(left(120., vec![over]), None);
     }
 
     /// The lines of a page whose first view is known, with their marks.
