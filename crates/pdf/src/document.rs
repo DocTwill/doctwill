@@ -10346,6 +10346,17 @@ impl PdfDocument {
                 }
 
                 if words.len() >= 2 {
+                    // Modified by DocTwill: the area of a picture, higher than eight
+                    // lines, can reach into a title beside it, over a part of its
+                    // height and of its words. An area drawn for words has the
+                    // whole height, that of a title and its picture all words.
+                    let inside = |r: &[f32; 4], x: f32| r[0] - 1.0 <= x && x <= r[2] + 1.0;
+                    let more = 0.2 * (sy1 - sy0);
+                    overlapping.retain(|(r, ..)| {
+                        r[3] - r[1] <= 8.0 * (sy1 - sy0)
+                            || r[1] - more <= sy0 && sy1 <= r[3] + more
+                            || words.iter().all(|w| inside(r, (w.2 + w.3) * 0.5))
+                    });
                     // Best link covering a word's midpoint, preferring the link
                     // with the largest vertical overlap on this baseline (so a
                     // neighbouring line's link reaching into descenders loses to
@@ -16539,7 +16550,11 @@ impl PdfDocument {
                 Ok((_, y, w, h)) if h > 0.0 => (y, w, h),
                 _ => continue,
             };
-            let tall = (page_height - page_bottom).max(0.0);
+            // Modified by DocTwill: the margins of the page that a reader sees,
+            // which can be a part of a larger sheet.
+            let sheet = (0.0, page_bottom, page_width, page_height);
+            let (_, foot, _, top) = self.get_page_visible_box(pi).unwrap_or(sheet);
+            let tall = (top - foot).max(0.0);
             let deep = BAND_DEPTH * tall;
             let head = deep.max(BAND_POINTS.0.min(BAND_POINTS.1 * tall));
             let runs = spans
@@ -16606,7 +16621,7 @@ impl PdfDocument {
                 );
                 let b = &s.bbox;
                 let finite = [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite());
-                let margin = b.y - page_bottom < deep || page_height - b.y - b.height < head;
+                let margin = b.y - foot < deep || top - b.y - b.height < head;
                 if (margin || said || short && b.y <= lowest)
                     && !vertical
                     && s.rotation_degrees == 0.0

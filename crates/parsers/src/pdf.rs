@@ -542,9 +542,17 @@ fn margin(y: f32, height: f32) -> bool {
     y < height * 0.075 || y > height * 0.92
 }
 
-// The number of this page, or a number that says itself that it counts pages.
+// The number of this page, or a number that says itself that it counts pages. "05/2021" is a month, and
+// "1540/2014" the number of a law.
 fn numbered(line: &str, page: usize) -> bool {
-    counts_pages(line) && (line == page.to_string() || line.contains([' ', '/']))
+    let year = |all: &str| {
+        all.parse()
+            .is_ok_and(|all: usize| (1900..2100).contains(&all))
+    };
+    let dated = line
+        .split_once('/')
+        .is_some_and(|(number, all)| year(all.trim()) && number.trim().parse() != Ok(page));
+    counts_pages(line) && !dated && (line == page.to_string() || line.contains([' ', '/']))
 }
 
 // Page numbers and repeated notices in the margins are not page content.
