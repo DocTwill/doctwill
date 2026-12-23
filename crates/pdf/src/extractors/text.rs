@@ -42,6 +42,8 @@ fn simple_utf8<'a>(font: &FontInfo, bytes: &'a [u8]) -> Option<&'a str> {
     if font.to_unicode.is_some()
         || bytes.is_ascii()
         || font.substituted
+        // The letters of such a font stand at any codes, and two of them can look like UTF-8.
+        || font.named_glyphs().old.is_some()
         || !matches!(&font.encoding, crate::fonts::Encoding::Standard(name)
             if matches!(name.as_str(), "StandardEncoding" | "WinAnsiEncoding" | "MacRomanEncoding"))
     {

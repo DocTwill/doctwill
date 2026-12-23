@@ -1,11 +1,13 @@
 //! Fonts that are older than the Unicode letters of their script.
 //!
 //! They hold their letters at the codes of Latin letters and signs, and a file that uses them says these
-//! codes: `fgUnh` for `हिन्दी`, `evsjv‡\`k` for `বাংলাদেশ`, `{to` for `што`, `biujetis` for `ბიუჯეტის`.
+//! codes: `fgUnh` for `हिन्दी`, `evsjv‡\`k` for `বাংলাদেশ`, `{to` for `што`, `biujetis` for `ბიუჯეტის`,
+//! `Ñ³Ù³ñ` for `համար`.
 //!
-//! The codes are those of the typewriter keys (Kruti Dev, Bijoy, the Georgian fonts) and of the Yugoslav
-//! 7-bit code (JUS I.B1.003). Each one below was compared with the glyph on a page, or stands alike in two
-//! published tables. What is in doubt is not here, and a word that holds such a code stays as it is.
+//! The codes are those of the typewriter keys (Kruti Dev, Bijoy, the Georgian fonts), of the Yugoslav
+//! 7-bit code (JUS I.B1.003) and of the Armenian 8-bit code (ARMSCII-8). Each one below was compared with
+//! the glyph on a page, or stands alike in two published tables. What is in doubt is not here, and a word
+//! that holds such a code stays as it is.
 use std::{collections::HashMap, sync::LazyLock};
 
 /// The hook of an "r" that is drawn above the end of its syllable and spoken before it.
@@ -22,6 +24,11 @@ const KRUTI_DEV: &str =
 /// Codes of Kruti Dev at which Walkman Chanakya has another glyph, or perhaps has.
 const NOT_IN_WALKMAN: &str = "!\"()-/\\_¥®±¶·¸¼½ÆÇÈÉÊËÌÍÔÜÝî÷•Œ";
 const WALKMAN: &str = "=त्र् Q\u{e001} èध्";
+/// Those that no page with AARitu has shown yet, and the codes at which this font has another glyph.
+const NOT_IN_RITU: &str = "GW‚–—™¶º¾ÀÃÄÆÇÈÉËÌÑÒÓÔÖÝïñ÷•";
+const RITU: &str =
+    "(( )) _; ¥िं §ठ्ठ ¬ॐ ²र्िं ´ञ् ¼द्ध ½ऋ ¿ॠ £र्ि °ीं Áङ्क Âङ्ग Êह्न Íह्ल Îह्र Ïकृ Úद्भ ß“ àह्व åद्ग èध् \
+     òस्र ùद्म ý[ þ] Þ” Œ० µ— μ—";
 const BIJOY: &str = "0০ 1১ 2২ 3৩ 4৪ 5৫ 6৬ 7৭ 8৮ 9৯ Aঅ Bই Cঈ Dউ Eঊ Fঋ Gএ Hঐ Iও Jঔ Kক Lখ Mগ Nঘ Oঙ Pচ Qছ Rজ Sঝ Tঞ \
      Uট Vঠ Wড Xঢ Yণ Zত _থ `দ aধ bন cপ dফ eব fভ gম hয iর jল kশ lষ mস nহ o\u{9dc} p\u{9dd} q\u{9df} rৎ sং tঃ uঁ \
      vা wি xী yু zু ~ূ |। &্ ^্ব ‚ূ ƒূ „ৃ …ৃ †ে ‡ে ˆৈ ‰ৈ ‣ৈ Šৗ ․ৗ ‹্ক Œ্ক্র ‘্তু ’্থ “ু ”চ্ –ু —্ত ˜দ্ ™দ্ \
@@ -36,6 +43,11 @@ const CYRILLIC: &str =
 const GEORGIAN: &str =
     "aა bბ gგ dდ eე vვ zზ Tთ iი kკ lლ mმ nნ oო pპ Jჟ rრ sს tტ uუ fფ qქ Rღ yყ Sშ Cჩ cც Zძ wწ Wჭ xხ \
      jჯ hჰ #№ $§ `„ ~“ _–";
+/// ARMSCII-8, but for "և", which the fonts have at the code of the dash.
+const ARMENIAN: &str =
+    "£։ ¤) ¥( ¦» §« ¨և ©. ª՝ «, ¬- \u{ad}֊ ®… ¯՜ °՛ ±՞ ²Ա ³ա ´Բ µբ ¶Գ ·գ ¸Դ ¹դ ºԵ »ե ¼Զ ½զ ¾Է ¿է ÀԸ \
+     Áը ÂԹ Ãթ ÄԺ Åժ ÆԻ Çի ÈԼ Éլ ÊԽ Ëխ ÌԾ Íծ ÎԿ Ïկ ÐՀ Ñհ ÒՁ Óձ ÔՂ Õղ ÖՃ ×ճ ØՄ Ùմ ÚՅ Ûյ ÜՆ Ýն ÞՇ ßշ àՈ \
+     áո âՉ ãչ äՊ åպ æՋ çջ èՌ éռ êՍ ëս ìՎ íվ îՏ ïտ ðՐ ñր òՑ óց ôՒ õւ öՓ ÷փ øՔ ùք úՕ ûօ üՖ ýֆ μբ þ՚";
 
 /// In Walkman Chanakya the right half of "क", "फ", "ऊ" and "रू": what stands before it changes with it.
 pub(crate) const TAIL: char = '\u{e001}';
@@ -50,16 +62,23 @@ fn table(text: &'static str) -> Table {
     text.split_ascii_whitespace().filter_map(entry).collect()
 }
 
-static TABLES: LazyLock<[Table; 5]> = LazyLock::new(|| {
-    let mut walkman = table(KRUTI_DEV);
-    walkman.retain(|code, _| !NOT_IN_WALKMAN.contains(*code));
-    walkman.extend(table(WALKMAN));
+/// The codes of Kruti Dev without some of them, and with others.
+fn like_kruti_dev(without: &str, with: &'static str) -> Table {
+    let mut like = table(KRUTI_DEV);
+    like.retain(|code, _| !without.contains(*code));
+    like.extend(table(with));
+    like
+}
+
+static TABLES: LazyLock<[Table; Code::COUNT]> = LazyLock::new(|| {
     [
         table(KRUTI_DEV),
-        walkman,
+        like_kruti_dev(NOT_IN_WALKMAN, WALKMAN),
+        like_kruti_dev(NOT_IN_RITU, RITU),
         table(BIJOY),
         table(CYRILLIC),
         table(GEORGIAN),
+        table(ARMENIAN),
     ]
 });
 
@@ -68,12 +87,16 @@ static TABLES: LazyLock<[Table; 5]> = LazyLock::new(|| {
 pub(crate) enum Code {
     KrutiDev,
     Walkman,
+    Ritu,
     Bijoy,
     Cyrillic,
     Georgian,
+    Armenian,
 }
 
 impl Code {
+    pub(crate) const COUNT: usize = Self::Armenian as usize + 1;
+
     /// The code that the name of a font in a PDF stands for.
     pub(crate) fn in_pdf(name: &str) -> Option<Self> {
         let family = match name.split_once('+') {
@@ -96,6 +119,9 @@ impl Code {
         if lower.starts_with("walkmanchanakya90") {
             return Some(Self::Walkman);
         }
+        if lower == "aaritu" {
+            return Some(Self::Ritu);
+        }
         // "SutonnyOMJ" has the letters of Unicode.
         if plain.ends_with("MJ") && !plain.ends_with("OMJ") {
             return Some(Self::Bijoy);
@@ -104,6 +130,10 @@ impl Code {
         let mut letters = plain.strip_prefix("Cir").unwrap_or_default().chars();
         if letters.next().is_some_and(|c| c.is_ascii_uppercase()) {
             return Some(Self::Cyrillic);
+        }
+        // Fonts with the letters of Unicode have other names: "Arian AMU", "Noto Sans Armenian".
+        if lower.starts_with("arialarmenian") || lower.starts_with("timesarmenian") {
+            return Some(Self::Armenian);
         }
         let georgian = ["nusx", "mtavr"];
         let maker = lower.starts_with("lit") || lower.starts_with("acad");
@@ -117,16 +147,17 @@ impl Code {
             return Some(Letters::Other(letters));
         }
         let same = match self {
-            Self::KrutiDev | Self::Walkman => code.is_ascii_digit(),
+            Self::KrutiDev | Self::Walkman | Self::Ritu => code.is_ascii_digit(),
             Self::Bijoy => code.is_ascii() && !code.is_ascii_alphabetic(),
             Self::Cyrillic | Self::Georgian => !code.is_alphabetic(),
+            Self::Armenian => code.is_ascii() || code > '\u{ff}' && !code.is_alphabetic(),
         };
         same.then_some(Letters::Same)
     }
 
     /// Whether the signs of a syllable are drawn in another order than they are written.
     pub(crate) fn has_signs(self) -> bool {
-        matches!(self, Self::KrutiDev | Self::Walkman | Self::Bijoy)
+        !matches!(self, Self::Cyrillic | Self::Georgian | Self::Armenian)
     }
 }
 
@@ -144,9 +175,11 @@ mod tests {
     fn a_code_stands_once_in_its_table() {
         for (text, count) in [
             (KRUTI_DEV, 157),
+            (RITU, 32),
             (BIJOY, 187),
             (CYRILLIC, 60),
             (GEORGIAN, 38),
+            (ARMENIAN, 93),
         ] {
             assert_eq!(text.split_ascii_whitespace().count(), count);
             assert_eq!(table(text).len(), count);
@@ -164,6 +197,9 @@ mod tests {
             ("KrutiDev714", None),
             ("WalkmanChanakya901Bold", Some(Code::Walkman)),
             ("Chanakya", None),
+            ("ACEIDL+AARitu-Normal", Some(Code::Ritu)),
+            ("AARitu-BoldItalic", Some(Code::Ritu)),
+            ("Ritu", None),
             ("BCDEEE+SutonnyMJ", Some(Code::Bijoy)),
             ("SutonnyMJ-Bold", Some(Code::Bijoy)),
             ("SutonnyMJ,BoldItalic", Some(Code::Bijoy)),
@@ -174,6 +210,9 @@ mod tests {
             ("Cir", None),
             ("LitNusx", Some(Code::Georgian)),
             ("AcadMtavr-Bold", Some(Code::Georgian)),
+            ("BCDEEE+Arial Armenian,Bold", Some(Code::Armenian)),
+            ("TimesArmenianPSMT", Some(Code::Armenian)),
+            ("NotoSansArmenian-Regular", None),
             ("Times New Roman", None),
             ("", None),
         ] {

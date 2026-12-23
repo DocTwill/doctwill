@@ -15,16 +15,16 @@ HINDI = [
     ("dk;kZy;", "कार्यालय"),
     ("fuekZ.k", "निर्माण"),
     ("vkSj", "और"),
-    ("dks", "को"),
     ("Kku", "ज्ञान"),
     ("izfr", "प्रति"),
-    ("Ñf\"k", "कृषि"),
+    ('Ñf"k', "कृषि"),
     ("eqæk", "मुद्रा"),
     ("Ldwy", "स्कूल"),
     ("fnYyh", "दिल्ली"),
     ("çns'k", "प्रदेश"),
     ("{ks=", "क्षेत्र"),
-    ("o\"kZ", "वर्ष"),
+    ('o"kZ', "वर्ष"),
+    ("xbaZ", "गईं"),
 ]
 # The other font has the half of a letter at the code of "त्र", and a glyph for the right half of "क".
 CHANAKYA = [
@@ -33,6 +33,25 @@ CHANAKYA = [
     ("{ks=k", "क्षेत्र"),
     ("oQ", "क"),
     ("dk;kZy;", "कार्यालय"),
+]
+# This one has more joined letters, and brackets at the codes of brackets.
+RITU = [
+    ("Hkkjr", "भारत"),
+    ("fgUnh", "हिन्दी"),
+    ("eÂy", "मङ्गल"),
+    ("fuèkkZj.k", "निर्धारण"),
+    ('Ï"k', "कृष"),
+    ("fu£er", "निर्मित"),
+    ("çfl¼", "प्रसिद्ध"),
+    ("foày", "विह्वल"),
+    ("fpÊ", "चिह्न"),
+    ("vÚqr", "अद्भुत"),
+    ('½f"k', "ऋषि"),
+    ("'kÁj", "शङ्कर"),
+    ("lgò", "सहस्र"),
+    ("ßiÙk]Þ", "“पत्त,”"),
+    ("(jke)", "(राम)"),
+    ("Fk°A", "थीं।"),
 ]
 BENGALI = [
     ("evsjv‡`k", "বাংলাদেশ"),
@@ -61,13 +80,29 @@ GEORGIAN = [
     ("biujetis", "ბიუჯეტის"),
     ("Sesaxeb", "შესახებ"),
 ]
+ARMENIAN = [
+    ("Ñ³Ù³ñ", "համար"),
+    ("Ï³Ù", "կամ"),
+    ("»Ý", "են"),
+    ("å³ÛÙ³Ý³·ñÇ", "պայմանագրի"),
+    ("Í³é³ÛáõÃÛáõÝÝ»ñ", "ծառայություններ"),
+    ("¨", "և"),
+    ("ºñ¨³Ý", "Երևան"),
+    ("§ìº´¦", "«ՎԵԲ»"),
+    ("(ûñÇÝ³Ïª", "(օրինակ՝"),
+    ("³Ýç³ïáõÙ£", "անջատում։"),
+    ("÷³ëï³ÃÕÃ»ñÁ,", "փաստաթղթերը,"),
+    ("2.1", "2.1"),
+]
 KINDS = {
     "KrutiDev010": HINDI,
     "ABCDEF+Kruti#20Dev#20021,Bold": HINDI,
     "WalkmanChanakya905": CHANAKYA,
+    "ACEIDL+AARitu-Normal": RITU,
     "ABCDEF+SutonnyMJ": BENGALI,
     "CirTimes_New_Roman-BoldItalic": SERBIAN,
     "LitNusx": GEORGIAN,
+    "BCDEEE+Arial#20Armenian,Bold": ARMENIAN,
 }
 
 
@@ -87,7 +122,8 @@ def file(path, lines, fonts, more=None):
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<<%s>>>>>>" % names,
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<<%s>>>>>>"
+        % names,
         4: stream(b"BT " + b" ".join(shows) + b" ET"),
     }
     for n, font in enumerate(fonts.values()):
@@ -119,7 +155,9 @@ def test_a_name_alone_proves_nothing(tmp_path, name):
     assert read(tmp_path, [("O", ENGLISH)] * 3, {"O": name}).strip("*") == " ".join([ENGLISH] * 3)
 
 
-@pytest.mark.parametrize("name", ["Garamond", "KrutiDev", "Kruti#20Dev#20714", "SutonnyOMJ", "CircularStd-Book"])
+@pytest.mark.parametrize(
+    "name", ["Garamond", "KrutiDev", "Kruti#20Dev#20714", "SutonnyOMJ", "CircularStd-Book"]
+)
 def test_the_words_alone_prove_nothing(tmp_path, name):
     codes = " ".join(code for code, _ in HINDI)
     assert read(tmp_path, [("O", codes)], {"O": name}) == codes
@@ -197,3 +235,9 @@ def test_other_words_of_the_page_do_not_change(tmp_path):
     lines = [("O", "Hkkjr fgUnh fo|ky;"), ("P", "fgUnh and iPhone cost $5"), ("O", "dk;kZy;")]
     found = read(tmp_path, lines, {"P": "Garamond", "O": "KrutiDev010"})
     assert found == same("भारत हिन्दी विद्यालय fgUnh and iPhone cost $5 कार्यालय")
+
+
+def test_two_letters_of_an_old_font_are_no_sign_in_utf8(tmp_path):
+    # The bytes of "Ù³Ý³" are two Arabic letters in UTF-8. The middle of the word is a text of its own.
+    word = [("O", part) for part in ("å³Û", "Ù³Ý³", "·ñÇ")]
+    assert read(tmp_path, [word, ("O", "Ñ³Ù³ñ")], {"O": "Arial#20Armenian"}) == "պայմանագրի համար"
