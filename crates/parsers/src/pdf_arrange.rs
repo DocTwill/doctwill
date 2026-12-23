@@ -78,7 +78,9 @@ fn joins((above, rows, below): (&[Row], &[Row], &[Row])) -> bool {
 /// were painted. A title and the list far below it can be one block, and the text between the two is
 /// painted after them. In a table they are rows of it. Nothing else stands there, and no two of the
 /// blocks stand beside each other: `heights` has the baselines of all pieces of the page, the lowest
-/// first. A page with columns of running text follows the paint order.
+/// first. A line beside the row above it and the one below it, as in a saying next to a paragraph, does
+/// not stand between them, although full lines further up and down reach over it. A page with columns
+/// of running text follows the paint order.
 pub(super) fn filled<'a>(groups: Vec<Group<'a>>, heights: &[f32]) -> Vec<Group<'a>> {
     let (mut blocks, mut units) = (Vec::new(), Vec::new());
     for (at, g) in groups.iter().enumerate().filter(|(_, g)| g.axis == 0) {
@@ -101,11 +103,13 @@ pub(super) fn filled<'a>(groups: Vec<Group<'a>>, heights: &[f32]) -> Vec<Group<'
     }
     blocks.sort_by(|a, b| a.low.total_cmp(&b.low));
     // The rows of a block that stand above the text between two heights, if that stands in a gap
-    // between them.
-    let gap = |g: &Group, top: f32, low: f32| {
+    // between them. `ends` are the left and the right end of the text.
+    let gap = |g: &Group, ends: (f32, f32), top: f32, low: f32| {
         let row = g.rows.partition_point(|r| r.low() >= top);
         let down = g.rows.get(row).filter(|_| row > 0)?;
-        (low >= down.top() + 0.6 * down.em()).then_some(row)
+        let between = low >= down.top() + 0.6 * down.em();
+        let shares = |r: &Row| ends.0.max(r.x0()) < ends.1.min(r.x1());
+        (between && (shares(&g.rows[row - 1]) || shares(down))).then_some(row)
     };
     // Where another block stands in this one: whole in one gap, or each of its rows in a gap of its own.
     let places = |block: &Block, other: &Block| {
@@ -114,7 +118,7 @@ pub(super) fn filled<'a>(groups: Vec<Group<'a>>, heights: &[f32]) -> Vec<Group<'
         if shared < 0.5 * (g.x1 - g.x0).min(h.x1 - h.x0) {
             return None;
         }
-        if let Some(row) = gap(g, other.top, other.low) {
+        if let Some(row) = gap(g, (h.x0, h.x1), other.top, other.low) {
             return Some(vec![(row, other.at, None)]);
         }
         let rows = h
@@ -123,7 +127,7 @@ pub(super) fn filled<'a>(groups: Vec<Group<'a>>, heights: &[f32]) -> Vec<Group<'
             .enumerate()
             .take(if h.head == 0 { INSIDE } else { 0 });
         let rows = rows.map(|(at, r)| {
-            let row = gap(g, r.top() + 0.6 * r.em(), r.low())?;
+            let row = gap(g, (r.x0(), r.x1()), r.top() + 0.6 * r.em(), r.low())?;
             Some((row, other.at, Some(at)))
         });
         let rows = rows.collect::<Option<Vec<_>>>()?;

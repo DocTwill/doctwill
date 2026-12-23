@@ -288,7 +288,8 @@ impl Page<'_> {
                     {
                         self.inline(start..at);
                     }
-                    if kind == Lead::Heading {
+                    // The blanks at the end of a line reach over it when they break it.
+                    if kind == Lead::Heading || from == end {
                         break;
                     }
                 }
@@ -1626,6 +1627,27 @@ mod tests {
             ("{* }5*, {*}6*, 7{*}", r"* 5*, *6\*, 7*"),
         ] {
             assert_eq!(marks(text), markdown);
+        }
+    }
+
+    #[test]
+    fn a_mark_can_reach_over_the_end_of_its_line() {
+        // The blanks that break a line, with its end, behind the sign of an item without words.
+        for (text, own, markdown) in [
+            ("-   \n*a* b", vec![0..2, 2..5], "-   \n\\*a\\* b"),
+            (
+                "- one\n-   \n# 5",
+                vec![0..2, 6..8, 8..11],
+                "- one\n-   \n\\# 5",
+            ),
+            ("#   \n*a* b", vec![0..2, 2..5], "#   \n\\*a\\* b"),
+            (
+                "- *a*\n-   \n",
+                vec![0..2, 6..8, 8..11],
+                "- \\*a\\*\n-   \n",
+            ),
+        ] {
+            assert_eq!(escape(text, &own, Place::Lines).as_deref(), Some(markdown));
         }
     }
 

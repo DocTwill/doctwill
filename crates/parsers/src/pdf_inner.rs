@@ -298,13 +298,14 @@ impl<'a, 'b> Drawn<'a, 'b> {
             let home = self.home(&c);
             match parts.last_mut() {
                 Some(part)
-                    if let [.., last] = &part[..]
-                        && self.home(last) == home
-                        && goes_on(
-                            &last.lines[last.lines.len() - 1],
-                            &c.lines[0],
-                            self.dashes[home],
-                        ) =>
+                    if part.last().is_some_and(|last| {
+                        self.home(last) == home
+                            && goes_on(
+                                &last.lines[last.lines.len() - 1],
+                                &c.lines[0],
+                                self.dashes[home],
+                            )
+                    }) =>
                 {
                     part.push(c);
                 }
