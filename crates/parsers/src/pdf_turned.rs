@@ -58,7 +58,8 @@ pub(super) struct Better {
 /// not. That a column at the side comes after the text is no fault. If the view goes back up, the page is
 /// read as it was painted, unless that was row by row, which weaves its columns, or has two titles in one
 /// line; else from one border to the next, with the order of the view between them. Columns of which each
-/// goes on for itself keep that of the view. Numbers that count up tell the order better than any place.
+/// goes on for itself keep that of the view. Numbers that count up tell the order better than any place: the
+/// page is read as it was painted if its items count up there and not in the view.
 pub(super) fn better(parts: &[Part], view: &str, page: &Page) -> Option<Better> {
     let body = page.body;
     let level = places_of(parts);
@@ -120,7 +121,8 @@ pub(super) fn better(parts: &[Part], view: &str, page: &Page) -> Option<Better> 
     let alone = rows > 0 && go_on(&blocks, &floors, body);
     let titled = titles_beside(&blocks, &texts, &heads);
     let by_borders = worse(&across) && !no_border && !alone;
-    let as_painted = worse(&up) && !woven && !alone && !(titled && by_borders);
+    let as_painted = worse(&up) && !woven && !alone && !(titled && by_borders)
+        || counts_up(&text_of(parts), view);
     let ordered = as_painted || by_borders;
     if !ordered || !in_order(&these) || falls(&text_of(parts)) > falls(view) {
         return None;
@@ -298,12 +300,18 @@ fn blocks_of(view: &str) -> Vec<&str> {
 
 /// The view with its blocks in a better order, in which each part of the page as it was painted has its
 /// place: a block goes to that of the part in which it begins, or of the first part that begins in it. What
-/// is no text of its own there stays behind the block before it, a title before the next one. The same view
+/// is no text of its own there stays behind the block before it, a title before the next one. The items of a
+/// list go to their places one by one, and stay a list where they still follow each other. The same view
 /// if its blocks are in this order: then it only goes on with a sentence below what stands between its two
 /// pieces. None if many of its blocks are not found, or if many of them have two parts of the page that do
 /// not follow each other.
 pub(super) fn reordered(view: &str, parts: &[Part], places: &[usize], body: f32) -> Option<String> {
-    let blocks = blocks_of(view);
+    let (mut blocks, mut listed) = (Vec::new(), Vec::new());
+    for block in blocks_of(view) {
+        let items = items_of(block);
+        listed.extend((0..items.len()).map(|n| n > 0));
+        blocks.extend(items);
+    }
     let texts: Vec<String> = blocks.iter().map(|b| letters(b)).collect();
     let named: Vec<String> = parts
         .iter()
@@ -385,8 +393,37 @@ pub(super) fn reordered(view: &str, parts: &[Part], places: &[usize], body: f32)
     if !few(apart.count(), found.len()) {
         return None;
     }
-    let blocks: Vec<&str> = order.into_iter().map(|block| blocks[block]).collect();
-    Some(blocks.join("\n\n"))
+    let mut text = String::with_capacity(view.len());
+    let mut before = None;
+    for block in order {
+        let list = listed[block] && before == Some(block - 1);
+        if before.is_some() {
+            text.push_str(if list { "\n" } else { "\n\n" });
+        }
+        text.push_str(blocks[block]);
+        before = Some(block);
+    }
+    Some(text)
+}
+
+/// The items of a list, each with the lines that belong to it. Any other block is one.
+fn items_of(block: &str) -> Vec<&str> {
+    let item = |line: &str| {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        line.starts_with("- ") || digits > 0 && line[digits..].starts_with(". ")
+    };
+    let (mut items, mut from, mut at) = (Vec::new(), 0, 0);
+    if item(block) {
+        for line in block.split_inclusive('\n') {
+            if at > from && item(line) {
+                items.push(block[from..at].trim_end_matches('\n'));
+                from = at;
+            }
+            at += line.len();
+        }
+    }
+    items.push(&block[from..]);
+    items
 }
 
 /// An end of a text.
@@ -883,6 +920,31 @@ fn falls(text: &str) -> usize {
     let numbers = text.lines().filter_map(number);
     let falls = numbers.filter(|(word, n)| last.insert(word, *n).is_some_and(|last| *n < last));
     falls.count()
+}
+
+/// Whether the numbers of the items count up by one all over a page as it was painted, but not in its view,
+/// which has the same ones: the steps of a manual, beside each other below their pictures.
+fn counts_up(painted: &str, view: &str) -> bool {
+    /// Fewer numbers can follow each other by chance.
+    const ITEMS: usize = 4;
+    let numbers = |text: &str| -> Vec<u16> {
+        let number = |line: &str| {
+            let line = line.trim_start_matches(['#', '*', '-', '(', ' ']);
+            let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+            let rest = line[digits..].strip_prefix(['.', ')'])?;
+            let listed =
+                (1..=3).contains(&digits) && !rest.starts_with(|c: char| c.is_ascii_digit());
+            listed.then(|| line[..digits].parse().ok())?
+        };
+        text.lines().filter_map(number).collect()
+    };
+    let up = |numbers: &[u16]| numbers.windows(2).all(|two| two[1] == two[0] + 1);
+    let (steps, mut others) = (numbers(painted), numbers(view));
+    if steps.len() < ITEMS || !up(&steps) || up(&others) {
+        return false;
+    }
+    others.sort_unstable();
+    steps == others
 }
 
 /// The strips of a page, `STRIPS` from one end of the blocks to the other, that each block covers.
@@ -1434,6 +1496,28 @@ mod tests {
                 }
             ]
         );
+        // The steps of a manual below their pictures, two in each row.
+        let steps = |order: [u16; 4]| {
+            let lines = order.map(|n| format!("{n}. Turn the screw {n}"));
+            lines.join("\n\nHere\n\n")
+        };
+        assert!(counts_up(&steps([1, 2, 3, 4]), &steps([1, 3, 2, 4])));
+        assert!(counts_up(
+            &steps([17, 18, 19, 20]),
+            &steps([17, 19, 18, 20])
+        ));
+        for (painted, view) in [
+            ([1, 2, 3, 4], [1, 2, 3, 4]),
+            ([1, 2, 1, 2], [1, 1, 2, 2]),
+            ([1, 3, 2, 4], [1, 2, 3, 4]),
+            ([1, 2, 3, 4], [1, 3, 2, 5]),
+        ] {
+            assert!(!counts_up(&steps(painted), &steps(view)), "{painted:?}");
+        }
+        assert!(!counts_up(
+            "1. Rolls\n2. Soup\n3. Tea",
+            "1. Rolls\n3. Tea\n2. Soup"
+        ));
         // Items that count up are in order, whatever stands between them.
         let menu = "01. Rolls\n\n02. Soup\n\n- 03. Rice\n\n(4) Tea\n\n5 cups";
         assert_eq!(falls(menu), 0);
@@ -1514,6 +1598,42 @@ mod tests {
         assert_eq!(
             reordered(&more, &parts, &places, 10.),
             Some(better.replace("No\n\nNobody", "No\n\n```\na = 1\n\nb = 2\n```\n\nNobody"))
+        );
+        // The items of a list go where they belong, and those that follow each other stay a list.
+        let list = "1. The road goes on to the north\n   - Yes, and to the south\n3. The mill at the bridge is closed\n4. Bread is sold at the door";
+        let steps = [
+            texts[0],
+            "1. The road goes on to the north",
+            "2. The boat waits at the landing",
+            "3. The mill at the bridge is closed",
+            "4. Bread is sold at the door",
+            texts[6],
+        ];
+        let steps: Vec<(&str, [f32; 4])> = (steps.iter().zip(0u8..))
+            .map(|(text, n)| {
+                (
+                    *text,
+                    [
+                        72.,
+                        272.,
+                        700. - 40. * f32::from(n),
+                        712. - 40. * f32::from(n),
+                    ],
+                )
+            })
+            .collect();
+        let view = format!(
+            "{}\n\n{list}\n\n{}\n\n{}",
+            steps[0].0, steps[2].0, steps[5].0
+        );
+        let wanted = view.replace("\n\n2. The boat waits at the landing", "");
+        let wanted = wanted.replace(
+            "south\n3.",
+            "south\n\n2. The boat waits at the landing\n\n3.",
+        );
+        assert_eq!(
+            reordered(&view, &painted(&steps), &places[..6], 10.),
+            Some(wanted)
         );
         // Two blocks of three are no text of this page.
         assert!(
