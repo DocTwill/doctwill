@@ -211,6 +211,8 @@ def results(tmp_path):
                     }
                     if e == "docling" and n == late:
                         r |= {"ms": 300_000.0, "status": "timeout", "peak_mib": None, "chars": None}
+                    if e == "tika" and n == late:
+                        r["peak_mib"] = 5000.0
                     if e == "tika" and n == again:
                         rows.append({**r, "ms": 9e9, "disturbed": True})
                         r["attempt"] = 2
@@ -241,6 +243,9 @@ def test_the_numbers_are_the_ones_that_were_put_in(results):
     assert got["timeouts"]["docx"] == {e: int(e == "docling") for e in TIMES}
     assert got["tried"]["docx"]["xberg"] == 22 and got["same_files"]["docx"]["files"] == 21
     assert got["memory"]["docx"]["tika"]["max_mib"] == 308.0
+    # the file that Docling did not finish is not in the table, but Tika read it and needed the most memory for it
+    tika = got["memory"]["docx"]["tika"]
+    assert (tika["own_max_mib"], tika["own_files"]) == (5000.0, 23)
     assert evaluate.numbers(results.folder, True)["pairs"]["doctwill|tika|docx"]["files"] == 8
 
 
