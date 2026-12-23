@@ -249,7 +249,7 @@ pub(super) fn prose(runs: &[Run], links: &[String], room: usize) -> Option<Strin
     marked(runs, links, room, true)
 }
 
-/// The text of a heading, which needs no emphasis.
+/// The text of a heading or of a cell with links, which needs no emphasis.
 pub(super) fn titled(runs: &[Run], links: &[String], room: usize) -> Option<String> {
     marked(runs, links, room, false)
 }

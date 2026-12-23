@@ -2204,7 +2204,10 @@ impl Reader<'_> {
         let label = label.trim();
         let full = Error::Limit("max_output_bytes", self.limits.max_output_bytes);
         let text = match heading {
-            _ if depth > 0 => Some(words_of(&runs)),
+            _ if depth > 0 && runs.iter().all(|run| run.look.link.is_none()) => {
+                Some(words_of(&runs))
+            }
+            _ if depth > 0 => titled(&runs, &self.links, self.room),
             Some(_) => titled(&runs, &self.links, self.room),
             None => prose(&runs, &self.links, self.room),
         };

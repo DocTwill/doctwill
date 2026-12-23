@@ -1,8 +1,10 @@
-"""The links in the cells of web pages and of mails keep their addresses, as those of a paragraph do. The names of
-columns, the values of cells and the text of a search have the words alone."""
+"""The links in the cells of web pages, mails, OpenDocument, RTF and XML files keep their addresses, as those of a
+paragraph do. The names of columns, the values of cells and the text of a search have the words alone."""
 
 import doctwill
 import pytest
+from test_opendocument import XLINK, cell, p, row, table
+from test_opendocument import load as opendocument
 
 SITE = "https://example.org/"
 ROWS = (
@@ -132,3 +134,52 @@ def test_a_sheet_that_is_a_web_page_names_each_address_once(named):
     text = doctwill.load(named("sheet.xls", f"<html><body><table>{ROWS}</table></body></html>")).content
     assert f"| {LIST} | [12]({SITE}price) |" in text
     assert text.count(SITE) == 3
+
+
+def linked(text, address):
+    return f'<text:a {XLINK} xlink:href="{address}">{text}</text:a>'
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_a_table_of_an_opendocument_file(merged):
+    head = [f"see {linked('Name', SITE + 'name')}", "Price"]
+    rows = [head, [f"see {linked('the list', SITE + 'list')}", linked("12", SITE + "price")], ["pear", "13"]]
+    last = [row(cell("end", number_columns_spanned=2, number_rows_spanned=1))] if merged else []
+    doc = opendocument("odt", table(*(row(*cells) for cells in rows), *last), include_table_cells=True)
+    lines = doc.content.split("\n")
+    if merged:
+        assert f"<tr><td>{LIST}</td><td>[12]({SITE}price)</td></tr>" in lines
+    else:
+        assert lines[0] == f"| see [Name]({SITE}name) | Price |"
+        assert lines[2:] == [f"| {LIST} | [12]({SITE}price) |", "| pear | 13 |"]
+    assert doc.tables[0]["headers"] == ["see Name", "Price"]
+    assert [c["text"] for c in doc.tables[0]["cells"]][2:4] == ["see the list", "12"]
+
+
+def test_a_list_and_a_frame_in_an_opendocument_cell():
+    items = "".join(f"<text:list-item>{p(text)}</text:list-item>" for text in (linked("a", SITE), "b"))
+    box = f"<draw:frame><draw:text-box>{p(linked('in a box', SITE + 'box'))}</draw:text-box></draw:frame>"
+    cells = f"<table:table-cell><text:list>{items}</text:list><text:p>c{box}</text:p></table:table-cell>"
+    text = opendocument("odt", table(row("k", "v"), row("1", cells), row("2", "d"))).content
+    assert text.split("\n")[2] == f"| 1 | - [a]({SITE})<br>- b<br>c<br>[in a box]({SITE}box) |"
+
+
+def test_a_table_of_an_rtf_file():
+    def field(text, address):
+        return rf'{{\field{{\*\fldinst HYPERLINK "{address}"}}{{\fldrslt {text}}}}}'
+
+    rows = [["Name", "Price"], [f"see {field('the list', SITE + 'list')}", field("12", SITE + "price")]]
+    body = "".join(
+        r"\trowd\cellx3000\cellx6000" + "".join(rf"\pard\intbl {cell}\cell" for cell in cells) + r"\row"
+        for cells in rows
+    )
+    doc = doctwill.load_bytes("a.rtf", (r"{\rtf1\ansi " + body + r"\pard end\par}").encode())
+    assert f"| {LIST} | [12]({SITE}price) |" in doc.content.split("\n")
+
+
+def test_a_table_of_an_xml_file(named):
+    link = f"<ulink url='{SITE}list'>the list</ulink>"
+    rows = f"<row><entry>Name</entry><entry>Price</entry></row><row><entry>see {link}</entry><entry>12</entry></row>"
+    xml = f"<article><para>See {link}</para><informaltable><tgroup cols='2'><tbody>{rows}</tbody></tgroup></informaltable></article>"
+    lines = doctwill.load(named("a.xml", xml)).content.split("\n")
+    assert f"See [the list]({SITE}list)" in lines and f"| {LIST} | 12 |" in lines

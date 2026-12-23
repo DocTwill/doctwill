@@ -1312,7 +1312,7 @@ impl<'a> Styles<'a> {
                     None => line.text,
                 });
                 for node in inside {
-                    self.lines(node, lines, aside, depth + 1)?;
+                    self.placed_lines(node, None, lines, aside, depth + 1, links)?;
                 }
             }
             "list" | "list-item" | "list-header" if !self.gone(node) => {
@@ -2863,7 +2863,7 @@ impl<'a> Layout<'a> {
                         inside.extend(aside);
                         continue;
                     }
-                    styles.lines(child, &mut lines, &mut inside, depth + 1)?;
+                    styles.placed_lines(child, None, &mut lines, &mut inside, depth + 1, true)?;
                 }
                 lines.retain(|line| !line.trim().is_empty());
                 let text = lines.join("\n").trim().to_owned();
@@ -3004,7 +3004,8 @@ impl<'a> Layout<'a> {
             let mut line = Vec::new();
             for (start, end, text, _) in row.cells.iter().filter(|cell| !cell.2.is_empty()) {
                 let columns = self.hidden.1.index(*start)..self.hidden.1.index(*end);
-                size = size.saturating_add((text.len() + 1) * columns.len() * repeat);
+                let words = marks::words(text).len();
+                size = size.saturating_add((words + 1) * columns.len() * repeat);
                 if size > LONG {
                     return None;
                 }
