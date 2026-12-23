@@ -466,7 +466,10 @@ def test_a_number_above_its_title_is_none_of_the_title_before_it(tmp_path):
         canvas.drawString(LEFT, 674 - 60 * i, title)
     canvas.save()
     found = blocks(doctwill.load(tmp_path / "a.pdf"))
-    assert found == ["# Contents", *(x for title, page in zip(TITLES[:6], PAGES) for x in (f"**{page}**", title))]
+    assert found == [
+        "# Contents",
+        *(x for title, page in zip(TITLES[:6], PAGES) for x in (f"**{page}**", title)),
+    ]
 
 
 @pytest.mark.parametrize("numbers_first", [False, True])
