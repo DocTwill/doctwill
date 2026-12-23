@@ -838,7 +838,7 @@ fn label(content: &mut [InlineContent]) -> Option<String> {
 }
 
 /// Whether a label is a marker of an ordered list in Markdown.
-pub(super) fn is_marker(label: &str) -> bool {
+pub(crate) fn is_marker(label: &str) -> bool {
     let label = label.trim_end();
     label
         .strip_suffix(['.', ')'])
@@ -1081,7 +1081,7 @@ fn write(pieces: &[Piece]) -> String {
 /// A link target that a reader can follow outside the document. Bookmarks and
 /// slide jumps lead nowhere in extracted text, and a scheme which runs code is
 /// never repeated.
-fn target(url: &str) -> Option<String> {
+pub(crate) fn target(url: &str) -> Option<String> {
     let url: String = url.trim().chars().filter(|c| !c.is_control()).collect();
     if url.is_empty() || url.starts_with('#') {
         return None;
@@ -1100,7 +1100,7 @@ fn target(url: &str) -> Option<String> {
 
 /// Whether the text between `at` already is the address and ends where the
 /// address ends. A link would only repeat it.
-fn evident(raw: &str, at: Range<usize>, url: &str) -> bool {
+pub(crate) fn evident(raw: &str, at: Range<usize>, url: &str) -> bool {
     let text = &raw[at.clone()];
     let before = raw[..at.start].chars().next_back();
     // At most a few marks close the sentence behind it.

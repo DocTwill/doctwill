@@ -87,6 +87,8 @@ pub(crate) struct Hidden {
     pub frozen: u32,
     /// The part after the cells: filters, validation, controls and links to other parts.
     pub rest: String,
+    /// The relations of a sheet that has links in that part
+    pub relations: String,
     /// What follows the cells is too long to keep.
     pub cut: bool,
     /// The member ended with an unfinished worksheet, or the tail
@@ -1211,6 +1213,8 @@ pub(super) struct WorksheetIndex {
     pub damaged: Vec<String>,
     /// Visible sheets whose cells are those of one before them.
     pub again: Vec<String>,
+    /// The list of a workbook in which some sheets have no name of their own.
+    pub names: Option<Names>,
     pub repaired: Option<Vec<u8>>,
     /// Whether workbook sheet visibility flags or worksheet dimensions were normalized.
     pub metadata_repaired: bool,
@@ -1220,6 +1224,76 @@ pub(super) struct WorksheetIndex {
     pub guessed: bool,
     /// So it is with the objects above the cells of all sheets.
     pub unsure: bool,
+}
+
+/// The list of a workbook with a name of its own for each sheet.
+pub(super) struct Names {
+    main: String,
+    /// The new names of sheets that show.
+    new: Vec<String>,
+}
+
+impl Names {
+    /// The workbook with this list.
+    pub fn copy<R: Read + Seek>(&self, zip: ZipArchive<R>) -> Result<Vec<u8>> {
+        let as_it_is = |_: &str, part: String| Ok(part);
+        rewrite(zip, Some(&self.main), &HashSet::new(), as_it_is)
+    }
+    pub fn warning(&self) -> Option<String> {
+        named_anew(&self.new)
+    }
+}
+
+fn named_anew(names: &[String]) -> Option<String> {
+    let first = names.first()?;
+    Some(match names.len() {
+        1 => {
+            format!("Gave a sheet the name {first}, because the workbook gives it none of its own.")
+        }
+        n => format!(
+            "Gave {n} sheets names such as {first}, because the workbook gives them none of their own."
+        ),
+    })
+}
+
+/// Gives each sheet a name that no other has, by which all passes find what it holds and hides. None
+/// is empty. Those that show keep theirs before the hidden ones.
+pub(crate) fn tell_apart(mut sheets: Vec<(&mut String, bool)>) {
+    // Excel compares names without regard to capitals.
+    let taken = sheets.iter().map(|(name, _)| name.to_lowercase());
+    let taken: HashSet<_> = taken.collect();
+    let mut order: Vec<_> = (0..sheets.len()).collect();
+    order.sort_by_key(|&at| !sheets[at].1);
+    let mut used = HashSet::new();
+    let mut next: HashMap<String, usize> = HashMap::new();
+    for at in order {
+        let name = &mut *sheets[at].0;
+        if name.is_empty() {
+            *name = format!("Sheet{}", at + 1);
+        } else if used.insert(name.to_lowercase()) {
+            continue;
+        }
+        let base = name.clone();
+        let more = next.entry(base.to_lowercase()).or_insert(2);
+        while taken.contains(&name.to_lowercase()) || !used.insert(name.to_lowercase()) {
+            *name = format!("{base}_{more}");
+            *more += 1;
+        }
+    }
+}
+
+/// The same for a reader with a list of its own: the names, and a warning about the new ones.
+/// `sheets` are the names and the states in the list.
+pub fn sheet_names(sheets: Vec<(String, String)>) -> (Vec<String>, Option<String>) {
+    let shows = |state: &String| !away(Some(state));
+    let (mut names, states): (Vec<_>, Vec<_>) = sheets.into_iter().unzip();
+    let old = names.clone();
+    tell_apart(names.iter_mut().zip(states.iter().map(shows)).collect());
+    let new = names.iter().zip(&old).zip(&states);
+    let new = new.filter(|((new, old), state)| new != old && shows(state));
+    let new: Vec<_> = new.map(|((new, _), _)| new.clone()).collect();
+    let warning = named_anew(&new);
+    (names, warning)
 }
 
 /// Count content that the file hides and the reader leaves out, in the
@@ -1244,6 +1318,17 @@ pub(crate) fn withheld(doc: &mut Document, kind: &str, count: usize) {
         let sum = before.unwrap_or(0).saturating_add(count as u64);
         counts.insert(kind.to_owned(), sum.into());
     }
+}
+
+/// A text with others in these places of it.
+fn spliced(text: &str, edits: &[(std::ops::Range<usize>, String)]) -> String {
+    let (mut all, mut from) = (String::with_capacity(text.len()), 0);
+    for (place, new) in edits {
+        all.push_str(&text[from..place.start]);
+        all.push_str(new);
+        from = place.end;
+    }
+    all + &text[from..]
 }
 
 /// The index of a workbook. One whose index is beyond the bounds of a tree is
@@ -1287,16 +1372,24 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
     let mut dimensions = HashMap::new();
     let mut damaged = Vec::new();
     let (mut hidden, mut kept, mut guessed) = (0, 0, false);
-    let mut names = HashSet::new();
-    let mut twice = HashSet::new();
+    let sheets: Vec<_> = doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "sheet")
+        .collect();
+    let own = |sheet: &Node| sheet.attribute("name").unwrap_or_default().to_owned();
+    let mut names: Vec<_> = sheets.iter().map(own).collect();
+    let shows = sheets.iter().map(|sheet| !away(sheet.attribute("state")));
+    tell_apart(names.iter_mut().zip(shows).collect());
+    let (mut name_edits, mut anew) = (Vec::new(), Vec::new());
     // A part is one sheet, however many entries name it. A small file could name a large one so often
     // that nobody could wait for the end.
     let (mut read, mut again) = (HashSet::new(), Vec::new());
-    for sheet in doc.descendants().filter(|n| n.tag_name().name() == "sheet") {
-        if let Some(name) = sheet.attribute("name")
-            && !names.insert(name)
-        {
-            twice.insert(name);
+    for (sheet, name) in sheets.into_iter().zip(names) {
+        let own = sheet.attribute_node("name");
+        let renamed = own.filter(|own| own.value() != name);
+        if let Some(own) = renamed {
+            let new = quick_xml::escape::escape(&name).into_owned();
+            name_edits.push((own.range_value(), new));
         }
         let state = sheet.attribute_node("state");
         let away = away(state.map(|state| state.value()));
@@ -1305,15 +1398,15 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
         {
             guessed |= away;
             let known = if away { "hidden" } else { "visible" };
-            state_edits.push((state.range_value(), known));
+            state_edits.push((state.range_value(), known.to_owned()));
         }
         if away {
             hidden += 1;
             continue;
         }
-        let name = sheet
-            .attribute("name")
-            .ok_or_else(|| invalid("sheet without name"))?;
+        if own.is_none() {
+            return Err(invalid("sheet without name"));
+        }
         let Some(id) = crate::office::names::relationship(sheet, "id").filter(|id| !id.is_empty())
         else {
             // Keep its original index. Only the private copy used by
@@ -1328,8 +1421,11 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
             None => format!("xl/{}", path.trim_start_matches("./")),
         };
         if !read.insert(part.to_ascii_lowercase()) {
-            again.push(name.to_owned());
+            again.push(name);
             continue;
+        }
+        if renamed.is_some() {
+            anew.push(name.clone());
         }
         // ZIP checks the CRC on the read after the last byte. A Take of
         // exactly the declared length reports EOF without that final read,
@@ -1349,7 +1445,7 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
         }) {
             Ok(info) => info,
             Err(doctwill_core::Error::Io(_)) => {
-                damaged.push(name.to_owned());
+                damaged.push(name);
                 continue;
             }
             Err(error) => return Err(error),
@@ -1368,13 +1464,19 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
             .filter(|rels_part| crate::sheet_media::find(&archive, rels_part).is_some())
             .is_some_and(
                 |rels_part| match crate::tree::text(&mut archive, &rels_part) {
-                    Ok(xml) => xml.contains("/comments") || xml.contains("/threadedComment"),
+                    Ok(xml) => {
+                        let notes = xml.contains("/comments") || xml.contains("/threadedComment");
+                        if crate::sheet_links::names_links(&info.rest) {
+                            info.relations = xml;
+                        }
+                        notes
+                    }
                     Err(_) => info.cut || info.rest.contains("legacyDrawing"),
                 },
             );
         info.part = part;
         info.objects = objects;
-        result.insert(name.to_owned(), info);
+        result.insert(name, info);
     }
     if !damaged.is_empty() && result.is_empty() {
         return Err(invalid(
@@ -1396,19 +1498,7 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
     let repaired = if !metadata_repaired && rich_parts.is_empty() {
         None
     } else {
-        let wb_xml = if state_edits.is_empty() {
-            None
-        } else {
-            let mut xml = String::new();
-            let mut pos = 0;
-            for (span, state) in state_edits {
-                xml.push_str(&workbook[pos..span.start]);
-                xml.push_str(state);
-                pos = span.end;
-            }
-            xml.push_str(&workbook[pos..]);
-            Some(xml)
-        };
+        let wb_xml = (!state_edits.is_empty()).then(|| spliced(&workbook, &state_edits));
         let shared_name = shared_part.clone();
         let edit = |part: &str, mut xml: String| {
             if let Some(span) = dimensions.get(part) {
@@ -1443,17 +1533,16 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
         }
         Some(rewrite(archive, wb_xml.as_deref(), &parts, edit)?)
     };
-    // Two sheets with one name cannot be told apart by it.
-    for name in twice {
-        if let Some(info) = result.get_mut(name) {
-            info.cells = None;
-        }
-    }
+    let names = (!name_edits.is_empty()).then(|| Names {
+        main: spliced(&workbook, &name_edits),
+        new: anew,
+    });
     Ok(WorksheetIndex {
         sheets: result,
         shared_part,
         damaged,
         again,
+        names,
         repaired,
         metadata_repaired,
         hidden,
@@ -1637,6 +1726,37 @@ mod tests {
         assert_eq!(attribute(xml, "table", "ref"), None);
         assert_eq!(attribute("<autoFilter ref=", "autoFilter", "ref"), None);
         assert_eq!(attribute("<autoFilter ref=>", "autoFilter", "ref"), None);
+    }
+
+    #[test]
+    fn each_sheet_gets_a_name_of_its_own() {
+        for (old, new) in [
+            ("A B C", "A B C"),
+            ("A A A", "A A_2 A_3"),
+            // A name that the file gives stays with its sheet, and capitals make no other name.
+            ("A A A_2 a", "A A_3 A_2 a_4"),
+            // The sheet that shows keeps the name.
+            ("-A -A A", "-A_2 -A_3 A"),
+            ("-A B -B A", "-A_2 B -B_2 A"),
+            ("+ + Sheet1", "+Sheet1_2 +Sheet2 Sheet1"),
+        ] {
+            let list = old.split(' ').map(|name| match name.strip_prefix('-') {
+                Some(name) => (name.to_owned(), "hidden".to_owned()),
+                None => (name.trim_matches('+').to_owned(), String::new()),
+            });
+            let (names, warning) = sheet_names(list.collect());
+            let new = new.split(' ').map(|name| name.trim_matches(['-', '+']));
+            assert_eq!(names, new.collect::<Vec<_>>());
+            let hidden = old.starts_with('-');
+            assert_eq!(
+                warning.is_some(),
+                !hidden && names.join(" ") != old,
+                "{old}"
+            );
+        }
+        let (_, warning) = sheet_names(vec![("A".into(), String::new()); 3]);
+        let warning = warning.unwrap();
+        assert!(warning.starts_with("Gave 2 sheets names such as A_2, because"));
     }
 
     #[test]

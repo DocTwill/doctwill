@@ -958,6 +958,24 @@ def test_a_tick_in_a_drawn_box_goes_to_its_label(tmp_path, far):
     assert read == "Check here if you moved ☒ Name of the town ☐ Oslo", read
 
 
+@pytest.mark.parametrize("kind", ["blanks", "frames", "list"])
+def test_a_printed_box_with_a_shadow_is_one_where_a_page_is_a_form(tmp_path, kind):
+    """The sign marks the points of a list on other pages. A form has places to write on: lines of strokes or frames."""
+    names = [("Individual", 700), ("Joint owner", 686), ("Trust", 672)]
+    draw = word(72, 720, "Who opens the account? Choose one of these three:")
+    draw += "".join(f"BT 72 {y} Td /Z 11 Tf (q) Tj /F 11 Tf (  {name}) Tj ET\n" for name, y in names)
+    for n in range(3):
+        y = 620 - 30 * n
+        draw += word(72, y, f"Name of owner {n + 1}: " + "_" * 30 * (kind == "blanks"))
+        draw += f"200 {y - 5} 200 18 re S\n" * (kind == "frames")
+    form(tmp_path / "form.pdf", [], [], more={4: stream(draw.encode())})
+    read = doctwill.load(tmp_path / "form.pdf").content
+    sign = "" if kind == "list" else "□ "
+    assert [line for line in read.splitlines() if line.startswith("-")] == [
+        f"- {sign}{name}" for name, _ in names
+    ], read
+
+
 def test_a_cross_drawn_over_a_printed_box_ticks_it(tmp_path):
     """The box is a letter of a font for signs, and somebody drew a line over it by hand."""
     font = "/Resources<</Font<</F 5 0 R/Z 6 0 R>>>>"
@@ -1022,6 +1040,73 @@ SLANTED = {
         ],
     )
 }
+
+
+# The cross of a box can touch its frame, so that the hole is parted, consist of two bars, or be written by hand; and a tick can
+# go over the edge. Each stands between an empty box and a ticked one that nobody doubts.
+BARS = ([(60, 100), (100, 60), (540, 500), (500, 540)], [(540, 100), (500, 60), (60, 500), (100, 540)])
+FAR = ([(-20, 20), (20, -20), (620, 580), (580, 620)], [(620, 20), (580, -20), (-20, 580), (20, 620)])
+PARTS = [
+    [(40, 0), (560, 0), (300, 260)],
+    [(600, 40), (600, 560), (340, 300)],
+    [(560, 600), (40, 600), (300, 340)],
+    [(0, 560), (0, 40), (260, 300)],
+]
+BRUSH = [
+    (290, 200),
+    (240, 135),
+    (160, 75),
+    (45, 165),
+    (155, 225),
+    (235, 285),
+    (150, 360),
+    (125, 435),
+    (205, 540),
+    (275, 390),
+    (300, 375),
+    (455, 500),
+    (540, 415),
+    (460, 380),
+    (365, 290),
+    (550, 195),
+    (455, 100),
+    (320, 180),
+]
+OVER = [(120, 270), (170, 320), (280, 180), (680, 740), (740, 700), (280, 70)]
+STRANGE = {"bars": BARS, "far": FAR, "brush": [BRUSH], "over": [OVER]}
+
+
+def turned(line, left):
+    """A line of a font goes around ink to the right and around a hole to the left."""
+    twice = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(line, line[1:] + line[:1], strict=True))
+    return [(x + 120, y + 60) for x, y in (line if (twice > 0) == left else line[::-1])]
+
+
+@pytest.mark.parametrize("told", ["¢", "\uf0a3", None])
+@pytest.mark.parametrize("kind", ["parts", "bars", "far", "brush", "over"])
+def test_a_tick_that_touches_its_frame_is_one(tmp_path, kind, told):
+    width, (outer, hole) = ring(720, 60)
+    if kind == "parts":
+        lines = [outer, *(turned(line, left=True) for line in PARTS)]
+    else:
+        lines = [outer, hole, *(turned(line, left=False) for line in STRANGE[kind])]
+    read = lettered(tmp_path / "tick.pdf", {1: FRAMES[1], 2: (width, lines), 3: FRAMES[2]}, told)
+    assert " ".join(read.split()).endswith("Yes □ No ☒ Later ☒"), read
+
+
+@pytest.mark.parametrize("told", ["¢", "\uf0a3", None])
+def test_a_box_with_an_unknown_sign_in_it_is_told_as_unreadable(tmp_path, told):
+    """A second box in the box, or a letter. Nothing would tell that the page says more behind "No"."""
+    width, (outer, hole) = ring(720, 60)
+    inside = (
+        [(300, 240), (300, 480), (540, 480), (540, 240)],
+        [(400, 200), (400, 520), (440, 520), (440, 200)],
+    )
+    for n, sign in enumerate(inside):
+        path = tmp_path / f"{n}.pdf"
+        read = lettered(path, {1: FRAMES[1], 2: (width, [outer, hole, sign]), 3: FRAMES[2]}, told)
+        assert " ".join(read.split()).endswith("Yes □ No Later ☒"), read
+        assert "unreadable text" in str(doctwill.load(path).warnings)
 
 
 def compact(glyphs):
@@ -1098,8 +1183,9 @@ def test_a_letter_that_looks_like_a_box_stays_a_letter(tmp_path):
     full = spot((-100, -100), (-100, 100), (100, 100), (100, -100))
     letters = {1: ring(720, 60, cut=50), 2: ring(720, 60, inside), 3: ring(300, 30)}
     for n, glyphs in enumerate([letters, letters | {1: ring(720, 60, full)}]):
+        # The second is in a square frame, so it is no º. What it is nobody tells.
         told = lettered(tmp_path / f"told{n}.pdf", glyphs, "º")
-        assert " ".join(told.split()).endswith("Yes º No º Later º"), told
+        assert " ".join(told.split()).endswith("Yes º No Later º" if n == 0 else "Yes No Later º"), told
         for name in (b"Orchid", b"Wingdings-Regular"):
             assert not set("□☒☐") & set(lettered(tmp_path / f"untold{n}.pdf", glyphs, None, name))
     # A letter is one in a font of letters, whatever that draws, and the key of a sign in a font of signs.

@@ -245,6 +245,29 @@ pub(super) fn bold(spans: &[&OrderedTextSpan], at: usize) -> bool {
         .all(|s| s.font_weight.is_bold() || s.text.trim().is_empty())
 }
 
+/// The first words in light letters behind the bold ones that a line begins with, both of one size:
+/// "**Article 5** The port is open."
+pub(super) fn beside_bold<'a>(spans: &[&'a OrderedTextSpan], at: usize) -> Option<&'a TextSpan> {
+    /// No label has more runs.
+    const RUNS: usize = 40;
+    let line = &spans[at].span;
+    let em = line.font_size.max(1.);
+    if !line.font_weight.is_bold() {
+        return None;
+    }
+    let mut words = (spans[at + 1..].iter().take(RUNS).map(|s| &s.span))
+        .take_while(|s| baseline_distance(s, line) < 0.5 * em)
+        .filter(|s| {
+            s.text
+                .chars()
+                .filter(|c| c.is_alphabetic())
+                .nth(1)
+                .is_some()
+        });
+    let words = words.find(|s| !s.font_weight.is_bold())?;
+    ((words.font_size - em).abs() < 0.05 * em).then_some(words)
+}
+
 /// The distance of a span from the line above it. None if it is the first one.
 pub(super) fn above(spans: &[&OrderedTextSpan], at: usize) -> Option<f32> {
     last(spans, at).map(|last| baseline_distance(last, &spans[at].span))

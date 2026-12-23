@@ -120,6 +120,8 @@ pub struct Packet {
     pub data: Map<String, Value>,
     pub program: Option<Value>,
     pub nodes: Vec<Value>,
+    /// The picture that all of the text below its first line was read in.
+    pub(super) figure: Option<Value>,
     /// What the text, the index and the units start with, where other passages of the sheet do so
     /// as well.
     pub(super) lead: String,
@@ -137,6 +139,16 @@ fn tells(text: &str, over: &str) -> bool {
 }
 
 impl Packet {
+    /// The picture that the text was read in, with its place in the text in characters: all but the
+    /// first line, which says on which sheet it stands.
+    pub fn figure(&self) -> Option<Value> {
+        let mut figure = self.figure.clone()?;
+        let head = self.text.find('\n').map_or(0, |at| at + 1);
+        let start = self.text[..head].chars().count();
+        figure["span"] = json!([start, self.text.chars().count()]);
+        Some(figure)
+    }
+
     /// Leaves out the signs that no viewer shows, and says how many the passage had. The cells have
     /// lost theirs before.
     pub(super) fn clear(&mut self) -> usize {
@@ -642,7 +654,7 @@ impl<'m> Maker<'m> {
     }
 
     /// The start of a text that keeps the limit for certain.
-    fn start<'t>(&self, text: &'t str, limit: usize) -> &'t str {
+    pub fn start<'t>(&self, text: &'t str, limit: usize) -> &'t str {
         let mut room = limit;
         loop {
             let piece = text[..self.end(text, room)].trim_end();
@@ -695,6 +707,11 @@ impl<'m> Maker<'m> {
             texts.push((text, from..lines.len()));
         }
         texts
+    }
+
+    /// The most tokens of a passage.
+    pub fn size(&self) -> usize {
+        self.size
     }
 
     /// Cuts text into pieces that take at most this much, at the end of a line, a sentence or a

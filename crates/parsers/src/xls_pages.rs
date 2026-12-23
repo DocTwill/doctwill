@@ -4,18 +4,15 @@
 //! `office_oxide` knows the pages of Windows for one byte a letter and two of the Macintosh, and
 //! takes each byte of all others for a letter of Latin-1. Nothing is lost by that: the bytes can be
 //! had back, and read again in the page that they are in.
-use super::route::guess_encoding;
+use super::{mac_pages, route::guess_encoding};
 use encoding_rs::*;
 use std::borrow::Cow;
 
 /// So much text shows its encoding.
 const ENOUGH: usize = 64 << 10;
 
-/// The code page of the Macintosh for Central Europe, and its letters from 0x80 on. `encoding_rs`
-/// does not have it, `office_oxide` does.
+/// The code page of the Macintosh for Central Europe, which `office_oxide` knows.
 const CENTRAL: u16 = 10029;
-const CENTRAL_LETTERS: &str = "ÄĀāÉĄÖÜáąČäčĆćéŹźĎíďĒēĖóėôöõúĚěü†°Ę£§•¶ß®©™ę¨≠ģĮįĪ≤≥īĶ∂∑łĻļĽľĹĺŅ\
-    ņŃ¬√ńŇ∆«»…\u{a0}ňŐÕőŌ–—“”‘’÷◊ōŔŕŘ‹›řŖŗŠ‚„šŚśÁŤťÍŽžŪÓÔūŮÚůŰűŲųÝýķŻŁżĢˇ";
 
 /// The encoding of a code page (MS-XLS 2.4.52), and whether `office_oxide` knows it too. Excel 2 to 4
 /// number the pages of Windows and the Macintosh in a way of their own.
@@ -51,8 +48,8 @@ fn known(page: u16) -> Option<(&'static Encoding, bool)> {
 /// How the bytes of a workbook become letters.
 #[derive(Clone, Copy)]
 pub(super) struct Page {
-    /// Nothing for the one that has its letters here.
-    encoding: Option<&'static Encoding>,
+    /// The number of the page for those of the Macintosh that `encoding_rs` does not have.
+    encoding: Result<&'static Encoding, u16>,
     /// Whether `office_oxide` reads the texts of the cells in this encoding.
     there: bool,
 }
@@ -60,7 +57,7 @@ pub(super) struct Page {
 impl Default for Page {
     fn default() -> Self {
         Self {
-            encoding: Some(WINDOWS_1252),
+            encoding: Ok(WINDOWS_1252),
             there: true,
         }
     }
@@ -82,17 +79,16 @@ impl Page {
             let start = match tag {
                 0x0042 => {
                     let page = data.first_chunk().map(|&page| u16::from_le_bytes(page));
-                    match page.and_then(known) {
-                        Some((encoding, there)) => {
-                            let encoding = Some(encoding);
-                            return Self { encoding, there };
-                        }
-                        None if page == Some(CENTRAL) => {
-                            let (encoding, there) = (None, true);
-                            return Self { encoding, there };
-                        }
-                        None => continue,
+                    let Some(page) = page else { continue };
+                    if let Some((encoding, there)) = known(page) {
+                        let encoding = Ok(encoding);
+                        return Self { encoding, there };
                     }
+                    if mac_pages::letters(page, &[]).is_some() {
+                        let (encoding, there) = (Err(page), page == CENTRAL);
+                        return Self { encoding, there };
+                    }
+                    continue;
                 }
                 // LABEL, RSTRING, BOUNDSHEET, and STRING for the result of a formula
                 0x0004 | 0x0204 | 0x00d6 => 8,
@@ -110,7 +106,7 @@ impl Page {
         match texts.is_empty() {
             true => Self::default(),
             false => Self {
-                encoding: Some(guess_encoding(&texts)),
+                encoding: Ok(guess_encoding(&texts)),
                 there: false,
             },
         }
@@ -118,13 +114,9 @@ impl Page {
 
     /// The letters of these bytes.
     pub fn letters(self, bytes: &[u8]) -> String {
-        let letter = |&byte: &u8| match byte.checked_sub(0x80) {
-            None => Some(byte.into()),
-            Some(at) => CENTRAL_LETTERS.chars().nth(at.into()),
-        };
         match self.encoding {
-            Some(encoding) => encoding.decode_without_bom_handling(bytes).0.into(),
-            None => bytes.iter().filter_map(letter).collect(),
+            Ok(encoding) => encoding.decode_without_bom_handling(bytes).0.into(),
+            Err(page) => mac_pages::letters(page, bytes).unwrap_or_default(),
         }
     }
 
@@ -194,12 +186,23 @@ mod tests {
 
     #[test]
     fn the_macintosh_of_central_europe() {
-        assert_eq!(CENTRAL_LETTERS.chars().count(), 128);
         let bytes = b"\xfcadowno\xe6\x8d, \x84rkusz, Bolt";
         let stream = [record(0x0042, &10029u16.to_le_bytes()), label(bytes)].concat();
         let page = Page::of(&stream);
         assert_eq!(page.letters(bytes), "Ładowność, Ąrkusz, Bolt");
         assert_eq!(page.letters(b"\x80\xca\xff"), "Ä\u{a0}ˇ");
+    }
+
+    #[test]
+    fn the_macintosh_of_other_countries() {
+        for (page, bytes, text) in [
+            (10006u16, &b"\xb5\xdd\xe4\xe1, 12"[..], "Βίδα, 12"),
+            (10079, b"\xde\x97r 7", "Þór 7"),
+            (10081, b"\xdc\xdbne 9", "İğne 9"),
+        ] {
+            let stream = [record(0x0042, &page.to_le_bytes()), label(bytes)].concat();
+            assert_eq!(Page::of(&stream).text(&raw(bytes)), text, "{page}");
+        }
     }
 
     /// The library has read these, so nothing is read again.

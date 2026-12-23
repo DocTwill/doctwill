@@ -296,6 +296,11 @@ pub fn read(
     if names.len() != details.len() {
         return Err(invalid("inconsistent BIFF sheet directory"));
     }
+    // This reader knows a sheet by its name alone.
+    let mut each = std::collections::HashSet::new();
+    if !(names.iter()).all(|sheet| each.insert(sheet.name.to_lowercase())) {
+        return Ok(None);
+    }
     let options = FormatOptions {
         date_system: match reader.has_1904_epoch() {
             true => DateSystem::Date1904,

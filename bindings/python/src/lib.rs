@@ -21,7 +21,7 @@ use loaded::Loaded;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 use pyo3::{
     create_exception,
-    exceptions::{PyOSError, PyValueError},
+    exceptions::{PyBaseException, PyOSError, PyValueError},
     intern,
     prelude::*,
 };
@@ -46,6 +46,8 @@ struct Agent {
     model: String,
     markdown: bool,
     client_video: bool,
+    /// How many of its calls may be under way at the same time, as its `max_concurrency` says.
+    at_once: usize,
 }
 impl Agent {
     fn new(py: Python<'_>, obj: Py<PyAny>) -> Self {
@@ -69,7 +71,17 @@ impl Agent {
             .and_then(|v| v.extract::<bool>(py).ok())
             .unwrap_or(true);
         let client_video = text("_execution").as_deref() == Some("client");
+        let at_once = obj
+            .getattr(py, "max_concurrency")
+            .ok()
+            .and_then(|v| v.extract::<usize>(py).ok())
+            // A recognizer that takes a list decides itself how many calls it makes.
+            .unwrap_or_else(|| {
+                let many = obj.getattr(py, "recognize_many");
+                1 + usize::from(many.is_ok_and(|many| many.bind(py).is_callable()))
+            });
         Self {
+            at_once,
             client_video,
             obj,
             identity,
@@ -104,45 +116,94 @@ impl Recognizer for Agent {
                     .obj
                     .bind(py)
                     .call_method1("recognize", (PyBytes::new(py, picture), pages))?;
-                if let Ok(text) = response.extract::<String>() {
-                    return Ok(Answer {
-                        text,
-                        ..Default::default()
-                    });
-                }
-                pythonize::depythonize(&response).map_err(|e| {
-                    let error = PyErr::from(e);
-                    if error.is_instance_of::<pyo3::exceptions::PyException>(py) {
-                        PyValueError::new_err(error.to_string())
-                    } else {
-                        error
-                    }
-                })
+                answered(&response)
             };
-            answer().map_err(|error| {
-                if !error.is_instance_of::<pyo3::exceptions::PyException>(py) {
-                    return doctwill::stop_batch(interrupt(error));
-                }
-                // A wrong setting stops the read with its own sentence; any
-                // other failure is named by its kind only, since provider
-                // messages can carry request details.
-                let value = error.value(py);
-                let setting = value
-                    .getattr("setting")
-                    .and_then(|v| v.is_truthy())
-                    .unwrap_or(false);
-                if setting {
-                    return Error::Option(value.to_string());
-                }
-                let kind = value
-                    .get_type()
-                    .name()
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|_| "an error".into());
-                Error::Invalid(format!("the OCR provider raised {kind}"))
-            })
+            answer().map_err(|error| failed(py, error))
         })
     }
+    fn at_once(&self) -> usize {
+        self.at_once
+    }
+    fn recognize_many(
+        &self,
+        pictures: &[doctwill::PictureRequest],
+    ) -> Vec<Option<doctwill::Result<Answer>>> {
+        // An error that belongs to no picture belongs to the first: its reader ends there.
+        doctwill::before_ocr().map_or_else(
+            |error| vec![Some(Err(error))],
+            |()| {
+                Python::attach(|py| {
+                    if let Err(error) = doctwill::start_ocr() {
+                        return vec![Some(Err(error))];
+                    }
+                    let ask = || -> PyResult<Vec<Bound<'_, PyAny>>> {
+                        py.check_signals()?;
+                        let shown = PyList::empty(py);
+                        for picture in pictures {
+                            let beside = picture.neighbors.iter().map(|v| PyBytes::new(py, v));
+                            let beside = PyList::new(py, beside)?;
+                            shown.append((PyBytes::new(py, picture.picture), beside))?;
+                        }
+                        let together = py.import("doctwill.ocr.together")?;
+                        let answers = together.call_method1("ask", (self.obj.bind(py), shown))?;
+                        answers.try_iter()?.collect()
+                    };
+                    match ask() {
+                        Err(error) => vec![Some(Err(failed(py, error)))],
+                        Ok(answers) => (answers.iter())
+                            .map(|answer| match answer {
+                                none if none.is_none() => None,
+                                error if error.is_instance_of::<PyBaseException>() => {
+                                    Some(Err(failed(py, PyErr::from_value(error.clone()))))
+                                }
+                                answer => Some(answered(answer).map_err(|error| failed(py, error))),
+                            })
+                            .collect(),
+                    }
+                })
+            },
+        )
+    }
+}
+
+/// What a recognizer returned: a text, or a dictionary with `text`.
+fn answered(response: &Bound<'_, PyAny>) -> PyResult<Answer> {
+    if let Ok(text) = response.extract::<String>() {
+        return Ok(Answer {
+            text,
+            ..Default::default()
+        });
+    }
+    pythonize::depythonize(response).map_err(|e| {
+        let error = PyErr::from(e);
+        if error.is_instance_of::<pyo3::exceptions::PyException>(response.py()) {
+            PyValueError::new_err(error.to_string())
+        } else {
+            error
+        }
+    })
+}
+
+/// What a recognizer raised. A wrong setting stops the read with its own sentence; any other failure is
+/// named by its kind only, since provider messages can carry request details.
+fn failed(py: Python<'_>, error: PyErr) -> Error {
+    if !error.is_instance_of::<pyo3::exceptions::PyException>(py) {
+        return doctwill::stop_batch(interrupt(error));
+    }
+    let value = error.value(py);
+    let setting = value
+        .getattr("setting")
+        .and_then(|v| v.is_truthy())
+        .unwrap_or(false);
+    if setting {
+        return Error::Option(value.to_string());
+    }
+    let kind = value
+        .get_type()
+        .name()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|_| "an error".into());
+    Error::Invalid(format!("the OCR provider raised {kind}"))
 }
 // A control-flow exception must retain its identity and traceback across the
 // detached Rust parser, including when the callback interrupts an HTTP call.
@@ -1466,6 +1527,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(worksheet::xls_package, m)?)?;
     m.add_function(wrap_pyfunction!(worksheet::text_package, m)?)?;
     m.add_function(wrap_pyfunction!(worksheet::unseen, m)?)?;
+    m.add_function(wrap_pyfunction!(worksheet::sheet_names, m)?)?;
     m.add_class::<PyDocument>()?;
     m.add_class::<PyRows>()?;
     m.add_class::<PyRecords>()?;
