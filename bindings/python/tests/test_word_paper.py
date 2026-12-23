@@ -145,6 +145,8 @@ def test_what_lies_before_or_beside_the_text_shows_no_white_letters(body):
         paragraph(run("SEEN", '<w:color w:val="auto"/>')),
         # The colour of the theme goes before the number.
         paragraph(run("SEEN", '<w:color w:val="FFFFFF" w:themeColor="text1"/>')),
+        paragraph(run("SEEN", '<w:color w:val="FFFFFF" w:themeColor="accent1"/>')),
+        paragraph(run("SEEN", '<w:color w:val="FFFFFF" w:themeColor="lt1"/>')),
         paragraph(run("SEEN", '<w:color w:val="FFFFFF" w:themeColor="background1" w:themeShade="80"/>')),
         paragraph(run("SEEN", '<w:color w:val="000000" w:themeColor="background1"/>'), fill("000000")),
         table([cell('FFFFFF" w:themeFill="text1', PALE), paragraph("4")]),
@@ -215,6 +217,25 @@ def tables(more):
 def test_white_letters_are_read_where_nobody_tells_what_lies_under_them(body, parts):
     doc = read(word(paragraph("Yards") + body, **({"styles": STYLES} | parts)))
     assert "SEEN" in doc.content and "hidden_content" not in doc.metadata
+
+
+COLOURS = THEME.replace("lt1", "accent6").replace("1F1F1F", "F79646")
+COLOURS += '<a:fontScheme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Night">'
+COLOURS += '<a:majorFont><a:latin typeface="Cambria"/></a:majorFont>'
+COLOURS += '<a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme>'
+
+
+@pytest.mark.parametrize("parts", [{}, {"theme": COLOURS}])
+def test_white_words_stay_out_beside_letters_with_a_tint_of_the_theme(parts):
+    body = SEEN
+    for tint, number in ((0x33, "FDE9D9"), (0x66, "FBD4B4"), (0x99, "FABF8F")):
+        look = f'<w:color w:val="{number}" w:themeColor="accent6" w:themeTint="{tint:02X}"/>'
+        # The colour that the tree tells for these letters.
+        told = bytes(round(part + (255 - part) * tint / 255) for part in bytes.fromhex("F79646"))
+        body += paragraph(run("SEEN", look)) + paragraph(run("SEEN", look), fill(told.hex().upper()))
+    doc = read(word(body + paragraph(run("LEAK", WHITE)), styles=STYLES, **parts))
+    assert doc.content.count("SEEN") == 7 and "LEAK" not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 1}
 
 
 def test_white_letters_over_a_picture_of_the_head_are_read(tmp_path):
