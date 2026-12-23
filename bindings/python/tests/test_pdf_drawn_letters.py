@@ -5,7 +5,6 @@ import random
 
 import doctwill
 import pytest
-
 from test_pdf_hidden_text import _stream, _write_pdf
 
 CHINESE = """本館自明年一月起調整開放時間，每週二至週日上午九時

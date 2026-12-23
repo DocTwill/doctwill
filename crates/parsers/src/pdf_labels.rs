@@ -307,7 +307,10 @@ mod tests {
             dash,
             run("Lake Road 1117", 200., 676., 5., 2),
         ];
-        let (left, right) = (pieces(&labels).unwrap(), pieces(&lines).unwrap());
+        // Read by itself, for a line in small type beside so large a sign would be one piece with it.
+        let alone = lines.iter().map(|line| pieces(std::slice::from_ref(line)));
+        let right: Vec<_> = alone.flat_map(Option::unwrap).collect();
+        let left = pieces(&labels).unwrap();
         let [left, right] = [&left, &right].map(|p| p.iter().collect::<Vec<_>>());
         assert!(level(left[1], right[1]) && level(left[2], right[1]));
         assert_eq!(values(&left, &right), Some(vec![Some(0), Some(1), Some(2)]));
