@@ -106,7 +106,7 @@ impl Inner<'_> {
     }
 
     /// Whether the first of several rows names what stands below it.
-    fn named(&self, looks: Looks) -> bool {
+    pub(crate) fn named(&self, looks: Looks) -> bool {
         if self.rows.iter().filter(|row| row.len() > 1).count() < 2 {
             return false;
         }

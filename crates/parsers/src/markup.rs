@@ -743,6 +743,8 @@ struct Plan<T = Option<Look>> {
     /// What else its reader asked of each cell in the rows, in their order
     more: Vec<T>,
     columns: usize,
+    /// Where each of them ends, in a file that says it
+    ends: Vec<f64>,
     spans: Vec<Merge>,
     nested: Vec<(usize, usize, Plan<T>)>,
     repaired: bool,
@@ -1079,12 +1081,20 @@ impl<T: More> Plan<T> {
         if !self.caption.is_empty() || !self.nested.is_empty() || self.hidden_cols > 0 {
             return None;
         }
-        self.inner().lines(&mut |row| {
-            let before: usize = self.rows[..row].iter().map(Vec::len).sum();
-            let cells = self.rows[row].iter().zip(&self.more[before..]);
-            let looks = cells.map(|(cell, more)| Some((cell.0, more.look()?)));
-            looks.flatten().collect()
-        })
+        self.inner().lines(&mut |row| self.looks(row))
+    }
+
+    /// Whether a row at the top names the columns by its look.
+    fn is_named(&self) -> bool {
+        self.inner().named(&mut |row| self.looks(row))
+    }
+
+    /// How the cells of a row look.
+    fn looks(&self, row: usize) -> Vec<(usize, Look)> {
+        let before: usize = self.rows[..row].iter().map(Vec::len).sum();
+        let cells = self.rows[row].iter().zip(&self.more[before..]);
+        let looks = cells.map(|(cell, more)| Some((cell.0, more.look()?)));
+        looks.flatten().collect()
     }
 
     /// Whether the places of the values say what they are.
