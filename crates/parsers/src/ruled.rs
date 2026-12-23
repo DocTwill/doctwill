@@ -172,10 +172,13 @@ pub fn regions(paths: &[PathContent], spans: &[TextSpan], limit: usize) -> Vec<R
 
 /// The share of the letters between rules that may stand in none of their tables, as a note does.
 const NOTE: f32 = 0.1;
+/// Names over their columns, with a title, make a closed rectangle of two rows.
+const HEAD: usize = 2;
 
 /// The tables among rules that meet, but whose outline is no rectangle: two of them side by side
-/// on one frame, of which one is longer. Nothing if more than a note stands in none of them, since
-/// the rules tell too little about the whole then.
+/// on one frame, of which one is longer. Nothing if one of them is no more than the head of something,
+/// as the name of a month with the days of the week is, or if more than a note stands in none of
+/// them, since the rules tell too little about the whole then.
 fn side_by_side(
     h: &[Edge],
     v: &[Edge],
@@ -191,7 +194,8 @@ fn side_by_side(
         return vec![];
     }
     let parts = closed(h, v, &xs, &ys);
-    if parts.len() < 2 {
+    let head = |part: &Closed| part.parted && part.rows.len() <= HEAD;
+    if parts.len() < 2 || parts.iter().any(head) {
         return vec![];
     }
     let mut tables = Vec::new();

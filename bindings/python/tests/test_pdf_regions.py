@@ -190,6 +190,22 @@ def test_two_tables_that_hang_on_one_frame(tmp_path, longer):
     assert key(doc.content).startswith(key(title)) and key(doc.content).endswith(key(note))
 
 
+def test_the_weekdays_of_a_calendar_stay_one_row_above_its_days(tmp_path):
+    """The name of each month with its weekdays is a closed rectangle upon the days of all of them."""
+    names, week = ["April", "May", "June"], ["Mo", "Tu", "We", "Th", "Fr"]
+    months = [[[str(7 * row + day + first) for day in range(5)] for row in range(4)] for first in (1, 2, 3)]
+    rows = [[*a, "", *b, "", *c] for a, b, c in zip(*months, strict=True)]
+    content = grid(44, 136, [*[30] * 5, 12, *[30] * 5, 12, *[30] * 5], rows, 18)
+    for n, name in enumerate(names):
+        content += grid(44 + 162 * n, 100, [150], [[name]], 18) + grid(
+            44 + 162 * n, 118, [30] * 5, [week], 18
+        )
+    doc = doctwill.load(page(tmp_path / "calendar.pdf", content))
+    lines = [" ".join(line.replace("|", " ").split()) for line in doc.content.splitlines()]
+    want = [" ".join(week * 3), *(" ".join(row).replace("  ", " ") for row in rows)]
+    assert [line for line in lines if line in want] == want, doc.content
+
+
 def test_names_beside_an_empty_corner_leave_the_table_whole(tmp_path):
     """One closed rectangle among the rules is not the whole table."""
     rows = [["Boats", "32", "18"], ["Nets", "187", "95"], ["Buoys", "64", "71"], ["Ropes", "410", "388"]]
