@@ -556,7 +556,7 @@ fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
             Ok((inp, tok)) => {
                 // Check for dictionary end
                 if tok == Token::DictEnd {
-                    return Ok((inp, Object::Dictionary(dict)));
+                    return Ok((inp, Object::Dictionary(dict.into())));
                 }
 
                 // Otherwise, expect a name as key
@@ -591,7 +591,7 @@ fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
                                 // If we can't parse the value, check if it's EOF
                                 if inp.is_empty() {
                                     // Incomplete dictionary, return what we have
-                                    return Ok((inp, Object::Dictionary(dict)));
+                                    return Ok((inp, Object::Dictionary(dict.into())));
                                 }
                                 return Err(e);
                             }
@@ -601,7 +601,7 @@ fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
                         // Invalid dictionary - key must be a name
                         // But if we hit EOF, return what we have
                         if remaining.is_empty() {
-                            return Ok((remaining, Object::Dictionary(dict)));
+                            return Ok((remaining, Object::Dictionary(dict.into())));
                         }
                         return Err(nom::Err::Error(nom::error::Error::new(
                             remaining,
@@ -612,7 +612,7 @@ fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
             }
             Err(nom::Err::Incomplete(_)) | Err(nom::Err::Error(_)) if remaining.is_empty() => {
                 // Hit EOF before closing dictionary - return what we have
-                return Ok((remaining, Object::Dictionary(dict)));
+                return Ok((remaining, Object::Dictionary(dict.into())));
             }
             Err(e) => return Err(e),
         }

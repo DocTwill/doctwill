@@ -17,7 +17,7 @@ use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_drawings, execute_with_recovery};
 use crate::error::Result;
 use crate::fonts::unicode_decode::{DecodePolicy, TextCharIter};
-use crate::fonts::{FontInfo, FontSet, FontSets, PageFont};
+use crate::fonts::{FontInfo, FontList, FontSet, PageFont};
 use crate::geometry::Rect;
 
 // Keep the marker while building spans. It fixes the glyph's advance and
@@ -4125,8 +4125,6 @@ pub struct TextExtractor<'doc> {
     state_stack: GraphicsStateStack,
     /// Loaded fonts (name -> FontInfo). Arc-wrapped to avoid deep cloning across pages.
     fonts: FontSet,
-    /// Modified by DocTwill: those that the forms of the page share.
-    font_sets: FontSets,
     /// Cells that the words of this content stream are spread over, once an
     /// array looks like it.
     columns: Option<Columns>,
@@ -4338,7 +4336,6 @@ impl<'doc> TextExtractor<'doc> {
         Self {
             state_stack: GraphicsStateStack::new(),
             fonts: FontSet::default(),
-            font_sets: FontSets::default(),
             columns: None,
             parent_fonts: Vec::new(),
             font_fallbacks: 0,
@@ -5154,20 +5151,29 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Add a pre-shared font (Arc-wrapped) to the extractor. Avoids deep cloning.
     pub(crate) fn add_font_shared(&mut self, name: String, font: Arc<FontInfo>) {
-        Arc::make_mut(&mut self.fonts).insert(name, font.into());
+        self.fonts.insert(name, font);
     }
 
-    /// The fonts that were loaded, by their names.
+    /// Modified by DocTwill: add the fonts of a list. The first list is not
+    /// copied.
+    pub(crate) fn add_fonts(&mut self, list: Arc<FontList>) {
+        if self.fonts.list().is_empty() {
+            self.fonts = list.into();
+            return;
+        }
+        for (name, font) in list.iter() {
+            self.add_font_shared(name.clone(), Arc::clone(font));
+        }
+    }
+
+    /// Modified by DocTwill: the fonts that were loaded.
     pub(crate) fn into_fonts(self) -> FontSet {
         self.fonts
     }
 
     /// Return the current font set for caching purposes.
-    pub fn get_font_set(&self) -> Vec<(String, Arc<FontInfo>)> {
-        self.fonts
-            .iter()
-            .map(|(k, v)| (k.clone(), Arc::clone(v.shared())))
-            .collect()
+    pub(crate) fn font_list(&self) -> Arc<FontList> {
+        Arc::clone(self.fonts.list())
     }
 
     /// ISO 32000-1 §9.6.4 names a subset with six uppercase ASCII
@@ -8550,15 +8556,15 @@ impl<'doc> TextExtractor<'doc> {
                         .find_map(|outer| outer.get(&font))
                 });
                 // Modified by DocTwill: the size that the letters have.
-                let size = size * selected.map_or(1.0, |font| font.letter_scale());
-                let same_font = match (&state.font, selected) {
+                let scale = selected.as_ref().map_or(1.0, |font| font.letter_scale());
+                let size = size * scale;
+                let same_font = match (&state.font, &selected) {
                     (Some(old), Some(new)) => old.is(new),
                     (None, None) => true,
                     _ => false,
                 };
                 if !same_font || state.font_name.as_ref() != Some(&font) || state.font_size != size
                 {
-                    let selected = selected.cloned();
                     self.flush_tj_span_buffer()?;
                     let state = self.state_stack.current_mut();
                     state.text_wmode = selected.as_ref().map_or(0, |f| f.wmode);
@@ -10464,14 +10470,9 @@ impl<'doc> TextExtractor<'doc> {
                     self.parent_fonts.push(std::mem::take(&mut caller.fonts));
                     outer = Some((key, caller));
                     if let (true, Some(resources)) = (new, self.resources.take()) {
-                        let list = FontSets::list(&resources);
-                        if let Some(fonts) = self.font_sets.get(list) {
-                            self.fonts = fonts;
-                        } else if let Err(e) = doc.load_fonts(&resources, self) {
+                        if let Err(e) = doc.load_fonts(&resources, self) {
                             loaded = false;
                             log::debug!("Failed to load fonts for Form XObject '{}': {}", name, e);
-                        } else {
-                            self.font_sets.keep(list, &self.fonts);
                         }
                         self.resources = Some(resources);
                     }

@@ -12,7 +12,7 @@ use doctwill_pdf::{
     content::{Matrix, Operator, Saved, TextElement, parse_and_execute_text_only},
     extractors::{forms::TURNED, text::form_place},
     layout::TextSpan,
-    object::{Object, ObjectRef},
+    object::{Dict, Object, ObjectRef},
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -412,7 +412,7 @@ struct Flat {
 /// The instructions of a page or form and the names it uses.
 struct Content {
     data: Vec<u8>,
-    names: Rc<HashMap<String, Object>>,
+    names: Dict,
 }
 
 struct Form {
@@ -427,9 +427,6 @@ struct Form {
 struct Scan<'a> {
     update: &'a Update<'a>,
     forms: HashMap<ObjectRef, Option<Rc<Form>>>,
-    /// The forms that resources name, by the object that lists them or, if they
-    /// do it themselves, by that of the resources. Many forms can share it.
-    lists: HashMap<(ObjectRef, bool), Rc<HashMap<String, Object>>>,
     /// Forms without text that runs along the side.
     flat: HashMap<ObjectRef, Option<Flat>>,
     /// Bytes searched for turned text.
@@ -456,27 +453,18 @@ fn number(value: &Object) -> Option<f32> {
 
 impl Scan<'_> {
     /// The forms that a page or form can draw, and whether it has any or fonts.
-    fn names(&mut self, owner: &Object) -> Option<(Rc<HashMap<String, Object>>, bool)> {
+    fn names(&self, owner: &Object) -> Option<(Dict, bool)> {
         let pdf = self.update.pdf;
         let own = owner.as_dict()?.get("Resources")?;
         let resources = pdf.held(own).ok()?;
         let entries = resources.as_dict();
         let list = entries.and_then(|entries| entries.get("XObject"));
         let kept = list.is_some() || entries.is_some_and(|all| all.contains_key("Font"));
-        let place = match list.and_then(Object::as_reference) {
-            Some(id) => Some((id, true)),
-            None => own.as_reference().map(|id| (id, false)),
-        };
-        if let Some(known) = place.and_then(|place| self.lists.get(&place)) {
-            return Some((Rc::clone(known), kept));
-        }
         let list = list.and_then(|list| pdf.held(list).ok());
         let names = match list.as_deref() {
-            Some(Object::Dictionary(names)) => Rc::new(names.clone()),
-            _ => Rc::default(),
+            Some(Object::Dictionary(names)) => names.clone(),
+            _ => Dict::default(),
         };
-        self.lists
-            .extend(place.map(|place| (place, Rc::clone(&names))));
         Some((names, kept))
     }
 
@@ -791,13 +779,12 @@ fn note(pdf: &PdfDocument, turn: &Turn, note: &Object) -> Option<Object> {
         _ => 0,
     };
     note.insert(TURNED.into(), Object::Integer(degrees));
-    Some(Object::Dictionary(note))
+    Some(Object::Dictionary(note.into()))
 }
 
 fn instructions(text: String) -> Object {
-    let dict = HashMap::new();
     Object::Stream {
-        dict,
+        dict: Dict::default(),
         data: text.into_bytes().into(),
     }
 }
@@ -808,12 +795,13 @@ fn concat(Matrix { a, b, c, d, e, f }: Matrix) -> String {
 
 fn turn_page(update: &mut Update, id: ObjectRef, page: usize, turn: &Turn) -> Option<()> {
     let pdf = update.pdf;
-    let mut entries = pdf.get_page_for_debug(page).ok()?.as_dict()?.clone();
+    let mut entries = pdf.get_page_for_debug(page).ok()?.entries()?.clone();
     let mut content = list(pdf, entries.get("Contents"))?;
     let notes = list(pdf, entries.get("Annots")).unwrap_or_default();
-    if notes.len() > MAX_ITEMS {
+    if notes.len() > MAX_ITEMS || update.is_full() {
         return None;
     }
+    update.set_apart(&mut entries, "Resources");
     let visible = pdf.get_page_visible_box(page).ok()?.into();
     let matrix = turn.matrix();
     content.insert(
@@ -836,31 +824,38 @@ fn turn_page(update: &mut Update, id: ObjectRef, page: usize, turn: &Turn) -> Op
 fn view(update: &mut Update, tree: ObjectRef, stamp: &Stamp, turn: &Turn) -> Option<Object> {
     let pdf = update.pdf;
     let visible = pdf.get_page_visible_box(stamp.page).ok()?.into();
-    // A form without fonts of its own uses those of the page.
-    let page = pdf.get_page_for_debug(stamp.page).ok()?;
-    let resources = page.as_dict()?.get("Resources").filter(|_| stamp.bare);
-    let resources = resources.and_then(|resources| pdf.resolve_object(resources).ok());
-    let mut resources = match resources {
-        Some(Object::Dictionary(resources)) => resources,
-        _ => HashMap::new(),
-    };
-    let form = HashMap::from([("S".to_owned(), Object::Reference(stamp.form))]);
-    resources.insert("XObject".into(), Object::Dictionary(form));
+    let name = format!("Stamp{}", stamp.form.id);
     let matrix = turn.matrix();
-    let content = concat(matrix) + &concat(stamp.matrix) + "/S Do";
+    let content = concat(matrix) + &concat(stamp.matrix) + &format!("/{name} Do");
     let entries = [
         ("Type", Object::Name("Page".into())),
         ("Parent", Object::Reference(tree)),
         ("MediaBox", array(moved(&matrix, turn.media))),
         ("CropBox", array(moved(&matrix, visible))),
-        ("Resources", Object::Dictionary(resources)),
         (
             "Contents",
             Object::Reference(update.add(&instructions(content))),
         ),
     ];
-    let entries = entries.map(|(key, value)| (key.to_owned(), value));
-    Some(Object::Dictionary(entries.into()))
+    let mut entries = Dict::from(entries.map(|(key, value)| (key.to_owned(), value)));
+    // A form without fonts of its own uses those of the page. This document has
+    // no other pages, so the name takes the place of any other.
+    let page = pdf.get_page_for_debug(stamp.page).ok()?;
+    let around = page.as_dict()?.get("Resources").filter(|_| stamp.bare);
+    if let Some(around) = around {
+        entries.insert("Resources".into(), around.clone());
+        update.set_apart(&mut entries, "Resources");
+    }
+    let form = vec![(name, stamp.form)];
+    if around.is_none() || update.let_draw(&mut entries, form.clone()).is_none() {
+        let form = form
+            .into_iter()
+            .map(|(name, id)| (name, Object::Reference(id)));
+        let form = Object::Dictionary(form.collect());
+        let own = Object::Dictionary([("XObject".to_owned(), form)].into());
+        entries.insert("Resources".into(), own);
+    }
+    Some(Object::Dictionary(entries))
 }
 
 /// The lines of all stamps by page, read from a document of such pages.
@@ -877,6 +872,9 @@ fn sides(
     let tree = page_tree(pdf)?;
     let mut views = Vec::new();
     for stamp in stamps {
+        if update.is_full() {
+            break;
+        }
         let turn = Turn {
             way: stamp.way,
             shown: false,
@@ -976,7 +974,6 @@ pub(super) fn open(pdf: PdfDocument, pages: usize) -> Upright {
         let mut scan = Scan {
             update: &update,
             forms: HashMap::new(),
-            lists: HashMap::new(),
             flat: HashMap::new(),
             searched: 0,
             around: Vec::new(),
@@ -1250,7 +1247,7 @@ mod tests {
             let mut update = Update::new(&pdf).unwrap();
             let note = Object::Reference(update.add(&Object::Dictionary(note.into())));
             page.insert("Annots".into(), Object::Array(vec![note]));
-            update.replace(id, &Object::Dictionary(page));
+            update.replace(id, &Object::Dictionary(page.into()));
             let pdf = update.open(1).unwrap();
             let result = open(pdf, 1);
             assert!(result.turns.contains_key(&0), "{algorithm:?}");

@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::extractors::raised::Scripts;
 use crate::extractors::scopes::Key;
 use crate::layout::{slanted::body_len, slanted_lines, TextChar, TextSpan};
-use crate::object::{Held, Object, ObjectRef};
+use crate::object::{Dict, Held, Object, ObjectRef};
 use crate::parser::parse_object;
 
 use crate::pipeline::{
@@ -36,6 +36,21 @@ const MAX_RECURSION_DEPTH: u32 = 100;
 // Largest measured debug frame on AArch64 was 4,288 bytes. Allow 8 KiB
 // per level and leave half of the 2 MiB stack for parsing and callers.
 const MAX_PAGE_DEPTH: usize = (2 << 20) / 2 / (8 << 10);
+
+/// Modified by DocTwill: what a node hands down to the pages below it. There can
+/// be a hundred thousand, and each gets a copy, so nothing long goes with it but
+/// a dictionary, whose copies share their entries. A box has four sides.
+fn handed_down(value: &Object) -> Object {
+    let short = |value: &Object| match value {
+        Object::Integer(_) | Object::Real(_) | Object::Reference(_) => value.clone(),
+        _ => Object::Null,
+    };
+    match value {
+        Object::Dictionary(_) => value.clone(),
+        Object::Array(sides) => Object::Array(sides.iter().take(4).map(short).collect()),
+        _ => short(value),
+    }
+}
 
 /// Page information for rendering.
 #[derive(Debug, Clone)]
@@ -781,22 +796,23 @@ pub struct PdfDocument {
     /// Cached font sets keyed by /Font dictionary ObjectRef.
     /// Pages sharing the same /Font dict skip the entire load_fonts() loop.
     /// Bounded at 256 entries.
-    /// Modified by DocTwill: neither these nor the next ones are copied for
-    /// each page or form.
-    font_set_cache:
-        Mutex<BoundedEntryCache<ObjectRef, Arc<Vec<(String, Arc<crate::fonts::FontInfo>)>>>>,
+    /// Modified by DocTwill: or by the resources, if these are an object and the
+    /// dictionary stands in them (false). Neither these nor the next ones are
+    /// copied for each page or form.
+    font_set_cache: Mutex<BoundedEntryCache<(ObjectRef, bool), Arc<crate::fonts::FontList>>>,
+    /// Modified by DocTwill: the same by the entries of the dictionary, which
+    /// pages can take from the node above them without a reference.
+    known_fonts: Mutex<BoundedEntryCache<usize, (Dict, Arc<crate::fonts::FontList>)>>,
     /// Fingerprint-based font set cache for direct /Font dictionaries.
     /// Keyed by sorted font ObjectRefs hash, catches pages with different
     /// /Resources but same font references. Bounded at 256 entries.
-    font_fingerprint_cache:
-        Mutex<BoundedEntryCache<u64, Arc<Vec<(String, Arc<crate::fonts::FontInfo>)>>>>,
+    font_fingerprint_cache: Mutex<BoundedEntryCache<u64, Arc<crate::fonts::FontList>>>,
     /// Name-based font set cache keyed by hash of sorted font names.
     /// Catches pages with different font ObjectRefs but the same font name→base font
     /// mapping (common in PDFs that create new font objects per page).
     /// Stores the resolved font set (Arc-wrapped to avoid cloning) plus a combined
     /// identity hash over ALL fonts for verification before reuse. Bounded at 256 entries.
-    font_name_set_cache:
-        Mutex<BoundedEntryCache<u64, (Arc<Vec<(String, Arc<crate::fonts::FontInfo>)>>, u64)>>,
+    font_name_set_cache: Mutex<BoundedEntryCache<u64, (Arc<crate::fonts::FontList>, u64)>>,
     /// Per-font identity cache keyed by font_identity_hash (BaseFont + Subtype + Encoding +
     /// ToUnicode + FontDescriptor + DescendantFonts references). Skips expensive
     /// `FontInfo::from_dict()` when a structurally identical font was already parsed.
@@ -1641,6 +1657,7 @@ impl PdfDocument {
             program_cmaps: Mutex::new(BoundedEntryCache::new(512)),
             program_weights: Mutex::new(BoundedEntryCache::new(512)),
             font_set_cache: Mutex::new(BoundedEntryCache::new(256)),
+            known_fonts: Mutex::new(BoundedEntryCache::new(256)),
             font_fingerprint_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_name_set_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_identity_cache: Mutex::new(BoundedEntryCache::new(512)),
@@ -1761,7 +1778,7 @@ impl PdfDocument {
         // Get trailer dictionary
         let trailer = if let Some(trailer_dict) = xref.trailer() {
             // XRef stream: trailer is already in the xref table
-            Object::Dictionary(trailer_dict.clone())
+            Object::Dictionary(trailer_dict.clone().into())
         } else {
             // Traditional xref: parse trailer separately
             reader.seek(SeekFrom::Start(xref_offset))?;
@@ -1878,7 +1895,7 @@ impl PdfDocument {
                     }
                 }
             }
-            Object::Dictionary(resolved_dict)
+            Object::Dictionary(resolved_dict.into())
         } else {
             encrypt_obj
         };
@@ -2250,6 +2267,7 @@ impl PdfDocument {
             take(&self.program_cmaps, &before.program_cmaps);
             take(&self.program_weights, &before.program_weights);
             take(&self.font_set_cache, &before.font_set_cache);
+            take(&self.known_fonts, &before.known_fonts);
             take(&self.font_fingerprint_cache, &before.font_fingerprint_cache);
             take(&self.font_name_set_cache, &before.font_name_set_cache);
             take(&self.font_identity_cache, &before.font_identity_cache);
@@ -2489,6 +2507,11 @@ impl PdfDocument {
     /// - The recursion depth limit is exceeded
     pub fn load_object(&self, obj_ref: ObjectRef) -> Result<Object> {
         self.shared_object(obj_ref).map(Arc::unwrap_or_clone)
+    }
+
+    /// Modified by DocTwill: whether the table of the file lists an object.
+    pub fn lists_object(&self, number: u32) -> bool {
+        self.xref.contains(number)
     }
 
     /// Modified by DocTwill: an object that is in the cache.
@@ -2751,7 +2774,7 @@ impl PdfDocument {
                     let resolved_value = self.resolve_references(value, max_depth - 1)?;
                     resolved_dict.insert(key.clone(), resolved_value);
                 }
-                Ok(Object::Dictionary(resolved_dict))
+                Ok(Object::Dictionary(resolved_dict.into()))
             }
 
             Object::Array(arr) => {
@@ -4489,7 +4512,7 @@ impl PdfDocument {
                 }
                 self.page_cache
                     .lock_or_recover()
-                    .insert(*page_index, Arc::new(Object::Dictionary(page_dict)));
+                    .insert(*page_index, Arc::new(Object::Dictionary(page_dict.into())));
                 *page_index += 1;
             }
             "Pages" => {
@@ -4507,7 +4530,7 @@ impl PdfDocument {
                             attr_name,
                             attr_value
                         );
-                        inherited.insert(attr_name.to_string(), attr_value.clone());
+                        inherited.insert(attr_name.to_string(), handed_down(attr_value));
                     }
                 }
 
@@ -4785,7 +4808,7 @@ impl PdfDocument {
                         }
                     }
 
-                    Ok(Object::Dictionary(page_dict))
+                    Ok(Object::Dictionary(page_dict.into()))
                 } else {
                     *current_index += 1;
                     Err(Error::InvalidPdf(format!(
@@ -4819,7 +4842,7 @@ impl PdfDocument {
 
                 for attr_name in &inheritable_attrs {
                     if let Some(attr_value) = node_dict.get(*attr_name) {
-                        inherited.insert(attr_name.to_string(), attr_value.clone());
+                        inherited.insert(attr_name.to_string(), handed_down(attr_value));
                     }
                 }
 
@@ -16300,7 +16323,7 @@ impl PdfDocument {
                 Some(rr) => self.load_object(rr)?,
                 None => r.clone(),
             },
-            None => Object::Dictionary(std::collections::HashMap::new()),
+            None => Object::Dictionary(Default::default()),
         };
         Ok(resources)
     }
@@ -17834,7 +17857,7 @@ impl PdfDocument {
         let resources = page_dict
             .get("Resources")
             .cloned()
-            .unwrap_or(Object::Dictionary(std::collections::HashMap::new()));
+            .unwrap_or(Object::Dictionary(Default::default()));
 
         // If it's a reference, resolve it
         if let Some(ref_val) = resources.as_reference() {
@@ -18531,8 +18554,27 @@ impl PdfDocument {
         // Get Font dictionary if present
         if let Some(font_obj) = resources_dict.get("Font") {
             // Font can be a reference or direct dictionary - need to dereference
-            let font_dict_ref = font_obj.as_reference();
+            let font_dict_ref = match (font_obj, resources) {
+                (Object::Reference(id), _) => Some((*id, true)),
+                (_, Object::Reference(id)) => Some((*id, false)),
+                _ => None,
+            };
             let font_dict_obj = self.held(font_obj)?;
+            let entries = font_dict_obj.entries();
+            if let Some(entries) = entries {
+                let mut known = self.known_fonts.lock_or_recover();
+                if let Some((_, fonts)) = known.get(&entries.address()) {
+                    extractor.add_fonts(Arc::clone(fonts));
+                    return Ok(());
+                }
+            }
+            let know = |fonts: &Arc<crate::fonts::FontList>| {
+                if let Some(entries) = entries {
+                    let known = (entries.clone(), Arc::clone(fonts));
+                    let mut all = self.known_fonts.lock_or_recover();
+                    all.insert(entries.address(), known);
+                }
+            };
 
             // Layer 2: Check font set cache for the /Font dictionary.
             // Pages sharing the same /Font dict skip the entire per-font loop.
@@ -18543,9 +18585,8 @@ impl PdfDocument {
                     .get(&font_dict_ref)
                     .cloned();
                 if let Some(cached_set) = cached_set_opt {
-                    for (name, font_arc) in cached_set.iter() {
-                        extractor.add_font_shared(name.clone(), Arc::clone(font_arc));
-                    }
+                    know(&cached_set);
+                    extractor.add_fonts(cached_set);
                     return Ok(());
                 }
             }
@@ -18586,9 +18627,8 @@ impl PdfDocument {
                     None
                 };
                 if let Some(cached_set) = cached_fingerprint_opt {
-                    for (name, font_arc) in cached_set.iter() {
-                        extractor.add_font_shared(name.clone(), Arc::clone(font_arc));
-                    }
+                    know(&cached_set);
+                    extractor.add_fonts(cached_set);
                     return Ok(());
                 }
 
@@ -18640,9 +18680,8 @@ impl PdfDocument {
                         h.finish()
                     };
                     if current_combined == check_hash {
-                        for (name, font_arc) in cached_set.iter() {
-                            extractor.add_font_shared(name.clone(), Arc::clone(font_arc));
-                        }
+                        know(&cached_set);
+                        extractor.add_fonts(cached_set);
                         return Ok(());
                     }
                     // Hash mismatch: fonts differ — fall through to full load.
@@ -18786,9 +18825,11 @@ impl PdfDocument {
 
                 // Cache exactly this dictionary's bindings, including names
                 // which shadow a caller's font.
-                let mut font_set = extractor.get_font_set();
-                font_set.retain(|(name, _)| font_dict.contains_key(name));
-                let font_set = Arc::new(font_set);
+                let mut font_set = extractor.font_list();
+                if font_set.keys().any(|name| !font_dict.contains_key(name)) {
+                    Arc::make_mut(&mut font_set).retain(|name, _| font_dict.contains_key(name));
+                }
+                know(&font_set);
                 if let Some(fdr) = font_dict_ref {
                     self.font_set_cache
                         .lock_or_recover()
@@ -21144,10 +21185,51 @@ pub(crate) mod tree_tests {
     }
 
     fn first_font(doc: &PdfDocument, fonts: Object) -> Arc<crate::fonts::FontInfo> {
-        let resources = Object::Dictionary(HashMap::from([("Font".to_owned(), fonts)]));
+        let resources = Object::Dictionary([("Font".to_owned(), fonts)].into());
         let mut reader = crate::extractors::TextExtractor::new();
         doc.load_fonts(&resources, &mut reader).unwrap();
-        reader.get_font_set().remove(0).1
+        let fonts = reader.font_list();
+        Arc::clone(fonts.values().next().unwrap())
+    }
+
+    /// Modified by DocTwill: a file can have a hundred thousand pages below one
+    /// node.
+    #[test]
+    fn a_node_hands_down_nothing_long() {
+        let many = |text: &str| text.repeat(1000);
+        let boxes = format!("/MediaBox[0 0 6 0 R 800 {}]/CropBox[[{0}]0 9]", many("1 "));
+        let list = format!("/Resources<</Font<<{}>>>>", many("/F 7 0 R"));
+        let doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!(
+                "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/Rotate({}){boxes}{list}>>",
+                many("9")
+            ),
+            "<</Type/Page/Parent 2 0 R>>".to_owned(),
+            "<</Type/Page/Parent 2 0 R/Rotate 90>>".to_owned(),
+            "<</Type/Page/Parent 2 0 R>>".to_owned(),
+            "600".to_owned(),
+        ]);
+        let check = |doc: &PdfDocument| {
+            let pages = [0, 1, 2].map(|page| doc.page(page).unwrap());
+            let entry = |page: usize, key| pages[page].as_dict().unwrap()[key].clone();
+            for page in 0..3 {
+                assert_eq!(entry(page, "MediaBox").as_array().unwrap().len(), 4);
+                let sides = [Object::Null, Object::Integer(0), Object::Integer(9)];
+                assert_eq!(entry(page, "CropBox").as_array().unwrap()[..], sides);
+                assert_eq!(
+                    doc.get_page_media_box(page).unwrap(),
+                    (0.0, 0.0, 600.0, 800.0)
+                );
+                assert_eq!(doc.get_page_rotation(page).unwrap(), [0, 90, 0][page]);
+            }
+            let list = |page| entry(page, "Resources").entries().unwrap().address();
+            assert_eq!([list(0), list(1)], [list(2); 2]);
+        };
+        // One page after the other, and all at once
+        check(&doc);
+        doc.populate_page_cache().unwrap();
+        check(&doc);
     }
 
     /// Modified by DocTwill: a page still uses a font while others are read,
@@ -21163,7 +21245,7 @@ pub(crate) mod tree_tests {
         objects.extend((1..=OTHERS).map(direct));
         let doc = from_objects(&objects);
         let id = |id: usize| Object::Reference(ObjectRef::new(id as u32, 0));
-        let shared = |i| Object::Dictionary(HashMap::from([("F".to_owned(), id(2 + i))]));
+        let shared = |i| Object::Dictionary([("F".to_owned(), id(2 + i))].into());
         let own = |i| id(4 + OTHERS + i);
         let used = first_font(&doc, shared(0));
         for i in 2..2 + OTHERS {
@@ -21194,10 +21276,7 @@ pub(crate) mod tree_tests {
         ]);
         let fonts = [2, 3, 4].map(|id| {
             let font = Object::Reference(ObjectRef::new(id, 0));
-            first_font(
-                &doc,
-                Object::Dictionary(HashMap::from([("F".into(), font)])),
-            )
+            first_font(&doc, Object::Dictionary([("F".into(), font)].into()))
         });
         let texts = fonts.each_ref().map(|font| font.char_to_unicode(0xE9));
         assert_eq!(
@@ -22196,7 +22275,7 @@ mod header_pass_tests {
         // Simulate a tag-only update and a separate change to the page tree.
         let catalog = ObjectRef::new(1, 0);
         let mut root = source.catalog().unwrap().as_dict().unwrap().clone();
-        root.insert("MarkInfo".into(), Object::Dictionary(HashMap::new()));
+        root.insert("MarkInfo".into(), Object::Dictionary(Default::default()));
         root.insert(
             "StructTreeRoot".into(),
             Object::Reference(ObjectRef::new(11, 0)),
@@ -22204,7 +22283,7 @@ mod header_pass_tests {
         source
             .object_cache
             .lock_or_recover()
-            .insert(catalog, Object::Dictionary(root));
+            .insert(catalog, Object::Dictionary(root.into()));
         source.reuse_header_spans();
         source.extract_spans(0).unwrap();
         copy.reuse_running_headers_from(&source);

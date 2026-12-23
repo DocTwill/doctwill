@@ -5,9 +5,8 @@
 //! place, so a reader looks them up once.
 use crate::document::PdfDocument;
 use crate::error::Result;
-use crate::object::{Object, ObjectRef};
+use crate::object::{Dict, Object, ObjectRef};
 use std::collections::HashMap;
-use std::sync::Arc;
 
 /// How many forms are kept. A page draws few that name much.
 const KEPT: usize = 1 << 10;
@@ -28,25 +27,22 @@ impl Key {
     }
 }
 
-/// The forms and pictures that resources name. Thousands of forms can share one
-/// list of thousands of them, so it is looked at where it stands.
+/// The forms and pictures that resources name.
 #[derive(Debug)]
-pub(crate) struct Names(Arc<Object>);
+pub(crate) struct Names(Dict);
 
 impl Names {
     /// An error if an object on the way cannot be read.
     pub fn of(resources: &Object, doc: &PdfDocument) -> Result<Self> {
         let resources = doc.held(resources)?;
         let list = resources.as_dict().and_then(|all| all.get("XObject"));
-        Ok(Self(match list {
-            Some(Object::Reference(id)) => doc.shared_object(*id)?,
-            Some(list) => Arc::new(list.clone()),
-            None => Arc::default(),
-        }))
+        let list = list.map(|list| doc.held(list)).transpose()?;
+        let list = list.as_deref().and_then(Object::entries);
+        Ok(Self(list.cloned().unwrap_or_default()))
     }
 
     pub fn get(&self, name: &str) -> Option<ObjectRef> {
-        self.0.as_dict()?.get(name)?.as_reference()
+        self.0.get(name)?.as_reference()
     }
 }
 
@@ -88,10 +84,10 @@ mod tests {
         ];
         let doc = from_objects(&objects.map(String::from));
         let [list, whole] = [3, 4].map(|id| Object::Reference(ObjectRef::new(id, 0)));
-        let within = Object::Dictionary(HashMap::from([("XObject".to_owned(), list)]));
+        let within = Object::Dictionary([("XObject".to_owned(), list)].into());
         let of = |resources| Names::of(resources, &doc).unwrap();
-        let [one, other] = [of(&whole), of(&within)];
-        assert!(Arc::ptr_eq(&one.0, &other.0));
+        let (one, other) = (of(&whole), of(&within));
+        assert_eq!(one.0.address(), other.0.address());
         assert_eq!(one.get("X"), Some(ObjectRef::new(9, 0)));
         assert_eq!((one.get("Y"), one.get("Z")), (None, None));
         assert_eq!(of(&Object::Null).get("X"), None);
@@ -101,7 +97,7 @@ mod tests {
     fn forms_with_the_same_resources_share_what_these_name() {
         let [one, other, list] = [7, 8, 9].map(|id| ObjectRef::new(id, 0));
         let shared = Object::Reference(list);
-        let own = Object::Dictionary(HashMap::new());
+        let own = Object::Dictionary(Default::default());
         assert_eq!(Key::of(one, &shared), Key::of(other, &shared));
         assert_ne!(Key::of(one, &own), Key::of(other, &own));
         // A damaged file can name a form as the resources of another one.

@@ -8,7 +8,7 @@
 //! cross-reference streams (PDF 1.5+).
 
 use crate::error::{Error, Result};
-use crate::object::Object;
+use crate::object::{Dict, Object};
 use crate::parser::parse_object;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -92,7 +92,7 @@ impl XRefEntry {
 pub struct CrossRefTable {
     pub(crate) entries: HashMap<u32, XRefEntry>,
     /// Trailer dictionary (for xref streams, this is the stream dictionary)
-    trailer: Option<HashMap<String, Object>>,
+    trailer: Option<Dict>,
 }
 
 impl CrossRefTable {
@@ -105,13 +105,13 @@ impl CrossRefTable {
     }
 
     /// Set the trailer dictionary.
-    pub fn set_trailer(&mut self, trailer: HashMap<String, Object>) {
-        self.trailer = Some(trailer);
+    pub fn set_trailer(&mut self, trailer: impl Into<Dict>) {
+        self.trailer = Some(trailer.into());
     }
 
     /// Get the trailer dictionary if present.
     pub fn trailer(&self) -> Option<&HashMap<String, Object>> {
-        self.trailer.as_ref()
+        self.trailer.as_deref()
     }
 
     /// Add an entry to the cross-reference table.
