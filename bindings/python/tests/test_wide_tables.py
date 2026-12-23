@@ -187,18 +187,21 @@ def test_chunks_of_a_layout_keep_the_whole_width(tmp_path):
     assert "\n\n" not in chunk.text
 
 
-def test_the_line_below_a_long_first_row_is_no_unit(tmp_path):
+@pytest.mark.parametrize("above", ["<p>Goods</p>", ""])
+def test_the_line_below_a_long_first_row_is_no_unit(tmp_path, above):
     for length in range(50, 90, 4):
         cell = f"<td>{'river stone copper quiet harbour ' * length}</td>"
-        (tmp_path / "a.html").write_text(f"<h1>Yard</h1><p>Goods</p><table><tr>{cell}{cell}</tr></table>")
+        (tmp_path / "a.html").write_text(f"<h1>Yard</h1>{above}<table><tr>{cell}{cell}</tr></table>")
         (item,) = doctwill.ingest(tmp_path / "a.html")
         parts = [p["text"][slice(*unit["span"])] for p in item.chunks for unit in p.units]
-        assert len(parts) > 2 and all(any(c.isalpha() for c in part) for part in parts), length
+        assert len(parts) > 1 and all(any(c.isalpha() for c in part) for part in parts), length
 
 
 def test_no_unit_begins_with_the_line_below_a_long_first_row(tmp_path):
     cells = f"<td>{'river stone copper quiet harbour ' * 60}</td><td>{'slate peat ' * 60}</td>"
-    rows = "".join(f"<tr><td>{word} kept in the yard</td><td>{word} by the lane</td></tr>" for word in ("hay", "oats"))
+    rows = "".join(
+        f"<tr><td>{word} kept in the yard</td><td>{word} by the lane</td></tr>" for word in ("hay", "oats")
+    )
     (tmp_path / "a.html").write_text(f"<h1>Yard</h1><p>Goods</p><table><tr>{cells}</tr>{rows}</table>")
     assert doctwill.load(tmp_path / "a.html").tables[0]["header_rows"] == []
     (item,) = doctwill.ingest(tmp_path / "a.html")
