@@ -302,6 +302,34 @@ def test_a_soft_hyphen_of_its_own_joins_the_word(tmp_path: Path, step):
     assert "both laboratories once more" in text
 
 
+def test_a_soft_hyphen_that_its_tag_tells(tmp_path: Path):
+    """Each one has an element of its own."""
+    lines = [
+        "The committee compared the results of both labora",
+        "tories once more, and other houses that came la",
+    ]
+    parts, kids = [], []
+    for i, line in enumerate([*lines, "ter in the year"]):
+        parts.append(
+            b"BT /F 11 Tf 72 %d Td /P<</MCID %d>>BDC (%s) Tj EMC" % (700 - 13 * i, 2 * i, line.encode())
+        )
+        parts.append(
+            b"/Span<</MCID %d>>BDC /S 11 Tf <01> Tj EMC ET" % (2 * i + 1) if i < len(lines) else b"ET"
+        )
+        kids += [b"%d" % (2 * i), b"%d 0 R" % (10 + i)]
+    tree = {
+        8: b"<</Type/StructTreeRoot/K 9 0 R>>",
+        9: b"<</Type/StructElem/S/P/P 8 0 R/Pg 3 0 R/K[%s]>>" % b" ".join(kids[:-1]),
+        **{
+            10 + i: b"<</Type/StructElem/S/Span/P 9 0 R/Pg 3 0 R/K %d/ActualText<FEFF00AD>>>" % (2 * i + 1)
+            for i in range(len(lines))
+        },
+    }
+    path = page(tmp_path / "a.pdf", b"\n".join(parts), "\xad", tree)
+    text = " ".join(doctwill.load(path).content.split())
+    assert "both laboratories once more, and other houses that came later in" in text
+
+
 def swapped(path, lines):
     """A paragraph whose tags give its third line before the second."""
     content = b"\n".join(
