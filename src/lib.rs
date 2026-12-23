@@ -17,7 +17,7 @@ pub use doctwill_core::scripts::{
 };
 pub use doctwill_core::{
     AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,
-    ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,
+    Picture, PicturePlace, ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,
 };
 #[doc(hidden)]
 pub use doctwill_core::{plain::described, quietly, reading, shorter_names, silent::cleared};
@@ -39,6 +39,28 @@ use std::{borrow::Cow, fs::File, io::Read, path::Path};
 #[doc(hidden)]
 pub use doctwill_parsers::video_client;
 pub use doctwill_parsers::{Beside, Clip, Scope, Statement, VideoAnswer, VideoReader, picture};
+
+/// Gives each picture that the caller gets the title above or below it, at each of its places.
+#[doc(hidden)]
+pub fn name_pictures(doc: &mut Document) {
+    if doc.images.is_empty() {
+        return;
+    }
+    let pairs: Vec<_> = match doc.metadata.format {
+        Format::Pdf => picture_titles(doc),
+        _ => {
+            let titles = Titles::read(doc);
+            let pairs = titles.pairs.iter();
+            pairs.map(|pair| (pair.shown, pair.title)).collect()
+        }
+    };
+    let titles: std::collections::HashMap<usize, String> = (pairs.into_iter())
+        .filter_map(|(shown, title)| Some((shown, doc.plain_text(title)?.trim().to_owned())))
+        .collect();
+    for place in doc.images.iter_mut().flat_map(|image| &mut image.places) {
+        place.caption = place.block.and_then(|block| titles.get(&block).cloned());
+    }
+}
 
 /// Reusable local document reader. The default reads visible text without OCR or a disk cache.
 #[derive(Default, Clone)]
@@ -89,23 +111,31 @@ impl Loader {
     #[doc(hidden)]
     pub fn begin(&self, path: impl AsRef<Path>) -> Result<(Document, Option<Digest>)> {
         let path = path.as_ref();
-        self.begin_bytes(path, self.read(path)?)
+        self.services
+            .begin(path, self.read(path)?, self.options, false)
     }
 
-    /// The same for buffered input.
+    /// The same for buffered input, and for a caller that is going to ask for the digest, as an index
+    /// does: a thread beside the reader makes that of a large file.
     #[doc(hidden)]
     pub fn begin_bytes(
         &self,
         name: impl AsRef<Path>,
         data: Vec<u8>,
     ) -> Result<(Document, Option<Digest>)> {
-        self.services.begin(name.as_ref(), data, self.options)
+        let mut read = self
+            .services
+            .begin(name.as_ref(), data, self.options, true)?;
+        name_pictures(&mut read.0);
+        Ok(read)
     }
 
     /// Read buffered input. A signature takes precedence over the name. A known text
     /// extension selects the reader for text without a signature.
     pub fn load_bytes(&self, name: impl AsRef<Path>, data: Vec<u8>) -> Result<Document> {
-        self.services.load(name.as_ref(), data, self.options)
+        let mut doc = self.services.load(name.as_ref(), data, self.options)?;
+        name_pictures(&mut doc);
+        Ok(doc)
     }
 
     /// The passages of an XLSX or XLSM workbook for an index, with the evidence of each.

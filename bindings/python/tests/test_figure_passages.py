@@ -18,7 +18,20 @@ from doctwill._units import UNIT
 from test_figure_titles import FRAME, opendocument, pdf, picture, png
 from test_floating_pictures import blip
 
-WORDS = "harbour water office yearly report number station measured morning evening bridge island".split()
+WORDS = [
+    "harbour",
+    "water",
+    "office",
+    "yearly",
+    "report",
+    "number",
+    "station",
+    "measured",
+    "morning",
+    "evening",
+    "bridge",
+    "island",
+]
 
 
 class Reader:

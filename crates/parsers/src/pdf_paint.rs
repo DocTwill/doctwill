@@ -55,6 +55,8 @@ pub(crate) struct Piece<'a> {
 pub(crate) enum Joint {
     /// As it was painted after it.
     Painted,
+    /// It is the name of a row whose figures went behind it.
+    Name,
     /// It went behind the name of its row.
     Behind,
     /// It has no name, and is no line of the field before it.
@@ -126,7 +128,7 @@ fn ink(c: char) -> bool {
 // and shift the text up to the next match, and a short run can be found in
 // another column. The character before a merged run can be as wide as the gap:
 // it counts as a common letter then, or as the square of a Chinese character.
-fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Rc<[(f32, f32)]>> {
+pub(crate) fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Rc<[(f32, f32)]>> {
     let n = span.char_x_offsets.len();
     if n == 0
         || span.rotation_degrees != 0.
@@ -221,7 +223,7 @@ pub(crate) fn words(span: &TextSpan) -> Option<Vec<(f32, f32)>> {
 
 /// The size of the letters. A tiny sign can be joined with the large letters behind it, and the box has
 /// the height of the larger ones.
-fn size(span: &TextSpan) -> f32 {
+pub(crate) fn size(span: &TextSpan) -> f32 {
     let (size, height) = (span.font_size.abs(), span.bbox.height);
     let joined = height > 2. * size && span.rotation_degrees == 0.;
     (if joined { height } else { size }).clamp(1., 200.)
@@ -750,13 +752,24 @@ impl<'a> Piece<'a> {
         }
     }
 
-    /// Whether at least two of its words begin like a number.
+    /// Whether its first word or its last one begins like a number and another one does not.
+    pub fn names_value(&self) -> bool {
+        let mut words = self.bits.iter().flat_map(|b| b.text.split_whitespace());
+        let digit = |w: &str| w.starts_with(|c: char| c.is_ascii_digit() || "$€£¥".contains(c));
+        let (Some(first), Some(last)) = (words.next(), words.next_back()) else {
+            return false;
+        };
+        digit(first) != digit(last)
+    }
+
+    /// Whether at least two of its words begin like a number or are a dash in the place of one.
     pub fn counts(&self) -> bool {
         let words = |b: &'_ Bit<'a>| b.text.split_whitespace();
         let number = |w: &&str| {
             let digit = |c: char| c.is_ascii_digit();
             w.starts_with(digit)
                 || w.starts_with(['(', '-', '−', '–', '$', '.']) && w.contains(digit)
+                || matches!(*w, "-" | "−" | "–" | "—")
         };
         self.bits
             .iter()
@@ -983,6 +996,16 @@ impl<'a> Group<'a> {
             && p.y > top + 0.45 * em
             && lone_bullet(&p.text())
             && lone_bullet(&row.cells[0].lines[0].text());
+        // A line far above the first row of a table that also begins far to the left of it, in sizes of its
+        // letters, is the title of the page and not one of the table.
+        let joined = |row: &Row| {
+            let mut lines = row.cells.iter().flat_map(|cell| &cell.lines);
+            lines.any(|line| line.joint == Joint::Behind)
+        };
+        let far = low - p.y > 4.5 * p.em && row.x0() < p.x0 - 3. * p.em;
+        if p.joint == Joint::Name && far && !joined(row) {
+            return Some(p);
+        }
         let cell = row.cells.last_mut().unwrap();
         if n.max(cell.lines.len()) > 400 {
             return Some(p);

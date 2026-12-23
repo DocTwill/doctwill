@@ -30,6 +30,7 @@ from ._native import (
     route,
     token_ends,
 )
+from ._pictures import given
 from ._row_units import separate_tables
 from ._slide_blocks import aside
 from ._title import lead, title
@@ -49,6 +50,10 @@ class IngestedDocument:
     With OCR or recordings, `readings` holds what was read, refused or left out, and `reading` in the evidence of
     a packet counts in it from zero. `metadata` then has the counts of OCR and the tokens, or all that a recording
     adds.
+
+    With `extract_images=True`, `images` holds the pictures as OCR would get them, each once: its `id`, the PNG
+    file in base64 (`data`), the `places` that show it and the ids of the `passages` with its sign. Such a packet
+    names them in `packet["images"]`.
     """
 
     path: str
@@ -61,6 +66,7 @@ class IngestedDocument:
     hidden_content: dict[str, int] = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
     readings: list[dict] = field(default_factory=list)
+    images: list[dict] = field(default_factory=list)
 
     def layered_records(self) -> Iterator[LayeredRecord]:
         """Yield one JSON-ready group of embedding inputs and its unchanged evidence packet."""
@@ -428,6 +434,7 @@ def _workbook(name, reader_name, size, notices, doc, packets, lost):
         hidden_content=meta.get("hidden_content", {}),
         metadata=_told(meta),
         readings=doc.readings,
+        images=given(doc, chunks),
     )
 
 
@@ -441,6 +448,7 @@ def _one(
     max_video_calls=32,
     include_macro_source=False,
     limits=None,
+    extract_images=False,
 ):
     path = Path(name)
     # The content decides the format, the name only helps: the same routing as load().
@@ -451,7 +459,8 @@ def _one(
     options = {
         "include_table_cells": fmt != "pbix",
         "include_formulas": True,
-        "image_references": fmt == "pdf",
+        "image_references": fmt == "pdf" and not extract_images,
+        "extract_images": extract_images,
         "ocr": ocr,
         "video": video,
         "max_video_seconds": max_video_seconds,
@@ -468,6 +477,7 @@ def _one(
             max_video_seconds=max_video_seconds,
             max_video_calls=max_video_calls,
             include_macro_source=include_macro_source,
+            extract_images=extract_images,
             **(limits or {}),
         )
         doc, packets, lost = loader._workbook(reader_name.name, data, size)
@@ -501,6 +511,7 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
     if doc._is_picture() and not any(b.get("reading") is not None for b in doc.blocks):
         result.status = "needs_ocr"
         result.warnings.append("No usable image transcription.")
+        result.images = given(doc, ())
         return result
     linked = []
     try:
@@ -544,6 +555,7 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         result.status = "partial"
         if not result.warnings:
             result.warnings.append("Review incomplete context or packet limitations.")
+    result.images = given(doc, result.chunks, graph)
     if linked:
         result.chunks.extend(linked)
     if result.chunks and (unread := doc._unread_pictures()):
@@ -565,6 +577,7 @@ def ingest(
     workers: int | None = None,
     max_batch_bytes: int | None = None,
     include_macro_source: bool = False,
+    extract_images: bool = False,
     limits: Mapping[str, int] | None = None,
 ) -> Iterator[IngestedDocument]:
     """Yield one IngestedDocument per input, in order.
@@ -586,6 +599,10 @@ def ingest(
 
     limits changes reading limits by the names that Loader gives them, for
     example limits={"max_blocks": 3_000_000}. Larger ones take more memory.
+
+    extract_images gives the pictures of each document in `images`, as OCR
+    would get them, for a reader of your own. The passages then have a sign
+    such as ![a pump](img-3f9c2a81b04d.png) where a picture stands.
     """
     chunk_size = _least(chunk_size, "chunk_size")
     workers = _workers(ocr, workers, video)
@@ -599,6 +616,7 @@ def ingest(
                 max_video_seconds=max_video_seconds,
                 max_video_calls=max_video_calls,
                 include_macro_source=include_macro_source,
+                extract_images=extract_images,
                 **limits,
             ),
             workers,

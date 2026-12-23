@@ -136,3 +136,34 @@ def test_the_text_of_a_missing_font_with_codes_of_one_byte_is_read(tmp_path: Pat
     assert doc.content.split()[:7] == [*WORDS.split(), "and"]
     assert doc.content.split()[-2:] == ["went", "home"]
     assert not any("unreadable" in warning for warning in doc.warnings)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [WORDS, "On 3 May 2019 they came back", "A (small) boat, 14 men"],
+        ["ANNUAL REPORT 2019", "THE HARBOUR OF ORCHID"],
+        ["Семь лодок вернулись домой", "в мае 2019 года"],
+    ],
+    ids=["words", "capitals", "russian"],
+)
+def test_codes_that_are_the_characters_themselves(tmp_path: Path, lines):
+    """mPDF writes the resources behind the fonts. Without the end of the file no string has a font, but the codes of
+    its fonts are the characters."""
+    signs = {b"(": b"\\(", b")": b"\\)", b"\\": b"\\\\"}
+
+    def literal(text):
+        data = text.encode("utf-16-be")
+        return b"".join(signs.get(data[n : n + 1], data[n : n + 1]) for n in range(len(data)))
+
+    shown = b"".join(
+        b"BT /F1 11 Tf 72 %d Td (%s) Tj ET " % (700 - 40 * n, literal(x)) for n, x in enumerate(lines)
+    )
+    same = stream(to_unicode(b"1 beginbfrange\n<0000> <FFFF> <0000>\nendbfrange", width=2))
+    objects = page(shown) | {5: composite(6), 6: same, 20: b"<</Font<</F1 5 0 R>>>>"}
+    objects[3] = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources 20 0 R>>"
+    data = write(tmp_path / "a.pdf", objects, xref=None).read_bytes()
+    (tmp_path / "b.pdf").write_bytes(data[: data.index(b"20 0 obj")])
+    doc = doctwill.load(tmp_path / "b.pdf")
+    assert [line.removeprefix("# ") for line in doc.content.split("\n\n")] == lines
+    assert not any("unreadable" in warning for warning in doc.warnings)

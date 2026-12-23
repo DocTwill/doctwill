@@ -23,6 +23,8 @@ const LAID: f64 = 0.25;
 pub(crate) const LEVEL: u8 = 2;
 /// The most lines of a title in a placeholder for text. More of them are points without a mark.
 const LINES: usize = 2;
+/// The marks of a list and the arrows of a conclusion that people type.
+const MARKS: [&str; 12] = ["-", "–", "•", "·", "*", "=>", "->", "→", "⇒", "➔", "➜", "➢"];
 /// The most words of a text that is alone on its slide. Its letters are larger than these, in tenths of a
 /// point: those of a text box of which nobody has changed the size.
 const ALONE: usize = 12;
@@ -229,7 +231,9 @@ pub(crate) fn title(texts: &[Text], height: f64) -> Option<(usize, usize)> {
     let largest = others.iter().map(|text| text.largest()).max().unwrap_or(0);
     let above = |text: &&Text| text.seen[3] <= own.seen[1] + SLACK * height;
     let below = |text: &&Text| text.seen[1] < own.seen[1] && share(own.seen, text.seen) > LAID;
-    if others.iter().any(above) && !larger(size, largest, FAR) || others.iter().any(below) {
+    // Two lines in a placeholder for text are what somebody says below that other text.
+    let far = larger(size, largest, FAR) && !(own.body && head.len() > 1);
+    if others.iter().any(above) && !far || others.iter().any(below) {
         return None;
     }
     let alone = others.iter().all(|text| text.lines.is_empty()) && head.len() == own.lines.len();
@@ -253,10 +257,10 @@ fn small_end(text: &str) -> bool {
     last.chars().count() < 4 && !last.is_empty() && last.chars().all(char::is_lowercase)
 }
 
-/// Whether somebody typed the mark of a list before a line.
+/// Whether somebody typed the mark of a list or an arrow before a line.
 pub(crate) fn marked(text: &str) -> bool {
     let first = text.split_whitespace().next();
-    matches!(first, Some("-" | "–" | "•" | "·" | "*"))
+    first.is_some_and(|own| MARKS.contains(&own))
 }
 
 /// Whether somebody typed the mark or the number of a list before a line.
@@ -388,6 +392,18 @@ mod tests {
             )
         };
         assert_eq!((of(290), of(300)), (None, Some((1, 1))));
+        // Two lines in a placeholder for text are none, however large.
+        let two = |body: bool, many: usize| {
+            let lines = [line("Thank you", 400, false), line("Ask us", 400, false)];
+            let mut head = text([5.0, 30.0, 95.0, 45.0], &lines[..many]);
+            head.body = body;
+            title(
+                &[text(above, &[line("Yearly meeting", 200, false)]), head],
+                HEIGHT,
+            )
+        };
+        assert_eq!(two(true, 2), None);
+        assert_eq!((two(false, 2), two(true, 1)), (Some((1, 2)), Some((1, 1))));
     }
 
     #[test]

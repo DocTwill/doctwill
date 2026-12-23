@@ -39,8 +39,9 @@ pub(crate) fn mail(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Re
     }
     let mut reader = Reader {
         out,
-        // Pictures in a message are read only when OCR is asked for.
-        session: session.ocr().then_some(session),
+        // Pictures in a message are looked at only for OCR, or for a caller who gets them.
+        ocr: session.ocr(),
+        session: session.media().then_some(session),
         cut,
         deep: false,
         unread: 0,
@@ -52,7 +53,7 @@ pub(crate) fn mail(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Re
         reader.out.field("attachments", names);
     }
     // With OCR its pictures were read, and their readings say what they gave.
-    if reader.pictures && !reader.words && reader.session.is_none() {
+    if reader.pictures && !reader.words && !reader.ocr {
         crate::without_text::pictures(reader.out, "the body of the message");
     }
     if reader.unread > 0 {
@@ -102,8 +103,9 @@ pub(super) fn archived(bytes: &[u8], limits: Limits) -> Result<(Vec<Part>, bool)
 
 struct Reader<'a, 's> {
     out: &'a mut Builder,
-    /// With OCR, what reads the pictures shown in or attached to a message.
+    /// What reads the pictures shown in or attached to a message, or gives them to the caller.
     session: Option<&'a mut Session<'s>>,
+    ocr: bool,
     /// A part ended without its boundary.
     cut: bool,
     /// A message was attached too deep to be written.

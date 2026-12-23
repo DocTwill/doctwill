@@ -41,11 +41,29 @@ struct Pictures {
     /// Finish the surrounding link, emphasis or heading before inserting
     /// the separate paragraphs with its picture readings.
     defer: bool,
+    /// The caller gets the pictures and nobody reads them: a sign stands in the line of each.
+    signs: Option<Signs>,
 }
 
 struct InlineImage {
     data: String,
     alternative: Option<String>,
+}
+
+/// How a picture gets its sign while the page is converted.
+#[derive(Clone, Copy)]
+struct Signs {
+    limits: Limits,
+    /// Also the small ones.
+    all: bool,
+}
+
+impl Signs {
+    /// The id of a picture whose sign stands in the text.
+    fn of(self, base64: &str) -> Option<String> {
+        let bytes = crate::media::unpacked(base64)?;
+        crate::handed::named(&bytes, &self.limits, self.all)
+    }
 }
 
 /// The Base64 data of a `data:` address of a picture. Nothing else is
@@ -96,6 +114,15 @@ fn slot(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<Handle
     } else {
         None
     };
+    if let Some(signs) = found.signs {
+        let id = signs.of(&data).filter(|_| !el.context.literal);
+        let words = elements::label(alternative.as_deref().unwrap_or_default());
+        found.images.push(InlineImage { data, alternative });
+        return match id {
+            Some(id) => Some(format!("![{words}]({id}.png)").into()),
+            None => elements::image(handlers, el),
+        };
+    }
     found.images.push(InlineImage { data, alternative });
     if found.defer {
         return Some(" ".into());
@@ -182,7 +209,10 @@ fn cell_pictures(node: &Node, found: &Written, slots: &mut String) {
         && let Some(data) = img.attr("src").as_deref().and_then(written)
         && let Ok(mut pictures) = found.lock()
     {
-        if !pictures.defer {
+        if let Some(signs) = pictures.signs {
+            let id = signs.of(&data);
+            slots.extend(id.map(|id| format!("\n\n![]({id}.png)\n\n")));
+        } else if !pictures.defer {
             slots.push_str(&marker(pictures.images.len()));
         }
         pictures.images.push(InlineImage {
@@ -218,6 +248,16 @@ impl Reader {
     /// With OCR: the pictures written into the page are read where they stand.
     pub(super) fn reading(limits: Limits) -> Self {
         Self(Some(Kit::build(limits, Some(Written::default()))))
+    }
+
+    /// For a caller who gets the pictures: each of them has its sign in the text.
+    fn signing(signs: Signs) -> Self {
+        let written = Pictures {
+            signs: Some(signs),
+            ..Pictures::default()
+        };
+        let written = Arc::new(Mutex::new(written));
+        Self(Some(Kit::build(signs.limits, Some(written))))
     }
 
     /// Convert one document or fragment. `left` is the number of table cells
@@ -499,7 +539,8 @@ fn converter(
                 Some(slots.into())
             },
         );
-    if let Some(found) = written.clone() {
+    let apart = |found: &Written| found.lock().is_ok_and(|found| found.signs.is_none());
+    if let Some(found) = written.clone().filter(apart) {
         builder = builder.add_handler(
             vec![
                 "a", "em", "strong", "i", "b", "s", "del", "strike", "h1", "h2", "h3", "h4", "h5",
@@ -687,7 +728,9 @@ impl Page {
                             },
                         };
                         let index = out.doc.readings.len();
+                        pictures.session.handed.words = image.alternative.clone();
                         pictures.inline(out, &image.data, source.clone())?;
+                        let said = pictures.session.handed.words.take().is_none();
                         // An alternative belongs to the page. Preserve it
                         // if the picture produced no reading of its own. One
                         // placeholder often stands for many pictures: what
@@ -699,6 +742,7 @@ impl Page {
                         });
                         if let Some(alt) = &image.alternative
                             && !read
+                            && !said
                         {
                             out.prose(alt, Kind::Text, source, None)?;
                         }
@@ -1306,6 +1350,23 @@ pub(crate) fn html(out: &mut Builder, text: &str) -> Result<Shows> {
     html_reading(out, None, text)
 }
 
+/// Gives the pictures that are written into a page to the caller. Their signs stand in the text already.
+fn give(out: &mut Builder, session: &mut Session, written: Vec<InlineImage>) -> Result<()> {
+    let element = out.doc.blocks.len().max(1);
+    for image in written {
+        session.handed.words = image.alternative;
+        session.handed.aside = Some(Vec::new());
+        let mut pictures = crate::media::Pictures {
+            session,
+            parts: &mut |name: &str| Err(format!("the picture {name} is not in the file")),
+        };
+        pictures.inline(out, &image.data, Source::Element { element })?;
+        session.handed.words = None;
+        session.handed.aside = None;
+    }
+    Ok(())
+}
+
 /// HTML; with OCR, the pictures written into it as `data:` addresses are
 /// read where they stand. A picture that is only linked is never fetched.
 pub(crate) fn html_reading(
@@ -1314,18 +1375,24 @@ pub(crate) fn html_reading(
     text: &str,
 ) -> Result<Shows> {
     let mut text = markup(text);
-    let session = session.filter(|s| s.ocr());
+    let mut session = session.filter(|s| s.media());
     if session.is_some() && text.contains('\u{1}') {
         // U+0001 marks the place of a picture here; a page never shows it.
         text = Cow::Owned(text.replace('\u{1}', ""));
     }
     let mut left = out.limits.max_cells;
     let mut links = text.contains('#').then(citations::Html::default);
-    let reader = match session {
-        Some(_) => Reader::reading(out.limits),
-        None => Reader::new(out.limits),
+    let signs = session.as_ref().filter(|session| !session.ocr());
+    let signs = signs.map(|session| Signs {
+        limits: out.limits,
+        all: session.wants_all(),
+    });
+    let reader = match (&session, signs) {
+        (_, Some(signs)) => Reader::signing(signs),
+        (Some(_), None) => Reader::reading(out.limits),
+        (None, None) => Reader::new(out.limits),
     };
-    let page = reader.read(&text, out.limits, &mut left, links.as_mut())?;
+    let mut page = reader.read(&text, out.limits, &mut left, links.as_mut())?;
     page.note_unseen(out);
     // The subject of a message stands above a title inside of it.
     let mail = out.doc.metadata.format == Format::Eml;
@@ -1349,13 +1416,22 @@ pub(crate) fn html_reading(
     // is a slot, so such a page only shows pictures from other addresses,
     // which are never fetched: OCR counts them.
     if shows == Shows::Pictures && !mail {
-        match session {
-            Some(session) => session.linked(page.linked),
-            None => crate::without_text::pictures(out, "the document"),
+        match &mut session {
+            Some(session) if session.ocr() => session.linked(page.linked),
+            _ => crate::without_text::pictures(out, "the document"),
         }
-        return Ok(shows);
+        if signs.is_none() || !page.text.contains("](img-") {
+            return Ok(shows);
+        }
     }
-    page.write_reading(out, session)?;
+    match session {
+        Some(session) if signs.is_some() => {
+            let written = std::mem::take(&mut page.written);
+            page.write_reading(out, None)?;
+            give(out, session, written)?;
+        }
+        session => page.write_reading(out, session)?,
+    }
     if let Some(links) = links {
         links.finish(out);
     }

@@ -170,6 +170,24 @@ def test_a_filled_box_that_shows_its_edges_only_is_an_empty_one(tmp_path: Path, 
     assert doc.content.strip() == f"the first shelf {sign} the second"
 
 
+def test_a_blank_that_lies_under_the_text_of_an_item(tmp_path: Path):
+    """The blank of a font of signs is as wide as a letter. It is drawn first, and the sign to the left of it."""
+    lines = [
+        "Tools for the design of the harbour",
+        "Reports of the ferries in winter",
+        "Letters to the master of the port",
+    ]
+    shown = b"BT /F 11 Tf 90 700 Td (The office keeps these papers for the public:) Tj ET " + b"".join(
+        b"BT /S 14 Tf 112 %d Td <0003> Tj -7 0 Td <0084> Tj /F 11 Tf 1 0 0 1 116 %d Tm (%s) Tj ET "
+        % (670 - 19 * n, 671 - 19 * n, line.encode())
+        for n, line in enumerate(lines)
+    )
+    widths = b"/W[3[1000]132[500]]"
+    doc = by_place(tmp_path, "ABCDEF+Wingdings-Regular", 226, 132, None, shown=shown, widths=widths)
+    assert "\n".join(f"- {line}" for line in lines) in doc.content
+    assert "■" not in doc.content
+
+
 def test_a_table_of_signs_wins_over_the_place(tmp_path: Path):
     told = b"1 beginbfchar\n<00c6> <2794>\nendbfchar"
     assert "shelf ➔ the" in by_place(tmp_path, "ABCDEF+Wingdings-Regular", 226, 198, told).content

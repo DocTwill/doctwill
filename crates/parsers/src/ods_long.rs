@@ -385,7 +385,7 @@ impl Copy {
 
 /// How many rows or cells an element stands for.
 fn count(text: &str) -> Option<usize> {
-    text.parse().ok().filter(|n| *n > 0)
+    text.parse::<usize>().ok().map(|count| count.max(1))
 }
 
 /// The row before a cell that may hold nothing.
@@ -882,7 +882,7 @@ mod tests {
         for bad in [
             good.replace(
                 "<t:table-row>",
-                "<t:table-row t:number-rows-repeated=\"0\">",
+                "<t:table-row t:number-rows-repeated=\"-1\">",
             ),
             good.replace(
                 "<t:table-cell>",

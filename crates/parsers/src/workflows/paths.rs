@@ -44,7 +44,7 @@ fn closed(key: &str) -> bool {
     matches!(key, "userlibrarypath" | "templatespath")
 }
 /// Functions that give the texts that they get, or a part of them.
-fn passes(key: &str) -> bool {
+pub(super) fn passes(key: &str) -> bool {
     matches!(
         key,
         "trim" | "ltrim" | "rtrim" | "ucase" | "lcase" | "strconv" | "cstr" | "cvar" | "replace"
@@ -52,7 +52,7 @@ fn passes(key: &str) -> bool {
         || matches!(key, "array" | "split")
 }
 /// Those of its arguments that it can give.
-fn passed<'t, 'a>(t: &'t Words<'a>) -> Vec<&'t Words<'a>> {
+pub(super) fn passed<'t, 'a>(t: &'t Words<'a>) -> Vec<&'t Words<'a>> {
     let mut all = list(t[1..].arguments().0);
     let mut at = 0;
     all.retain(|_| {
@@ -140,7 +140,7 @@ fn usual(name: &str) -> bool {
         "name" | "path" | "fullname" | "title" | "caption" | "description" | "subject" | "address"
     )
 }
-fn member(owner: &str, name: &str) -> String {
+pub(super) fn member(owner: &str, name: &str) -> String {
     format!("{}.{name}", if usual(name) { owner } else { "" })
 }
 /// The name of a variable or of a member that gets a text as a whole.

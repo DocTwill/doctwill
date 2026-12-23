@@ -321,6 +321,21 @@ def test_the_pdf_that_office_for_mac_keeps_in_a_metafile_is_its_text():
     assert reading["model"] == "EMF text records"
 
 
+TITLED = (
+    "BT /F 24 Tf 20 75 Td (Rainfall) Tj ET "
+    "BT /F 9 Tf 20 50 Td (It rains on the hills for nine months of the year.) Tj "
+    "0 -11 Td (Most farms keep the water in ponds for the dry months.) Tj ET"
+)
+
+
+def test_the_title_of_a_drawing_is_no_heading_of_the_document():
+    pdf = one_page_pdf(content=TITLED)
+    assert "# Rainfall" in doctwill.load_bytes("a.pdf", pdf).content
+    doc = doctwill.load_bytes("plan.docx", word(("emf", emf(multiformats(pdf), box(10, 10, 300, 60)))))
+    assert "Before the drawing\n\n**Rainfall**\n\nIt rains on the hills" in doc.content
+    assert not [block for block in doc.blocks if block["kind"] == "heading"]
+
+
 HIDDEN = "The text of a picture is not read: parts of it may be hidden."
 
 
@@ -1317,8 +1332,10 @@ def test_a_table_in_the_pdf_of_a_metafile_is_one_of_the_tables(tmp_path):
         (item,) = doctwill.ingest(path)
         assert item.status == "ok" and not item.warnings
         assert "| Mill Road | 180 | 4 |" in "\n".join(chunk["text"] for chunk in item.chunks)
-        costs = [chunk["evidence"] for chunk in item.chunks if "Costs" in chunk["text"]]
-        assert {place["table_index"] for places in costs for place in places if "table_index" in place} == {1}
+        (packet,) = [chunk for chunk in item.chunks if "Costs" in chunk["text"]]
+        places = [place for place in packet["evidence"] if "table_index" in place]
+        costs = [p for p in places if "Costs" in packet["text"][slice(*p.get("span", (0, None)))]]
+        assert [place["table_index"] for place in costs] == [1]
 
 
 def test_a_table_without_names_behind_a_picture_with_a_table_keeps_its_own_record(tmp_path):

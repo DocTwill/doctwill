@@ -512,6 +512,74 @@ pub struct Reading {
     /// Why it was not read, in one sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// What the recognizer says about it beside its text.
+    #[serde(flatten)]
+    pub found: Found,
+}
+
+/// What a recognizer can say about a picture beside its text. Each part is empty where it says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Found {
+    /// `chart`, `table`, `diagram`, `form`, `photo`, `map`, `handwriting`, `formula`, `page` or
+    /// `other`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// `clear` if every word can be read for certain, `partly` if some cannot, `poor` if most cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legibility: Option<String>,
+    /// The words that can be read in another way as well.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unsure: Vec<Doubt>,
+    /// The numbers that are printed in a chart.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<ChartValue>,
+    /// The arrows and lines of a diagram.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
+    /// The boxes and round buttons of a form.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<TickBox>,
+}
+
+/// A word that was read in one way and can be read in another.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Doubt {
+    /// As it stands in the text. Empty if only a second reading has the other words.
+    pub read: String,
+    /// What it could be. Empty if nobody can say.
+    pub instead: String,
+    pub why: String,
+}
+
+/// A number at a bar, a point or a slice of a chart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartValue {
+    pub label: String,
+    pub value: String,
+    pub unit: String,
+    pub series: String,
+}
+
+/// A connection in a diagram.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Link {
+    pub from: String,
+    pub to: String,
+    /// What is written at it.
+    pub words: String,
+}
+
+/// A box to tick.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TickBox {
+    pub label: String,
+    /// `ticked`, `empty` or `unclear`.
+    pub state: String,
 }
 
 /// One picture as it went to the reader.
@@ -582,14 +650,54 @@ impl Source {
     }
 }
 
+/// A picture as OCR would get it, for a caller who asks for the pictures: upright, in RGB, with white
+/// behind transparent parts. One that comes again is there once, with all its places.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Picture {
+    /// `img-` and the first twelve digits of the digest of its pixels, which its reading has too. The
+    /// same picture has the same one in every file and every run.
+    #[serde(default)]
+    pub id: String,
+    /// The first place that shows it.
     pub source: Source,
     pub media_type: String,
+    /// The PNG file in base64.
     pub data: String,
+    /// The digest of the PNG file.
     pub sha256: String,
     pub width: u32,
     pub height: u32,
+    /// `page` for a rendered PDF page, `file` for a file that is a picture, `picture` for a picture
+    /// inside a document.
+    #[serde(default)]
+    pub object: String,
+    /// The places that show it, in the order of the file.
+    #[serde(default)]
+    pub places: Vec<PicturePlace>,
+    /// Why OCR would not get it, in a few words. Such a picture has no sign in the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<String>,
+}
+
+/// One place that shows a picture.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PicturePlace {
+    pub source: Source,
+    /// The block of the text that is its sign, `![a pump](img-3f9c2a81b04d.png)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<usize>,
+    /// One-based page of a picture file with several pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<usize>,
+    /// Left, top, right and bottom on its page, in points from the upper left corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox_pt: Option<Value>,
+    /// What somebody wrote about it for a reader who does not see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+    /// The title above or below it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

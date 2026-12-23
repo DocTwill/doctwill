@@ -445,12 +445,16 @@ mod tests {
             |loader, path, data| {
                 let mut doc = loader.load_bytes(path, data)?;
                 doc.images.push(Picture {
+                    id: "img-000000000000".into(),
                     source: Source::Document,
                     media_type: "image/png".into(),
                     data: "b".repeat(size),
                     sha256: String::new(),
                     width: 1,
                     height: 1,
+                    object: "picture".into(),
+                    places: Vec::new(),
+                    skip: None,
                 });
                 Ok(doc)
             },

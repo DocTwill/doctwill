@@ -1020,6 +1020,7 @@ mod tests {
             frame: None,
             same_as: None,
             reason: None,
+            found: Default::default(),
         };
         out.doc.readings.push(reading.clone());
         assert!(fresh(&out, &session));

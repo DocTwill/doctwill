@@ -366,7 +366,8 @@ def test_pictures_alone_stay_on_their_slides_and_a_hidden_one_does_not_show(tmp_
     data = build_deck(slide_shapes=[ppt_shape(pib=1)], more_slides=slides, pictures=pictures)
     doc, _ = told(tmp_path, data, extract_images=True)
     assert doc.metadata["slide_count"] == 4 and doc.metadata["hidden_content"] == {"pictures": 1}
-    assert len(doc.images) == 2 and places(doc) == [1, 4]
+    # Nothing in them can be text, so they leave no sign in it.
+    assert [image["source"]["slide"] for image in doc.images] == [1, 4] and places(doc) == []
 
 
 def test_a_damaged_shape_is_withheld_and_its_neighbours_stay(tmp_path):

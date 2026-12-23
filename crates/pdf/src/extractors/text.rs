@@ -2874,6 +2874,17 @@ fn run_rotation(text: &Matrix, ctm: &Matrix) -> f32 {
     }
 }
 
+/// Modified by DocTwill: the text matrix as the glyphs see it. The matrix of a bitmap font can turn them
+/// over (ISO 32000-1, 9.6.5), and a text matrix that turns them back mirrors nothing. Distiller writes the
+/// fonts of TeX like that.
+fn glyph_matrix(state: &GraphicsState) -> Matrix {
+    let mut matrix = state.text_matrix;
+    if state.font.as_ref().is_some_and(|font| font.turns_over) {
+        (matrix.c, matrix.d) = (-matrix.c, -matrix.d);
+    }
+    matrix
+}
+
 /// Snap a run's display rotation (from the composed `T_m × CTM` rotation block,
 /// `θ = atan2(b, a)`) to the nearest of `0 / 90 / 180 / -90` when it is within
 /// `SNAP_TOL_DEG` of one, and treat everything within tolerance of `0` as exactly
@@ -3101,7 +3112,7 @@ impl TjBuffer {
         // Transform the writing axis in the same order as the origin
         // (§9.4.4). Reversing the factors makes sheared upright letters
         // appear diagonal when a page is turned by a quarter.
-        let rotation_degrees = run_rotation(&state.text_matrix, &state.ctm);
+        let rotation_degrees = run_rotation(&glyph_matrix(state), &state.ctm);
         // Pre-compute user-space position: text_matrix origin → CTM transform
         let text_pos = state.text_matrix.transform_point(0.0, 0.0);
         let user_pos = state.ctm.transform_point(text_pos.x, text_pos.y);
@@ -3139,7 +3150,7 @@ impl TjBuffer {
             user_pos_y: user_pos.y,
             user_h_scale,
             rotation_degrees,
-            mirrored: run_is_mirrored(&combined),
+            mirrored: run_is_mirrored(&state.ctm.multiply(&glyph_matrix(state))),
             wmode: state.text_wmode,
             text_rise: if state.font_size > 0.0 {
                 state.text_rise / state.font_size
@@ -4224,6 +4235,9 @@ pub struct TextExtractor<'doc> {
     /// Cells that the words of this content stream are spread over, once an
     /// array looks like it.
     columns: Option<Columns>,
+    /// Added by DocTwill: whether codes of two bytes are characters in this content stream,
+    /// once a string without a font asks for it.
+    lost_codes: Option<bool>,
     /// For damaged forms that select an undeclared name, try the caller's
     /// resources as before. Such placements cannot be cached across pages.
     parent_fonts: Vec<FontSet>,
@@ -4440,6 +4454,7 @@ impl<'doc> TextExtractor<'doc> {
             state_stack: GraphicsStateStack::new(),
             fonts: FontSet::default(),
             columns: None,
+            lost_codes: None,
             parent_fonts: Vec::new(),
             font_fallbacks: 0,
             state_fonts: HashMap::new(),
@@ -5382,6 +5397,7 @@ impl<'doc> TextExtractor<'doc> {
         self.flush_tj_span_buffer()?;
 
         self.resolve_arabic_forms();
+        self.turn_hidden_layer();
 
         if let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
             (self.document, self.mcid_scope_stack.first())
@@ -5655,10 +5671,27 @@ impl<'doc> TextExtractor<'doc> {
     }
 
     fn run_content_stream(&mut self, content_stream: &[u8]) -> Result<()> {
-        let outer = self.columns.take();
+        let outer = (self.columns.take(), self.lost_codes.take());
         let result = self.run_operators(content_stream);
-        self.columns = outer;
+        (self.columns, self.lost_codes) = outer;
         result
+    }
+
+    /// Added by DocTwill: find out what the codes of the page are, once a string has no font.
+    fn look_for_codes(&mut self, op: &Operator, content: &[u8]) {
+        let is_known = self.lost_codes.is_some() || self.state_stack.current().font.is_some();
+        if is_known || lost_font::strings(op).is_empty() {
+            return;
+        }
+        let mut codes = lost_font::Codes::default();
+        // What cannot be read of the page says nothing.
+        let _ = execute_with_recovery(content, |op| {
+            lost_font::strings(&op)
+                .iter()
+                .for_each(|text| codes.add(text));
+            Ok(())
+        });
+        self.lost_codes = Some(codes.are_characters());
     }
 
     /// Look for words spread over cells, once an array may hold one.
@@ -5689,6 +5722,7 @@ impl<'doc> TextExtractor<'doc> {
                     return Ok(());
                 }
                 self.look_for_columns(&op, content_stream);
+                self.look_for_codes(&op, content_stream);
                 self.execute_operator(op)
             })?
         } else {
@@ -5697,6 +5731,7 @@ impl<'doc> TextExtractor<'doc> {
                     return Ok(());
                 }
                 self.look_for_columns(&op, content_stream);
+                self.look_for_codes(&op, content_stream);
                 self.execute_operator(op)
             })?
         };
@@ -7012,6 +7047,26 @@ impl<'doc> TextExtractor<'doc> {
             joined.extend(source.by_ref().take(plain.max(1)));
         }
         self.spans = joined;
+    }
+
+    /// The hidden text over a scan has its words as they are read, but some programs write the letters as
+    /// they are painted, from the left. The spelling of the page tells: letters that only end words begin
+    /// them there. Its runs are put in order like those of any painted line then.
+    fn turn_hidden_layer(&mut self) {
+        /// So many words tell, and so many times as many as those that say the opposite.
+        const WORDS: usize = 3;
+        let kept = |span: &TextSpan| span.is_invisible && span.rtl_keep_order;
+        let words = self.spans.iter().filter(|span| kept(span));
+        let words = words.map(|span| crate::text::bidi::last_letters(&span.text));
+        let (first, last) = words.fold((0, 0), |sum, n| (sum.0 + n.0, sum.1 + n.1));
+        if first < WORDS || first < WORDS * last {
+            return;
+        }
+        for span in self.spans.iter_mut().filter(|span| kept(span)) {
+            span.rtl_painted = Painted::of(&span.text, &[]);
+            span.text = crate::text::bidi::logical_run(&span.text, &[]);
+            span.rtl_keep_order = false;
+        }
     }
 
     /// Contextual Arabic may occur after the first use of the face. Do
@@ -8717,26 +8772,14 @@ impl<'doc> TextExtractor<'doc> {
     /// Added by DocTwill: a font without letters takes the place of one that is not there, if the
     /// codes of a string are the numbers of its glyphs.
     fn stand_in(&mut self, op: &Operator) -> Result<()> {
-        let numbers = match op {
-            Operator::Tj { text }
-            | Operator::Quote { text }
-            | Operator::DoubleQuote { text, .. } => {
-                lost_font::numbers(std::iter::once(text.as_slice()))
-            }
-            Operator::TJ { array } => {
-                lost_font::numbers(array.iter().filter_map(|part| match part {
-                    TextElement::String(text) => Some(text.as_slice()),
-                    TextElement::Offset(_) => None,
-                }))
-            }
-            _ => false,
-        };
+        let numbers = lost_font::numbers(lost_font::strings(op).into_iter());
         let name = self.state_stack.current().font_name.clone();
         let (true, Some(name), Some(doc)) = (numbers, name, self.document) else {
             return Ok(());
         };
         self.flush_tj_span_buffer()?;
-        if let Ok(font) = lost_font::stand_in(&name, doc) {
+        let characters = self.lost_codes.unwrap_or(false);
+        if let Ok(font) = lost_font::stand_in(&name, characters, doc) {
             let font = Arc::new(font);
             self.state_stack.current_mut().font = Some(Arc::clone(&font).into());
             self.fonts.insert(name, font);
@@ -11776,7 +11819,7 @@ impl<'doc> TextExtractor<'doc> {
             char_widths: vec![],
             char_x_offsets: Vec::new(),
             heading_level: None,
-            rotation_degrees: run_rotation(&state.text_matrix, &state.ctm),
+            rotation_degrees: run_rotation(&glyph_matrix(state), &state.ctm),
             wmode: state.text_wmode,
             text_rise: if state.font_size > 0.0 {
                 state.text_rise / state.font_size
@@ -11789,7 +11832,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_place: None,
             rtl_glyphs: None,
             blank_before: None,
-            mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
+            mirrored: run_is_mirrored(&state.ctm.multiply(&glyph_matrix(state))),
             page_rotation_applied: 0,
             is_invisible: state.render_mode == 3
                 || state
@@ -12491,7 +12534,7 @@ impl<'doc> TextExtractor<'doc> {
             char_widths: vec![space_width],
             char_x_offsets: Vec::new(),
             heading_level: None,
-            rotation_degrees: run_rotation(&state.text_matrix, &state.ctm),
+            rotation_degrees: run_rotation(&glyph_matrix(state), &state.ctm),
             wmode: state.text_wmode,
             text_rise: if state.font_size > 0.0 {
                 state.text_rise / state.font_size
@@ -12504,7 +12547,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_place: None,
             rtl_glyphs: None,
             blank_before: None,
-            mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
+            mirrored: run_is_mirrored(&state.ctm.multiply(&glyph_matrix(state))),
             page_rotation_applied: 0,
             is_invisible: state.render_mode == 3,
         };

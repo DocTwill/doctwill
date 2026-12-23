@@ -77,7 +77,9 @@ pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, stand: Stand) -> Resul
     })?;
     // Without other records beside them, what EMF+ records paint and clip is not looked at
     // closely enough to tell which words show.
-    if words.doubt && !opened.dual && opened.records.iter().any(|&(k, r)| plus::holds(k, r)) {
+    let alone = !opened.dual && opened.records.iter().any(|&(k, r)| plus::holds(k, r));
+    if alone && (words.doubt || words.clipped) {
+        words.doubt = true;
         words.hidden += words.lines.len();
         words.lines.clear();
     }

@@ -540,6 +540,29 @@ pub(crate) fn prepared(
     Ok(pieces)
 }
 
+/// The same picture in another size, for a second look: larger where the reader can use that, else
+/// smaller. Where a model guessed, it often guesses in another way then.
+pub(crate) fn other_size(bytes: &[u8], profile: &Profile) -> Option<Vec<u8>> {
+    let image = image::load_from_memory(bytes).ok()?.into_rgb8();
+    let (w, h) = image.dimensions();
+    let room = |scale: f64| {
+        let (w, h) = (f64::from(w) * scale, f64::from(h) * scale);
+        let pixels = profile
+            .useful_pixels
+            .min(profile.max_pixels)
+            .min(32_000_000);
+        w.max(h) <= f64::from(profile.useful_side.min(profile.max_side)) && w * h <= pixels as f64
+    };
+    let small = f64::from(w.min(h)) * 0.75 < f64::from(profile.min_side.max(28));
+    let (scale, filter) = match room(1.4) || small {
+        true => (1.4, Filter::CatmullRom),
+        false => (0.75, Filter::Lanczos3),
+    };
+    let size = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+    let other = imageops::resize(&image, size(w), size(h), filter);
+    encode(&other, profile, None).ok().map(|piece| piece.bytes)
+}
+
 /// Rectangles that cover the picture, each within the reader's useful size,
 /// in reading order: bands from the top, and left to right within a band.
 fn layout(image: &RgbImage, profile: &Profile, line: Option<u32>) -> Vec<(u32, u32, u32, u32)> {
