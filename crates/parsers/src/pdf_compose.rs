@@ -2917,13 +2917,27 @@ pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Opti
     let mut torn = 0;
     if kept.broken() {
         torn = kept.lost + kept.merged;
-        let whole = compose(spans, ctx, &regions(&kept.breaks, &first));
-        let whole = whole.filter(|(parts, evidence)| {
-            !crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(parts)).broken()
-        });
-        if let Some((whole, _)) = whole {
-            let (parted, _) = evidence.text.broken(&rows_of(&whole).join("\n"), false);
-            if parted <= torn {
+        let by_line = |breaks: &[crate::pdf_lines::Break]| {
+            compose(spans, ctx, &regions(breaks, &first)).map(|(parts, evidence)| {
+                let kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
+                (parts, kept.broken())
+            })
+        };
+        let mut parted = |parts: &[Part]| {
+            let text = rows_of(parts).join("\n");
+            evidence.text.broken(&text, false).0
+        };
+        if let Some((whole, false)) = by_line(&kept.breaks) {
+            let across = parted(&whole);
+            // A line of a text and a row of the table beside it can stand on one height by chance. The
+            // lines within a block are its own.
+            let own = kept.breaks.iter().copied();
+            let own: Vec<_> = own.filter(|b| b.blocks.0 == b.blocks.1).collect();
+            let some = across > 0 && !own.is_empty() && own.len() < kept.breaks.len();
+            let some = some.then(|| by_line(&own)).flatten();
+            if let Some((some, _)) = some.filter(|(some, _)| parted(some) == 0) {
+                parts = some;
+            } else if across <= torn {
                 parts = whole;
             }
             torn = 0;
@@ -5072,34 +5086,95 @@ pub(super) mod tests {
         assert_eq!(reading(&painted(&captions, 5.), view), Some(2));
     }
 
+    /// The parts of a page with ruled tables, below them, whose first view has these lines.
+    fn below_tables(lines: &[(&str, f32, f32)], first: &[String]) -> Vec<Part> {
+        let (view, links) = (first.join("\n\n"), Links::default());
+        let ctx = Context {
+            regions: &[],
+            links: &links,
+            view: Some(&view),
+            listed: &Listed::of(&view),
+            marks: None,
+            height: 792.,
+            blanks: &[],
+            boxes: &[],
+            pages: &|| 0,
+            contents: false,
+        };
+        let page = ruled(&painted(lines, 5.), &ctx, first);
+        page.expect("a reading").parts
+    }
+
+    #[test]
+    fn a_text_beside_a_table_is_not_read_across() {
+        // The labels of a form are painted before their values, and its rows are read line by line. One line
+        // of the text below it stands as high as a row of the table beside that text, and the title of the
+        // table is painted with the text.
+        let form = [
+            ("Beginning:", 72., 700.),
+            ("Size:", 72., 679.),
+            ("Summer 2009", 140., 700.),
+            ("96.7", 140., 679.),
+            ("Manager:", 330., 700.),
+            ("Harbour office", 390., 700.),
+        ];
+        let titles = [
+            ("Purpose and plan", 72., 620.),
+            ("What the fund has", 330., 620.),
+        ];
+        let text = [
+            ("The fund of the harbour buys boats that", 72., 600.),
+            ("the pilots of the lakes know, and it asks", 72., 588.),
+            ("the captains for their word that they take", 72., 576.),
+            ("good care of them in winter.", 72., 564.),
+        ];
+        let table = [
+            ("Boats", 330., 606.),
+            ("6.0", 480., 606.),
+            ("Sails", 330., 591.),
+            ("9.4", 480., 591.),
+            ("Ropes", 330., 576.),
+            ("3.1", 480., 576.),
+            ("Nets", 330., 561.),
+            ("8.2", 480., 561.),
+        ];
+        let row = |i: usize| format!("{} {}", table[2 * i].0, table[2 * i + 1].0);
+        let across = format!("{} {}", text[2].0, row(2));
+        let first = [
+            format!("{} {} {} {}", form[0].0, form[2].0, form[4].0, form[5].0),
+            format!("{} {}", form[1].0, form[3].0),
+            format!("{} {}", titles[0].0, titles[1].0),
+            row(0),
+            text[0].0.into(),
+            row(1),
+            text[1].0.into(),
+            across,
+            text[3].0.into(),
+            row(3),
+        ];
+        let parts = below_tables(&[&form[..], &titles, &text, &table].concat(), &first);
+        let texts: Vec<_> = parts.iter().filter_map(Part::text).collect();
+        assert!(
+            texts.contains(&text.map(|l| l.0).join(" ").as_str()),
+            "{texts:?}"
+        );
+        assert_eq!(texts[..2], first[..2]);
+    }
+
     #[test]
     fn the_labels_of_a_form_stand_before_their_values() {
         // Below a ruled table one field is painted whole before the other one, which stands beside it.
         // The first view reads across both.
         let across = |left: [&str; 2], right: [&str; 2], x: f32| {
             let first = [0, 1].map(|i| format!("{} {}", left[i], right[i]));
-            let (view, links) = (first.join("\n\n"), Links::default());
-            let ctx = Context {
-                regions: &[],
-                links: &links,
-                view: Some(&view),
-                listed: &Listed::of(&view),
-                marks: None,
-                height: 792.,
-                blanks: &[],
-                boxes: &[],
-                pages: &|| 0,
-                contents: false,
-            };
             let lines = [
                 (left[0], 72., 700.),
                 (left[1], 72., 679.),
                 (right[0], x, 700.),
                 (right[1], x, 679.),
             ];
-            let spans = painted(&lines, 5.);
-            let parts = ruled(&spans, &ctx, &first).expect("a reading");
-            let texts: Vec<_> = parts.parts.iter().filter_map(Part::text).collect();
+            let parts = below_tables(&lines, &first);
+            let texts: Vec<_> = parts.iter().filter_map(Part::text).collect();
             first.iter().all(|line| texts.contains(&line.as_str()))
         };
         let values = ["Duty Officer", "Central Flood Control Room"];
