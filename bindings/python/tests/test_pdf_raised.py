@@ -283,6 +283,35 @@ def test_the_number_of_a_step_in_a_circle_is_no_note(tmp_path, drawn):
     assert ("3 Fill the" if drawn else "<sup>3</sup> Fill the") in text, text
 
 
+def test_the_number_of_an_author_behind_an_icon_stays_at_the_name(tmp_path):
+    """Journals draw the icon of a register between a name and the number of its address."""
+    names = [body(b"Ann Lee"), up(b"1"), body(b", Tom Roe"), up(b"2", gap=12), body(b", Eva May")]
+    abstract = body(b"The boats of the town lie in the harbour all winter, and all of them are old.")
+    text = read(
+        tmp_path,
+        runs(72, 700, *names, up(b"1,3", gap=12), body(b" and John Poe"), up(b"3", gap=12)),
+        runs(72, 660, up(b"1"), (b"Harbour Hospital, Leeds, UK", BODY, 0)),
+        runs(72, 646, up(b"2"), (b"School of Boats, Hull, UK", BODY, 0)),
+        runs(72, 632, up(b"3"), (b"Pilots of the Town, Hull, UK", BODY, 0)),
+        *(runs(72, 600 - 14 * n, abstract) for n in range(4)),
+    )
+    names = "Ann Lee<sup>1</sup>, Tom Roe<sup>2</sup>, Eva May<sup>1,3</sup> and John Poe<sup>3</sup>"
+    assert names in text, text
+
+
+def test_the_address_behind_an_icon_goes_to_no_other_author(tmp_path):
+    """The area of the link covers the icon and the number."""
+    names = [body(b"Ann Lee"), up(b"1"), body(b", Tom Roe"), up(b"2"), body(b", Eva May")]
+    right = 72 + sum(w(part[0], part[1]) for part in names)
+    text = read(
+        tmp_path,
+        runs(72, 700, *names, up(b"2", gap=12), body(b" and John Poe"), up(b"2")),
+        links=[(right + 1, 698, right + 16, 712, b"https://example.org/eva")],
+    )
+    wanted = "Eva May[<sup>2</sup>](https://example.org/eva) and John Poe<sup>2</sup>"
+    assert "Tom Roe<sup>2</sup>, " + wanted in text, text
+
+
 def test_the_number_of_a_note_can_stand_as_high_as_its_word(tmp_path):
     """Word processors raise it by six points or by a third of a line: "1970" with note 1 is no year 19701."""
     lines = [

@@ -447,13 +447,27 @@ fn twin(page: &Scripts, run: &Script, at: usize) -> bool {
     here.any(|other| kind(other) == kind(run) && other.shown == run.shown)
 }
 
-/// Whether these letters are all that a cell or a line of the content holds.
+/// Whether these letters are all that a cell or a line of the content holds. A mark around them is no edge
+/// of a cell.
 pub(crate) fn whole(content: &str, found: &Letters, range: Range<usize>) -> bool {
     let before = &content[..found.places[range.start]];
-    let before = before.trim_end_matches(|c: char| !c.is_alphanumeric() && !"|\n>".contains(c));
+    let bare = |text: &'_ str| {
+        text.trim_end_matches(|c: char| !c.is_alphanumeric() && !"|\n>".contains(c))
+            .len()
+    };
+    let before = &before[..bare(before)];
+    let inner = ["<sup>", "<sub>"]
+        .iter()
+        .find_map(|mark| before.strip_suffix(mark));
+    let before = inner.map_or(before, |inner| &inner[..bare(inner)]);
     let last = found.places[range.end - 1];
     let after = &content[end_of(content, last)..];
-    let after = after.trim_start_matches(|c: char| !c.is_alphanumeric() && !"|\n<".contains(c));
+    let sign = |c: char| !c.is_alphanumeric() && !"|\n<".contains(c);
+    let after = after.trim_start_matches(sign);
+    let inner = ["</sup>", "</sub>"]
+        .iter()
+        .find_map(|mark| after.strip_prefix(mark));
+    let after = inner.map_or(after, |inner| inner.trim_start_matches(sign));
     (before.is_empty() || before.ends_with(['|', '\n', '>']))
         && (after.is_empty() || after.starts_with(['|', '\n', '<']))
 }

@@ -49,6 +49,10 @@ const BEHIND: [f32; 2] = [-0.3, 0.16];
 const TOUCH: [f32; 2] = [-0.06, 0.06];
 /// The mark of a note, a word space behind its word.
 const APART: f32 = 0.45;
+/// The number of an address behind the icon that a journal draws at the name.
+const ICON: f32 = 1.5;
+/// Other numbers of such a line of names stand so many em above or below it.
+const LINES: f32 = 3.0;
 /// Where its word begins behind it: "¹ Department" has a space.
 const BEFORE: [f32; 2] = [-0.1, 0.4];
 /// The same where the number opens its line: a tab stands between it and its note.
@@ -686,6 +690,34 @@ fn on_ground(a: &Run, b: &Run) -> bool {
     let white = |color: Color| color.r.min(color.g).min(color.b) > 1.0 - SHADE;
     white(a.color) != white(b.color)
 }
+
+/// Whether a run shows the numbers or signs behind the name of an author: 1,2 or a,c or 3*.
+fn affiliation(signs: impl Iterator<Item = char>) -> bool {
+    let text: String = signs.take(SIGNS + 1).collect();
+    let part = |part: &str| {
+        let part = part.trim_matches(|c| "*∗†‡§¶#✉".contains(c));
+        let digits = part.len() <= 2 && part.bytes().all(|c| c.is_ascii_digit());
+        digits || part.len() == 1 && part.bytes().all(|c| c.is_ascii_lowercase())
+    };
+    !text.is_empty() && text.trim_end_matches(',').split(',').all(part)
+}
+
+/// Whether a text goes on from one name to the next: "and John Poe". The number before
+/// it belongs to the name before that.
+fn joins_names(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    matches!(
+        first,
+        "and" | "&" | "und" | "et" | "y" | "e" | "en" | "og" | "och" | "и"
+    )
+}
+
+/// The icon of a register of authors, where the file draws it with letters. "Id." is a
+/// word of notes.
+fn icon(text: &str) -> bool {
+    matches!(text, "ID" | "iD")
+}
+
 /// Whether a run is a phrase: two words, or more, of two letters or more. Each letter
 /// of them can be a run of its own.
 fn phrase(runs: &[Run]) -> bool {
@@ -789,10 +821,15 @@ fn seek(runs: &[Run], rows: &Rows, group: &Group, high: f32) -> Option<(usize, b
         };
         // The space up to what follows on this line.
         let next = |em: f32| line.get(at).map(|next| (next.left - group.right) / em);
-        // A stop has no mark before it.
-        let rival = line
-            .get(at)
-            .filter(|next| next.text.starts_with(char::is_alphanumeric));
+        // A stop has no mark before it, and neither has the "and" behind a name.
+        let other = |next: &Run| {
+            let named = |(i, _): (usize, bool)| {
+                group.left - line[i].right <= line[i].size * ICON && name(runs, row.start + i)
+            };
+            joins_names(next.text) && last.is_some_and(named)
+        };
+        let bears = |next: &Run| next.text.starts_with(char::is_alphanumeric) && !other(next);
+        let rival = line.get(at).filter(|next| bears(next));
         for (i, before) in sides.into_iter().flatten() {
             let word = &line[i];
             let Some(behind) = fits(group, first, word, high) else {
@@ -863,10 +900,10 @@ fn seek(runs: &[Run], rows: &Rows, group: &Group, high: f32) -> Option<(usize, b
                 true => {
                     let opens = |c: char| gap > BEFORE[1] && "“”\"„«»‘([<".contains(c);
                     let begins = |c: char| c.is_alphanumeric() || opens(c);
-                    word.text.starts_with(begins) && mark()
+                    word.text.starts_with(begins) && mark() && !other(word)
                 }
             };
-            let bears = bears && !music(word.text);
+            let bears = bears && !music(word.text) && !icon(word.text);
             let nearer = best.is_none_or(|b| (before, gap.abs()) < (b.0, b.1));
             if (between(gap, reach) || apart) && bears && nearer {
                 best = Some((before, gap.abs(), row.start + i));
@@ -874,6 +911,87 @@ fn seek(runs: &[Run], rows: &Rows, group: &Group, high: f32) -> Option<(usize, b
         }
     }
     best.map(|(before, _, word)| (word, before))
+}
+
+/// The name of an author before the numbers of a line of names, if an icon stands between:
+/// nothing but a comma or "and" follows them there.
+fn far(runs: &[Run], rows: &Rows, group: &Group, named: &[Option<f32>]) -> Option<usize> {
+    let own = &runs[group.runs.start];
+    if !affiliation(signs(runs, group)) {
+        return None;
+    }
+    let em = group.size / SIZE[0];
+    let mut lines = rows.near(own.row, 0.0, em * RAISED[1]);
+    lines.find_map(|row| {
+        let line = &runs[row.clone()];
+        let next = line.partition_point(|run| run.left < group.left);
+        let mut last = (0..next).rev().take(2);
+        let at = last.find(|i| !icon(line[*i].text))?;
+        let word = &line[at];
+        let gap = (group.left - word.right) / word.size;
+        let ends = |c: char| matches!(c, ',' | ';' | '*');
+        let near = |next: &&Run| next.left - group.right < word.size * PART;
+        let next = line.get(next).filter(near).map(|next| next.text);
+        let and = next.is_some_and(joins_names);
+        let goes_on = next.is_some_and(|text| !text.starts_with(ends)) && !and;
+        let height = (own.y - word.y) / word.size;
+        let fits = between(height, [CLEAR, RAISED[1]])
+            && between(group.size / word.size, SIZE)
+            && between(gap, [APART, ICON]);
+        let word = row.start + at;
+        let others = || and || names(rows, group, own.row, named);
+        (fits && !goes_on && name(runs, word) && others()).then_some(word)
+    })
+}
+
+/// The sign of a letter behind the number of an author, on a height and in a size of its own.
+fn letter(runs: &[Run], rows: &Rows, group: &Group) -> Option<usize> {
+    let row = runs[group.runs.start].row;
+    let reach = group.size * CLEAR;
+    let own = std::iter::once(&rows.rows[row].1);
+    own.chain(rows.near(row, reach, reach)).find_map(|row| {
+        let line = &runs[row.clone()];
+        let next = line.partition_point(|run| run.left < group.right - reach);
+        let gap = (line.get(next)?.left - group.right) / group.size;
+        (line[next].text == "✉" && gap < WITHIN[1]).then_some(row.start + next)
+    })
+}
+
+/// Whether a run ends with a name: a capital or a letter of a script without them begins its
+/// last word, of which the file can write each piece by itself.
+fn name(runs: &[Run], at: usize) -> bool {
+    let mut left = runs[at].left;
+    let before = (0..at).rev().take(TRIES).map_while(|i| {
+        let touches =
+            runs[i].row == runs[at].row && (left - runs[i].right).abs() < runs[at].size * TOUCH[1];
+        left = runs[i].left;
+        touches.then_some(runs[i].text)
+    });
+    let text = runs[at].text.trim_end_matches([',', '.', ' ']);
+    let mut word = String::new();
+    for text in std::iter::once(text).chain(before) {
+        let last = text.rsplit(char::is_whitespace).next().unwrap_or(text);
+        word.insert_str(0, last);
+        if last.len() < text.len() {
+            break;
+        }
+    }
+    let first = word
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() && !c.is_lowercase());
+    first && word.chars().filter(|c| c.is_alphabetic()).nth(1).is_some()
+}
+
+/// Whether this line or one of the next has numbers of this size behind names.
+fn names(rows: &Rows, group: &Group, row: usize, named: &[Option<f32>]) -> bool {
+    let like =
+        |row: usize| named[row].is_some_and(|size| (size - group.size).abs() <= group.size * ALIKE);
+    let (y, reach) = (rows.rows[row].0, group.size / SIZE[1] * LINES);
+    let near = |row: &usize| (rows.rows[*row].0 - y).abs() <= reach;
+    let above = (0..=row).rev().take(TRIES).take_while(near);
+    let below = (row + 1..rows.rows.len()).take(TRIES).take_while(near);
+    above.chain(below).any(like)
 }
 
 /// Whether text of the same size goes on beside a group on its own height. The
@@ -1001,6 +1119,28 @@ fn search(
         }
         for i in group.runs.clone() {
             all[i].base = Some((base, before));
+        }
+        found = true;
+    }
+    // The rows with numbers of the names before them, and the size of these.
+    let mut named: Vec<Option<f32>> = vec![None; rows.rows.len()];
+    for group in &groups {
+        let own = &all[group.runs.start];
+        if let Some((word, false)) = own.base.filter(|(word, _)| own.y > all[*word].y) {
+            if affiliation(signs(&all, group)) && name(&all, word) {
+                named[own.row] = Some(group.size);
+            }
+        }
+    }
+    for group in &groups {
+        if all[group.runs.start].base.is_some() || !close[all[group.runs.start].row] {
+            continue;
+        }
+        let base = far(&all, &rows, group, &named);
+        let base = base.filter(|word| !goes_on(&all, &rows, group, *word));
+        let Some(word) = base else { continue };
+        for i in group.runs.clone().chain(letter(&all, &rows, group)) {
+            all[i].base = Some((word, false));
         }
         found = true;
     }
@@ -1229,14 +1369,32 @@ impl Scripts {
         });
         let rtl = |group: &&Group| signs(runs, group).any(|c| is_rtl_text(c as u32));
         let skip = !(bears || drawn) || items.iter().any(rtl);
+        // Whether a group is the word before another one.
+        let word_of = |group: &Group, script: &Group| {
+            let base = runs[script.runs.start].base;
+            base.is_some_and(|(word, before)| !before && group.runs.contains(&word))
+        };
         for (at, group) in items.iter().enumerate() {
             let own = &runs[group.runs.start];
-            // The number of a note belongs to it across the tab.
-            let last = at
-                .checked_sub(1)
-                .and_then(|i| runs[items[i].runs.start].base);
-            let note = last.is_some_and(|(word, before)| before && group.runs.contains(&word));
-            if group.left - end > own.size * PART && !note {
+            // The number of a note belongs to it across the tab, and that of an author to the
+            // name across the icon, which is no text.
+            let (last, last_but_one) = (at.checked_sub(1), at.checked_sub(2));
+            let note = last
+                .and_then(|i| runs[items[i].runs.start].base)
+                .is_some_and(|(word, before)| before && group.runs.contains(&word));
+            let named = [last, last_but_one]
+                .into_iter()
+                .flatten()
+                .any(|i| word_of(items[i], group));
+            let next = items.get(at + 1);
+            if icon(own.text)
+                && last
+                    .zip(next)
+                    .is_some_and(|(i, next)| word_of(items[i], next))
+            {
+                continue;
+            }
+            if group.left - end > own.size * PART && !note && !named {
                 part = self.close(part);
             }
             end = end.max(group.right);
@@ -1705,6 +1863,96 @@ mod tests {
         assert_eq!(line(long)[0].1, long);
         assert_eq!(line("held in the long summer"), []);
         assert_eq!(line(&"1,".repeat(60)), []);
+    }
+
+    #[test]
+    fn the_number_of_an_author_can_stand_behind_an_icon() {
+        // Two names, the second with a gap before its number and something behind it.
+        let line = |mark, gap, behind| {
+            let found = shown(&page(&[
+                ("Ann Lee", 10., 0., 0.),
+                ("2,3", 7., 4.4, 0.),
+                (", Tom Roe", 10., 0., 0.),
+                (mark, 7., 4.4, gap),
+                (behind, 10., 0., 0.),
+            ]));
+            found.last().map(|run| (run.1.clone(), run.2.clone()))
+        };
+        let wanted = |mark: &str, line: &str| Some((mark.to_owned(), line.to_owned()));
+        assert_eq!(line("1", 10., ", May"), wanted("1", "AnnLee23TomRoe[1]May"));
+        // Blanks of every kind part the words of a name.
+        for blank in ['\u{a0}', '\u{2009}', '\u{3000}'] {
+            let own = page(&[
+                (&*format!("Ann{blank}Lee"), 10., 0., 0.),
+                ("2", 7., 4.4, 0.),
+                (&*format!(", Tom{blank}Roe"), 10., 0., 0.),
+                ("1", 7., 4.4, 10.),
+            ]);
+            assert_eq!(shown(&own).len(), 2);
+        }
+        assert_eq!(line("1*", 10., " "), wanted("1*", "AnnLee23TomRoe[1]"));
+        assert_eq!(line("1", 10., " and"), wanted("1", "AnnLee23TomRoe[1]and"));
+        // A blank behind a name and nearer to the next word, that word can be no "and".
+        let near = |next| {
+            let spans = page(&[
+                ("Ann Lee", 10., 0., 0.),
+                ("1", 7., 4.4, 3.2),
+                (next, 10., 0., 2.8),
+            ]);
+            shown(&spans)[0].2.clone()
+        };
+        assert_eq!(near("and May"), "AnnLee[1]andMay");
+        // The last line of the column beside it, over a narrow gap.
+        let beside = page(&[
+            ("held by the court", 10., 0., 0.),
+            ("25", 7., 4.4, 9.),
+            ("and adopted", 10., 0., 0.),
+        ]);
+        assert_eq!(shown(&beside)[0].2, "[25]andadopted");
+        let first = page(&[("2", 7., 4.4, 0.), ("and May", 10., 0., 2.8)]);
+        assert_eq!(shown(&first).len(), 1);
+        // It touches a word behind it, it stands too far off, or it is no such number.
+        assert_eq!(line("1", 10., "Harbour"), wanted("1", "[1]Harbour"));
+        assert_eq!(line("1", 18., ", May").unwrap().0, "2,3");
+        assert_eq!(line("1.5", 10., ", May").unwrap().0, "2,3");
+        // No name stands before it, and no other name has a number.
+        let word = page(&[
+            ("Ann Lee", 10., 0., 0.),
+            ("2,3", 7., 4.4, 0.),
+            (", with a margin of", 10., 0., 0.),
+            ("1", 7., 4.4, 10.),
+        ]);
+        assert_eq!(shown(&word).len(), 1);
+        let alone = page(&[("Tom Roe", 10., 0., 0.), ("1", 7., 4.4, 10.)]);
+        assert_eq!(shown(&alone), []);
+        // The file can draw the icon with letters.
+        let drawn = page(&[
+            ("Ann Lee", 10., 0., 0.),
+            ("2,3", 7., 4.4, 0.),
+            (", Tom Roe", 10., 0., 0.),
+            ("ID", 5., 1., 1.),
+            ("1,2", 7., 4.4, 2.),
+            (", May", 10., 0., 0.),
+        ]);
+        let last = shown(&drawn).pop().unwrap();
+        assert_eq!((&*last.1, &*last.2), ("1,2", "AnnLee23TomRoe[12]May"));
+        // The last letter of the name is a run of its own, and the sign of a letter follows.
+        let pieces = page(&[
+            ("Ann Lee", 10., 0., 0.),
+            ("2", 7., 4.4, 0.),
+            (", Tom Puzovi", 10., 0., 0.),
+            ("ć", 10., 0., 0.),
+            ("1", 7., 4.4, 10.),
+            ("✉", 9., 5., 1.),
+            (", May", 10., 0., 0.),
+        ]);
+        let last = shown(&pieces);
+        let last = last[1..].iter().map(|run| (&*run.1, &*run.2));
+        let wanted = [
+            ("1", "AnnLee2TomPuzovic[1]May"),
+            ("✉", "AnnLee2TomPuzovic1[]May"),
+        ];
+        assert_eq!(last.collect::<Vec<_>>(), wanted);
     }
 
     #[test]
