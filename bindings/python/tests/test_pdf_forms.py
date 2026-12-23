@@ -843,6 +843,43 @@ def test_an_icon_in_a_white_square_is_no_tick(tmp_path):
     assert not {"☐", "☒"} & set("".join(drawn(tmp_path / "icon.pdf", icon)))
 
 
+def circle(x, y, side=9, paint="S"):
+    """Four bows, as nearly every program draws a circle."""
+    r = side / 2
+    a, b, k = x + r, y + r, 0.5523 * r
+    bows = f"{a + r} {b} m {a + r} {b + k} {a + k} {b + r} {a} {b + r} c {a - k} {b + r} {a - r} {b + k} {a - r} {b} c "
+    bows += f"{a - r} {b - k} {a - k} {b - r} {a} {b - r} c {a + k} {b - r} {a + r} {b - k} {a + r} {b} c h "
+    return bows + paint + "\n"
+
+
+def test_a_round_button_that_a_page_draws_says_whether_it_is_chosen(tmp_path):
+    draw = word(72, 720, "Do you have a cat?") + word(72, 660, "Do you have a dog?")
+    for n, y in enumerate((700, 640)):
+        for m, (x, name) in enumerate(((72, "Yes"), (122, "No"))):
+            draw += circle(x, y - 1) + word(x + 16, y, name)
+            # A raised button has two more bows, one light and one dark.
+            half = f"{x + 2} {y + 5} m {x + 2} {y + 7} {x + 4} {y + 7} {x + 7} {y + 6} c S 0 G\n"
+            draw += "0.5 G " + half
+            if n == m:
+                draw += circle(x + 2.5, y + 1.5, 4, "f")
+    read = said_of(drawn(tmp_path / "round.pdf", draw))
+    assert read == "Do you have a cat? ☒ Yes ☐ No Do you have a dog? ☐ Yes ☒ No"
+
+
+def test_a_circle_can_be_something_else(tmp_path):
+    """The numbers of steps, the points of a diagram, a sign that stands alone, circles of several sizes, and the ends of wires
+    in a plan. Where no choice was made nothing tells a button from these."""
+    names = [("Cats", 700), ("Dogs", 680), ("Fish", 660)]
+    labels = "".join(word(88, y, name) for name, y in names)
+    steps = labels + "".join(circle(72, y - 1) + word(74, y, str(n + 1), 8) for n, (_, y) in enumerate(names))
+    points = labels + "".join(circle(72, y - 1) + circle(74.5, y + 1.5, 4, "f") for _, y in names)
+    alone = labels + circle(72, 699)
+    sizes = labels + "".join(circle(72, y - 1, 8 + n) for n, (_, y) in enumerate(names))
+    wires = labels + "".join(circle(72, y - 1) for _, y in names)
+    for n, draw in enumerate((steps, points, alone, sizes, wires)):
+        assert not {"☐", "☒"} & set("".join(drawn(tmp_path / f"{n}.pdf", draw))), n
+
+
 @pytest.mark.parametrize("whole", [False, True])
 def test_a_box_can_stand_a_little_lower_than_its_only_line(tmp_path, whole):
     places = [(72, "$10"), (136, "$20"), (200, "$50")]
