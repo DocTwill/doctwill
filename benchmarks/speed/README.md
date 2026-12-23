@@ -84,33 +84,38 @@ with one converter; a backend that fails then fails only the files of its own ty
 one by one. Every worker has the programs that its formats need: `odfdo` and LibreOffice for Docling, `exiftool`
 for MarkItDown, the full Java runtime for Tika (`setup.sh`).
 
-## The run on all public files (22 December 2026)
+## The run on all public files (23 December 2026)
 
-Time and memory of DocTwill 0.3.2 and the other readers on all 104,049 public files, by rule 13 of
-[CONDITIONS-032.md](../claims/CONDITIONS-032.md). `run.py` and `worker.py` are the files that measured. The rest of this
-page describes the older way: one process reads files of all formats after four made-up warm-up files. The 2,000 public
-files timed earlier on 22 December were read that way. What is new here:
+Time and memory of DocTwill 0.4.0 and the other readers on all 104,049 public files, by rule 13 of
+[CONDITIONS-040.md](../claims/CONDITIONS-040.md). `run.py` and `worker.py` are the files that measured. The rest of this
+page describes the older way: one process reads files of all formats after four made-up warm-up files. What is new here:
 
 - **Blocks.** [cut.py](cut.py) cut the files of each format, in the order of a hash, into blocks of about 250, 424 in
   all. One machine reads a block with every reader that takes the format, one after the other, each in a new process,
   each file once. The order of the readers is turned by one place from block to block and reversed after each full turn.
   Times are only compared within a block.
+- **The release before.** DocTwill 0.3.2 was timed in the same blocks, from its published wheel in an environment of its
+  own (`doctwill-before` and `doctwill-ingest-before`), directly beside 0.4.0. It is there for the changelog and stands
+  in no table.
+- **The wheel of 0.4.0.** The wheel that was timed came from a trial run of the release workflow, so that the run could
+  begin before the release. PyPI's wheel holds the same Python files and the same 13,038,928 instructions of compiled
+  code; only the time of the build in it is another.
 - **Warm-up.** Every process first reads up to 200 files of the same format, for at most 60 seconds (`--warm-seconds`).
   They are the same files in the same order for every reader. None of them is in the block, and no time of them counts.
   At the head of each list stands a file of middling size, so that the time to the first document is that of a typical
   file; for PDF it has 137 KB and 7 pages.
-- **Not given again.** A file that a reader did not finish in the earlier reading of all files, whose failures the
-  results page counts, is not given to it (`skip` in the block's list of files). No reader had finished 27 of the files,
-  so 104,022 were read here. The limit is 300 seconds a file.
-- **Machines.** 100 rented AWS `m7i.2xlarge` (8 vCPU on 4 cores, 32 GiB, no graphics card) in Tokyo, one file at a
-  time. A block that was interrupted was read again whole on another machine.
-- **Threads.** Every reader runs in one process with its own default. DocTwill 0.3.2 reads PDFs of four or more pages
-  on up to 4 threads and every other file on one; 0.4.0 does so with PDFs of two or more pages and with larger Office
-  files. Docling gets 4, which is its own default and, as one for each physical core, its own recommendation; it starts
-  LibreOffice for DOC, PPT and XLS. Xberg takes up to 8. Tika parses on one thread, beside the threads of its Java
-  runtime. MarkItDown and PyMuPDF4LLM run models in ONNX Runtime, which by itself takes one thread for each physical
-  core and model. On the 25,350 PDFs from which all got text, this many of the 8 hardware threads were busy on average:
-  `load()` 1.4, `ingest()` 1.4, Tika 1.6, Xberg 1.3, MarkItDown 2.1, Docling 2.8, PyMuPDF4LLM 6.5.
+- **Not given again.** A file that another reader or 0.3.2 did not finish in the reading of all files, whose failures
+  the results page counts, is not given to it again (`skip` in the block's list of files). 0.4.0 got every file. The
+  limit is 300 seconds a file.
+- **Machines.** 116 rented AWS `m7i.2xlarge` (8 vCPU on 4 cores, 32 GiB, no graphics card) in Tokyo, one file at a time.
+  A block that was interrupted was read again whole on another machine.
+- **Threads.** Every reader runs in one process with its own default. DocTwill reads PDFs of two or more pages and
+  larger Office files on up to 4 threads and every other file on one. Docling gets 4, which is its own default and, as
+  one for each physical core, its own recommendation; it starts LibreOffice for DOC, PPT and XLS. Xberg takes up to 8.
+  Tika parses on one thread, beside the threads of its Java runtime. MarkItDown and PyMuPDF4LLM run models in ONNX
+  Runtime, which by itself takes one thread for each physical core and model. On the 25,354 PDFs from which all got
+  text, this many of the 8 hardware threads were busy on average: `load()` 2.3, `ingest()` 2.1, Tika 1.6, Xberg 1.3,
+  MarkItDown 2.1, Docling 2.8, PyMuPDF4LLM 6.5.
 - **Numbers.** [evaluate.py](evaluate.py) compares two readers over the files from which both got text, and draws the
   blocks again 10,000 times for the interval that holds the middle 95 % of the ratios.
 
@@ -120,16 +125,19 @@ $P -I benchmarks/speed/run.py files $O-block --corpus BLOCK --warmup-corpus WARM
    --docling-device cpu --memory-gib 26 --min-free-gib 2 --probe 5 --wait-quiet --settle 10
 ```
 
-**Rows.** [results/all-files-0.3.2](results/all-files-0.3.2) (11 MB) holds one row for each file and reader: the block,
+**Rows.** [results/all-files-0.4.0](results/all-files-0.4.0) (15 MB) holds one row for each file and reader: the block,
 a running number, the half, the reader, how it ended, milliseconds, processor time, memory and characters. `attempt` is
-2 for the four times that were taken again because other work ran on the machine, and `disturbed` would mark a time
-taken beside other work; none is left. Beside them stand the blocks and the processes. The files have no names there, so
-that nobody can tell from the rows which files belong to the closed half. With numpy, this makes every ratio, interval,
-time and memory number of the results page from them:
+2 for the 2 times that were taken again because other work ran on the machine, and `disturbed` would mark a time taken
+beside other work; none is left. Beside them stand the blocks and the processes. The files have no names there, so that
+nobody can tell from the rows which files belong to the closed half. With numpy, this makes every ratio, interval, time
+and memory number of the results page from them; `--before` gives the numbers of 0.3.2 in the same run:
 
 ```sh
-python benchmarks/speed/evaluate.py numbers benchmarks/speed/results/all-files-0.3.2 --out numbers.json
+python benchmarks/speed/evaluate.py numbers benchmarks/speed/results/all-files-0.4.0 --out numbers.json
 ```
+
+The rows of the run of 22 December 2026, for DocTwill 0.3.2, are in [results/all-files-0.3.2](results/all-files-0.3.2);
+`cut.py` takes from there how long each block took.
 
 ## Comparing engines
 

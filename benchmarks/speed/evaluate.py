@@ -328,10 +328,14 @@ def same_files(data, formats, ways, mask):
 
 
 def memory(data, formats, ways, mask, half):
+    """The median and the highest over the files of the table, and the highest over every file from which this reader got
+    text: a file that another reader did not finish is in no table, but it can need the most memory of all."""
     out = {}
     for e in ways:
         v = np.concatenate([data[f]["peak_mib"][mask[f], column(f, e)] for f in formats])
         have = np.isfinite(v)
+        read = {f: data[f]["ok"][:, column(f, e)] for f in formats}
+        own = np.concatenate([data[f]["peak_mib"][read[f], column(f, e)] for f in formats])
         at, blocks, w = 0, [], []
         for f in formats:
             blocks.append(data[f]["block"][mask[f]] + at)
@@ -341,6 +345,8 @@ def memory(data, formats, ways, mask, half):
             "median_mib": float(np.median(v[have])),
             "max_mib": float(v[have].max()),
             "without_value": int((~have).sum()),
+            "own_max_mib": float(np.nanmax(own)),
+            "own_files": int(np.isfinite(own).sum()),
         }
         if not half:
             w = np.concatenate(w, axis=1)[:2000]
