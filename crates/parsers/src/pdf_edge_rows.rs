@@ -39,10 +39,23 @@ impl Balance {
     }
 }
 
-/// A row can hold the names of the columns if each column has one. That of the
-/// labels, the first, often has none.
-fn names(row: &[String]) -> bool {
-    row.len() > 1 && row[1..].iter().all(|cell| !cell.trim().is_empty())
+/// Row `n` can hold the names of the columns if each column has one, be it that
+/// of a cell over several. That of the labels, the first, often has none. One
+/// cell over all of them is a title.
+fn names(rows: &[Vec<String>], merges: &[Merge], n: usize) -> bool {
+    let said = |cell: Option<&String>| cell.is_some_and(|cell| !cell.trim().is_empty());
+    let mut named: Vec<bool> = rows[n].iter().map(|cell| said(Some(cell))).collect();
+    let mut texts = named.iter().filter(|named| **named).count();
+    let over = |merge: &&Merge| merge.row <= n + 1 && merge.row + merge.rowspan > n + 1;
+    for merge in merges.iter().filter(over) {
+        let (row, column) = (merge.row.max(1) - 1, merge.column.max(1) - 1);
+        if said(rows[row].get(column)) {
+            texts += usize::from(row < n);
+            let columns = named.iter_mut().skip(column).take(merge.colspan);
+            columns.for_each(|named| *named = true);
+        }
+    }
+    named.len() > 1 && named[1..].iter().all(|named| *named) && !(named[0] && texts == 1)
 }
 
 /// A cell that reaches from one of the first `rows` into a row below them.
@@ -69,6 +82,7 @@ impl Furniture {
         at: Option<&Rect>,
         header: bool,
         can: impl Fn(usize) -> bool,
+        names: impl Fn(usize) -> bool,
     ) -> (usize, Vec<usize>) {
         let own = |line: &Line| line.header == header && !line.used;
         let mut lines: Vec<usize> = (0..self.lines.len())
@@ -120,7 +134,7 @@ impl Furniture {
                 from = next;
             }
             // What stands above a page number is no name of a column.
-            held = !sure && (held || header && names(row));
+            held = !sure && (held || names(n));
             let blank = n > 0 && best.0 == n && row.iter().all(|cell| cell.trim().is_empty());
             if (told || blank) && (n + 1 == all || !held && can(n + 1)) {
                 best = (n + 1, whole.len());
@@ -140,9 +154,10 @@ impl Furniture {
     /// Gives the number of rows that leave at its start and at its end.
     fn edges(&mut self, rows: &[Vec<String>], merges: &[Merge], at: &Rect) -> (usize, usize) {
         let whole = |n| !torn(merges, n);
-        let (first, head) = self.running(rows.iter(), Some(at), true, whole);
+        let named = |n| names(rows, merges, n);
+        let (first, head) = self.running(rows.iter(), Some(at), true, whole, named);
         let left = || rows[first..].iter().rev();
-        let foot = |at| self.running(left(), at, false, |n| whole(rows.len() - n));
+        let foot = |at| self.running(left(), at, false, |n| whole(rows.len() - n), |_| false);
         let (mut last, mut foot_lines) = foot(Some(at));
         // The head and the foot of a page alone can be a table, too.
         if first > 0 && last == 0 {

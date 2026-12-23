@@ -2264,6 +2264,50 @@ def test_a_head_right_above_a_table_leaves_and_the_names_of_its_columns_stay(tmp
     assert doc.content.count("built of oak") == 6 * 14
 
 
+def test_a_name_over_several_columns_stays_and_a_title_over_all_of_them_leaves(tmp_path):
+    path = tmp_path / "fees.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        page.setFont("Helvetica", 9)
+        ruled(page, (60, 550), (770, 740), [("Fees of the harbour of Eastport",)])
+        ruled(page, (60, 220, 400, 550), (740, 710), [("Service", "Order of the count", "Terms")])
+        rows = [(boat(n, i), "ten", "six", "two", f"for the {boat(i, n)}") for i in range(20)]
+        ruled(page, (60, 220, 280, 340, 400, 550), [710 - 30 * i for i in range(21)], rows)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Fees of the harbour of Eastport") == 1
+    assert doc.content.count("Order of the count") == doc.content.count("Terms") == 6
+    assert doc.content.count("for the ") == 6 * 20
+
+
+def test_the_names_of_columns_stay_where_no_row_shares_a_line_with_another_column(tmp_path):
+    # On one page the cells of a row begin at different heights.
+    path = tmp_path / "terms.pdf"
+    page = canvas(path, (842, 595))
+    outer = (84, 300, 624, 790)
+    for n in range(1, 8):
+        page.setFont("Helvetica", 9)
+        ruled(page, outer, (530, 508), [("Service", "Order of the count", "Terms")])
+        if n != 4:
+            rows = [(boat(n, i), f"{n * i} of the oars", f"for keel {i}.{n}") for i in range(10)]
+            ruled(page, outer, [508 - 42 * i for i in range(11)], rows)
+            page.showPage()
+            continue
+        ruled(page, (84, 790), (508, 487), [("Boats that come from the north",)])
+        inner = (84, 300, 408, 516, 624, 790)
+        ruled(page, inner, (487, 283, 80), [("", "ten", "six", "two", "")] * 2)
+        for r, top in enumerate((487, 283)):
+            page.drawString(90, top - 100, f"boats of the {('sea', 'lake')[r]}")
+            for i in range(8):
+                page.drawString(630, top - 25 - 9.4 * i, f"line {r}.{i} of the terms")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    for name in ("Service", "Order of the count", "Terms"):
+        assert doc.content.count(name) == 7
+
+
 def test_the_title_of_a_table_that_shares_a_cell_with_its_rows_stays(tmp_path):
     # It counts on from page to page as a page number does.
     path = tmp_path / "lessons.pdf"
