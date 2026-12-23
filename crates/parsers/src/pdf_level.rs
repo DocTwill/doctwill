@@ -11,6 +11,9 @@ use std::{
     ops::Range,
 };
 
+/// The runs of a line stand no further apart in height, in sizes of its type: the values of a row can
+/// stand half a line above its name.
+const NEAR: f32 = 0.6;
 /// So many rows with a name and two values make a table.
 const ROWS: usize = 3;
 /// No two rows of a table are further apart, in sizes of its type.
@@ -21,6 +24,11 @@ const INDENT: f32 = 4.;
 const VALUES: usize = 48;
 /// A row goes on one of so many tables above it.
 const OPEN: usize = 8;
+/// So many letters at its end tell a name from others, and its first number begins within so many behind it.
+const TAIL: usize = 12;
+const BEHIND: usize = 48;
+/// A name whose last word a text has in more places tells nothing.
+const PLACES: usize = 32;
 
 /// Runs on one line without a wide gap between them.
 struct Piece {
@@ -40,6 +48,8 @@ struct Line {
 struct Row {
     line: usize,
     text: String,
+    /// The first number behind the name, from its first digit.
+    number: String,
     name: (f32, f32),
     values: Vec<(f32, f32)>,
 }
@@ -128,12 +138,17 @@ fn rows(at: usize, line: &Line) -> Vec<Row> {
             out.push(Row {
                 line: at,
                 text: piece.text.clone(),
+                number: String::new(),
                 name: piece.x,
                 values: vec![],
             });
         } else if value(&piece.text)
             && let Some(row) = out.last_mut()
         {
+            if row.number.is_empty() && !nil(&piece.text) {
+                let key = clean_key(&piece.text);
+                row.number = (key.trim_start_matches(|c: char| !c.is_ascii_digit())).to_owned();
+            }
             if row.values.len() == VALUES {
                 row.values.pop();
             }
@@ -194,14 +209,76 @@ impl Level {
             tables,
         })
     }
+
+    /// How many printed lines without a row have words beside words. A reading that goes by the place runs
+    /// the columns of text there into each other.
+    fn woven(&self) -> usize {
+        let rows: HashSet<usize> = self.tables.iter().flatten().map(|row| row.line).collect();
+        let texts = |line: &Line| line.pieces.iter().filter(|piece| word(&piece.text)).count();
+        let lines = self.lines.iter().enumerate();
+        let woven = lines.filter(|(at, line)| !rows.contains(at) && texts(line) > 1);
+        woven.count()
+    }
+
+    /// How many rows a text of the page tears, in tables where these are three or more: the first number
+    /// behind the name is not that of its row. A name that the text does not have tells nothing.
+    fn torn(&self, text: &str) -> usize {
+        let last = |row: &Row| {
+            let mut words = row.text.split_whitespace().rev().map(clean_key);
+            words.find(|word| !word.is_empty())
+        };
+        let rows: Vec<Vec<_>> = (self.tables.iter())
+            .map(|table| table.iter().map(|row| (row, last(row))).collect())
+            .collect();
+        // Where the last word of each name ends among the letters of the text.
+        let mut places: HashMap<&str, Vec<usize>> = (rows.iter().flatten())
+            .filter_map(|(_, last)| Some((last.as_deref()?, vec![])))
+            .collect();
+        let mut shown = String::new();
+        for word in displayed(text).split_whitespace().map(clean_key) {
+            shown.push_str(&word);
+            if let Some(places) = places.get_mut(word.as_str())
+                && places.len() <= PLACES
+            {
+                places.push(shown.len());
+            }
+        }
+        let kept = |row: &Row, at: usize| {
+            let behind = &shown[at..];
+            let mut letters = behind.char_indices().take(BEHIND);
+            let number = letters.find(|(_, c)| c.is_ascii_digit());
+            number.is_some_and(|(n, _)| behind[n..].starts_with(&row.number))
+        };
+        let torn = |(row, last): &&(&Row, Option<String>)| {
+            let places = last.as_deref().and_then(|last| places.get(last));
+            let Some(places) = places.filter(|p| p.len() <= PLACES && !row.number.is_empty())
+            else {
+                return false;
+            };
+            let name = clean_key(&row.text);
+            let tail = name.char_indices().rev().take(TAIL).last();
+            let tail = &name[tail.map_or(0, |c| c.0)..];
+            let mut named = (places.iter())
+                .filter(|at| shown[..**at].ends_with(tail))
+                .peekable();
+            named.peek().is_some() && !named.any(|at| kept(row, *at))
+        };
+        let torn = rows.iter().map(|rows| rows.iter().filter(torn).count());
+        torn.filter(|torn| *torn >= ROWS).sum()
+    }
+}
+
+/// Whether a view of the page tears so many rows of names and values that the reading by place, which keeps
+/// each of them, is better: a torn row weighs two lines that it weaves.
+pub(super) fn tears(spans: &[TextSpan], view: &str) -> bool {
+    Level::of(spans, NEAR).is_some_and(|level| 2 * level.torn(view) > level.woven())
 }
 
 /// Whether a line of the view has a number behind the name of a row that has other numbers on the page. A
 /// view reads the columns of a table without lines one after the other, and can join the end of one with
 /// the begin of the next.
 pub(super) fn mispaired(spans: &[TextSpan], view: &str) -> bool {
-    // The values of a row can stand half a line above its name.
-    let Some(level) = Level::of(spans, 0.6) else {
+    let Some(level) = Level::of(spans, NEAR) else {
         return false;
     };
     let keys = |text: &str| -> Vec<String> {
@@ -252,6 +329,10 @@ mod tests {
 
     /// A table painted by its columns, `step` between two rows, each value `above` the line of its name.
     fn budget(step: f32, above: f32) -> Vec<TextSpan> {
+        priced(step, above, "")
+    }
+
+    fn priced(step: f32, above: f32, currency: &str) -> Vec<TextSpan> {
         let names = ["Supervisor Fees", "Trustee Services", "Field Management"];
         let values = [
             ["400.00", "3,717.38", "17,600.00"],
@@ -264,8 +345,9 @@ mod tests {
             .collect();
         for (column, values) in values.iter().enumerate() {
             for (row, value) in values.iter().enumerate() {
+                let value = format!("{currency}{value}");
                 let start = 300. + 80. * column as f32 - 5. * value.len() as f32;
-                out.push(run(value, start, y(row) + above, 5., out.len()));
+                out.push(run(&value, start, y(row) + above, 5., out.len()));
             }
         }
         out
@@ -293,5 +375,32 @@ mod tests {
         assert!(!mispaired(&budget(6. * size, 0.), joined));
         let one: Vec<_> = spans.into_iter().filter(|s| s.sequence < 6).collect();
         assert!(!mispaired(&one, joined));
+    }
+
+    #[test]
+    fn a_row_is_torn_where_another_number_follows_its_name() {
+        let mut spans = budget(12., 0.);
+        let level = Level::of(&spans, NEAR).unwrap();
+        let rows = "| Supervisor Fees | 400.00 |\n\n**Trustee Services**\n\n$ 3,717.38\n\n\
+                    Field Management - 17,600.00";
+        let names = "Supervisor Fees\n\nTrustee Services\n\nField Management\n\n533.33 400.00";
+        assert_eq!(level.torn(rows), 0);
+        assert_eq!(level.torn(names), 3);
+        // Two rows are too few, and a name that the text does not have tells nothing.
+        let two = names.replace("Services", "Services 3,717.38");
+        assert_eq!(level.torn(&two), 0);
+        assert_eq!(level.torn(&names.replace("Field ", "")), 0);
+        // The letters of a currency stand before the number on the page and in the text.
+        let level = Level::of(&priced(12., 0., "kr "), NEAR).unwrap();
+        assert_eq!(level.torn(&rows.replace("| 400", "| kr 400")), 0);
+        assert_eq!(level.torn(names), 3);
+        assert!(tears(&spans, names) && !tears(&spans, rows));
+        // The reading by place would weave six lines of two columns below the table.
+        for n in 0..12 {
+            let (x, y) = (50. + 250. * (n % 2) as f32, 600. - 12. * (n / 2) as f32);
+            assert!(tears(&spans, names));
+            spans.push(run("words of a column", x, y, 5., spans.len()));
+        }
+        assert!(!tears(&spans, names));
     }
 }
