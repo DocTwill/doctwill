@@ -1814,7 +1814,7 @@ pub(crate) mod tests {
                 }
                 let mut joints = Joints {
                     text: text.clone(),
-                    windows: windows.clone(),
+                    windows: windows.iter().map(|&(a, b)| (a, b, false)).collect(),
                     ..Default::default()
                 };
                 assert_eq!(joints.broken(&other, rows), (lost, windows.len()));
