@@ -374,7 +374,12 @@ impl Signs {
                 }
                 "color" if run.is_some() => {
                     let number = of("val").filter(|number| number.len() == 6);
-                    if let (Some(number), Some(name)) = (number, of("themeColor")) {
+                    let name = of("themeColor");
+                    // A tint of FF leaves a colour as it is ([ECMA-376] 17.3.2.6). The shared reader turns
+                    // that round for the colours it knows by these names, so that the tree tells white.
+                    let accent = name.is_some_and(|name| name.starts_with("accent"));
+                    self.drawn |= accent && of("themeTint").is_some();
+                    if let (Some(number), Some(name)) = (number, name) {
                         self.note(number, name, of("themeShade").is_some());
                     }
                 }
@@ -549,6 +554,9 @@ mod tests {
             r#"<w:rPr><w:color w:val="ffffff" w:themeColor="background1"/></w:rPr>"#,
             r#"<w:rPr><w:color w:val="BFBFBF" w:themeColor="background1" w:themeShade="BF"/></w:rPr>"#,
             r#"<w:rPr><w:color w:val="1F3864" w:themeColor="text2"/><w:color w:val="auto"/></w:rPr>"#,
+            r#"<w:rPr><w:color w:val="7F7F7F" w:themeColor="text1" w:themeTint="80"/></w:rPr>"#,
+            r#"<w:rPr><w:color w:val="E36C0A" w:themeColor="accent6" w:themeShade="BF"/></w:rPr>"#,
+            r#"<w:shd w:fill="FBD4B4" w:themeFill="accent6" w:themeFillTint="66"/>"#,
             r#"<w:top w:val="single" w:color="FFFFFF" w:themeColor="text1"/><w:clrSchemeMapping w:accent1="accent1" w:bg1="light1" w:t1="dark1" w:bg2="light2" w:t2="dark2"/>"#,
             r#"<w:rPr><w:outline w:val="false"/><w:shadow w:val="0"/></w:rPr>"#,
             r#"<w:rPr><w:highlight w:val="yellow"/></w:rPr><w:rPr><w:shd w:fill="E5E5E5"/></w:rPr>"#,
@@ -593,6 +601,7 @@ mod tests {
             r#"<w:rPr><w:color w:val="FFFFFF" w:themeColor="text1"/></w:rPr>"#,
             r#"<w:rPr><w:color w:val="FDFDFD" w:themeColor="light1" w:themeShade="80"/></w:rPr>"#,
             r#"<w:rPr><w:color w:themeColor="background1" w:val="000000"/></w:rPr>"#,
+            r#"<w:rPr><w:color w:val="F79646" w:themeColor="accent6" w:themeTint="FF"/></w:rPr>"#,
             r#"<w:clrSchemeMapping w:bg1="dark1" w:t1="light1" w:bg2="light2" w:t2="dark2"/>"#,
             r#"<w:clrSchemeMapping w:bg1="light1" w:t1="light1" w:bg2="light2" w:t2="dark2"/>"#,
             &format!("{frame}{fill}"),
