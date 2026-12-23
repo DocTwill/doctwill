@@ -67,6 +67,7 @@ pub use document::{BandRuns, PdfDocument};
 pub use error::{Error, Result};
 pub use fonts::global_cache::set_global_font_cache_capacity;
 pub use text::emphasis;
+pub use text::rtl_columns::reads_from_right;
 pub use unseen::{ShownForm, ShownPage};
 
 pub(crate) mod utils {
@@ -608,7 +609,9 @@ pub(crate) mod utils {
         let mut blocks: Vec<Vec<(f32, f32)>> = Vec::new();
         // Wide rows of individually placed glyphs usually grow outwards.
         // Outside the row's full horizontal extent no member can overlap,
-        // whichever way the producer paints the line.
+        // whichever way the producer paints the line. Modified by DocTwill:
+        // words touch or overlap slightly, so a run may reach into the extent by
+        // as much as it may into a member.
         let mut bounds: Vec<(f32, f32)> = Vec::new();
         let mut row_of: Vec<Option<usize>> = vec![None; indices.len()];
         // Each pass appends seeds in descending baseline order. Search
@@ -685,7 +688,9 @@ pub(crate) mod utils {
                 // a row of its own, which is what it needs.
                 let (left, right) = x_extent(i);
                 let free = |r: usize| {
-                    let apart = |ends: &(f32, f32)| left >= ends.1 || right <= ends.0;
+                    let apart = |ends: &(f32, f32)| {
+                        ends.1 - left <= MIN_OVERLAP_PT || right - ends.0 <= MIN_OVERLAP_PT
+                    };
                     let clear = |all: &[usize]| !all.iter().any(|&m| occupies_the_same_space(i, m));
                     apart(&bounds[r])
                         || !takes_space(i)
@@ -833,7 +838,8 @@ pub(crate) mod utils {
 
         #[test]
         fn wide_rows_check_interior_collisions_but_not_disjoint_extensions() {
-            for step in [-10., 10.] {
+            // Words that touch overlap by half a point.
+            for step in [-10., 10., -7.5, 7.5] {
                 let mut spans: Vec<_> = (0..4096)
                     .map(|i| span(i as f32 * step, 100., 12.))
                     .collect();
