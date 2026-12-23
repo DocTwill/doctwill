@@ -140,7 +140,7 @@ fn mcid_order_zigzags_columns(
     page: u32,
 ) -> bool {
     // Build ordered list of (span_index, x_center) in MCID order
-    let mcid_to_idx: std::collections::HashMap<McidKey, usize> = spans
+    let mcid_to_idx: crate::QuickMap<McidKey, usize> = spans
         .iter()
         .enumerate()
         .filter_map(|(i, s)| s.mcid.map(|m| (span_mcid_key(s, m, page), i)))
@@ -231,6 +231,32 @@ fn in_drawing_order(runs: &mut [(TextSpan, usize)]) {
     }
 }
 
+/// Modified by DocTwill: whether a page is drawn row by row, as a table or a list of contents is, and not column by
+/// column. Then most of the texts that stand far apart on a line are drawn one directly after the other.
+pub(crate) fn drawn_row_by_row(spans: &[TextSpan]) -> bool {
+    let em = |span: &TextSpan| span.font_size.max(1.0);
+    let shown = |s: &&TextSpan| s.rotation_degrees == 0.0 && !s.text.trim().is_empty();
+    let mut drawn: Vec<&TextSpan> = spans.iter().filter(shown).collect();
+    drawn.sort_by_key(|span| span.sequence);
+    let mut lines: Vec<(usize, &TextSpan)> = drawn.into_iter().enumerate().collect();
+    lines.sort_by(|a, b| crate::utils::safe_float_cmp(b.1.bbox.y, a.1.bbox.y));
+    let (mut together, mut apart) = (0usize, 0usize);
+    for line in lines.chunk_by_mut(|a, b| a.1.bbox.y - b.1.bbox.y < 0.3 * em(a.1)) {
+        line.sort_by(|a, b| crate::utils::safe_float_cmp(a.1.bbox.x, b.1.bbox.x));
+        for pair in line.windows(2) {
+            let ((i, a), (j, b)) = (pair[0], pair[1]);
+            if b.bbox.x - a.bbox.right() > 2.0 * em(a).max(em(b)) {
+                if j == i + 1 {
+                    together += 1;
+                } else {
+                    apart += 1;
+                }
+            }
+        }
+    }
+    together > apart
+}
+
 impl Default for StructureTreeStrategy {
     fn default() -> Self {
         Self::new()
@@ -285,7 +311,7 @@ impl ReadingOrderStrategy for StructureTreeStrategy {
         // XObject may each number theirs from 0. Keyed on the bare id, a
         // form's MCID 0 collided with the page's and the form's text was
         // ordered into the page's structural slot.
-        let mcid_to_order: std::collections::HashMap<McidKey, usize> = mcid_order
+        let mcid_to_order: crate::QuickMap<McidKey, usize> = mcid_order
             .iter()
             .enumerate()
             .map(|(order, key)| (key.clone(), order))

@@ -215,9 +215,15 @@
     <xs:attribute name="header" type="xs:boolean"/>
   </xs:complexType>
 
-  <!-- column: one-based column of the table. Positions a span covers have no cell of their own. -->
+  <!-- column: one-based column of the table. Positions a span covers have no cell of their own. Tables in the cell follow its text, each below its caption. -->
   <xs:complexType name="cell" mixed="true">
-    <xs:group ref="inline" minOccurs="0" maxOccurs="unbounded"/>
+    <xs:sequence>
+      <xs:group ref="inline" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element name="p" type="paragraph"/>
+        <xs:element name="table" type="table"/>
+      </xs:choice>
+    </xs:sequence>
     <xs:attribute name="column" type="xs:positiveInteger" use="required"/>
     <xs:attribute name="address" type="xs:string"/>
     <xs:attribute name="rowspan" type="xs:positiveInteger"/>

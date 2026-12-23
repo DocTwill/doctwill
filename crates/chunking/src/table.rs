@@ -8,7 +8,7 @@ use crate::{
 };
 use doctwill_core::{
     ABOVE, Document, Error, Merge, Result, SAME, Shown, Source, Table, brief_names, end_name,
-    is_amount, is_number, scripts,
+    is_amount, is_number, marks, scripts,
 };
 use std::{
     borrow::Cow,
@@ -70,7 +70,7 @@ impl Room<'_> {
         Line { text, index, size }
     }
 
-    /// Where to cut a text to fit: between two cells or words if that leaves most of the room full.
+    /// Where to cut a text to fit: between two lines, cells or words if that leaves most of the room full.
     fn cut(&self, text: &str, room: usize) -> usize {
         let end = |count: usize| {
             let next = text.char_indices().nth(count);
@@ -103,10 +103,14 @@ impl Room<'_> {
         if end == text.len() {
             return end;
         }
-        let cell = text[..end].rfind(" | ").filter(|at| *at >= end / 3);
-        let word = text[..end].rfind([' ', '\n']).filter(|at| *at > end / 2);
-        cell.map(|at| at + 3)
-            .or(word.map(|at| at + 1))
+        let line = text[..end].rfind('\n').filter(|at| *at > end / 2);
+        let cell = || {
+            let at = text[..end].rfind(" | ").filter(|at| *at >= end / 3);
+            at.map(|at| at + 3)
+        };
+        line.map(|at| at + 1)
+            .or_else(cell)
+            .or_else(|| super::word_end(text, end))
             .unwrap_or(end)
     }
 }
@@ -122,6 +126,9 @@ pub struct Piece {
     pub columns: Option<Vec<Range<usize>>>,
     /// Counts the pages that the table has gone through.
     pub area: usize,
+    /// So many lines at its start are titles and labels, in a part of a row that is too long for one
+    /// passage. The lines below them are text of the row, also where they read like others.
+    pub above: Option<usize>,
 }
 
 /// How passages show what they repeat.
@@ -266,7 +273,7 @@ impl Row<'_> {
     /// The labels of the row as the groups after the first one repeat them: the start of a long one.
     fn brief<'r>(&self, labels: &[&'r Cell]) -> Vec<Cell<'r>> {
         let again = |cell: &&'r Cell| match self.below(cell) {
-            true => cell.with(cell.words()),
+            true => cell.again(),
             false => brief(cell),
         };
         labels.iter().map(again).collect()
@@ -276,12 +283,11 @@ impl Row<'_> {
     /// again how a long text from above begins.
     fn first<'r>(&self, cells: &[&'r Cell]) -> Vec<Cell<'r>> {
         let again = |cell: &&'r Cell| match self.below(cell) {
-            true => {
-                let mut start = brief(cell);
-                start.row = self.number;
-                start
-            }
-            false => cell.view(),
+            true => Cell {
+                row: self.number,
+                ..brief(cell)
+            },
+            false => cell.same(),
         };
         cells.iter().map(again).collect()
     }
@@ -294,7 +300,7 @@ fn brief<'r>(cell: &'r Cell) -> Cell<'r> {
             &index::plain(cell.words()),
             LABEL - 1,
         ))),
-        false => cell.with(cell.words()),
+        false => cell.again(),
     }
 }
 
@@ -331,6 +337,8 @@ struct Open {
     /// The rows below the names, and where the last of them stand that go with those to come.
     rows: usize,
     mark: Option<Mark>,
+    /// See [`Piece::above`].
+    above: Option<usize>,
 }
 
 /// A place in an open passage. From there on, its rows go with the ones that follow: the last row with
@@ -722,7 +730,7 @@ impl Grid {
                 if i < head || cell.row < i && cell.long {
                     continue;
                 }
-                let size = cell.text.len() + 3;
+                let size = cell.shown().len() + 3;
                 own += size;
                 let again = !cell.long && headings.has(cell);
                 if cell.right > cell.column && (several || cell.column > 0) && again {
@@ -786,7 +794,7 @@ impl Grid {
         for (i, text) in texts.iter().enumerate() {
             let cells = rows.read(text);
             for cell in cells.iter().filter(|cell| i >= head && cell.filled()) {
-                let size = cell.text.len() + 3;
+                let size = cell.shown().len() + 3;
                 match cell.row < i {
                     true if cell.long => {}
                     true => again += size,
@@ -901,7 +909,7 @@ impl<'a> Filler<'a> {
             for cell in cells.iter().filter(|cell| cell.filled()) {
                 let chars = match cell.row < i && cell.long {
                     true => 1,
-                    false => cell.text.chars().count(),
+                    false => cell.shown().chars().count(),
                 };
                 if grid.spread && !cell.long && grid.headings.has(cell) {
                     let again = |&c: &usize| grid.own(c) && grid.fresh[grid.places[c]];
@@ -1034,11 +1042,11 @@ impl<'a> Filler<'a> {
     /// As many titles as fit into a quarter of a passage, the outermost first.
     fn path(&self, titles: &[String], lines: bool) -> (usize, Line) {
         let mut best = (0, Line::default());
+        let between = if lines { "\n" } else { " › " };
+        let index: Vec<_> = titles.iter().map(|title| index::line(title)).collect();
         for count in 1..=titles.len() {
-            let text = titles[..count].join(if lines { "\n" } else { " › " });
-            // A caption can have marks of its own, as the text around the table has.
-            let index = index::plain_index_text(&text).into_owned();
-            let line = self.room.line(text, index);
+            let text = titles[..count].join(between);
+            let line = self.room.line(text, index[..count].join(between));
             if line.size > self.room.size / 4 {
                 break;
             }
@@ -1166,7 +1174,7 @@ impl<'a> Filler<'a> {
             let whole = names && self.head.len() == 1 && self.groups.len() == 1;
             let cells: Vec<_> = row.filled().collect();
             let mut text = match cells[..] {
-                [cell] if !names && !self.grid.told(cell) => index::plain(&cell.text),
+                [cell] if !names && !self.grid.told(cell) => cell.prose(),
                 _ => {
                     let row = self.markdown(row.number, &cells, &(0..self.width), self.grid.signs);
                     self.doc.plain_rows(&row).into_owned()
@@ -1248,6 +1256,7 @@ impl<'a> Filler<'a> {
                 blocks,
                 columns: None,
                 area: 0,
+                above: None,
             };
             self.done.push((0, piece));
         }
@@ -1561,7 +1570,11 @@ impl<'a> Filler<'a> {
                         if amount && !(begins && at == from) {
                             out.push(SAME);
                         }
-                        out.push_str(if at > from { cell.words() } else { &cell.text });
+                        let shown = cell.shown();
+                        match at > from {
+                            true => out.push_str(&marks::unlinked(shown)),
+                            false => out.push_str(shown),
+                        }
                     }
                 }
                 out.push(' ');
@@ -1721,7 +1734,7 @@ impl<'a> Filler<'a> {
                 name if name.is_empty() => name,
                 name => name + ": ",
             };
-            let text = index::plain(&cell.text);
+            let text = index::plain(cell.shown());
             let words = index::plain(cell.words());
             let amount = is_amount(&words, cell.column == 0);
             let line = format!("{name}{text}");
@@ -1732,7 +1745,7 @@ impl<'a> Filler<'a> {
                 above.push(&line, if amount { "" } else { &line }, size);
                 above.columns.push(columns);
             } else {
-                fields.push((name, text, amount, columns));
+                fields.push((name, cell.prose(), amount, columns));
             }
         }
         let limit = self.room.size + 1;
@@ -1754,6 +1767,7 @@ impl<'a> Filler<'a> {
             columns: above.columns.clone(),
             size: above.size,
             named: true,
+            above: Some(above.text.lines().count()),
             ..Open::default()
         };
         // The first part shows what stands above the row, and the others only repeat it.
@@ -1776,7 +1790,7 @@ impl<'a> Filler<'a> {
                         continue;
                     }
                     end = self.room.cut(rest, left.saturating_sub(self.room.of(name)));
-                    line = format!("{name}{}", &rest[..end]);
+                    line = format!("{name}{}", rest[..end].trim_end_matches('\n'));
                     size = self.room.of(&line);
                 }
                 let index = if *amount {
@@ -1799,6 +1813,8 @@ impl<'a> Filler<'a> {
             let mut open = self.titled(own, self.room.size / 2);
             let room = self.room.size.saturating_sub(open.size);
             let (part, rest) = text.split_at(self.room.cut(text, room));
+            open.above = Some(open.text.lines().count());
+            let part = part.trim_end_matches('\n');
             open.push(part, &index::plain_rows(part), 0);
             open.blocks.push(block);
             open.columns = self.columns(g);
@@ -1847,6 +1863,7 @@ impl<'a> Filler<'a> {
             blocks: open.blocks,
             columns: together(open.columns).filter(|all| all[0] != (0..self.width)),
             area: self.area,
+            above: open.above,
         };
         self.done.push((g, piece));
     }

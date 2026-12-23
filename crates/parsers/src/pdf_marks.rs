@@ -180,6 +180,51 @@ impl Signs {
     }
 }
 
+/// The words of the links in a text, with the length of the `](address)` behind each. `address` gives this
+/// length for a text that begins with `[`, and the place where the words end. `typed` tells of the words
+/// behind a bracket whether that one is a sign of the page. A link begins at another one, if there is any.
+pub(crate) fn links_of(
+    text: &str,
+    address: impl Fn(&str, usize) -> Option<usize>,
+    typed: impl Fn(&str) -> bool,
+) -> Vec<(Range<usize>, usize)> {
+    let mut found = Vec::new();
+    if !text.contains("](") {
+        return found;
+    }
+    let mut open = Vec::new();
+    // The words of a link can close a bracket that they do not open: `[].](https://example.org)`.
+    let mut closed: Option<usize> = None;
+    let mut at = 0;
+    while let Some(next) = text[at..].find(['[', ']']) {
+        at += next;
+        if text[at..].starts_with('[') {
+            open.push(at);
+        } else if let Some(&last) = open.last().or(closed.as_ref()) {
+            let ours = |start: usize| !typed(&text[start + 1..at]);
+            if let Some(length) = address(&text[last..], at - last) {
+                // Or open one that they do not close: `[Rule 4 [of 5](https://example.org)`. A linked
+                // number in brackets of the page is more common: `[[5](https://example.org)]`.
+                let mut starts = open.iter().rev().chain(&closed);
+                let start = *starts.find(|start| ours(**start)).unwrap_or(&last);
+                found.push((start + 1..at, length));
+                // No link holds another one.
+                open.clear();
+                closed = None;
+                at += length;
+                continue;
+            }
+            open.pop();
+            // Of two pairs the one whose bracket is no sign of the page can begin a link.
+            if closed.is_none_or(|before| ours(last) || !ours(before)) {
+                closed = Some(last);
+            }
+        }
+        at += 1;
+    }
+    found
+}
+
 /// Puts the new texts into the content, and moves the blocks with it.
 fn replace(doc: &mut Document, changed: Vec<(usize, String, String)>, limit: usize) {
     let grown: usize = changed.iter().map(|(_, text, _)| text.len()).sum();
@@ -530,42 +575,11 @@ impl<'p> Page<'p> {
 
     /// Where the links of ours begin and where their words end, with the length of each mark.
     fn links(&self, text: &str) -> Vec<(usize, usize)> {
-        let mut found = Vec::new();
-        if !text.contains("](") {
-            return found;
-        }
-        let mut open = Vec::new();
-        // The words of a link can close a bracket that they do not open: `[].](https://example.org)`.
-        let mut closed: Option<usize> = None;
-        let mut at = 0;
-        while let Some(next) = text[at..].find(['[', ']']) {
-            at += next;
-            if text[at..].starts_with('[') {
-                open.push(at);
-            } else if let Some(&last) = open.last().or(closed.as_ref()) {
-                if let Some(length) = self.address(&text[last..], at - last) {
-                    // Or open one that they do not close: `[Rule 4 [of 5](https://example.org)`. A linked
-                    // number in brackets of the page is more common: `[[5](https://example.org)]`.
-                    let ours = |start: &&usize| !self.brackets().has(&text[**start + 1..at]);
-                    let start = open.iter().rev().chain(&closed).find(ours);
-                    found.extend([(*start.unwrap_or(&last), 1), (at, length)]);
-                    // No link holds another one.
-                    open.clear();
-                    closed = None;
-                    at += length;
-                    continue;
-                }
-                // Of two pairs the one whose bracket is no sign of the page can begin a link.
-                open.pop();
-                let ours = |start: usize| !self.brackets().has(&text[start + 1..at]);
-                if closed.is_none_or(|before| ours(last) || !ours(before)) {
-                    closed = Some(last);
-                }
-            }
-            at += 1;
-        }
-        found.sort_unstable();
-        found
+        let address = |words: &str, at| self.address(words, at);
+        let found = links_of(text, address, |words| self.brackets().has(words));
+        let marks =
+            |(words, length): (Range<usize>, usize)| [(words.start - 1, 1), (words.end, length)];
+        found.into_iter().flat_map(marks).collect()
     }
 
     /// The length of `](https://example.org)` behind the words of a link at the start of a text, if it

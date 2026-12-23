@@ -3,8 +3,10 @@ mod charset;
 mod citations;
 mod elements;
 mod html;
+mod lifted;
 mod lists;
 mod mail;
+mod nodes;
 mod rtf;
 mod shallow;
 mod sheets;
@@ -74,7 +76,7 @@ pub(crate) fn mathml(xml: &str) -> Option<String> {
 }
 
 /// Extract readable text from an inline MathML `<math>` element node.
-pub(crate) fn mathml_node(node: roxmltree::Node<'_, '_>) -> Option<String> {
+pub(crate) fn mathml_node(node: crate::tree::Node<'_, '_>) -> Option<String> {
     let mut words = Words::default();
     Node::Xml(node).text(&mut words, 0).ok()?;
     let text = words.finish();
@@ -315,7 +317,7 @@ fn tidy(text: &str) -> String {
 #[derive(Clone)]
 enum Node<'a> {
     Html(htmd::node::Node<'a>),
-    Xml(roxmltree::Node<'a, 'a>),
+    Xml(crate::tree::Node<'a, 'a>),
 }
 impl<'a> Node<'a> {
     fn tag(&self) -> &str {
@@ -563,9 +565,14 @@ impl<'a> Node<'a> {
             "msqrt" => ("√(", ")"),
             "mfenced" => ("(", ")"),
             "label" => ("", " "),
-            // In XML, `s` or `q` can be the name of any field.
-            _ if matches!(self, Self::Html(_)) => elements::signs(tag),
-            _ => ("", ""),
+            _ => match self {
+                Self::Html(node) => match lifted::script(node) {
+                    Some(script) => script.marks().into(),
+                    None => elements::signs(tag),
+                },
+                // In XML, `s` or `q` can be the name of any field.
+                Self::Xml(_) => ("", ""),
+            },
         };
         words.sign(start);
         let opened = words.text.len();

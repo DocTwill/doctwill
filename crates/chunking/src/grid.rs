@@ -1,16 +1,16 @@
 //! Reads the rows that DocTwill writes for a table, in each of its styles, and those of a Markdown
 //! file, never other markup.
-use crate::table::short;
+use crate::{index, table::short};
 use doctwill_core::{Merge, Source, Table, marks};
-use std::borrow::Cow;
+use std::{borrow::Cow, mem};
 
 /// So many bytes of a text go down with a merged cell into the rows below its first one. Passages
 /// repeat less of a long text, and a copy of all of it for each row would take the square of the
 /// size of the file.
 const START: usize = 2048;
 
-/// A cell, with its text escaped as in a Markdown row and on one line. In the rows below its first
-/// one a long text is only its start.
+/// A cell, with its text escaped as in a Markdown row. In the rows below its first one a long text is
+/// only its start.
 #[derive(Clone, Debug)]
 pub(super) struct Cell<'a> {
     /// Columns and rows are counted from zero. The last ones that it covers:
@@ -18,9 +18,10 @@ pub(super) struct Cell<'a> {
     pub bottom: usize,
     pub column: usize,
     pub row: usize,
+    /// On one line and without the addresses of its links, as a name or a label is said.
     pub text: Cow<'a, str>,
-    /// The same without the addresses of its links, if it has any
-    bare: Option<Box<str>>,
+    /// With its line breaks and the addresses of its links, as a row shows it. None where it has neither.
+    pub lines: Option<Cow<'a, str>>,
     /// Whether the text is too long to be repeated, or none that reaches down is repeated in its table.
     pub long: bool,
 }
@@ -33,36 +34,62 @@ impl Cell<'_> {
     /// What the text says. An address stands where the file has it, and nothing that names a row or
     /// repeats a text needs it.
     pub fn words(&self) -> &str {
-        self.bare.as_deref().unwrap_or(&self.text)
+        &self.text
     }
 
-    /// The same cell with another text.
+    /// The same cell with another text, on one line.
     pub fn with<'t>(&self, text: impl Into<Cow<'t, str>>) -> Cell<'t> {
         Cell {
             text: text.into(),
-            bare: None,
+            lines: None,
             ..*self
         }
     }
 
-    /// The same cell with the same text.
-    pub fn view(&self) -> Cell<'_> {
+    /// The same cell where it stands again: without the addresses of its links.
+    pub fn again(&self) -> Cell<'_> {
+        let lines = self.lines.as_deref().map(marks::unlinked);
         Cell {
-            text: self.text.as_ref().into(),
-            bare: self.bare.clone(),
-            ..*self
+            lines: lines.filter(|lines| **lines != *self.text),
+            ..self.with(self.text.as_ref())
         }
+    }
+
+    /// The same cell, which borrows its text.
+    pub fn same(&self) -> Cell<'_> {
+        Cell {
+            lines: self.lines.as_deref().map(Cow::Borrowed),
+            ..self.with(self.text.as_ref())
+        }
+    }
+
+    /// What a row shows of it.
+    pub fn shown(&self) -> &str {
+        self.lines.as_deref().unwrap_or(&self.text)
+    }
+
+    /// Its text outside a row, line by line.
+    pub fn prose(&self) -> String {
+        index::plain_lines(self.shown())
     }
 }
 
 impl<'a> Cell<'a> {
     /// The cell as the next row has it.
     fn down(&self) -> Self {
-        let end = self.words().floor_char_boundary(START);
-        match &self.text {
-            Cow::Borrowed(text) if self.bare.is_none() => self.with(&text[..end]),
-            _ => self.with(self.words()[..end].to_owned()),
-        }
+        let end = self.text.floor_char_boundary(START);
+        let cell = match &self.text {
+            Cow::Borrowed(text) => self.with(&text[..end]),
+            Cow::Owned(text) => self.with(text[..end].to_owned()),
+        };
+        // No row shows the whole of a long text again.
+        let lines = self.lines.as_ref().filter(|_| !self.long);
+        let lines = lines.map(|lines| match marks::unlinked(lines) {
+            Cow::Owned(words) => words.into(),
+            Cow::Borrowed(_) => lines.clone(),
+        });
+        let lines = lines.filter(|lines| lines.len() <= START && **lines != *cell.text);
+        Self { lines, ..cell }
     }
 }
 
@@ -144,24 +171,36 @@ impl<'a> Rows<'a> {
                     fields.by_ref().take(right - column).for_each(drop);
                 }
             }
-            let text = joined(text, html);
-            let text = if html {
-                markdown(&text).into_owned().into()
-            } else {
-                text
+            let line = joined(text, html);
+            let broken = matches!(&line, Cow::Owned(line) if line != text);
+            let escaped = |text: Cow<'a, str>| match text {
+                Cow::Borrowed(text) => markdown(text),
+                Cow::Owned(text) => Cow::Owned(markdown(&text).into_owned()),
             };
-            let bare = match marks::unlinked(&text) {
-                Cow::Owned(words) => Some(words.into_boxed_str()),
+            let (mut text, mut lines) = match html {
+                true => {
+                    // The tag of a line break has a blank behind it there.
+                    let lines = broken.then(|| text.replace("<br> ", "<br>"));
+                    (escaped(line), lines.map(|lines| escaped(lines.into())))
+                }
+                false => (line, broken.then_some(text.into())),
+            };
+            let words = match marks::unlinked(&text) {
+                Cow::Owned(words) => Some(words),
                 Cow::Borrowed(_) => None,
             };
+            if let Some(words) = words {
+                let whole = mem::replace(&mut text, words.into());
+                lines = lines.or(Some(whole));
+            }
             cells.push(Cell {
                 right,
                 bottom,
                 column,
                 row,
-                long: !short(bare.as_deref().unwrap_or(&text)),
+                long: !short(&text),
                 text,
-                bare,
+                lines,
             });
             column = right + 1;
         }

@@ -19,7 +19,10 @@
 //! index it can carry instructions to a model that nobody sees. An element that the page's own
 //! program handles can come to the screen; a planted text has no such name. An id that is an
 //! ordinary word can be named by chance, and then the element is read.
-use super::sheets::Sheets;
+use super::{
+    nodes::{joined, key, made, shared},
+    sheets::Sheets,
+};
 use htmd::node::{Node as Dom, NodeType};
 use std::{
     cell::RefCell,
@@ -56,6 +59,8 @@ struct Page {
     marks: [u64; 8],
     /// Whether a style sheet hides one of them, or the hidden row around a cell
     ruled: bool,
+    /// Whether the converter reads some of them as one
+    joined: bool,
 }
 
 impl Page {
@@ -88,6 +93,10 @@ impl Page {
         let (at, mark) = Self::mark(node);
         self.marks[at] |= mark;
         self.elements.insert(key(node), found);
+        if joined(node) || node.prev_sibling().as_ref().is_some_and(joined) {
+            self.elements.insert(shared(node), found);
+            self.joined = true;
+        }
     }
 
     /// The rows and the cells in hidden rows of a table in which something shows itself again. They
@@ -111,29 +120,14 @@ impl Page {
 
     fn found(&self, node: &Dom) -> Option<(Hiding, bool)> {
         let (at, mark) = Self::mark(node);
+        if self.joined && made(node) {
+            return self.elements.get(&shared(node)).copied();
+        }
         match self.marks[at] & mark {
             0 => None,
             _ => self.elements.get(&key(node)).copied(),
         }
     }
-}
-
-/// A node of one tree, as its `Hash` names it: htmd writes the tree and the place of the node in
-/// it, so equal bytes mean the same node.
-fn key(node: &Dom) -> Vec<u8> {
-    #[derive(Default)]
-    struct Bytes(Vec<u8>);
-    impl Hasher for Bytes {
-        fn write(&mut self, bytes: &[u8]) {
-            self.0.extend_from_slice(bytes);
-        }
-        fn finish(&self) -> u64 {
-            0
-        }
-    }
-    let mut bytes = Bytes::default();
-    node.hash(&mut bytes);
-    bytes.0
 }
 
 /// How an element that the page being read leaves out is hidden, and whether elements in it show
@@ -419,7 +413,7 @@ pub(super) fn islands<'a>(node: &Dom<'a>) -> Vec<Dom<'a>> {
 
 /// How the walk meets a node.
 #[derive(Clone, Copy, PartialEq)]
-enum Visit {
+pub(super) enum Visit {
     Enter,
     Leave,
     /// An element that no page shows, such as its `head` or a script: what it holds is not walked.
@@ -427,7 +421,7 @@ enum Visit {
 }
 
 /// The elements of a page that no page shows, such as its `head` and scripts, are not walked.
-fn walk<'a>(root: &Dom<'a>, mut step: impl FnMut(&Dom<'a>, Visit)) {
+pub(super) fn walk<'a>(root: &Dom<'a>, mut step: impl FnMut(&Dom<'a>, Visit)) {
     let mut open: Vec<Dom<'a>> = Vec::new();
     let mut next = root.first_child();
     loop {
