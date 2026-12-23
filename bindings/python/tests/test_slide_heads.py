@@ -63,6 +63,9 @@ def test_larger_letters_make_a_heading_as_bold_ones_do():
 WAYS = {
     "a paragraph above the text": lambda name, words: bold(name) + line(words),
     "a break between them": lambda name, words: (bold(name) + line(words)).replace("</a:p><a:p>", "<a:br/>"),
+    "a break with blanks in its end": lambda name, words: (bold(name) + line(words)).replace(
+        "</a:p><a:p>", "<a:br><a:rPr/></a:br\n >"
+    ),
     "an empty line between them": lambda name, words: bold(name) + line("") + line(words),
     "properties of its own": lambda name, words: listed(bold(name), "<a:buNone/>") + line(words),
     "points below it": lambda name, words: bold(name) + listed(line(words)),
