@@ -2437,6 +2437,12 @@ impl<'a> Reader<'a, '_, '_, '_> {
             }
             return crate::media::drawn(out, pictures.session, source, &bytes);
         }
+        // Beside a table in the same frame it is a copy for programs that cannot show the table.
+        if node.parent().is_some_and(|frame| {
+            tag(frame) == "frame" && frame.children().any(|n| tag(n) == "table")
+        }) {
+            return Ok(());
+        }
         let source = self.source(out);
         let Some(pictures) = self.pictures.as_mut() else {
             return Ok(());

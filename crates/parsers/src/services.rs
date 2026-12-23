@@ -1134,7 +1134,11 @@ fn unread(out: &mut Builder) {
                     // Nothing says where in the document it stands.
                     (None, "picture") if r.source == Source::Document => "a picture".into(),
                     (None, "picture")
-                        if status == Skipped && matches!(r.source, Source::Slide { .. }) =>
+                        if status == Skipped
+                            && matches!(
+                                r.source,
+                                Source::Slide { .. } | Source::Sheet { row: None, .. }
+                            ) =>
                     {
                         format!("a picture on {}", r.source.place())
                     }
