@@ -1058,12 +1058,17 @@ fn names_item(text: &str) -> bool {
 /// Visible pieces of a page in paint order, or none if the page needs a
 /// different treatment (right-to-left or vertical scripts, broken geometry).
 pub(crate) fn pieces(spans: &[TextSpan]) -> Option<Vec<Piece<'_>>> {
-    pieces_over(spans, &[])
+    pieces_over(spans, &[], false)
 }
 
 /// The pieces of a page on which `blanks`, glyphs that pdf_oxide reads as no
-/// letter, take their room as the first view gives it to them.
-pub(crate) fn pieces_over<'a>(spans: &'a [TextSpan], blanks: &[Blank]) -> Option<Vec<Piece<'a>>> {
+/// letter, take their room as the first view gives it to them. `ordered`: each run holds a whole
+/// stretch of a line, also one that is read from the right.
+pub(crate) fn pieces_over<'a>(
+    spans: &'a [TextSpan],
+    blanks: &[Blank],
+    ordered: bool,
+) -> Option<Vec<Piece<'a>>> {
     if spans.len() > 20_000 {
         return None;
     }
@@ -1072,7 +1077,8 @@ pub(crate) fn pieces_over<'a>(spans: &'a [TextSpan], blanks: &[Blank]) -> Option
     for s in items.iter().filter(|s| !blank(&s.text)) {
         let b = s.bbox;
         if s.wmode != 0
-            || !s.text.is_ascii()
+            || !ordered
+                && !s.text.is_ascii()
                 && (s.text.chars())
                     .any(|c| matches!(c, '\u{0590}'..='\u{08ff}' | '\u{fb1d}'..='\u{fefc}'))
             || ![b.x, b.y, b.width, b.height, s.font_size]
@@ -2603,7 +2609,7 @@ pub(crate) mod tests {
         // around the glyphs stand a word space from them.
         let spans = [run("45%", 50., 0., 5., 0), run("quarter", 85., 0., 5., 1)];
         let blank = |x0: f32, x1: f32| Blank { x0, x1, y: 0. };
-        let count = |blanks: &[Blank]| pieces_over(&spans, blanks).unwrap().len();
+        let count = |blanks: &[Blank]| pieces_over(&spans, blanks, false).unwrap().len();
         assert_eq!(count(&[]), 2);
         assert_eq!(count(&[blank(68., 75.), blank(75., 82.)]), 1);
         // Near miss: glyphs far behind the first word leave the gap open.
@@ -2648,7 +2654,7 @@ pub(crate) mod tests {
                 y: 0.,
             }];
             let owned = |p: Vec<&str>| p.into_iter().map(String::from).collect::<Vec<_>>();
-            let read = pieces_over(&spans, &blanks).unwrap();
+            let read = pieces_over(&spans, &blanks, false).unwrap();
             texts(&read).into_iter().map(owned).collect::<Vec<_>>()
         };
         for late in [false, true] {
