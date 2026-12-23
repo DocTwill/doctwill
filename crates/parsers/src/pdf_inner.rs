@@ -114,6 +114,19 @@ fn goes_on(a: &Piece, b: &Piece, dashes: bool) -> bool {
         || (a.bits.last().zip(b.bits.first())).and_then(|(a, b)| paint::goes_on(a, b)) == Some(true)
 }
 
+/// Whether a text is the label of the last of these rows alone: it stands on their line, and they are the
+/// only values below rows of names.
+fn heads_values(label: &Cell, rows: &[Row]) -> bool {
+    let number = |c: &&Cell| Shown::of(&cell_text(c)) == Shown::Number;
+    let numbers = |row: &Row| row.cells.iter().filter(number).count();
+    let Some((last, names)) = rows.split_last() else {
+        return false;
+    };
+    numbers(last) * 2 > last.cells.len()
+        && names.iter().all(|row| numbers(row) == 0)
+        && matches!(&label.lines[..], [line] if last.cells.iter().all(|c| level(line, &c.lines[0])))
+}
+
 /// Puts texts into a row from left to right.
 fn insert<'a>(row: &mut Row<'a>, cells: Vec<Cell<'a>>) {
     for c in cells {
@@ -256,8 +269,14 @@ impl<'a, 'b> Drawn<'a, 'b> {
         for (m, mut cell) in solid {
             let within = m.row - 1..m.row - 1 + m.rowspan;
             let rows = out.iter().map(|r| self.row(r.top()));
-            let first = rows.clone().position(|row| within.contains(&row))?;
+            let mut first = rows.clone().position(|row| within.contains(&row))?;
             cell.rows = rows.filter(|row| within.contains(row)).count();
+            // The first values can stand in one drawn row with the names above them. The drawn cell of
+            // their label goes up to the top then, and covers no row of names.
+            if cell.rows > m.rowspan && heads_values(&cell, &out[first..first + cell.rows]) {
+                first += cell.rows - 1;
+                cell.rows = 1;
+            }
             let cells = &mut out[first].cells;
             let at = cells.partition_point(|c| c.x0 < cell.x0);
             cells.insert(at, cell);
