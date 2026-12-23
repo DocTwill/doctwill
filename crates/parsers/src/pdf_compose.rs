@@ -643,6 +643,31 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) ->
     !(b.x0 > a.x0 + 0.8 * em && b.x0 < a.x0 + 4. * em && ends_sentence(last) && item.is_none())
 }
 
+/// Whether two lines can be of one title: all of it is slanted or none, and all of it is in capitals or
+/// none. A few of these can be a short form.
+fn one_type(a: &Line, b: &Line) -> bool {
+    let slanted = |line: &Line| {
+        let mut bits = line.pieces.iter().flat_map(|p| &p.bits);
+        bits.all(|b| b.span.is_italic)
+    };
+    let letters = |line: &Line, small: bool| {
+        let bits = line.pieces.iter().flat_map(|p| &p.bits);
+        let letters = bits.flat_map(|b| b.text.chars());
+        letters
+            .filter(|c| {
+                if small {
+                    c.is_lowercase()
+                } else {
+                    c.is_uppercase()
+                }
+            })
+            .count()
+    };
+    let capitals = |line: &Line| letters(line, true) == 0 && letters(line, false) >= CAPITALS;
+    let parted = capitals(a) && letters(b, true) > 0 || capitals(b) && letters(a, true) > 0;
+    slanted(a) == slanted(b) && !parted
+}
+
 /// Whether a short field ends line `a` or begins line `b`, as in the lines of an address with its
 /// telephone number or of a form. No sentence goes on from such a field, and into one only with a
 /// small letter: the boxes for the answer can stand behind the end of a question.
@@ -1059,6 +1084,11 @@ fn section(line: &Line, body: f32) -> bool {
     let deep = |n| ratio >= 1.05 || n > 1;
     depth(&paragraph(std::slice::from_ref(line), None)).is_some_and(deep)
 }
+
+/// The lines of a title that are asked for the text below it.
+const TITLE_LINES: usize = 4;
+/// The letters of a line in capitals that is more than a short form.
+const CAPITALS: usize = 8;
 
 /// The first line of a page with its number is a running header from here up, as a part of the height.
 const HANG: f32 = 0.85;
@@ -1542,12 +1572,19 @@ impl Composer<'_> {
                 let cut = cut(a, b) && !labelled(a, b);
                 let (left, right) = margins(&lines, end, all);
                 // Lists of short entries have no right margin to wrap at. A title in large type wraps in
-                // a narrow column too.
+                // a narrow column too, and so does one in letters a little larger than the text below it.
                 let wide = right - left >= 14. * em
                     || em >= 1.2 * self.body
                     || (b.first()).starts_with(|c: char| c.is_lowercase() || paint::cjk(c))
                     || a.last().ends_with('-');
-                close = entry || cut || wide && continues(a, b, right, pitch, item);
+                // Its next word has no room there. A line in the middle of the column has it on both sides.
+                let title = || {
+                    let edge = self.edge_below(&lines[end..]);
+                    let edge = edge.map(|edge| edge.max(right) + (a.x0 - left).max(0.) + em);
+                    edge.is_some_and(|edge| one_type(a, b) && continues(a, b, edge, pitch, item))
+                };
+                close =
+                    entry || cut || wide && continues(a, b, right, pitch, item) || !wide && title();
                 let goes_on = match turns[end] {
                     _ if entry || cut => true,
                     _ if fields_part(a, b) => false,
@@ -1580,6 +1617,17 @@ impl Composer<'_> {
         }
         let last = lines.last().and_then(|line| line.pieces.last());
         self.before = last.map(|piece| (text, piece.text(), self.parts.len()));
+    }
+
+    /// Where the first line of the running text ends that follows the rest of a title, if it is wide enough
+    /// to show the margin of the column.
+    fn edge_below(&self, lines: &[Line]) -> Option<f32> {
+        let title = &lines[0];
+        let alike =
+            |line: &&Line| line.bold == title.bold && (line.em - title.em).abs() < 0.05 * title.em;
+        let below = lines.iter().take(TITLE_LINES).find(|line| !alike(line))?;
+        let text = !below.bold && (below.em - self.body).abs() < 0.05 * self.body;
+        (text && below.x1 - below.x0 >= 14. * self.body).then_some(below.x1)
     }
 
     /// Whether a line belongs to a program: all its letters have one width, and the first view does not
