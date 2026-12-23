@@ -1,9 +1,15 @@
 """A placement tag alone does not suppress the text of a PDF."""
 
+import io
+import os
+import re
+import subprocess
+import sys
 import unicodedata
 
 import doctwill
 import pytest
+from PIL import Image
 from test_pdf_characters import stream, to_unicode
 from test_pdf_mapping import composite, page
 from test_pdf_words import page as write_page
@@ -280,6 +286,25 @@ def test_a_window_repeated_for_each_strip_of_a_picture_is_read_once(tmp_path):
     content = b"/PlacedPDF BMC\n" + strips + b"EMC\n"
     path = write_page(tmp_path / "strips.pdf", content, SKY, PICTURES)
     assert paragraphs(doctwill.load(path)) == ["# Harbour"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="counts the threads in /proc")
+def test_a_look_at_a_picture_leaves_no_thread_for_each_core(tmp_path):
+    # In the colours of print, and large enough to be decoded in several parts at once.
+    picture = io.BytesIO()
+    Image.linear_gradient("L").convert("CMYK").save(picture, "JPEG")
+    entries = b"/Type/XObject/Subtype/Image/Width 256/Height 256/ColorSpace/DeviceCMYK"
+    entries += b"/BitsPerComponent 8/Filter/DCTDecode"
+    content = b"/PlacedPDF BMC\n" + window(b"/F1 24 Tf 48 650 Td (Harbour) Tj") + b"EMC\n"
+    objects = SKY | {8: stream(picture.getvalue(), entries)}
+    path = write_page(tmp_path / "print.pdf", content, objects, PICTURES)
+    code = "import doctwill, sys; print(doctwill.load(sys.argv[1]).content, open('/proc/self/status').read())"
+    # A pool of threads has so many of them, also where the machine has few cores.
+    many = os.environ | {"RAYON_NUM_THREADS": "40"}
+    run = [sys.executable, "-c", code, str(path)]
+    shown = subprocess.run(run, env=many, capture_output=True, text=True, timeout=60, check=True).stdout
+    assert shown.startswith("# Harbour")
+    assert int(re.search(r"^Threads:\s+(\d+)", shown, re.M)[1]) < 10
 
 
 def test_arabic_letters_that_are_a_window_read_as_painted_ones_do(tmp_path):
