@@ -269,7 +269,7 @@ Most of the work went into PDF: the order of columns, paragraphs, headings, list
 
 ### Limits, damaged files and speed
 
-- **A workbook, CSV, text, Markdown or JSON file beyond a limit is read up to it** and no longer refused: `Left out the rows of sheet Deliveries from row 700001 on: max_cells (10000000) is reached.` The same holds for XLSX, XLSM and ODS files that unpack to more than `max_archive_bytes`. Only cells that hold something and show count toward `max_cells`.
+- **A workbook, CSV, text, Markdown or JSON file beyond a limit is read up to it** and no longer refused: `Left out the rows of sheet Deliveries from row 700001 on: max_cells (10000000) is reached.` The same holds for XLSX, XLSM and ODS files that unpack to more than `max_archive_bytes`. Only cells that hold something and show count toward `max_cells`. A file that is itself larger than `max_input_bytes` (64 MiB) is still refused.
 - `ingest()`, `convert()` and `convert_all()` take larger limits, for example `limits={"max_blocks": 3_000_000}`, and the command line takes `--max-blocks` and `--max-cells`.
 - **One damaged part no longer stops a DOCX, PPTX, XLSX, ODT or ODP file.** A slide or a document body with a wrong checksum is read up to its first fault, and a notice names it. A damaged worksheet keeps its complete cells.
 - PDF pages with very many pieces of text no longer take minutes, and pages that share long lists of fonts, drawings or layers take time and memory for them once. A PDF page that draws more than the reader takes says so: `Page 3: over-budget forms omitted.`
