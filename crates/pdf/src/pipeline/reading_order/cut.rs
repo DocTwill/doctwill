@@ -957,6 +957,27 @@ mod tests {
         all.split(' ').map(str::to_owned).collect()
     }
 
+    /// A file can write a question with a size below zero, among others with boxes far at the right.
+    #[test]
+    fn a_question_with_a_size_below_zero_is_read() {
+        let mut spans = Vec::new();
+        for n in 0..5 {
+            let y = 700.0 - 24.0 * n as f32;
+            let mut asked = run(&format!("q{n}"), 72.0, 260.0, y);
+            if n == 2 {
+                asked.font_size = -10.0;
+            }
+            spans.push(asked);
+            for (name, x) in [("yes", 330.0), ("no", 394.0)] {
+                let mut answer = run(name, x, x + 32.0, y);
+                answer.text = format!("{name} \u{2610}");
+                spans.push(answer);
+            }
+        }
+        let told = told(spans);
+        assert!((0..5).all(|n| told.contains(&format!("q{n}"))), "{told:?}");
+    }
+
     /// The lines beside one are those that a look at all lines near to it finds.
     #[test]
     fn no_line_beside_another_is_left_out() {
