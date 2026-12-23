@@ -32,9 +32,9 @@ def written(place, lines):
 def test_a_text_with_very_many_runs_keeps_its_words_its_title_and_its_list():
     points = [[(f"w{i}", 18, False)] for i in range(60_000)]
     short = doctwill.load_bytes("a.ppt", deck(written(TEXT, SHORT)))
-    assert (short.content, short.warnings) == ("## Results\n\n- 10<sup>3</sup> m", [])
+    assert (short.content, short.warnings) == ("# Results\n\n- 10<sup>3</sup> m", [])
     long = doctwill.load_bytes("a.ppt", deck(written(TEXT, [*SHORT, *points])))
-    told = ["## Results\n", "- 103 m", *(f"- w{i}" for i in range(60_000))]
+    told = ["# Results\n", "- 103 m", *(f"- w{i}" for i in range(60_000))]
     assert long.content == "\n".join(told)
     assert long.warnings == [NOTICE.format("1 text")]
 

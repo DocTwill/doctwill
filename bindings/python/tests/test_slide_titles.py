@@ -172,45 +172,6 @@ def test_smaller_lines_behind_a_break_in_the_title_are_text(mark, kind):
     assert lines == ["## Results", "board@example.org", *SAID]
 
 
-def run(words, size):
-    return f'<a:r><a:rPr sz="{size}"/><a:t>{words}</a:t></a:r>'
-
-
-@pytest.mark.parametrize("kind", ["title", ""])
-def test_a_title_is_not_cut_inside_a_phrase(kind):
-    def said(above, below):
-        lines = run("The stars ", 4400) + run(above, 2800) + "<a:br/>" + run(below, 2800)
-        return content(GREW, text(HEAD, f"<a:p>{lines}</a:p>", kind=kind))
-
-    assert said("Analysis of", "196 young stars") == ["## The stars Analysis of 196 young stars", *SAID]
-    # Who wrote it is not part of it.
-    assert said("Analysis", "Ada Novak") == ["## The stars Analysis", "Ada Novak", *SAID]
-
-
-POINT = '<a:buChar char="•"/>'
-
-
-def test_two_lines_in_a_placeholder_for_text_are_a_title_if_they_show_no_mark():
-    def said(*lines, master="<a:buNone/>", own=""):
-        lines = [line(words, 4000).replace("<a:p>", f"<a:p><a:pPr>{own}</a:pPr>") for words in lines]
-        style = f"<p:txStyles><p:bodyStyle><a:lvl1pPr>{master}</a:lvl1pPr></p:bodyStyle></p:txStyles>"
-        data = slides(GREW + text(HEAD, *lines, kind="body", number=7))
-        end, part = "</p:sldMaster>", "ppt/slideMasters/slideMaster1.xml"
-        doc = read(replaced(data, part, lambda xml: xml.replace(end, style + end)), "a.pptx")
-        return [line for line in doc.content.splitlines() if line.startswith("#")]
-
-    two = "National Chapter", "Poland (NC-PL)"
-    title = ["## National Chapter Poland (NC-PL)"]
-    assert said(*two) == said(*two, master=POINT, own="<a:buNone/>") == title
-    # Each line has a mark, or somebody typed one.
-    assert said(*two, master=POINT) == said(*two, own=POINT) == []
-    assert said("- Sales", "- Costs") == said("1. Sales", "2. Costs") == []
-    # More lines are points without a mark, unless they are one sentence.
-    assert said("Title", "Author", "Source") == []
-    whole = said("A reader", "designed for labs", "that supports your work")
-    assert whole == ["## A reader designed for labs that supports your work"]
-
-
 def linked(data, address):
     link = f'<Relationship Id="web" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{address}" TargetMode="External"/>'
     part = "ppt/slides/_rels/slide1.xml.rels"

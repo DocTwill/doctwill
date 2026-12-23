@@ -9,7 +9,6 @@ are stored.
 import doctwill
 import pytest
 from test_pdf_characters import stream, write
-from test_pdf_mapping import composite
 
 TEXTS = [
     "نحن نفعل ذلك الآن.",
@@ -78,16 +77,12 @@ def test_title_of_the_document(tmp_path, text):
 
 @pytest.mark.parametrize("text", TEXTS)
 def test_replacement_text_with_numbers(tmp_path, text):
-    # The font does not tell what its glyphs show.
-    shown = b"<" + b"0001" * len(text) + b"> Tj"
-    content = (
-        b"/Span <</ActualText " + string(text) + b">> BDC BT /Plain 12 Tf 40 400 Td " + shown + b" ET EMC"
-    )
+    content = b"/Span <</ActualText " + string(text) + b">> BDC BT /Plain 12 Tf 40 400 Td (abc) Tj ET EMC"
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
         3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 500]/Contents 4 0 R/Resources<</Font<</Plain 5 0 R>>>>>>",
         4: stream(content),
-        5: b"<</Type/Font" + composite() + b">>",
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
     }
     assert plain(doctwill.load(write(tmp_path / "actual.pdf", objects)).content).strip() == text

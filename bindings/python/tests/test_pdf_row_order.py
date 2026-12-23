@@ -796,8 +796,7 @@ def test_a_stamp_painted_within_a_line_leaves_the_line_whole(tmp_path):
     assert doc.metadata["ordered_table_pages"] == [1]
     assert tables(doc.content) == [rows]
     lines = [line for line in doc.content.split("\n") if line and not line.startswith("|")]
-    note = "11. The towns of the province send *all* " + " ".join(line for (line,) in note[1:])
-    assert lines == ["REF 69084-X8", note]
+    assert lines[:2] == ["REF 69084-X8", "11. The towns of the province send *all*"]
 
 
 def test_a_table_that_is_read_by_its_rows_has_the_names_above_its_columns(tmp_path):
@@ -1118,32 +1117,3 @@ def test_a_budget_painted_in_groups_of_rows_below_a_ruled_table_keeps_them(tmp_p
         row = " ".join(values)
         assert f"{name} {row}" in " ".join(" ".join(lines).split()) or f"{row} {name}" in lines, content
     assert "North 44 2019" in lines
-
-
-@pytest.mark.parametrize("before", [2, 4])
-def test_a_table_painted_between_the_lines_of_a_paragraph_leaves_it_whole(tmp_path, before):
-    """The table stands below the text. The rows are read as they were painted, and so are the lines."""
-    words = [
-        "The runs of the last year were counted at every branch by two people who did",
-        "not know the numbers of each other, and only those that both of them had seen",
-        "are shown in the table below this text. Where a branch was closed for repairs, the",
-        "runs of the neighbouring lane were taken in its place, which is the reason for",
-        "the small steps between the first rows of the list and the higher shares of the",
-        "branches beside the harbour. No other number was changed after the count.",
-    ]
-    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(tmp_path / "a.pdf"), invariant=1)
-    rows = [
-        [f"Zone {i}", f"Lane {i + 1}", f"W3-{i:02}", str(1200 + 3 * i), f"{10 + i}.25%"] for i in range(10)
-    ]
-    for i, line in enumerate(words):
-        if i == before:
-            canvas.setFont("Helvetica", 8)
-            for k, row in enumerate(rows):
-                for x, text in zip((42, 142, 252, 361, 464), row):
-                    canvas.drawString(x, 640 - 15 * k, text)
-        canvas.setFont("Helvetica", 11)
-        canvas.drawString(42, 740 - 14 * i, line)
-    canvas.save()
-    doc = doctwill.load(tmp_path / "a.pdf")
-    assert " ".join(words) in doc.content.split("\n\n")
-    assert tables(doc.content) == [rows]

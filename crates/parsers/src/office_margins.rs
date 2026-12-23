@@ -18,7 +18,7 @@ use super::{
     pictures, render,
     text::Writer,
 };
-use crate::{media_files::names, services::Session};
+use crate::services::Session;
 use doctwill_core::{Builder, Result, Source, sha256};
 use office_oxide::ir::{Element, HeaderFooter, InlineContent, List, Paragraph, Section};
 use quick_xml::events::{BytesStart, Event};
@@ -40,7 +40,7 @@ pub(super) fn prepare(
     limits: &doctwill_core::Limits,
     content: &mut super::containers::Content,
 ) -> Result<(bool, Parts)> {
-    if !names(document, &["headerReference", "footerReference"]) {
+    if !document.contains("headerReference") && !document.contains("footerReference") {
         return Ok((false, Vec::new()));
     }
     let (links, settings) = links(package);
@@ -430,7 +430,7 @@ fn settle(fields: &mut [Field]) {
 fn page_lines(xml: &str) -> Edits {
     // Without fields there are no page numbers. An instruction can be split
     // over several runs, so the search is for the fields themselves.
-    if !names(xml, &["fldSimple", "instrText"]) {
+    if !xml.contains("fldSimple") && !xml.contains("instrText") {
         return Edits::new();
     }
     let mut reader = reader(xml);

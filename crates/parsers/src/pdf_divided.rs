@@ -158,17 +158,13 @@ pub(super) fn cut(doc: &mut Document, cuts: Vec<Range<usize>>) {
 }
 
 /// Write other words for these ranges of bytes of the text, and move the blocks with
-/// it. None of them crosses the edge of a block. If two of them overlap, the text stays as
-/// it is: without one of the two, a part of a word that moves could be lost.
+/// it. The ranges do not overlap, and none crosses the edge of a block.
 pub(super) fn replace(doc: &mut Document, mut edits: Vec<(Range<usize>, &str)>) {
     if edits.is_empty() {
         return;
     }
     edits.sort_by_key(|(at, _)| at.start);
     edits.dedup();
-    if edits.windows(2).any(|two| two[1].0.start < two[0].0.end) {
-        return;
-    }
     let text = std::mem::take(&mut doc.content);
     let (mut from, mut moved) = (0, vec![0]);
     for (at, new) in &edits {
@@ -256,22 +252,6 @@ mod tests {
         assert_eq!(compound("Web", "servers").as_deref(), Some("web-servers"));
         assert_eq!(compound("", "servers"), None);
         assert_eq!(compound(&"a".repeat(41), "servers"), None);
-    }
-
-    #[test]
-    fn ranges_that_overlap_change_nothing() {
-        let read = |edits: Vec<(Range<usize>, &str)>| {
-            let path = std::path::Path::new("a.pdf");
-            let mut out = Builder::new(path, Format::Pdf, &[], Default::default()).unwrap();
-            let page = Source::Page { page: 1 };
-            out.block("mation infor-", Kind::Text, page, None).unwrap();
-            replace(&mut out.doc, edits);
-            let block = &out.doc.blocks[0];
-            out.doc.content[block.start..block.end].to_string()
-        };
-        // The blank between the two words belongs to one of them.
-        assert_eq!(read(vec![(0..7, ""), (6..13, "")]), "mation infor-");
-        assert_eq!(read(vec![(6..13, ""), (0..0, "infor")]), "information");
     }
 
     #[test]

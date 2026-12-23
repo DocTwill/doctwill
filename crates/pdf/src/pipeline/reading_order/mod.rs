@@ -29,7 +29,6 @@ pub(crate) use divided::Divided;
 pub use geometric::GeometricStrategy;
 pub use simple::SimpleStrategy;
 pub use structure_tree::StructureTreeStrategy;
-pub(crate) use structure_tree::{drawn_row_by_row, goes_back_up, rows_are_nearer};
 pub use tategaki::TategakiStrategy;
 pub use xycut::XYCutStrategy;
 

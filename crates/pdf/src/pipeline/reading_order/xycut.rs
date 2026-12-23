@@ -31,7 +31,6 @@ use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, ReadingOrderInfo};
 use crate::utils::within;
 use doctwill_core::letters::Letter;
-use std::collections::{HashMap, HashSet};
 
 /// Maximum density-array length for XY-cut projection profiles.
 ///
@@ -2312,15 +2311,24 @@ impl XYCutStrategy {
         // printed to its left. A title, abstract or caption spanning the
         // measure satisfies both — it is the first and only thing on its row.
         // A labelled row satisfies neither.
-        let place = |i: usize| {
-            let b = &all_spans[i].bbox;
-            let band = (b.y / crate::utils::ROW_BAND_TOLERANCE_PT).round() as i32;
-            (band, b.left())
+        let band_of =
+            |i: usize| (all_spans[i].bbox.y / crate::utils::ROW_BAND_TOLERANCE_PT).round() as i32;
+        let shares_a_row_with_right = |i: usize| -> bool {
+            let a = band_of(i);
+            right.iter().any(|&j| band_of(j) == a)
         };
-        let full_width: Vec<usize> = left
+        let is_labelled_from_the_left = |i: usize| -> bool {
+            let a = band_of(i);
+            let x = all_spans[i].bbox.left();
+            left.iter()
+                .any(|&j| j != i && band_of(j) == a && all_spans[j].bbox.left() < x)
+        };
+        let full_width_left_rows = left
             .iter()
-            .copied()
-            .filter(|&i| {
+            .filter(|&&i| {
+                if !shares_a_row_with_right(i) && !is_labelled_from_the_left(i) {
+                    return false;
+                }
                 let s = &all_spans[i];
                 // Count EVERY character, not just the non-whitespace ones. An
                 // inter-word space consumes an advance exactly as a glyph does,
@@ -2336,7 +2344,7 @@ impl XYCutStrategy {
                 let core_right = (s.bbox.left() + chars * approx_char_width).min(s.bbox.right());
                 core_right >= right_x_max - overlap_tol
             })
-            .collect();
+            .count();
         // The count has to be read against the side it came from, not on its
         // own: three rows out of a hundred is a heading, a footnote and a
         // caption over two columns of prose, and vetoing there costs those
@@ -2359,12 +2367,8 @@ impl XYCutStrategy {
         // whose two or three lines happen to be wide cannot veto on a fraction
         // alone.
         const TABLE_ROW_SHARE: f32 = 0.10;
-        let table_shaped =
-            |rows: usize| rows >= 3 && rows as f32 >= left.len() as f32 * TABLE_ROW_SHARE;
-        // Too few runs over both columns are too few with company, too.
-        if table_shaped(full_width.len())
-            && table_shaped(accompanied(&full_width, &left, &right, place))
-        {
+        let table_shaped = full_width_left_rows as f32 >= left.len() as f32 * TABLE_ROW_SHARE;
+        if full_width_left_rows >= 3 && table_shaped {
             // Several left rows, and a real share of them, each blanket the
             // right column ⇒ this is a table-row slice, not a column gutter.
             // Don't take the column cut; the recursion falls back to a row
@@ -2824,7 +2828,7 @@ impl XYCutStrategy {
         let labelled = crate::extractors::forms::with_labels(spans);
         if !labelled.is_empty() {
             let taken = heading_runs.iter().flat_map(|run| &run.span_indices);
-            let taken: HashSet<usize> = taken.copied().collect();
+            let taken: std::collections::HashSet<usize> = taken.copied().collect();
             let free = |run: &Vec<usize>| !run.iter().any(|i| taken.contains(i));
             heading_runs.extend(
                 labelled
@@ -2858,28 +2862,6 @@ impl XYCutStrategy {
                 .collect()
         }
     }
-}
-
-/// How many of these runs of the left side of a cut have company on their row: a run of the right side, or one of
-/// the left side that begins before them. `place` gives the row of a run and where it begins.
-fn accompanied(
-    runs: &[usize],
-    left: &[usize],
-    right: &[usize],
-    place: impl Fn(usize) -> (i32, f32),
-) -> usize {
-    let beside: HashSet<i32> = right.iter().map(|&i| place(i).0).collect();
-    let mut starts: HashMap<i32, f32> = HashMap::new();
-    for &i in left {
-        let (row, x) = place(i);
-        let first = starts.entry(row).or_insert(x);
-        *first = first.min(x);
-    }
-    let company = |&&i: &&usize| {
-        let (row, x) = place(i);
-        beside.contains(&row) || starts.get(&row).is_some_and(|&first| first < x)
-    };
-    runs.iter().filter(company).count()
 }
 
 /// How many of these sorted places lie around one of them, for the first one that has the most, and the
@@ -2929,32 +2911,6 @@ mod tests {
             }
             let found = densest(&places, 10.0);
             assert_eq!((found.0, found.1.to_bits()), (most, centre.to_bits()));
-        }
-    }
-
-    #[test]
-    fn the_runs_with_company_are_those_that_a_look_at_all_pairs_finds() {
-        let mut state = 5_u64;
-        let mut below = |n: u64| {
-            state = (state.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407);
-            (state >> 33) % n
-        };
-        for _ in 0..2000 {
-            let (n, rows) = (below(40), 1 + below(60));
-            let places: Vec<(i32, f32)> = (0..n)
-                .map(|_| (below(rows) as i32 - 9, below(12) as f32 * 7.5))
-                .collect();
-            let place = |i: usize| places[i];
-            let (left, right): (Vec<usize>, Vec<usize>) =
-                (0..places.len()).partition(|&i| places[i].1 < 45.0);
-            let wide: Vec<usize> = left.iter().copied().filter(|_| below(3) > 0).collect();
-            let company = |i: &&usize| {
-                let (row, x) = places[**i];
-                let before = |j: &usize| places[*j].0 == row && places[*j].1 < x;
-                right.iter().any(|&j| places[j].0 == row) || left.iter().any(before)
-            };
-            let all_pairs = wide.iter().filter(company).count();
-            assert_eq!(accompanied(&wide, &left, &right, place), all_pairs);
         }
     }
 

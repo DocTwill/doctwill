@@ -14,7 +14,6 @@ pub mod images;
 pub(crate) mod loose_accents;
 pub mod paths;
 pub mod pattern_detector;
-mod placed;
 pub mod raised;
 pub(crate) mod scopes;
 

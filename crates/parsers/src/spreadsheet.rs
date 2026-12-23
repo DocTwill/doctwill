@@ -408,25 +408,11 @@ fn read(
         ));
         out.field("incomplete", true);
     }
-    if let Some(first) = index.again.first() {
-        out.warn(match index.again.len() {
-            1 => format!("Left out sheet {first}: its cells are those of a sheet before it."),
-            n => format!(
-                "Left out {n} sheets, the first of them {first}: their cells are those of a sheet before them."
-            ),
-        });
-        out.field("incomplete", true);
-    }
-    // Of entries with one name, the first is the one that is read.
-    let mut again: HashSet<&str> = index.again.iter().map(String::as_str).collect();
-    again.retain(|&name| !visibility.contains_key(name));
-    let mut named = HashSet::new();
     let mut names: Vec<_> = book
         .sheets_metadata()
         .iter()
         .filter(|s| s.visible == SheetVisible::Visible && s.typ == SheetType::WorkSheet)
-        .filter(|s| !index.damaged.contains(&s.name) && !again.contains(s.name.as_str()))
-        .filter(|s| index.again.is_empty() || named.insert(s.name.clone()))
+        .filter(|s| !index.damaged.contains(&s.name))
         .map(|s| s.name.clone())
         .collect();
     let (mut shapes, whole) = super::sheet_shapes::read(out, bytes, session, &names, &visibility)?;

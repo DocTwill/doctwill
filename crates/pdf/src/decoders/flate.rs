@@ -10,7 +10,7 @@ use crate::decoders::StreamDecoder;
 use crate::error::{Error, Result};
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use libdeflater::{DecompressionError, Decompressor};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::io::Read;
 
 /// Default cap for [`FlateDecoder`]: 256 MB per stream.
@@ -145,13 +145,6 @@ struct Tools {
 
 thread_local! {
     static TOOLS: RefCell<Option<Tools>> = const { RefCell::new(None) };
-    static DAMAGED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Whether this thread has unpacked a damaged stream since it asked last. The data of such
-/// a stream breaks off, or its sum is not the one that the stream tells.
-pub(crate) fn met_damage() -> bool {
-    DAMAGED.replace(false)
 }
 
 /// A sound stream unpacked in one go, with nothing kept of what came before.
@@ -261,7 +254,6 @@ impl FlateDecoder {
                 Ok(output)
             }
             Err(e) => {
-                DAMAGED.set(true);
                 // When ZlibDecoder fails on a corrupt or truncated Adler-32
                 // trailer at the end of an otherwise complete deflate stream,
                 // `read_to_end` discards the final `read()` chunk, leaving

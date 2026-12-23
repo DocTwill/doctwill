@@ -316,13 +316,11 @@ def test_a_deck_with_layouts_reads_the_same_either_way(monkeypatch):
     data = _packed(
         {
             "_rels/.rels": rels.format(link.format("a", "officeDocument", "ppt/p.xml")),
-            "ppt/p.xml": f'<p:presentation {SPACES} xmlns:r="{R}"><p:sldIdLst><p:sldId r:id="s"/><p:sldId r:id="t"/>'
+            "ppt/p.xml": f'<p:presentation {SPACES} xmlns:r="{R}"><p:sldIdLst><p:sldId r:id="s"/><p:sldId r:id="s"/>'
             "</p:sldIdLst></p:presentation>",
-            "ppt/_rels/p.xml.rels": rels.format("".join(link.format(n, "slide", f"{n}.xml") for n in "st")),
-            **{f"ppt/{n}.xml": part(SHAPES + own) for n in "st"},
-            **{
-                f"ppt/_rels/{n}.xml.rels": rels.format(link.format("l", "slideLayout", "l.xml")) for n in "st"
-            },
+            "ppt/_rels/p.xml.rels": rels.format(link.format("s", "slide", "s.xml")),
+            "ppt/s.xml": part(SHAPES + own),
+            "ppt/_rels/s.xml.rels": rels.format(link.format("l", "slideLayout", "l.xml")),
             "ppt/l.xml": part(holders),
             "ppt/_rels/l.xml.rels": rels.format(link.format("m", "slideMaster", "m.xml")),
             "ppt/m.xml": part(master),

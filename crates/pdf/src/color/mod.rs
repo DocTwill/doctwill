@@ -39,7 +39,6 @@ pub mod backend;
 use std::sync::Arc;
 
 #[allow(unused_imports)]
-pub(crate) use backend::has_backend;
 use backend::{ActiveIccBackend, IccBackend};
 
 /// PDF rendering intents, per ISO 32000-1:2008 §8.6.5.8 Table 70.

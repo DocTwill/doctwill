@@ -362,16 +362,6 @@ impl<'a> Lists<'a> {
         }
     }
 
-    /// Whether the entries of a level of a list with this style show a mark or a number.
-    pub fn marked(&self, style: Option<&'a str>, level: usize) -> bool {
-        let style = style.and_then(|name| self.style(name));
-        let at = level.min(LEVELS - 1);
-        match style.as_deref() {
-            Some(style) if style[at].is_some() => written(style, at, &Counts::default()).is_some(),
-            _ => true,
-        }
-    }
-
     /// The number of a heading.
     pub fn heading(&self, node: Element<'a>, at: usize) -> Option<Cow<'static, str>> {
         let style = self.outline.as_deref()?;

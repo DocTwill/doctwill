@@ -153,7 +153,7 @@ impl Lines {
         let (mut lines, mut places) = (Vec::new(), Vec::new());
         for (at, block) in blocks.iter().enumerate() {
             let mut own = None;
-            let mut line = match block {
+            let line = match block {
                 Block::Table(_) => Line::new(Kind::Table),
                 Block::Picture { .. } => Line::new(Kind::Picture),
                 Block::Text { level, entry, .. } => {

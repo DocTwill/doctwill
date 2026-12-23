@@ -1,7 +1,6 @@
 //! Slides without text, and Word documents whose body has none.
 //! Active headers and footers of Word documents are read with their sections.
 use super::{joined::View, render, text::Writer};
-use crate::tree::Node;
 use crate::visibility::{flagged, truth};
 use crate::{
     services::Session,
@@ -9,6 +8,7 @@ use crate::{
 };
 use doctwill_core::{Builder, Result, Source};
 use office_oxide::ir::{Element, HeaderFooter, Section};
+use roxmltree::Node;
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 use zip::ZipArchive;

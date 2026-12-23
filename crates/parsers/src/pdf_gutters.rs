@@ -9,15 +9,12 @@
 
 use super::{
     compose::{self, Body, Part},
-    contents, links, merged,
+    links, merged,
     paint::{self, Bit, Piece},
     quietly,
     side_by_side::{self, letters},
 };
-use crate::{
-    pdf_evidence::right_to_left,
-    pdf_signs::{self, marker, readable},
-};
+use crate::pdf_signs::{self, marker, readable};
 use doctwill_core::Merge;
 use doctwill_pdf::{
     PdfDocument,
@@ -58,7 +55,7 @@ pub(super) fn recover(
     pdf: &PdfDocument,
     page: usize,
     all: &[TextSpan],
-    (view, tags): (&str, bool),
+    view: &str,
     painted: Option<&[Part]>,
 ) -> Option<(String, Vec<TableShape>)> {
     if !open(all) {
@@ -66,14 +63,11 @@ pub(super) fn recover(
     }
     // A vertical line, as in the margin, is of no column. It comes last.
     let upright = all.iter().filter(|run| run.wmode != 0);
-    // Neither is a line written from the right above or below the columns, as in a running head.
-    let turned = turned(all)?;
     let level: Vec<TextSpan>;
-    let spans = if upright.clone().next().is_none() && turned.is_empty() {
+    let spans = if upright.clone().next().is_none() {
         all
     } else {
-        let own = |run: &&TextSpan| run.wmode == 0 && !turned.iter().any(|line| line.holds(run));
-        level = all.iter().filter(own).cloned().collect();
+        level = all.iter().filter(|run| run.wmode == 0).cloned().collect();
         &level
     };
     let pieces: Vec<Piece> = (paint::pieces(spans)?.into_iter())
@@ -96,10 +90,8 @@ pub(super) fn recover(
         let columns = Columns::find(&pieces, (&rows, white.clone()), &old, tables)?;
         let joins = columns.joins();
         let followed = joins.iter().filter(|join| old.holds(join)).count();
-        // Else there is nothing to win. And tags tell more of a page than its white does, unless they tear the lines
-        // of text on both sides of it.
-        let good = 20 * followed < 19 * joins.len() && (!tags || columns.texts());
-        good.then_some((columns, joins))
+        // Else there is nothing to win.
+        (20 * followed < 19 * joins.len()).then_some((columns, joins))
     };
     let (mut columns, mut joins) = find(&mut Vec::new())?;
     let mut tables = match painted {
@@ -112,61 +104,47 @@ pub(super) fn recover(
         }
     };
     if !tables.is_empty() {
-        // The tags of a table tell its cells.
-        if tags {
-            return None;
-        }
         (columns, joins) = find(&mut tables)?;
     }
-    if !turned.is_empty() {
-        let ends = |g: &Gutter| g.ends(&rows, false);
-        let beside = |line: &Turned| {
-            let level = |(top, low): (f32, f32)| {
-                line.y < top + 0.5 * line.em && line.y > low - 0.5 * line.em
-            };
-            columns.gutters.iter().map(ends).any(level)
-        };
-        if turned.iter().any(beside) {
-            return None;
-        }
+    let followed = |read: &Read| joins.iter().filter(|join| read.holds(join)).count();
+    let mut order = columns.order()?;
+    // Rows that do not fit into the order of the page are none of a table.
+    if columns.cells.contains(&true) && columns.raises(&order) {
+        columns.cells.fill(false);
+        order = columns.order()?;
     }
     let (parts, across) = columns.parts(&pieces);
-    let texts = columns.texts();
-    let grade = |columns: &Columns, read: &Read| {
+    let grade = |read: &Read| {
         let placed = columns.placed(read);
         Grade {
-            joins: joins.iter().filter(|join| read.holds(join)).count(),
+            joins: followed(read),
             torn: parts.iter().filter(|part| !read.holds(part)).count(),
             crossed: across.iter().filter(|pair| read.holds(pair)).count(),
             jumps: columns.jumps(&placed),
-            raised: Columns::raised(&placed, texts),
+            raised: Columns::raised(&placed),
         }
+    };
+    let was = grade(&old);
+    let better = |new: &Read| {
+        let new = grade(new);
+        new.better(&was, joins.len())
     };
     // The page is composed again only if its lines are better in this order.
-    let plan = |columns: &Columns| {
-        let (order, fits) = columns.order()?;
-        let was = grade(columns, &old);
-        // The rows of a list or of a table can be what one reads. Where no text runs on both sides of the white, a reading
-        // with most lines whole stays, unless it goes from one side to the other again and again.
-        if !texts && 5 * was.joins >= 4 * joins.len() && was.jumps < NEAR {
-            return None;
-        }
-        let keys = order.iter().map(|&i| columns.lines[i].key.as_str());
-        let new = grade(columns, &Read::new(&keys.collect::<String>()));
-        let good = new.better(&was, joins.len());
-        good.then_some((order, was, fits))
-    };
-    // The words that are written from the right stay whole.
-    let from_right = |text: &str| {
-        let words = text
-            .split(|c| !right_to_left(c))
-            .filter(|word| !word.is_empty());
-        let mut words: Vec<String> = words.map(str::to_owned).collect();
-        words.sort_unstable();
-        words
-    };
-    let right = from_right(&read);
-    // The letters and signs of the text must be the ones of one of the readings. These can have lost some of the page.
+    let plan: String = order
+        .iter()
+        .map(|&i| columns.lines[i].key.as_str())
+        .collect();
+    if !better(&Read::new(&plan)) {
+        return None;
+    }
+    let mut runs = columns.runs(&pieces, &order);
+    runs.extend(upright.cloned());
+    let text = quietly(|| pdf.ordered_markdown(page, &Default::default(), runs, &tables))
+        .ok()?
+        .ok()?;
+    let mut text = links::joined(&text).unwrap_or(text);
+    crate::pdf_numbers::restore(spans, &mut text);
+    // It must have the letters of one of the readings, and their signs. These can have lost some of the page.
     let views = [first, read].map(|view| letters(&view));
     let whole = |text: &str| {
         let held = letters(&links::apart(text).0);
@@ -177,81 +155,15 @@ pub(super) fn recover(
             held.iter().all(kept) && view.keys().all(|c| held.contains_key(c))
         })
     };
-    let composed = |columns: &Columns, (order, was, _): &(Vec<usize>, Grade, bool), tags: bool| {
-        let mut runs = columns.runs(&pieces, order);
-        for line in &turned {
-            let low = |run: &TextSpan| run.bbox.y < line.y - 0.5 * line.em;
-            let at = runs.iter().position(low).unwrap_or(runs.len());
-            runs.splice(at..at, all.iter().filter(|run| line.holds(run)).cloned());
-        }
-        runs.extend(upright.clone().cloned());
-        let tables = (tables.as_slice(), tags);
-        let text = quietly(|| pdf.ordered_markdown(page, &Default::default(), runs, tables))
-            .ok()?
-            .ok()?;
-        let mut text = links::joined(&text).unwrap_or(text);
-        crate::pdf_numbers::restore(spans, &mut text);
-        // The conversion takes one or two signs on a line of their own for an ornament.
-        if !whole(&text) {
-            text = pdf_signs::restore(spans, &text).unwrap_or(text);
-        }
-        let text = crate::pdf_spaces::restore(pdf, page, spans, &text).unwrap_or(text);
-        let (now, links) = links::apart(&text);
-        let new = grade(columns, &Read::new(&now));
-        let good = whole(&text) && lead(&known, &links) && new.better(was, joins.len());
-        (good && from_right(&now) == right).then_some((text, new.joins))
-    };
-    // The tags of the page can put the lines into another order again. That stays unless it tears them.
-    let tagged = spans.iter().any(|run| run.mcid.is_some());
-    let compose = |columns: &Columns, found: &(Vec<usize>, Grade, bool)| {
-        let by_tags = composed(columns, found, true);
-        let held = by_tags.as_ref().map_or(0, |text| text.1);
-        let own = (tagged && 20 * held < 19 * joins.len() && columns.texts())
-            .then(|| composed(columns, found, false))
-            .flatten();
-        let text = own.filter(|text| text.1 > held).or(by_tags);
-        text.map(|text| text.0)
-    };
-    let mut found = plan(&columns);
-    // Rows that do not fit into the order of the page are none of a table.
-    if columns.cells.contains(&true) && !found.as_ref().is_some_and(|found| found.2) {
-        columns.cells.fill(false);
-        found = plan(&columns);
+    // The conversion takes one or two signs on a line of their own for an ornament.
+    if !whole(&text) {
+        text = pdf_signs::restore(spans, &text).unwrap_or(text);
     }
-    let text = found.and_then(|found| compose(&columns, &found));
-    let shapes = painted.unwrap_or_default().iter().filter_map(shape);
-    Some((text?, shapes.collect()))
-}
-
-/// A line with letters that are written from the right.
-struct Turned {
-    y: f32,
-    em: f32,
-}
-
-impl Turned {
-    fn holds(&self, run: &TextSpan) -> bool {
-        run.wmode == 0 && (run.bbox.y - self.y).abs() <= 0.3 * self.em
-    }
-}
-
-/// The lines with letters that are written from the right. None if there are more than a few: such a page has its
-/// columns from the right as well.
-fn turned(runs: &[TextSpan]) -> Option<Vec<Turned>> {
-    let mut lines: Vec<Turned> = Vec::new();
-    let from_right = |run: &&TextSpan| {
-        run.wmode == 0 && !run.text.is_ascii() && run.text.chars().any(right_to_left)
-    };
-    for run in runs.iter().filter(from_right) {
-        if !lines.iter().any(|line| line.holds(run)) {
-            if lines.len() == NEAR {
-                return None;
-            }
-            let em = run.font_size.abs().clamp(1.0, 200.0);
-            lines.push(Turned { y: run.bbox.y, em });
-        }
-    }
-    Some(lines)
+    let text = crate::pdf_spaces::restore(pdf, page, spans, &text).unwrap_or(text);
+    let (now, links) = links::apart(&text);
+    let shapes = || painted.unwrap_or_default().iter().filter_map(shape);
+    let good = whole(&text) && lead(&known, &links) && better(&Read::new(&now));
+    good.then(|| (text, shapes().collect()))
 }
 
 /// Whether all addresses of a reading stand in another one. An address can have lost its last sign.
@@ -961,12 +873,6 @@ impl<'a> Line<'a> {
         }
     }
 
-    /// Whether it begins with the sign or the number of an item.
-    fn item(&self) -> bool {
-        let sign = |p: &Piece| p.text().trim_start().starts_with(compose::bullet);
-        self.marks.is_some() || self.parts.first().is_some_and(sign)
-    }
-
     fn share(&self, other: &Self) -> f32 {
         self.x1.min(other.x1) - self.x0.max(other.x0)
     }
@@ -986,8 +892,6 @@ struct Columns<'a> {
     below: Vec<Option<Next>>,
     /// Gutters between columns whose paragraphs start beside each other: the cells of a table.
     cells: Vec<bool>,
-    /// Gutters behind the names of a form.
-    forms: Vec<bool>,
 }
 
 /// The line right below another one in its column.
@@ -1092,14 +996,8 @@ impl<'a> Columns<'a> {
                 cuts[r].push((0.5 * (from + to), Some(n)));
             }
         }
-        // The white beside a column and the one behind the marks of its items are the same on a line without a mark.
-        // The first one ends the text on the left there.
-        let places: Vec<f32> = (gutters.iter().map(Gutter::window))
-            .map(|(from, to)| from + to)
-            .collect();
-        let place = |cut: &Cut| cut.1.map_or(0.0, |n| places[n]);
         for cuts in &mut cuts {
-            cuts.sort_by(|a, b| a.0.total_cmp(&b.0).then(place(a).total_cmp(&place(b))));
+            cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
         let mut frames: Vec<Frame> = tables.iter().map(Frame::of).collect();
         if !tables.is_empty() {
@@ -1149,9 +1047,7 @@ impl<'a> Columns<'a> {
                 few && gutters[n].width() < gutters[n].em && inside(&lines, n)
             };
             let strong = |n: usize| match &sides[n] {
-                _ if gutters[n].rows.len() < ROWS || choices(&lines, n) || labels(&lines, n) => {
-                    false
-                }
+                _ if gutters[n].rows.len() < ROWS || choices(&lines, n) => false,
                 [a, b] if a.runs() && b.runs() => (!short(n) || level(&lines, n)) && !spaces(n),
                 sides if apart(sides, &lines, n) => true,
                 // A box beside the text, with a list or a poem in it. The names of its paragraphs are none.
@@ -1205,13 +1101,8 @@ impl<'a> Columns<'a> {
             });
         }
         let sides = Side::of(&lines, &below, gutters.len());
-        let forms: Vec<bool> = (0..gutters.len())
-            .map(|n| form(&lines, &below, n))
-            .collect();
         let cells = (sides.iter().enumerate())
-            .map(|(n, sides)| {
-                (forms[n] || cells(&lines, &below, n, read)) && !apart(sides, &lines, n)
-            })
+            .map(|(n, sides)| cells(&lines, &below, n, read) && !apart(sides, &lines, n))
             .collect();
         Some(Self {
             rows,
@@ -1219,7 +1110,6 @@ impl<'a> Columns<'a> {
             gutters,
             below,
             cells,
-            forms,
         })
     }
 
@@ -1236,12 +1126,6 @@ impl<'a> Columns<'a> {
             .filter(|(dense, join)| join.chars().count() >= if *dense { 6 } else { 12 })
             .map(|(_, join)| join)
             .collect()
-    }
-
-    /// Whether running text goes down both sides of each gutter.
-    fn texts(&self) -> bool {
-        let sides = Side::of(&self.lines, &self.below, self.gutters.len());
-        sides.iter().flatten().all(Side::runs)
     }
 
     /// The words that stand on one line without a gutter or wide white between them, and the ends of two such
@@ -1299,27 +1183,18 @@ impl<'a> Columns<'a> {
         placed.into_iter().map(|(_, line)| line).collect()
     }
 
-    /// Lines that come before others above them in their column, or lines that come behind others below them, if these
-    /// are fewer: one line at a wrong place stands in the way of many. Where no text runs on both sides of the white, all
-    /// pairs of such lines: the rows of a list or of a table can be what one reads there.
-    fn raised(placed: &[&Line], texts: bool) -> usize {
-        let mut late = vec![false; placed.len()];
-        let (mut early, mut pairs) = (0, 0);
-        for (n, line) in placed.iter().enumerate() {
-            let mut raised = false;
-            for (k, later) in placed.iter().enumerate().skip(n + 1) {
-                if later.y > line.y + 0.5 * line.em && line.above(later) {
-                    (late[k], raised) = (true, true);
-                    pairs += 1;
-                }
-            }
-            early += usize::from(raised);
-        }
-        if texts {
-            early.min(late.into_iter().filter(|&late| late).count())
-        } else {
-            pairs
-        }
+    /// Pairs of lines in one column of which the lower one comes first.
+    fn raised(placed: &[&Line]) -> usize {
+        let raised = placed.iter().enumerate().map(|(n, line)| {
+            let above = |later: &&&Line| later.y > line.y + 0.5 * line.em && line.above(later);
+            placed[n + 1..].iter().filter(above).count()
+        });
+        raised.sum()
+    }
+
+    /// Whether an order brings a line before one that stands above it.
+    fn raises(&self, order: &[usize]) -> bool {
+        Self::raised(&order.iter().map(|&i| &self.lines[i]).collect::<Vec<_>>()) > 0
     }
 
     /// How often the lines go from one side of a gutter to the other. The rows of a table do.
@@ -1391,7 +1266,7 @@ impl<'a> Columns<'a> {
     /// The order of the lines, from the one of their paragraphs (T. M. Breuel, High Performance Document
     /// Layout Analysis, 2003): a paragraph comes before the ones below it, and before those on its right if no
     /// other one lies across both of their columns between them.
-    fn order(&self) -> Option<(Vec<usize>, bool)> {
+    fn order(&self) -> Option<Vec<usize>> {
         let lines = &self.lines;
         let (blocks, strips) = self.blocks();
         if blocks.len() > MAX_BLOCKS {
@@ -1428,39 +1303,7 @@ impl<'a> Columns<'a> {
                 places[b.strip] = 2;
             }
         }
-        // But a column can go on below the end of the white beside it. Only what stands across both columns ends it. Lines
-        // that stand alone are no column: the title of the next text, or the number of the page.
-        let mut texts = vec![false; strips.len()];
-        let mut crossed = vec![false; strips.len()];
-        for (n, b) in blocks.iter().enumerate() {
-            texts[b.strip] |= b.lines.len() > 1;
-            crossed[b.strip] |= across.contains(&n);
-        }
-        let below = |s: &usize| places[*s] == 2;
-        let bar = (0..strips.len()).filter(|s| below(s) && crossed[*s]);
-        let bar = bar.map(|s| strips[s].0).fold(f32::MIN, f32::max);
-        let on = |s: &usize| below(s) && !crossed[*s] && strips[*s].0 > bar;
-        let last = (0..strips.len()).filter(|s| on(s) && texts[*s]);
-        let last = last.map(|s| strips[s].0).fold(f32::MAX, f32::min);
-        let on: Vec<usize> = (0..strips.len())
-            .filter(|s| on(s) && strips[*s].0 >= last)
-            .collect();
-        for s in on {
-            places[s] = 1;
-        }
-        // And one with the text of a column beside it is.
-        let beside: Vec<(f32, f32)> = (blocks.iter())
-            .filter(|b| places[b.strip] == 1)
-            .map(|b| (b.top, b.low))
-            .collect();
-        for b in &blocks {
-            let level =
-                |&(top, low): &(f32, f32)| top > b.top - 0.3 * b.em && low < b.low + 0.3 * b.em;
-            if beside.iter().any(level) {
-                places[b.strip] = 1;
-            }
-        }
-        // And so is a title right above one column.
+        // But a title right above one column is.
         let mut last: Vec<usize> = (0..blocks.len())
             .filter(|&n| places[blocks[n].strip] == 0 && blocks[n].low <= strips[blocks[n].strip].1)
             .collect();
@@ -1477,107 +1320,61 @@ impl<'a> Columns<'a> {
                 places[b.strip] = 1;
             }
         }
-        let crosses: Vec<bool> = (0..blocks.len()).map(|n| across.contains(&n)).collect();
-        // Those that go on to the right of the end of each one.
-        let over: Vec<Vec<&Block>> = (blocks.iter())
-            .map(|a| {
-                let on = |c: &&Block| c.x0 < a.x1 && c.x1 > a.x1;
-                blocks.iter().filter(on).collect()
-            })
-            .collect();
-        let before = |m: usize, n: usize| -> Option<Before> {
+        let before = |m: usize, n: usize| -> bool {
             let (a, b) = (&blocks[m], &blocks[n]);
             let (pa, pb) = (places[a.strip], places[b.strip]);
             if pa != pb {
-                return (pa < pb).then_some(Before::Always);
+                return pa < pb;
             }
             let shared = a.x1.min(b.x1) - a.x0.max(b.x0);
-            // A line that reaches into the next column stands above it or below it.
-            let least = 0.2 * (a.x1 - a.x0).min(b.x1 - b.x0);
-            let wide = crosses[m] || crosses[n];
-            if shared
-                > if wide {
-                    least.min(a.em.max(b.em))
-                } else {
-                    least
-                }
-            {
-                return (a.top > b.top).then_some(Before::Always);
+            if shared > 0.2 * (a.x1 - a.x0).min(b.x1 - b.x0) {
+                return a.top > b.top;
             }
             let left = a.x0 < b.x0;
             let (first, second) = if left { (a, b) } else { (b, a) };
             if table(first, second) {
                 let level = 0.5 * a.em;
-                let before = if left {
+                return if left {
                     a.top >= b.top - level
                 } else {
                     a.top > b.top + level
                 };
-                return before.then_some(Before::Always);
             }
-            let between = |c: &&Block| {
-                let level = c.low < a.top.max(b.top) && c.top > a.low.min(b.low);
-                level && c.x1 > b.x0 && !std::ptr::eq(*c, b)
-            };
-            (left && !over[m].iter().any(between)).then_some(Before::Rather)
+            left && !across.iter().any(|&c| {
+                let c = &blocks[c];
+                c.low < a.top.max(b.top) && c.top > a.low.min(b.low) && c.x0 < a.x1 && c.x1 > b.x0
+            })
         };
-        // For each paragraph how many lines always come before it, and how many rather do.
-        let mut open = vec![[0; 2]; blocks.len()];
-        let mut after: Vec<Vec<(usize, Before)>> = vec![Vec::new(); blocks.len()];
-        for (m, after) in after.iter_mut().enumerate() {
-            for n in (0..blocks.len()).filter(|&n| n != m) {
-                if let Some(rule) = before(m, n) {
-                    open[n][rule as usize] += blocks[m].lines.len();
-                    after.push((n, rule));
-                }
-            }
-        }
-        let mut rest: Vec<usize> = (0..blocks.len()).collect();
-        rest.sort_by(|&a, &b| {
+        let mut start: Vec<usize> = (0..blocks.len()).collect();
+        start.sort_by(|&a, &b| {
             let (a, b) = (&blocks[a], &blocks[b]);
             b.top.total_cmp(&a.top).then(a.x0.total_cmp(&b.x0))
         });
-        let (mut out, mut fits) = (Vec::with_capacity(lines.len()), true);
-        // Where the columns of several articles stand in the way of each other, the one that the fewest lines hold up.
-        while let Some(at) = (0..rest.len()).min_by_key(|&at| open[rest[at]]) {
-            let next = rest.remove(at);
-            fits &= open[next] == [0; 2];
-            for &(n, rule) in &after[next] {
-                open[n][rule as usize] -= blocks[next].lines.len();
+        let mut seen = vec![false; blocks.len()];
+        let mut out = Vec::with_capacity(lines.len());
+        for &root in &start {
+            // Each block after all that come before it.
+            let mut stack = vec![(root, 0)];
+            if std::mem::replace(&mut seen[root], true) {
+                continue;
             }
-            out.extend(&blocks[next].lines);
-        }
-        Some((out, fits))
-    }
-
-    /// The lines at which a text beside the names of a form starts: each one starts where its name does.
-    fn beside_names(&self) -> Vec<bool> {
-        let lines = &self.lines;
-        let mut above = vec![None; lines.len()];
-        for (i, next) in self
-            .below
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !lines[*i].colon)
-        {
-            if let Some(next) = next.filter(|next| next.goes) {
-                above[next.line] = Some(i);
-            }
-        }
-        let mut starts = vec![false; lines.len()];
-        for i in (0..lines.len()).filter(|&i| lines[i].colon) {
-            let name = std::iter::successors(Some(i), |&i| above[i])
-                .last()
-                .unwrap_or(i);
-            let gutter = lines[name].right;
-            if gutter.is_some_and(|n| self.cells[n] && self.forms[n]) {
-                for beside in name.saturating_sub(NEAR)..(name + NEAR).min(lines.len()) {
-                    let level = (lines[beside].y - lines[name].y).abs() <= 0.35 * lines[name].em;
-                    starts[beside] |= level && lines[beside].left == gutter;
+            while let Some((block, at)) = stack.last_mut() {
+                let block = *block;
+                let next = (*at..start.len()).find(|&k| !seen[start[k]] && before(start[k], block));
+                match next {
+                    Some(k) => {
+                        *at = k + 1;
+                        seen[start[k]] = true;
+                        stack.push((start[k], 0));
+                    }
+                    None => {
+                        out.extend(&blocks[block].lines);
+                        stack.pop();
+                    }
                 }
             }
         }
-        starts
+        Some(out)
     }
 
     /// The paragraphs of the page, and the top and the foot of each strip of lines that stand below each other.
@@ -1587,7 +1384,6 @@ impl<'a> Columns<'a> {
         for next in self.below.iter().flatten() {
             first[next.line] = false;
         }
-        let starts = self.beside_names();
         let (mut blocks, mut strips): (Vec<Block>, Vec<(f32, f32)>) = (Vec::new(), Vec::new());
         let mut tables: HashMap<usize, usize> = HashMap::new();
         for start in (0..lines.len()).filter(|&i| first[i]) {
@@ -1618,19 +1414,12 @@ impl<'a> Columns<'a> {
                 }
                 // Beside cells a colon ends a name.
                 let name = line.colon && self.cells.contains(&true);
-                joined = self.below[i].is_some_and(|next| next.goes && !starts[next.line]) && !name;
+                joined = self.below[i].is_some_and(|next| next.goes) && !name;
                 at = self.below[i].map(|next| next.line);
             }
         }
         (blocks, strips)
     }
-}
-
-/// Whether a paragraph comes before another one wherever the page allows it, or always.
-#[derive(Clone, Copy)]
-enum Before {
-    Always,
-    Rather,
 }
 
 /// A paragraph, or a line on its own.
@@ -1758,9 +1547,7 @@ impl Side {
         let others = self.letters.saturating_sub(cased + self.digits);
         // Capitals can have the odd small letter among them.
         let tells = if cased > others && 30 * self.small > cased {
-            // All nouns of a German text have capitals.
             3 * self.inside >= self.pairs
-                || 5 * self.inside >= self.pairs && 2 * self.signs >= self.lines
         } else {
             8 * self.signs >= self.lines
         };
@@ -1908,29 +1695,6 @@ fn choices(lines: &[Line], gutter: usize) -> bool {
     2 * count > all
 }
 
-/// Whether the lines on the left of a gutter are the labels of the texts on its right, as "ITEM 1A." and "ITEM 1B." are
-/// in contents: one word that is counted. They can be as long as each other, as the lines of a text are.
-fn labels(lines: &[Line], gutter: usize) -> bool {
-    let (mut all, mut names): (usize, HashMap<String, Vec<usize>>) = Default::default();
-    for line in lines.iter().filter(|line| line.right == Some(gutter)) {
-        all += 1;
-        if line.words > 1 && line.letters <= contents::LABEL {
-            let text: Vec<String> = line.parts.iter().map(Piece::text).collect();
-            let text = text.join(" ");
-            let name = contents::label(&text).filter(|name| !name.is_empty());
-            if let Some(name) = name {
-                names.entry(name.to_owned()).or_default().push(line.row);
-            }
-        }
-    }
-    let Some(own) = names.into_values().find(|rows| 2 * rows.len() > all) else {
-        return false;
-    };
-    let right = lines.iter().filter(|line| line.left == Some(gutter));
-    let right: HashSet<usize> = right.map(|line| line.row).collect();
-    2 * own.iter().filter(|row| right.contains(row)).count() > all
-}
-
 /// The gutters with nothing but the marks of a list, or numbers that are nearer to the text behind them, between them
 /// and the one on their left: they belong to that text.
 fn hang(lines: &[Line], gutters: usize) -> Vec<usize> {
@@ -2062,53 +1826,24 @@ fn ended_names(lines: &[Line], below: &[Option<Next>], read: &Read) -> Vec<usize
     names.flat_map(|(_, names)| names).collect()
 }
 
-/// Whether the texts on the left of a gutter are the names of a form: they are short, and they end with a colon.
-fn form(lines: &[Line], below: &[Option<Next>], gutter: usize) -> bool {
-    let (mut count, mut names, mut all) = (0, 0, 0);
-    for (line, next) in lines
-        .iter()
-        .zip(below)
-        .filter(|(line, _)| line.right == Some(gutter))
-    {
-        count += 1;
-        names += usize::from(line.colon);
-        all += usize::from(line.colon || !next.is_some_and(|next| next.goes));
-    }
-    names >= 3 && 4 * names >= 3 * all && 3 * names >= count
-}
-
-/// Whether the paragraphs on both sides of a gutter start beside each other, as the cells of a table do. Below the
-/// shorter cell of a row is white, or each cell has one line. The lines of two columns go on beside each other. And
-/// two lists beside each other are read one after the other, wherever their items start.
+/// Whether the paragraphs on both sides of a gutter start beside each other.
 fn cells(lines: &[Line], below: &[Option<Next>], gutter: usize, read: &Read) -> bool {
     let starts = starts(below);
-    let (mut left, mut right, mut both, mut items) = (0, 0, 0, 0);
-    // The lines on both sides: where they stand, how far below the one before, and whether a paragraph or even an
-    // item starts there.
-    let mut sides: Vec<(f32, f32, bool, [bool; 2])> = Vec::new();
-    let mut last: [Option<f32>; 2] = [None; 2];
-    let mut step = f32::MAX;
+    let (mut left, mut right, mut both) = (0, 0, 0);
+    let mut sides: Vec<(f32, bool, bool)> = Vec::new();
     let mut em = 0.0;
     for (i, line) in lines.iter().enumerate() {
-        let a = line.right == Some(gutter);
-        if !a && line.left != Some(gutter) {
-            continue;
-        }
-        if a {
+        if line.right == Some(gutter) {
             em = line.em;
+            sides.push((line.y, true, starts[i]));
+        } else if line.left == Some(gutter) {
+            sides.push((line.y, false, starts[i]));
         }
-        let down = last[usize::from(a)].replace(line.y).map(|y| y - line.y);
-        if let Some(down) = down.filter(|down| !starts[i] && *down > 0.4 * line.em) {
-            step = step.min(down);
-        }
-        let start = [starts[i], starts[i] && line.item()];
-        sides.push((line.y, down.unwrap_or(0.0), a, start));
     }
-    let (mut level, mut white) = (0, 0);
     // The first lines of two columns always stand beside each other.
     let mut top = true;
     for pair in sides.windows(2) {
-        let ((y, c, a, [s, m]), (z, d, b, [t, n])) = (pair[0], pair[1]);
+        let ((y, a, s), (z, b, t)) = (pair[0], pair[1]);
         if a == b || y - z > 0.35 * em {
             continue;
         }
@@ -2117,16 +1852,10 @@ fn cells(lines: &[Line], below: &[Option<Next>], gutter: usize, read: &Read) -> 
             left += usize::from(l);
             right += usize::from(r);
             both += usize::from(l && r);
-            items += usize::from(m && n);
-            level += 1;
-            white += usize::from(l && r && c.max(d) > 1.4 * step);
         }
     }
     let fewer = left.min(right);
     if both < 2 || 4 * both < 3 * fewer {
-        return false;
-    }
-    if 2 * white < both && 2 * both < level || 2 * items >= both {
         return false;
     }
     // Verses start beside each other too. There the first reading goes down the lines.
@@ -2283,72 +2012,7 @@ fn whole<'a>(pieces: Vec<(Piece<'a>, Gaps)>, read: &Read) -> Vec<Vec<(Piece<'a>,
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    /// The printed line `n` on the left or the right side of the only gutter.
-    fn line(side: usize, n: usize) -> Line<'static> {
-        let x0 = 50. + 250. * side as f32;
-        let ends = [[None, Some(0)], [Some(0), None]][side];
-        Line {
-            x0,
-            x1: x0 + 200.,
-            y: 700. - 12. * n as f32,
-            em: 10.,
-            key: format!("line{side}{n}"),
-            ..Line::new(Vec::new(), (n, 0.), None, ends)
-        }
-    }
-
-    /// The lines on both sides of a gutter, each with the one below it, where its text goes on if `goes` says so.
-    fn sides(
-        count: usize,
-        own: impl Fn(Line<'static>, usize, usize) -> Line<'static>,
-        goes: impl Fn(usize, usize) -> bool,
-    ) -> (Vec<Line<'static>>, Vec<Option<Next>>) {
-        let places = (0..count).flat_map(|n| [(0, n), (1, n)]);
-        let next = |(side, n)| Next {
-            line: 2 * (n + 1) + side,
-            goes: goes(side, n),
-            full: false,
-        };
-        let below = places
-            .clone()
-            .map(|at| (at.1 + 1 < count).then(|| next(at)));
-        let lines = places.clone().map(|(side, n)| own(line(side, n), side, n));
-        (lines.collect(), below.collect())
-    }
-
-    /// Items of one line or two start beside each other, as the rows of a table do.
-    #[test]
-    fn two_lists_beside_each_other_are_no_cells() {
-        let cells = |listed: usize| {
-            let own = |line, _, n| Line {
-                marks: (n % 4 != 1 && n < listed).then(|| ("1.".into(), "1.".into())),
-                ..line
-            };
-            let (lines, below) = sides(16, own, |_, n| n % 4 == 0);
-            cells(&lines, &below, 0, &Read::new(""))
-        };
-        assert!(cells(0));
-        assert!(cells(6));
-        assert!(!cells(16));
-    }
-
-    #[test]
-    fn short_texts_that_end_with_a_colon_are_the_names_of_a_form() {
-        // Six texts of two lines on each side.
-        let form = |names: usize| {
-            let own = |line, side, n| Line {
-                colon: side == 0 && n % 2 == 1 && n < 2 * names,
-                ..line
-            };
-            let (lines, below) = sides(12, own, |_, n| n % 2 == 0);
-            form(&lines, &below, 0)
-        };
-        assert!(form(6));
-        assert!(form(5));
-        assert!(!form(4));
-    }
+    use super::lead;
 
     #[test]
     fn an_address_can_get_its_last_sign_back() {

@@ -32,7 +32,7 @@ To split saved Markdown with location markers, call `doctwill.split_table_text(t
 | --- | ---: | --- |
 | `max_input_bytes` | 64 MiB | One input file |
 | `max_output_bytes` | 128 MiB | Document text |
-| `max_archive_bytes` | 512 MiB | Expanded archive data. Ordinary large workbooks unpack to several hundred MiB. Cells of an XLSX, XLSM or ODS file that hold nothing do not count. Neither do the pictures of an Office or OpenDocument file, up to four times the limit, unless OCR or `extract_images=True` reads them from a DOCX or PPTX file. The worst case of one file doubled from 256 MiB; set it lower for untrusted uploads |
+| `max_archive_bytes` | 512 MiB | Expanded archive data. Ordinary large workbooks unpack to several hundred MiB. Cells of an XLSX, XLSM or ODS file that hold nothing do not count. The worst case of one file doubled from 256 MiB; set it lower for untrusted uploads |
 | `max_entries` | 4,096 | Archive members in a batch, media placements and OCR readings, with a separate package default below. The files of a folder or a list do not count |
 | `max_blocks` | 1,000,000 | Document blocks. Each row of a table is one |
 | `max_cells` | 10,000,000 | Cells of tables. In a worksheet only those that hold something and show |
@@ -41,13 +41,11 @@ To split saved Markdown with location markers, call `doctwill.split_table_text(t
 
 A worksheet, CSV or TSV file that needs more than `max_blocks`, `max_cells` or `max_output_bytes` is read up to the last row that fits. So are texts, Markdown and JSON Lines, up to a line, and the records of a JSON file. An XLSX, XLSM or ODS file that unpacks to more than `max_archive_bytes` ends at a row too, and so does an ODS file with [more elements than one tree may have](ingestion.md#parts-that-would-take-too-much-memory). A warning names the first missing row, for example `Left out the rows of sheet Deliveries from row 700001 on: max_cells (10000000) is reached.` The metadata has `incomplete`, and `ingest()` and `convert_all()` report `partial`. The sheets, charts, text boxes and notes behind that row still get a part of the room. What finds none is named as well. In other formats, or when not even the first row fits, a limit raises `LimitError`. Pass larger values to read more, for example `Loader(max_blocks=3_000_000)`. `ingest()`, `convert()` and `convert_all()` take them as `limits={"max_blocks": 3_000_000}`, and the command line as `--max-blocks 3000000`. A million rows of five columns take about 1.3 GB of memory.
 
-A document stands without a picture that breaks a limit. With `extract_images=True`, a picture beyond `max_pixels` or `max_media_bytes` is left out. Once all pictures together reach `max_media_bytes`, the rest are left out as well. The pictures that OCR or `extract_images=True` reads from a DOCX or PPTX file share the part of `max_archive_bytes` that the text leaves. A warning names what is missing, for example `Left out 2 pictures, larger than max_pixels (32000000) allows: slide 2, slide 4.` The metadata has `incomplete`. A file that is a picture itself still raises `LimitError`.
-
-Pass byte limits as integers, for example `max_input_bytes=32 << 20`. Each limit applies to the operation named above. Overall process memory and time can exceed these individual budgets. A workbook takes up to 175 bytes of memory for each cell in `load()` and about 400 in `ingest()`, which gives every cell as a dictionary. Ten million cells took 1.2 GB and 3.9 GB, so lower `max_cells` for untrusted uploads. Complex PDF pages such as charts are read a second time to recover painted labels. That reading is left out, with a warning, when the object streams of the PDF would take more than 4 GiB of memory in it. Encrypted PDFs are not read a second time. A hostile PDF can still use much memory in the rest of the reading, and a process that runs out of memory stops without raising an error, so read untrusted PDFs in a process of their own with a memory cap. The typed reader has independent `WorkbookLimits` for sheets, rows, columns, cells, merges, annotations, value bytes, total bytes, media bytes and time. Pass them to `read_workbook(limits=...)`. A `WorkbookLimitError` names the exceeded limit and its allowed value.
+Pass byte limits as integers, for example `max_input_bytes=32 << 20`. Each limit applies to the operation named above. Overall process memory and time can exceed these individual budgets. Complex PDF pages such as charts are read a second time to recover painted labels. That reading is left out, with a warning, when the object streams of the PDF would take more than 4 GiB of memory in it. Encrypted PDFs are not read a second time. A hostile PDF can still use much memory in the rest of the reading, and a process that runs out of memory stops without raising an error, so read untrusted PDFs in a process of their own with a memory cap. The typed reader has independent `WorkbookLimits` for sheets, rows, columns, cells, merges, annotations, value bytes, total bytes, media bytes and time. Pass them to `read_workbook(limits=...)`. A `WorkbookLimitError` names the exceeded limit and its allowed value.
 
 ## Streaming rows and records
 
-`Loader.rows(path)` yields lists of strings for CSV or TSV, including the first row. For a PBIX report, [stream a visible model table](powerbi.md#stored-rows) with `Loader.rows(path, table="Orders")`. Power BI nulls are `None`. Use a CSV or TSV extension. CSV detects a comma, semicolon, tab or pipe unless you pass a delimiter. TSV uses tabs and keeps literal quotes. `Loader.records(path)` yields pairs of one-based physical line number and parsed value for JSON Lines, skipping blank lines. Use a `.jsonl` or `.ndjson` extension. An invalid record raises `DocumentError`, and the next call can continue with the following record. Both iterators require UTF-8 and support `close()`. They and `read_workbook` give the values as the file holds them, also [signs that no viewer shows](ingestion.md#files-without-text), which `load()` leaves out.
+`Loader.rows(path)` yields lists of strings for CSV or TSV, including the first row. For a PBIX report, [stream a visible model table](powerbi.md#stored-rows) with `Loader.rows(path, table="Orders")`. Power BI nulls are `None`. Use a CSV or TSV extension. CSV detects a comma, semicolon, tab or pipe unless you pass a delimiter. TSV uses tabs and keeps literal quotes. `Loader.records(path)` yields pairs of one-based physical line number and parsed value for JSON Lines, skipping blank lines. Use a `.jsonl` or `.ndjson` extension. An invalid record raises `DocumentError`, and the next call can continue with the following record. Both iterators require UTF-8 and support `close()`.
 
 ~~~python
 from contextlib import closing
@@ -109,19 +107,7 @@ What the page hides is left out, and `warnings` counts it. Formulas and comments
 
 Excel takes away the quotes around fields, so tab-separated text named `.xls` is read as `csv`, without them. A file named `.tsv` keeps them.
 
-### Files of other spreadsheet programs
-
-`load()`, `ingest()` and `read_workbook()` read three more formats, also when the file has the name `.xls`:
-
-| `format` | The file | What comes out |
-| --- | --- | --- |
-| `slk` | SYLK (`.slk`, `.sylk`), one sheet as text | values with their number formats, formulas, notes, hidden rows and columns |
-| `dif` | DIF (`.dif`), one table as text | values. The format has no number formats, so a date is what the program wrote |
-| `gnumeric` | a Gnumeric workbook, packed or as plain XML | the same as from XLSX for values, number formats, merged ranges, notes, hyperlinks, hidden sheets, rows and columns |
-
-A Gnumeric file holds no results of formulas. As everywhere, DocTwill calculates nothing: `read_workbook()` lists each formula in `uncached_formulas`, and `load()` writes `[no cached result]` and the formula. Save the workbook as XLSX in Gnumeric to get the numbers. Its charts, pictures and shapes are not read, and a warning counts them.
-
-A file named `.txt` or `.csv` stays text, whatever it holds. Lotus 1-2-3 and dBase files raise an error. With `xls_engine="libreoffice"` LibreOffice converts those that are named `.xls`.
+Files of other spreadsheet programs raise an error: SYLK, DIF, Gnumeric, Lotus 1-2-3 and dBase. With `xls_engine="libreoffice"` LibreOffice converts those that are named `.xls`.
 
 ## Limits for Office and OpenDocument packages
 

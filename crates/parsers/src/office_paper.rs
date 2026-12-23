@@ -6,12 +6,9 @@
 //! or that of its paragraph or its cell. Where the file states none it is the paper, unless something could lie
 //! between them: a picture or a box behind the text, anything that floats in a head or foot of the pages, a
 //! colour of the page. Then the text is read. So is a text in a box or in a cell whose fill is not known, and
-//! an item of a list where paragraphs have fills. The tree tells a wrong colour for an accent of the theme
-//! with a tint, so its right one has to be like the ground as well.
-//!
-//! All text is read where an effect of the font could draw the edges of the letters, where a fill is stated in
-//! a way that the tree does not tell, and where letters could stand out of their place on the fill of another
-//! text.
+//! an item of a list where paragraphs have fills. All text is read where an effect of the font could draw the
+//! edges of the letters, where a fill is stated in a way that the tree does not tell, and where letters could
+//! stand out of their place on the fill of another text.
 use super::{
     joined::Joined,
     numbering::{CLOSE, OPEN, is_on},
@@ -21,7 +18,7 @@ use bytes::Bytes;
 use memchr::{memchr_iter, memchr2};
 use office_oxide::ir::{DocumentIR, Element, InlineContent, List, TextSpan};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
     mem::take,
 };
@@ -30,13 +27,6 @@ use zip::ZipArchive;
 /// Colours that differ no more than this in each part look alike, as on the pages of a PDF.
 const SAME: u8 = 10;
 const WHITE: [u8; 3] = [255; 3];
-
-fn alike(colour: [u8; 3], other: [u8; 3]) -> bool {
-    colour
-        .into_iter()
-        .zip(other)
-        .all(|(part, other)| part.abs_diff(other) <= SAME)
-}
 
 /// What lies under a text.
 #[derive(Clone, Copy)]
@@ -174,6 +164,7 @@ impl Look<'_> {
         let Some(colour) = span.color else {
             return false;
         };
+        let like = |other: [u8; 3]| (0..3).all(|i| colour[i].abs_diff(other[i]) <= SAME);
         // The number of an item is in the colour of its mark, which the tree does not tell.
         if span.text.trim().is_empty() || span.text.contains([OPEN, CLOSE]) {
             return false;
@@ -183,11 +174,7 @@ impl Look<'_> {
             Under::Item(fill) => (fill, true),
             Under::Unknown => return false,
         };
-        let ground = fill.unwrap_or(WHITE);
-        alike(colour, ground) && {
-            let signs = self.signs();
-            signs.prove(fill.is_none(), item) && signs.sunk(colour, ground)
-        }
+        like(fill.unwrap_or(WHITE)) && self.signs().prove(fill.is_none(), item)
     }
 
     fn signs(&mut self) -> &Signs {
@@ -216,108 +203,7 @@ struct Signs {
     banded: bool,
     /// The colours of the theme that stand beside a number in the text.
     named: Paint,
-    theme: Option<Theme>,
-    /// The accents of the theme that letters have.
-    mixed: HashSet<Mixed>,
-    /// The colours that the tree tells for those, each with the least and the most of the parts of what
-    /// Word can show there.
-    turned: HashMap<[u8; 3], [[u8; 3]; 2]>,
-}
-
-/// The colours of a theme that can be known. One that is made from another one tells no number, and one of
-/// the system goes by its name.
-#[derive(Default)]
-struct Theme {
-    paint: Paint,
-    accents: [Option<[u8; 3]>; 6],
-}
-
-impl Theme {
-    /// That of the part of a theme.
-    fn of<'a>(tags: impl Iterator<Item = &'a str>) -> Self {
-        let (mut theme, mut name) = (Self::default(), "");
-        // A name that no theme knows is not that of white.
-        theme.paint.other = bit("none");
-        for rest in tags {
-            if let Some(end) = rest.strip_prefix('/') {
-                if local(end) == "clrScheme" {
-                    break;
-                }
-                continue;
-            }
-            let tag = local(rest);
-            if !matches!(tag, "srgbClr" | "sysClr") {
-                name = tag;
-                continue;
-            }
-            let own = inner(rest);
-            let next = rest.get(own.len() + 1..).map(str::trim_start);
-            let whole = own.ends_with('/') || next.is_some_and(|next| next.starts_with("</"));
-            let number = match (tag, value(own, "val")) {
-                ("srgbClr", number) => number,
-                (_, Some("window")) => value(own, "lastClr").filter(|number| pale(number)),
-                (_, Some("windowText")) => value(own, "lastClr").filter(|number| !pale(number)),
-                _ => None,
-            };
-            let number = number.filter(|number| whole && rgb(number).is_some());
-            if let (Some(number), Some(colour)) = (number, slot(name)) {
-                theme.paint.add(bit(colour), number);
-                if let Some(place) = accent(colour) {
-                    theme.accents[place] = rgb(number);
-                }
-            }
-        }
-        theme
-    }
-
-    /// Only what both tell is known.
-    fn meet(&mut self, other: &Self) {
-        self.paint.white &= other.paint.white;
-        self.paint.other &= other.paint.other;
-        for (accent, other) in self.accents.iter_mut().zip(other.accents) {
-            *accent = accent.filter(|_| *accent == other);
-        }
-    }
-}
-
-/// An accent of the theme, with its tint or shade and the number beside it.
-#[derive(PartialEq, Eq, Hash)]
-struct Mixed {
-    accent: usize,
-    tint: Option<u8>,
-    shade: Option<u8>,
-    number: Option<[u8; 3]>,
-}
-
-impl Mixed {
-    /// The colour that the shared reader makes of an accent. Its tint goes the wrong way: that of FF, which
-    /// changes nothing, gives white.
-    fn told(&self, accent: [u8; 3]) -> [u8; 3] {
-        let [tint, shade] = [self.tint.unwrap_or(0), self.shade.unwrap_or(255)];
-        let [tint, shade] = [tint, shade].map(|part| f64::from(part) / 255.);
-        accent.map(|part| {
-            let part = f64::from(part) * shade;
-            (part + (255. - part) * tint).round() as u8
-        })
-    }
-
-    /// The colour that Word makes of it ([ECMA-376] 17.3.2.6): another lightness of the same hue and
-    /// saturation.
-    fn shown(&self, accent: [u8; 3]) -> [u8; 3] {
-        let parts = accent.map(|part| f64::from(part) / 255.);
-        let [least, most] = [f64::min, f64::max].map(|of| of(of(parts[0], parts[1]), parts[2]));
-        let light = (least + most) / 2.;
-        let part = |of: Option<u8>| f64::from(of.unwrap_or(255)) / 255.;
-        let (tint, shade) = (part(self.tint), part(self.shade));
-        let new = (light * tint + 1. - tint) * shade;
-        // How far from grey the parts can lie at a lightness.
-        let room = |light: f64| 1. - (2. * light - 1.).abs();
-        let scale = match room(light) > 0. {
-            true => room(new) / room(light),
-            false => 0.,
-        };
-        parts.map(|part| ((new + (part - light) * scale) * 255.).round() as u8)
-    }
+    theme: Option<Paint>,
 }
 
 /// Colours of a theme, a bit for each, that are white and that are not.
@@ -328,6 +214,34 @@ struct Paint {
 }
 
 impl Paint {
+    /// Those of the part of a theme. A name that no theme knows is not that of white.
+    fn of<'a>(tags: impl Iterator<Item = &'a str>) -> Self {
+        let (mut paint, mut colour) = (Self::default(), 0);
+        paint.other = bit("none");
+        for rest in tags {
+            if let Some(end) = rest.strip_prefix('/') {
+                if local(end) == "clrScheme" {
+                    break;
+                }
+                continue;
+            }
+            let name = local(rest);
+            if matches!(name, "srgbClr" | "sysClr") {
+                let tag = inner(rest);
+                let number = value(tag, "lastClr").or_else(|| value(tag, "val"));
+                // A colour of the system can stand there by its name alone.
+                let digits =
+                    |text: &&str| text.len() == 6 && text.bytes().all(|b| b.is_ascii_hexdigit());
+                if let Some(number) = number.filter(digits) {
+                    paint.add(colour, number);
+                }
+            } else {
+                colour = bit(name);
+            }
+        }
+        paint
+    }
+
     fn add(&mut self, colour: u16, number: &str) {
         let kind = if pale(number) {
             &mut self.white
@@ -349,38 +263,7 @@ impl Signs {
         for name in names.iter().filter(|name| name.ends_with(".xml")) {
             signs.read(&package::text(&mut package, name).ok()??);
         }
-        signs.mix();
         Some(signs)
-    }
-
-    /// Works out the colours of the accents, once all parts are read.
-    fn mix(&mut self) {
-        for mixed in take(&mut self.mixed) {
-            let accent = self.theme.as_ref().map(|theme| theme.accents[mixed.accent]);
-            self.drawn |= accent == Some(None);
-            // Without a theme nobody knows the colour, and the shared reader takes the number for it.
-            let shown = match accent.flatten() {
-                Some(accent) => [Some(mixed.shown(accent)), mixed.number],
-                None => [Some([0; 3]), Some(WHITE)],
-            };
-            for from in [accent.flatten(), mixed.number].into_iter().flatten() {
-                let ends = self.turned.entry(mixed.told(from));
-                let [least, most] = ends.or_insert([WHITE, [0; 3]]);
-                for shown in shown.into_iter().flatten() {
-                    for (i, part) in shown.into_iter().enumerate() {
-                        least[i] = least[i].min(part);
-                        most[i] = most[i].max(part);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Whether letters of a colour that the tree tells are surely no other colour than their ground, which is
-    /// like that.
-    fn sunk(&self, told: [u8; 3], ground: [u8; 3]) -> bool {
-        let ends = self.turned.get(&told);
-        ends.is_none_or(|ends| ends.iter().all(|&end| alike(end, ground)))
     }
 
     /// Whether nothing but what the tree tells can lie under a text on the paper or on a fill, and under an
@@ -394,11 +277,10 @@ impl Signs {
     /// theme, and the tree tells the number.
     fn outdated(&self) -> bool {
         let light = bit("light1");
-        let usual = Paint {
+        let theme = self.theme.unwrap_or(Paint {
             white: light,
             other: !light,
-        };
-        let theme = self.theme.as_ref().map_or(usual, |theme| theme.paint);
+        });
         self.named.white & !theme.white != 0 || self.named.other & !theme.other != 0
     }
 
@@ -420,11 +302,10 @@ impl Signs {
             return;
         }
         if root == Some("theme") {
-            let own = Theme::of(tags);
-            match &mut self.theme {
-                Some(theme) => theme.meet(&own),
-                None => self.theme = Some(own),
-            }
+            let own = Paint::of(tags);
+            let theme = self.theme.get_or_insert(own);
+            theme.white &= own.white;
+            theme.other &= own.other;
             return;
         }
         let (body, sheet) = (root == Some("document"), root == Some("styles"));
@@ -494,24 +375,13 @@ impl Signs {
                 "color" if run.is_some() => {
                     let number = of("val").filter(|number| number.len() == 6);
                     let name = of("themeColor");
-                    let [tint, shade] = [of("themeTint"), of("themeShade")];
-                    if let Some(accent) = name.and_then(accent) {
-                        let part = |text: &str| u8::from_str_radix(text, 16).ok();
-                        let mixed = Mixed {
-                            accent,
-                            tint: tint.and_then(part),
-                            shade: shade.and_then(part),
-                            number: number.and_then(rgb),
-                        };
-                        self.drawn |= mixed.tint.is_some() != tint.is_some()
-                            || mixed.shade.is_some() != shade.is_some();
-                        self.mixed.insert(mixed);
-                    } else if let (Some(number), Some(name)) = (number, name) {
-                        self.note(number, name, shade.is_some());
+                    // A tint of FF leaves a colour as it is ([ECMA-376] 17.3.2.6). The shared reader turns
+                    // that round for the colours it knows by these names, so that the tree tells white.
+                    let accent = name.is_some_and(|name| name.starts_with("accent"));
+                    self.drawn |= accent && of("themeTint").is_some();
+                    if let (Some(number), Some(name)) = (number, name) {
+                        self.note(number, name, of("themeShade").is_some());
                     }
-                    // The shared reader can know a name that Word does not.
-                    self.drawn |=
-                        name.is_some_and(|name| bit(name) == bit("none") && name != "none");
                 }
                 // The names of the theme's colours can stand for others.
                 "clrSchemeMapping" => {
@@ -568,46 +438,23 @@ impl Signs {
     }
 }
 
-/// The bit of a colour of the theme, by its name in a text.
+/// The bit of a colour of the theme, by its name in a text or in the theme itself.
 fn bit(name: &str) -> u16 {
     1 << match name {
-        "text1" | "dark1" => 0,
-        "background1" | "light1" => 1,
-        "text2" | "dark2" => 2,
-        "background2" | "light2" => 3,
-        "hyperlink" => 10,
-        "followedHyperlink" => 11,
-        name => accent(name).map_or(12, |place| 4 + place),
+        "text1" | "dark1" | "dk1" => 0,
+        "background1" | "light1" | "lt1" => 1,
+        "text2" | "dark2" | "dk2" => 2,
+        "background2" | "light2" | "lt2" => 3,
+        "accent1" => 4,
+        "accent2" => 5,
+        "accent3" => 6,
+        "accent4" => 7,
+        "accent5" => 8,
+        "accent6" => 9,
+        "hyperlink" | "hlink" => 10,
+        "followedHyperlink" | "folHlink" => 11,
+        _ => 12,
     }
-}
-
-/// The name that a text has for a colour of the theme, by its name in the theme itself.
-fn slot(name: &str) -> Option<&str> {
-    Some(match name {
-        "dk1" => "dark1",
-        "lt1" => "light1",
-        "dk2" => "dark2",
-        "lt2" => "light2",
-        "hlink" => "hyperlink",
-        "folHlink" => "followedHyperlink",
-        name => accent(name).map(|_| name)?,
-    })
-}
-
-/// Which of the six accents this is.
-fn accent(name: &str) -> Option<usize> {
-    let place = name.strip_prefix("accent")?;
-    ["1", "2", "3", "4", "5", "6"]
-        .iter()
-        .position(|one| *one == place)
-}
-
-/// The parts of a number of a colour.
-fn rgb(number: &str) -> Option<[u8; 3]> {
-    let digits = number.len() == 6 && number.bytes().all(|b| b.is_ascii_hexdigit());
-    let number = u32::from_str_radix(number, 16).ok().filter(|_| digits)?;
-    let [_, red, green, blue] = number.to_be_bytes();
-    Some([red, green, blue])
 }
 
 /// Whether a number is that of white, or of a colour that looks like it.
@@ -683,7 +530,7 @@ fn local(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mixed, Signs, WHITE, accent, alike, rgb};
+    use super::Signs;
 
     fn signs(root: &str, xml: &str) -> Signs {
         let mut signs = Signs::default();
@@ -754,8 +601,7 @@ mod tests {
             r#"<w:rPr><w:color w:val="FFFFFF" w:themeColor="text1"/></w:rPr>"#,
             r#"<w:rPr><w:color w:val="FDFDFD" w:themeColor="light1" w:themeShade="80"/></w:rPr>"#,
             r#"<w:rPr><w:color w:themeColor="background1" w:val="000000"/></w:rPr>"#,
-            r#"<w:rPr><w:color w:val="F79646" w:themeColor="accent6" w:themeTint="1.0"/></w:rPr>"#,
-            r#"<w:rPr><w:color w:val="000000" w:themeColor="lt1"/></w:rPr>"#,
+            r#"<w:rPr><w:color w:val="F79646" w:themeColor="accent6" w:themeTint="FF"/></w:rPr>"#,
             r#"<w:clrSchemeMapping w:bg1="dark1" w:t1="light1" w:bg2="light2" w:t2="dark2"/>"#,
             r#"<w:clrSchemeMapping w:bg1="light1" w:t1="light1" w:bg2="light2" w:t2="dark2"/>"#,
             &format!("{frame}{fill}"),
@@ -810,128 +656,6 @@ mod tests {
             ));
             assert_eq!(signs.prove(true, false), own);
         }
-    }
-
-    #[test]
-    fn a_theme_tells_no_number_of_a_colour_that_is_made_or_belongs_to_the_system() {
-        for (light, own) in [
-            (r#"<a:srgbClr val="FFFFFF"/>"#, true),
-            (r#"<a:srgbClr val="FFFFFF"> </a:srgbClr>"#, true),
-            (
-                r#"<a:srgbClr val="FFFFFF"><a:lumMod val="50000"/></a:srgbClr>"#,
-                false,
-            ),
-            (r#"<a:sysClr val="window" lastClr="FFFFFF"/>"#, true),
-            (r#"<a:sysClr val="window" lastClr="000000"/>"#, false),
-            (r#"<a:sysClr val="windowText" lastClr="FFFFFF"/>"#, false),
-            (r#"<a:sysClr val="menu" lastClr="FFFFFF"/>"#, false),
-        ] {
-            let letters = r#"<w:rPr><w:color w:val="FFFFFF" w:themeColor="background1"/></w:rPr>"#;
-            let mut signs = signs("document", letters);
-            signs.read(&format!(
-                "<a:theme><a:clrScheme><a:lt1>{light}</a:lt1></a:clrScheme></a:theme>"
-            ));
-            assert_eq!(signs.prove(true, false), own, "{light}");
-        }
-    }
-
-    #[test]
-    fn a_tint_or_a_shade_of_an_accent_is_the_colour_that_word_writes() {
-        // Beside each accent stand its colours in the list of Word, lighter by 80, 60 and 40 % and darker by
-        // 25 and 50 %.
-        for (accent, numbers) in [
-            ("4F81BD", ["DBE5F1", "B8CCE4", "95B3D7", "365F91", "243F60"]),
-            ("F79646", ["FDE9D9", "FBD4B4", "FABF8F", "E36C0A", "974706"]),
-            ("FFC000", ["FFF2CC", "FFE599", "FFD966", "BF8F00", "7F5F00"]),
-            ("A5A5A5", ["EDEDED", "DBDBDB", "C9C9C9", "7B7B7B", "525252"]),
-        ] {
-            let parts = [
-                (Some(0x33), None),
-                (Some(0x66), None),
-                (Some(0x99), None),
-                (None, Some(0xbf)),
-                (None, Some(0x7f)),
-            ];
-            for ((tint, shade), number) in parts.into_iter().zip(numbers) {
-                let mixed = Mixed {
-                    accent: 0,
-                    tint,
-                    shade,
-                    number: None,
-                };
-                let shown = mixed.shown(rgb(accent).unwrap());
-                let far = |(part, other): (u8, u8)| part.abs_diff(other);
-                let far = shown.into_iter().zip(rgb(number).unwrap()).map(far).max();
-                assert!(far <= Some(1), "{accent} {number} {shown:?}");
-            }
-        }
-        // Black and white have no hue.
-        for (light, tint, own) in [(0, 0x80, 127), (255, 0x80, 255), (0, 0xff, 0)] {
-            let mixed = Mixed {
-                accent: 0,
-                tint: Some(tint),
-                shade: None,
-                number: None,
-            };
-            assert_eq!(mixed.shown([light; 3]), [own; 3]);
-        }
-    }
-
-    #[test]
-    fn letters_in_a_tint_are_left_out_only_where_all_that_is_known_of_them_is_like_the_ground() {
-        const PLACE: usize = 5;
-        assert_eq!(accent("accent6"), Some(PLACE));
-        let theme = |number: &str| {
-            format!(
-                r#"<a:theme><a:clrScheme><a:accent6><a:srgbClr val="{number}"/></a:accent6></a:clrScheme></a:theme>"#
-            )
-        };
-        let letters = |number: &str, tint: &str| {
-            format!(
-                r#"<w:rPr><w:color w:val="{number}" w:themeColor="accent6" w:themeTint="{tint}"/></w:rPr>"#
-            )
-        };
-        for (accent, number, tint, white) in [
-            // The tree tells white for a tint that changes nothing.
-            ("F79646", "F79646", 0xff, false),
-            ("F79646", "F79646", 0xfa, false),
-            ("F79646", "FFFFFF", 0xff, false),
-            ("FFFFFF", "F79646", 0xff, false),
-            ("FFFFFF", "FFFFFF", 0xff, true),
-            ("FFFFFF", "FFFFFF", 0x80, true),
-        ] {
-            let mut signs = signs("document", &letters(number, &format!("{tint:02X}")));
-            signs.read(&theme(accent));
-            signs.mix();
-            assert!(signs.prove(true, false));
-            let mixed = Mixed {
-                accent: PLACE,
-                tint: Some(tint),
-                shade: None,
-                number: rgb(number),
-            };
-            let told = mixed.told(rgb(accent).unwrap());
-            assert!(alike(told, WHITE));
-            assert_eq!(signs.sunk(told, WHITE), white, "{accent} {number} {tint}");
-            // Nothing is known of the letters of another colour.
-            assert!(signs.sunk([250; 3], WHITE));
-        }
-        // Without a theme the tree takes the number, and with two that differ nothing is known.
-        for (number, tint) in [("F79646", "FF"), ("FFFFFF", "FF"), ("FFFFFF", "99")] {
-            let mut signs = signs("document", &letters(number, tint));
-            signs.mix();
-            assert!(signs.prove(true, false) && !signs.sunk(WHITE, WHITE));
-        }
-        let mut signs = Signs::default();
-        signs.read(&format!(
-            "<w:document>{}</w:document>",
-            letters("F79646", "FF")
-        ));
-        for number in ["F79646", "4F81BD"] {
-            signs.read(&theme(number));
-        }
-        signs.mix();
-        assert!(!signs.prove(true, false));
     }
 
     #[test]

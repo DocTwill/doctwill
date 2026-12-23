@@ -2,17 +2,16 @@
 //!
 //! Shapes stand in the drawing of the sheet. Excel keeps controls in a drawing of an older kind
 //! (VML), among the boxes of the notes, and the caption of an ActiveX control in a part of its own.
-//! The text of a diagram (SmartArt) stands in a part of its own too.
 //! Each text is told once. What the author hid stays out by the same rules as pictures.
 use super::{
     office::pictures::written,
-    sheet_media::{Link, attribute, corner, links, moves_with_cells, relations, taken},
+    sheet_media::{Link, attribute, corner, moves_with_cells, relations, taken},
     visibility::{Folds, Hidden, hider, left_out},
     workbook::Book,
 };
-use crate::tree::{Node, NodeId};
-use doctwill_core::{Builder, Kind, Limits, Result, Source, invalid, marks, scripts};
+use doctwill_core::{Builder, Kind, Result, Source, invalid, marks, scripts};
 use quick_xml::{Reader, events::Event};
+use roxmltree::{Node, NodeId};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Seek},
@@ -57,8 +56,6 @@ impl Shape {
 #[derive(Default)]
 struct Found {
     shapes: Vec<Shape>,
-    /// The cells of the diagrams that show, and the relationships of the parts with their text.
-    diagrams: Vec<(Option<(u32, u32)>, String)>,
     /// How many objects with text or a macro are hidden. A hidden group counts once.
     hidden: usize,
     last: Option<NodeId>,
@@ -244,53 +241,10 @@ fn description(picture: Node<'_, '_>) -> Option<String> {
     (!name && words.contains(char::is_alphabetic) && written(&words)).then_some(words)
 }
 
-/// The relationship of the part with the text of a diagram, for the frame of one.
-fn diagram<'a>(frame: Node<'a, '_>) -> Option<&'a str> {
-    let graphic = child(child(frame, "graphic")?, "graphicData")?;
-    crate::office::names::relationship(child(graphic, "relIds")?, "dm")
-}
-
-/// Reads the text of the diagrams of a drawing. A part that cannot be read is named in `lost`.
-fn diagrams<R: Read + Seek>(
-    zip: &mut ZipArchive<R>,
-    part: &str,
-    limits: &Limits,
-    found: &mut Found,
-    seen: &mut HashSet<String>,
-    lost: &mut Vec<String>,
-) -> Result<()> {
-    let frames = std::mem::take(&mut found.diagrams);
-    if frames.is_empty() {
-        return Ok(());
-    }
-    let parts = links(zip, part, "diagramData")?;
-    for (at, id) in frames {
-        // Each text is told once.
-        let Some(data) = parts.get(&id).filter(|data| seen.insert((*data).clone())) else {
-            continue;
-        };
-        let xml = crate::tree::text(zip, data);
-        match xml.and_then(|xml| crate::office::diagram_lines(&xml, limits)) {
-            Ok(lines) if lines.is_empty() => (),
-            Ok(lines) => found.shapes.push(Shape {
-                at,
-                lines,
-                ..Shape::default()
-            }),
-            Err(error) => lost.push(format!("{data}: {error}")),
-        }
-    }
-    Ok(())
-}
-
 /// The shapes of a drawing, and what it says about its pictures.
 fn drawing(xml: &str, folds: &Folds, found: &mut Found) -> Result<()> {
     // Most drawings only have charts and pictures.
-    if !xml.contains("txBody")
-        && !xml.contains("relIds")
-        && !says(xml, "macro")
-        && !says(xml, "descr")
-    {
+    if !xml.contains("txBody") && !says(xml, "macro") && !says(xml, "descr") {
         return Ok(());
     }
     let doc = crate::tree::parse(xml)?;
@@ -314,12 +268,6 @@ fn drawing(xml: &str, folds: &Folds, found: &mut Found) -> Result<()> {
                     continue;
                 }
                 let hider = hider(node, anchor, folded);
-                if let Some(data) = diagram(node) {
-                    match hider {
-                        None => found.diagrams.push((at, data.to_owned())),
-                        hider => found.add(Shape::default(), hider),
-                    }
-                }
                 // An alternative description can add to the visible text of a
                 // shape. It never becomes the caption of a button or a macro.
                 if matches!(node.tag_name().name(), "sp" | "cxnSp")
@@ -702,16 +650,6 @@ pub(super) fn read(
                             media.sheet(zip, &out.limits, &link.part, &xml, name, sheet);
                             drawing(&xml, &folds, &mut found)
                         }
-                    });
-                    let read = read.and_then(|()| {
-                        diagrams(
-                            zip,
-                            &link.part,
-                            &out.limits,
-                            &mut found,
-                            &mut seen,
-                            &mut lost,
-                        )
                     });
                     if let Err(error) = read {
                         lost.push(format!("{}: {error}", link.part));

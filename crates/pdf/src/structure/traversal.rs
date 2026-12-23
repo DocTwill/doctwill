@@ -193,8 +193,6 @@ impl InheritedContext {
             StructType::H6 => Some(6),
             // Generic /H carries no level on its own.
             StructType::H => Some(self.heading_level.unwrap_or(1)),
-            // The note of a title is none.
-            StructType::Note => None,
             _ => self.heading_level,
         };
         let list_role = match child {
@@ -301,7 +299,6 @@ pub fn traverse_structure_tree_all_pages(
             root_elem,
             InheritedContext::default(),
             &mut block_counter,
-            &mut Vec::new(),
             &mut result,
         );
     }
@@ -309,35 +306,15 @@ pub fn traverse_structure_tree_all_pages(
     result
 }
 
-/// Notes that stand inside a text, each with the context of its place.
-type Held<'a> = Vec<(&'a StructElem, InheritedContext)>;
-
-/// Collect the content of the notes that were held back, behind the text around them.
-fn release(
-    held: &mut Held,
-    block_counter: &mut u32,
-    result: &mut std::collections::HashMap<u32, Vec<OrderedContent>>,
-) {
-    for (note, ctx) in std::mem::take(held) {
-        traverse_element_all_pages(note, ctx, block_counter, &mut Vec::new(), result);
-    }
-}
-
 /// Recursively traverse a structure element, collecting content for all pages.
 ///
 /// `ctx` carries inherited semantics from heading and list ancestors so deeply
 /// nested MCRs (e.g. `H1 → Span → MCR`, `LI → LBody → Span → MCR`) emit
 /// content tagged with the right role, not just the immediate parent's role.
-///
-/// A foot note is an element inside the line that refers to it (ISO 32000-1,
-/// 14.8.4.4.1), and a writer can put it right behind its mark: "the convention (1)",
-/// the note, "and its article 8". It is read behind that text, up to the next
-/// element that is a text of its own.
-fn traverse_element_all_pages<'a>(
-    elem: &'a StructElem,
+fn traverse_element_all_pages(
+    elem: &StructElem,
     ctx: InheritedContext,
     block_counter: &mut u32,
-    held: &mut Held<'a>,
     result: &mut std::collections::HashMap<u32, Vec<OrderedContent>>,
 ) {
     let struct_type_str = format!("{:?}", elem.struct_type);
@@ -346,7 +323,6 @@ fn traverse_element_all_pages<'a>(
     let is_heading_inherited = descended.heading_level.is_some();
     let is_block = elem.struct_type.is_block();
     let is_word_break = elem.struct_type.is_word_break();
-    let groups = elem.struct_type.is_grouping();
 
     // /ActualText is resolved separately via `build_actualtext_index`
     // — assemblers consult the index to position the replacement and to
@@ -408,27 +384,13 @@ fn traverse_element_all_pages<'a>(
                         });
                     }
                 }
-                if child_elem.struct_type == StructType::Note && !groups {
-                    held.push((child_elem, descended));
-                    continue;
-                }
-                if !child_elem.struct_type.is_inline() {
-                    release(held, block_counter, result);
-                }
-                traverse_element_all_pages(child_elem, descended, block_counter, held, result);
-                if groups {
-                    release(held, block_counter, result);
-                }
+                traverse_element_all_pages(child_elem, descended, block_counter, result);
             }
 
             StructChild::ObjectRef(_obj_num, _gen) => {
                 log::debug!("Skipping unresolved ObjectRef({}, {})", _obj_num, _gen);
             }
         }
-    }
-    // One text that replaces all of the element stays in one piece.
-    if !elem.struct_type.is_inline() || elem.actual_text.is_some() {
-        release(held, block_counter, result);
     }
 }
 
@@ -755,80 +717,4 @@ pub fn extract_reading_order(
         .into_iter()
         .filter_map(|c| c.mcid) // Filter out word break markers (mcid=None)
         .collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn text(mcid: u32) -> StructChild {
-        StructChild::MarkedContentRef {
-            mcid,
-            page: 0,
-            scope: McidScope::Page(0),
-        }
-    }
-
-    fn element(name: &str, children: Vec<StructChild>) -> StructElem {
-        let mut element = StructElem::new(StructType::from_str(name));
-        element.children = children;
-        element
-    }
-
-    fn within(name: &str, children: Vec<StructChild>) -> StructChild {
-        StructChild::StructElem(Box::new(element(name, children)))
-    }
-
-    fn read(root: StructElem) -> Vec<OrderedContent> {
-        let mut tree = StructTreeRoot::new();
-        tree.root_elements.push(root);
-        let mut pages = traverse_structure_tree_all_pages(&tree);
-        pages.remove(&0).unwrap_or_default()
-    }
-
-    fn order(root: StructElem) -> Vec<u32> {
-        read(root).iter().filter_map(|item| item.mcid).collect()
-    }
-
-    #[test]
-    fn a_note_is_read_behind_the_text_around_it() {
-        for name in ["Note", "FENote"] {
-            let note = |mcid| within(name, vec![within("Lbl", vec![text(mcid)]), text(mcid + 1)]);
-            let line = |name| element(name, vec![text(1), note(8), text(2), note(6), text(3)]);
-            for name in ["P", "H1", "LBody", "TD", "BlockQuote"] {
-                assert_eq!(order(line(name)), [1, 2, 3, 8, 9, 6, 7], "{name}");
-            }
-            // In an element inside the line, and before an element that is a text of its own.
-            let link = vec![within("Span", vec![text(1), note(8)]), text(2)];
-            assert_eq!(order(element("P", link)), [1, 2, 8, 9]);
-            let list = || within("L", vec![within("LI", vec![text(4)])]);
-            let body = vec![text(1), note(8), text(2), list(), text(3)];
-            assert_eq!(order(element("LBody", body)), [1, 2, 8, 9, 4, 3]);
-            // The sections of a document hold no text: a note between them stays there.
-            let lines = |first| within("Span", vec![text(first), note(first + 2)]);
-            let all = vec![lines(10), note(20), lines(30), within("P", vec![text(40)])];
-            let wanted = [10, 12, 13, 20, 21, 30, 32, 33, 40];
-            for name in ["Document", "Sect", "Story"] {
-                assert_eq!(order(element(name, all.clone())), wanted, "{name}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_note_of_a_title_is_no_title() {
-        let note = within("Note", vec![text(8)]);
-        let title = read(element("H2", vec![text(1), note, text(2)]));
-        let levels: Vec<_> = title.iter().map(|item| item.heading_level).collect();
-        assert_eq!(levels, [Some(2), Some(2), None]);
-        assert_eq!(title[0].block_id, title[1].block_id);
-        assert_ne!(title[1].block_id, title[2].block_id);
-    }
-
-    #[test]
-    fn one_text_for_all_of_an_element_stays_in_one_piece() {
-        let mut span = element("Span", vec![text(1), within("Note", vec![text(8)])]);
-        span.actual_text = Some("a word".to_owned());
-        let span = StructChild::StructElem(Box::new(span));
-        assert_eq!(order(element("P", vec![span, text(2)])), [1, 8, 2]);
-    }
 }

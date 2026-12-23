@@ -11,7 +11,7 @@ use std::{
     fmt,
 };
 
-type Element<'a> = crate::tree::Node<'a, 'a>;
+type Element<'a> = roxmltree::Node<'a, 'a>;
 
 const MAX_DEPTH: usize = 160;
 /// Records in a row from which columns read better than labelled lines.
@@ -306,7 +306,7 @@ pub(super) fn annotate(node: Element, words: &mut Words, begin: usize) {
         }
         return;
     }
-    if (words.links || words.addresses)
+    if words.links
         && link(tag)
         && let Some(url) = attribute(node, &["href", "url", "target"])
         && ["http://", "https://", "ftp://", "mailto:"]
@@ -316,12 +316,8 @@ pub(super) fn annotate(node: Element, words: &mut Words, begin: usize) {
     {
         let label = words.text[begin..].trim();
         if !label.is_empty() && !url.ends_with(label) {
-            if words.addresses {
-                words.link(begin, url);
-            } else {
-                words.text.insert_str(begin, &marks::own("["));
-                marks::put(&mut words.text, &format!("]({url})"));
-            }
+            words.text.insert_str(begin, &marks::own("["));
+            marks::put(&mut words.text, &format!("]({url})"));
         }
     }
     for unit in ["unit", "units", "uom", "unitCode", "currency", "currencyID"] {
@@ -381,7 +377,7 @@ struct Shape {
 }
 
 /// Classify every element once, children first.
-fn shapes(document: &crate::tree::Document) -> Vec<Shape> {
+fn shapes(document: &roxmltree::Document) -> Vec<Shape> {
     let nodes = document.descendants();
     let mut shapes = vec![Shape::default(); nodes.len()];
     for node in nodes.rev().filter(|n| n.is_element()) {
@@ -1518,7 +1514,7 @@ pub(crate) fn xml(out: &mut Builder, text: &str, raw: Option<&[u8]>) -> Result<(
         || crate::route::markup(text.trim_start(), true) == Some(Format::Svg);
     // Try a verified whole-document repair before accepting any loss.
     // A failed repair always retries the original bytes.
-    if matches!(error, crate::tree::Fault::UnknownNamespace(..)) {
+    if matches!(error, roxmltree::Error::UnknownNamespace(..)) {
         if let Some((xml, names)) = missing_prefixes(text)
             && let Ok(document) = parse(&xml, limit)
         {
@@ -1531,13 +1527,13 @@ pub(crate) fn xml(out: &mut Builder, text: &str, raw: Option<&[u8]>) -> Result<(
     }
     // An ampersand that begins no reference stands for itself. This loses nothing, so names of
     // characters may be read after it.
-    let mut undefined = matches!(error, crate::tree::Fault::UnknownEntityReference(..));
+    let mut undefined = matches!(error, roxmltree::Error::UnknownEntityReference(..));
     let mut escaped = None;
-    if matches!(error, crate::tree::Fault::MalformedEntityReference(..)) {
+    if matches!(error, roxmltree::Error::MalformedEntityReference(..)) {
         escaped = crate::office::ampersands(text);
         match escaped.as_deref().map(|xml| (xml, parse(xml, limit))) {
             Some((xml, Ok(document))) => return write(out, xml, &document),
-            Some((_, Err(crate::tree::Fault::UnknownEntityReference(..)))) => undefined = true,
+            Some((_, Err(roxmltree::Error::UnknownEntityReference(..)))) => undefined = true,
             _ => {}
         }
     }
@@ -1572,12 +1568,13 @@ pub(crate) fn xml(out: &mut Builder, text: &str, raw: Option<&[u8]>) -> Result<(
 pub(crate) fn parse(
     text: &str,
     limit: usize,
-) -> std::result::Result<crate::tree::Document<'_>, crate::tree::Fault> {
-    crate::tree::Document::parse_with_options(
+) -> std::result::Result<roxmltree::Document<'_>, roxmltree::Error> {
+    roxmltree::Document::parse_with_options(
         text,
-        crate::tree::ParsingOptions {
+        roxmltree::ParsingOptions {
             allow_dtd: !text.contains("<!ENTITY"),
             nodes_limit: limit as u32,
+            ..Default::default()
         },
     )
 }
@@ -1593,7 +1590,7 @@ pub(crate) fn svg_definition(tag: &str) -> bool {
 pub(crate) fn recovered(
     out: &mut Builder,
     text: &str,
-    tree: &crate::tree::Document,
+    tree: &roxmltree::Document,
     limit: usize,
 ) -> Result<()> {
     let mut kept = String::new();
@@ -1654,7 +1651,7 @@ pub(crate) fn recovered(
 fn write<'a>(
     out: &mut Builder,
     text: &'a str,
-    document: &'a crate::tree::Document<'a>,
+    document: &'a roxmltree::Document<'a>,
 ) -> Result<()> {
     let root = document.root_element();
     let tag = name(root);

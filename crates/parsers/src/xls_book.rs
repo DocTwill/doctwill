@@ -61,7 +61,7 @@ pub struct Caps {
 /// Takes something from the room for what a file repeats: a name in many formulas, a text at many
 /// points of a chart. A few bytes say that it stands there once more, so a small file could fill the
 /// memory. When the room is not enough nothing is left of it: then this and what follows is left out.
-pub(crate) fn spend(room: &mut usize, size: usize) -> bool {
+fn spend(room: &mut usize, size: usize) -> bool {
     let left = room.checked_sub(size);
     *room = left.unwrap_or_default();
     left.is_some()
@@ -1140,11 +1140,6 @@ impl Writer<'_> {
         self.parts.end()?;
         Ok(list)
     }
-}
-
-/// Whether a file is a worksheet of Excel 2. Each of its cells says itself how it looks.
-pub(super) fn is_of_excel_2(bytes: &[u8]) -> bool {
-    word(bytes, 0) == Some(0x0009) && word(bytes, 6) == Some(0x0010)
 }
 
 /// The records of a workbook, and whether they stand alone, without a compound file.

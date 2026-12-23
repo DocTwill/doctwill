@@ -523,49 +523,10 @@ def slide_text(cell):
     return "".join(out).strip(), why
 
 
-def length(node, name):
-    """A length of the file in its own unit, or None. The strict form of the format also allows `2cm`: that is None."""
-    value = node.get(name, "") if node is not None else ""
-    return int(value) if re.fullmatch(r"-?\d+", value) else None
-
-
-def rectangle(node, place="off", size="ext"):
-    """(x, y, width, height), or None where the file does not say it."""
-    at, big = child(node, place), child(node, size)
-    out = length(at, "x"), length(at, "y"), length(big, "cx"), length(big, "cy")
-    return None if None in out else out
-
-
-def outside(table, frame, slide):
-    """Whether a table lies wholly outside its slide, where nobody sees it, by the places and sizes in the file. Rows and
-    columns are drawn as large as they say, also where the frame is smaller. A table without a place of its own, or in a
-    group that is turned, counts as seen."""
-    own = rectangle(child(frame, "xfrm"))
-    if own is None or None in slide:
-        return False
-    x, y, w, h = own
-    w = max(w, sum(length(n, "w") or 0 for n in table.iter() if local(n) == "gridCol"))
-    h = max(h, sum(length(n, "h") or 0 for n in table if local(n) == "tr"))
-    for group in (a for a in frame.iterancestors() if local(a) == "grpSp"):
-        change = child(child(group, "grpSpPr"), "xfrm")
-        if change is None:
-            continue
-        outer, inner = rectangle(change), rectangle(change, "chOff", "chExt")
-        turned = any(not off(change.get(name, "0")) for name in ("rot", "flipH", "flipV"))
-        if turned or outer is None or inner is None or not inner[2] or not inner[3]:
-            return False
-        wide, high = outer[2] / inner[2], outer[3] / inner[3]
-        x, y = outer[0] + (x - inner[0]) * wide, outer[1] + (y - inner[1]) * high
-        w, h = w * wide, h * high
-    return x + w <= 0 or y + h <= 0 or x >= slide[0] or y >= slide[1]
-
-
 def slides(z):
     main = main_part(z, "ppt/presentation.xml")
-    targets, whole = relations(z, main), parse(z.read(main))
-    size = child(whole, "sldSz")
-    size = length(size, "cx"), length(size, "cy")
-    for i, entry in enumerate(n for n in whole.iter() if local(n) == "sldId"):
+    targets = relations(z, main)
+    for i, entry in enumerate(n for n in parse(z.read(main)).iter() if local(n) == "sldId"):
         part = next(
             (targets[v][0] for k, v in entry.attrib.items() if k.endswith("}id") and v in targets), None
         )
@@ -581,7 +542,6 @@ def slides(z):
             if any(local(a) == "Fallback" for a in table.iterancestors()):
                 continue
             seen = shown and not (named is not None and named.get("hidden") in ("1", "true"))
-            seen = seen and not outside(table, frame, size)
             cells, rows, width = [], 0, 0
             for r, row in enumerate(n for n in table if local(n) == "tr"):
                 rows = r + 1

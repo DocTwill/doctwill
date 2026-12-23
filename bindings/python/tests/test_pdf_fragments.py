@@ -31,7 +31,7 @@ def series(path, change=""):
     if change == "form":
         line(["Compte", "Frais", "Taxe", "Taux"], True)
     elif change == "years":
-        line(["Compte", "2023", "2024", "2025"])
+        line(["Compte", "2023", "2024", "<2025"])
     elif change == "repeat":
         line(LABELS, True)
     else:
@@ -57,22 +57,12 @@ def test_same_pitched_numeric_rows_keep_one_header(tmp_path):
     assert later and all("Risque" in u["text"] for u in later)
 
 
-@pytest.mark.parametrize("change", ["repeat", "form", "years", "gap"])
-def test_names_of_its_own_or_a_gap_part_a_statement_from_the_one_above(tmp_path, change):
+@pytest.mark.parametrize("change", ["title", "repeat", "form", "years", "amounts", "gap", "shift", "style"])
+def test_alignment_alone_cannot_join_separate_statements(tmp_path, change):
     path, _ = series(tmp_path / "separate.pdf", change)
     doc = doctwill.load(path)
     assert len(doc.tables) >= 3
     assert doc.content.count("Bassin 5") == 1
-
-
-@pytest.mark.parametrize("change", ["title", "amounts", "shift", "style"])
-def test_rows_without_names_of_their_own_stay_below_the_names_above(tmp_path, change):
-    path, data = series(tmp_path / "one.pdf", change)
-    doc = doctwill.load(path)
-    table, _ = doc.tables
-    assert [name for name in table["headers"] if name] == data[0]
-    found = [[field for field in row if field] for row in rows(doc.content)]
-    assert found[: len(found) - 2] == data[:3] + [["Deuxième bassin"]] * (change == "title") + data[3:]
 
 
 def test_the_two_parts_fit_the_cell_limit_only_separately(tmp_path):

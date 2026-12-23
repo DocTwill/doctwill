@@ -71,18 +71,6 @@ def read(name, html):
             '<p class="off">LEAK</p>',
         ),
         (".a{color:red; &:hover{color:blue}} .off{display:none}", '<p class="off">LEAK</p>'),
-        # Elements side by side that look the same
-        (".off{display:none}", "SEEN<b class=off>LEAK</b><b class=off>LEAK</b><b class=off>LEAK</b> SEEN"),
-        ("", "SEEN<span style='display:none'>LEAK</span><span style='display:none'>LEAK</span>"),
-        (
-            "",
-            "SEEN<sup hidden>LEAK</sup><sup hidden>LEAK</sup> <i hidden>LEAK</i><em hidden>LEAK</em><i>SEEN</i>",
-        ),
-        ('[class="off b"]{display:none}', '<b class="b off">SEEN</b><b class="off b">LEAK</b>'),
-        (
-            ".off{display:none}",
-            "<b>SEEN</b><i class=off><b>LEAK</b></i><b>SEEN</b><b class=off>LEAK</b><b>SEEN</b>",
-        ),
         # The line for the list of an inbox without `display`: from Outlook and from all others
         ("", '<div style="max-height:0; overflow:hidden; mso-hide:all;" aria-hidden="true">LEAK</div>'),
         (
@@ -134,7 +122,6 @@ def test_what_a_rule_hides_stays_out(name, css, body, tmp_path):
         # The page's own program handles it.
         (".a{display:none}", '<b class="more a">SEEN</b><script>$("p .a, .b").show()</script>'),
         (".a{display:none}", '<b class="a">SEEN</b><button data-bs-target=".a">SEEN</button>'),
-        (".a{display:none}", '<b class="a">SEEN</b><b class="a">SEEN</b><i data-target=".a">SEEN</i>'),
         # Elements that no rule names
         (".a{display:none}", '<b class="A">SEEN</b><b class="aa">SEEN</b><i id="a">SEEN</i>'),
         ("ul > .a{display:none} p .a{display:none}", '<ul><li><b class="a">SEEN</b></li></ul>'),

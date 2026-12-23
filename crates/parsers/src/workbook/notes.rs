@@ -8,8 +8,8 @@ use super::{
     rows::clip,
 };
 use crate::spreadsheet::{address, area};
-use crate::tree::Node;
 use doctwill_core::scripts::{self, Script};
+use roxmltree::Node;
 use serde_json::json;
 use std::collections::BTreeMap;
 

@@ -546,17 +546,10 @@ class Presentation:
 
     @property
     def slides(self) -> Iterator[Slide]:
-        """The slides in the order the presentation lists them. A missing slide part is passed over.
-
-        A part that the list names again is no slide of its own. The native reader keeps the first, too.
-        """
-        seen = set()
+        """The slides in the order the presentation lists them. A missing slide part is passed over."""
         for rid in self._ids:
             try:
                 part = self._package.related(self._main, rid)
             except KeyError:
                 continue
-            if part.lower() in seen:
-                continue
-            seen.add(part.lower())
             yield Slide(self._package, part)

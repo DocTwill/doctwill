@@ -13,9 +13,9 @@ use super::{
     uncached::Uncached,
     unseen::Unseen,
 };
-use crate::tree::Document;
 use calamine::Dimensions;
 use doctwill_core::{Builder, Error, Kind, Result, Source, marks};
+use roxmltree::Document;
 use std::{cell::OnceCell, collections::BTreeSet};
 
 #[path = "ods_long.rs"]

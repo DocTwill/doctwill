@@ -2,8 +2,7 @@
 
 import doctwill
 import pytest
-from test_pdf_characters import document, stream, to_unicode
-from test_pdf_mapping import page, type3
+from test_pdf_characters import document, to_unicode
 
 
 @pytest.mark.parametrize("form", ["char", "array", "wrapped", "range"])
@@ -23,15 +22,6 @@ def test_an_oversized_destination_cannot_swallow_the_next_glyph(tmp_path, form):
 
 def test_a_legal_destination_at_the_limit_is_preserved(tmp_path):
     section = b"1 beginbfchar\n<01><" + b"03B1 03B2 " * 128 + b">\nendbfchar"
-    # A glyph that is wide enough for all of them.
-    font = type3([b"line"]).replace(b"[600 ]", b"[99000]") + b"/ToUnicode 8 0 R"
-    line = stream(b"99000 0 d0 0 0 98000 700 re f")
-    section = section.replace(b"<01>", b"<41>")
-    path = page(
-        tmp_path / "limit.pdf",
-        font,
-        b".25 0 0 .25 40 300 Tm (A) Tj",
-        {7: line, 8: stream(to_unicode(section))},
-    )
+    path = document(tmp_path / "limit.pdf", to_unicode(section), b"<01>")
     doc = doctwill.load(path)
     assert doc.content.strip() == "αβ" * 128

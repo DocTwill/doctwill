@@ -138,10 +138,10 @@ def test_blank_replacement_around_a_form_counts_its_glyphs(tmp_path):
     marked = INTRO + b"/Figure <</ActualText ( )>> BDC /X Do EMC\n"
     got = content(page(tmp_path / "around.pdf", marked, chart, b"/XObject<</X 7 0 R>>"))
     assert all(words in got for words in CHART_WORDS)
-    # A form of nothing but a space shows no words, whatever its replacement says.
+    # A form of nothing but a space stays replaced.
     space = {7: stream(b"BT /F1 9 Tf 72 600 Td ( ) Tj ET 72 590 m 300 590 l S", resources)}
     marked = INTRO + b"/Span <</ActualText (wide)>> BDC /X Do EMC\n"
-    assert "wide" not in content(page(tmp_path / "space.pdf", marked, space, b"/XObject<</X 7 0 R>>"))
+    assert "wide" in content(page(tmp_path / "space.pdf", marked, space, b"/XObject<</X 7 0 R>>"))
 
 
 def test_blank_replacement_over_glyphs_that_do_not_show_stays(tmp_path):

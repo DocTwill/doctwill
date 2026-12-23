@@ -6,9 +6,7 @@
 use crate::error::Result;
 use crate::extractors::forms::{has_box, is_field, is_labels};
 use crate::layout::FontWeight;
-use crate::pipeline::{
-    OrderedTextSpan, ReadingOrderSource, StructRole, TextPipelineConfig, TextSpan,
-};
+use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan};
 use crate::structure::table_extractor::Table;
 use crate::text::emphasis;
 use crate::text::ideographs::{line_runs_on, runs_on_below};
@@ -1202,7 +1200,8 @@ impl MarkdownOutputConverter {
             return None;
         }
         let text = words(spans, places, runs);
-        let bare = paragraphs::mostly_caseless(&text);
+        let bare = text.chars().filter(|&c| paragraphs::caseless(c)).count();
+        let bare = 2 * bare > alphabetic(&text);
         let most = match level {
             1 | 2 if !bare => 40,
             3 | 4 if bare => 0,
@@ -1363,6 +1362,10 @@ impl MarkdownOutputConverter {
                             }
                         }
 
+                        // Apply column-spanning-decimal split (issue 487
+                        // nougat_018): sailing-score cells emitted as a
+                        // single Tj "1.10" with sparse char_widths split
+                        // into two tokens "1 10".
                         let mut processed_text = String::new();
                         crate::document::PdfDocument::push_span_text(&mut processed_text, span);
                         let mut text = processed_text.replace('|', "\\|").replace('\n', " ");
@@ -1536,14 +1539,11 @@ impl MarkdownOutputConverter {
         // monospace (a fixed-pitch / code font). A plain paragraph that is all
         // monospace is a code line; consecutive ones are fused into a fenced
         // block by `fence_monospace_blocks` after rendering.
-        // Modified by DocTwill: and part of a program, as `programs` tells it.
         let mut current_line_all_mono = true;
         // Modified by DocTwill: whether it is a running head, a running foot
         // or a page number, by a tag of the file or by the guess of the
         // header pass.
         let mut current_line_aside = true;
-        // Modified by DocTwill: whether it is a note behind its number.
-        let mut current_line_note = false;
 
         // Strip markdown emphasis markers (**bold**, *italic*) from a line.
         // Used when emitting heading lines, where the `#` prefix already
@@ -1602,8 +1602,6 @@ impl MarkdownOutputConverter {
                 || footnote_plan.definition_spans.contains(&i)
         };
         let places = paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
-        let programs = super::programs::programs(&sorted, &places);
-        let of_program = |idx: usize| programs.get(idx).is_some_and(|program| *program);
         let loose = super::tagged::loose_blanks(&sorted, |at| marks.at(&sorted, at).is_some());
         let mut turn = Turn::Open;
         let mut alike = false;
@@ -1980,7 +1978,7 @@ impl MarkdownOutputConverter {
                                 &mut result,
                                 current_line.trim(),
                                 current_line_all_mono,
-                                standing(current_line_aside, current_line_note),
+                                current_line_aside,
                             );
                             current_line.clear();
                         }
@@ -2342,9 +2340,7 @@ impl MarkdownOutputConverter {
                     && !is_bullet
                     && !span_is_ordered
                     && levels.beside(&sorted, idx);
-                // Modified by DocTwill: a program ends its lines where they are printed.
-                let coded = !same_line && current_line_all_mono && of_program(idx);
-                let parts = soft_break || list_item_changed || section || entry || coded;
+                let parts = soft_break || list_item_changed || section || entry;
                 // The lines of a title are one, also where a blank stands between them.
                 let ends = column_gap || parts && !(within && current_heading_level == title);
                 if waits {
@@ -2354,16 +2350,12 @@ impl MarkdownOutputConverter {
                     if !current_line.is_empty() {
                         if let Some(level) = current_heading_level {
                             push_title(&mut result, &current_line, level);
-                            // Modified by DocTwill: only what stands on its line can be a value of a title.
-                            if same_line && result.ends_with("\n\n") {
-                                result.insert(result.len() - 2, super::BESIDE_SENTINEL);
-                            }
                         } else {
                             push_plain_paragraph(
                                 &mut result,
                                 current_line.trim(),
                                 current_line_all_mono,
-                                standing(current_line_aside, current_line_note),
+                                current_line_aside,
                             );
                         }
                         current_line.clear();
@@ -2501,8 +2493,11 @@ impl MarkdownOutputConverter {
                 continue;
             }
 
-            // Apply the char_widths-boundary split, as `push_span_text` does
-            // in the text extractor.
+            // Apply column-spanning-decimal / char_widths-boundary split
+            // (issue 487 nougat_018).  Mirrors `push_span_text` in the text
+            // extractor so sailing-score cells like "1.10" (sparse cw,
+            // really `1` + `10` in adjacent columns) split into two tokens
+            // for markdown output too.
             let mut text_str = String::new();
             crate::document::PdfDocument::push_span_text(&mut text_str, &span.span);
             // Modified by DocTwill: the star of a note is no mark of emphasis, and no more is one between two
@@ -2759,20 +2754,9 @@ impl MarkdownOutputConverter {
             {
                 current_line_all_mono = true;
                 current_line_aside = true;
-                current_line_note = false;
-            }
-            // Modified by DocTwill: a short note is no value of the text that ends above it.
-            let number = lists::bare(&current_line).trim().trim_matches('*');
-            if !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()) {
-                // Before a text that stands apart from its number is a blank of its own.
-                let mut before = sorted[..idx].iter().rev().take(4);
-                let number = before.find(|run| !run.span.text.trim().is_empty());
-                current_line_note |=
-                    number.is_some_and(|number| super::numbers_a_note(&number.span, &span.span));
             }
             if span.span.text.chars().any(|c| !c.is_whitespace()) {
-                // Modified by DocTwill: a text can be set in typewriter letters, too.
-                current_line_all_mono &= of_program(idx);
+                current_line_all_mono &= span.span.is_monospace;
                 current_line_aside &= matches!(
                     span.span.artifact_type,
                     Some(crate::extractors::text::ArtifactType::Pagination(_))
@@ -2834,6 +2818,9 @@ impl MarkdownOutputConverter {
                     if !result.ends_with(' ') && !result.ends_with('\n') {
                         result.push(' ');
                     }
+                    // Apply column-spanning-decimal / char_widths-boundary
+                    // split (issue 487 nougat_018): orphan score spans
+                    // emitted as "25.10" with sparse cw split into "25 10".
                     let mut processed = String::new();
                     crate::document::PdfDocument::push_span_text(&mut processed, &orphan.span);
                     result.push_str(&processed);
@@ -2854,7 +2841,7 @@ impl MarkdownOutputConverter {
                             &mut result,
                             current_line.trim(),
                             current_line_all_mono,
-                            standing(current_line_aside, current_line_note),
+                            current_line_aside,
                         );
                     }
                     current_line.clear();
@@ -2876,8 +2863,7 @@ impl MarkdownOutputConverter {
                 result.push(MONO_SENTINEL);
                 result.push('\n');
             } else {
-                let sign = standing(current_line_aside, current_line_note);
-                push_line_sign(&mut result, current_line.trim(), sign);
+                push_aside_sign(&mut result, current_line.trim(), current_line_aside);
                 result.push_str(&super::no_title(current_line.trim()));
                 result.push('\n');
             }
@@ -2904,13 +2890,8 @@ impl MarkdownOutputConverter {
         // Merge key-value pairs that were split across lines due to column-based
         // reading order (e.g. "Grand Total\n$750.00" → "Grand Total $750.00").
         final_result = super::merge_key_value_pairs(&final_result);
-        for sign in [super::ASIDE_SENTINEL, super::NOTE_SENTINEL] {
-            if final_result.contains(sign) {
-                final_result = final_result.replace(sign, "");
-            }
-        }
-        if final_result.contains(super::BESIDE_SENTINEL) {
-            final_result = final_result.replace(super::BESIDE_SENTINEL, "");
+        if final_result.contains(super::ASIDE_SENTINEL) {
+            final_result = final_result.replace(super::ASIDE_SENTINEL, "");
         }
         if final_result.contains(super::STAR_SENTINEL) {
             final_result = final_result.replace(super::STAR_SENTINEL, "*");
@@ -3251,36 +3232,14 @@ fn in_text(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
             if apart(&sorted[at].span, run, step) > SENTENCE_REACH {
                 return false;
             }
-            if has_word(&run.text) {
+            let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 1;
+            if run.text.split_whitespace().any(word) {
                 return true;
             }
             at = next;
         }
         false
     })
-}
-
-/// Whether the tags put a sign of money, its number in run `at` and a word into one paragraph, as in the row of a
-/// menu. They stay together then, however wide the gaps between them are.
-fn in_tagged_text(sorted: &[&OrderedTextSpan], idx: usize, at: usize) -> bool {
-    let tag = |run: &OrderedTextSpan| {
-        run.block_id
-            .filter(|_| run.order_info.source == ReadingOrderSource::StructureTree)
-    };
-    let Some(block) = tag(sorted[idx]) else {
-        return false;
-    };
-    let near = idx.saturating_sub(MAX_RUNS_BETWEEN)..(idx + MAX_RUNS_BETWEEN).min(sorted.len());
-    tag(sorted[at]) == Some(block)
-        && sorted[near]
-            .iter()
-            .any(|run| tag(run) == Some(block) && has_word(&run.span.text))
-}
-
-/// Whether a text has a word of two letters and more.
-fn has_word(text: &str) -> bool {
-    let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 1;
-    text.split_whitespace().any(word)
 }
 
 /// A price that touches its sign of money stands closer to it than this.
@@ -3591,10 +3550,7 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
             })
         });
         return number.is_some_and(|at| {
-            text.starts_with('%')
-                || in_text(sorted, idx)
-                || in_tagged_text(sorted, idx, at)
-                || price_alone(sorted, idx, at)
+            text.starts_with('%') || in_text(sorted, idx) || price_alone(sorted, idx, at)
         });
     }
     let of_word = |at: &usize| sorted[*at].span.text.chars().any(char::is_letter_or_digit);
@@ -4011,31 +3967,25 @@ fn words(
 /// Emit a plain (non-heading, non-list) paragraph, wrapping it in
 /// [`MONO_SENTINEL`] markers when it is entirely monospace so the fence pass
 /// can fuse a run of them into one code block.
-fn push_plain_paragraph(result: &mut String, line: &str, mono: bool, sign: Option<char>) {
+fn push_plain_paragraph(result: &mut String, line: &str, mono: bool, aside: bool) {
     if mono && !line.is_empty() {
         result.push(MONO_SENTINEL);
         result.push_str(line);
         result.push(MONO_SENTINEL);
     } else {
-        push_line_sign(result, line, sign);
+        push_aside_sign(result, line, aside);
         result.push_str(&super::no_title(line));
     }
     result.push_str("\n\n");
 }
 
-/// Modified by DocTwill: the sign of a running line of the page, or of a note,
-/// for [`super::merge_key_value_pairs`]. Neither a page number nor a note is a
-/// value of the text that ends above it.
-fn standing(aside: bool, note: bool) -> Option<char> {
-    match (aside, note) {
-        (true, _) => Some(super::ASIDE_SENTINEL),
-        (_, true) => Some(super::NOTE_SENTINEL),
-        _ => None,
+/// Modified by DocTwill: mark a running line of the page for
+/// [`super::merge_key_value_pairs`]. A page number is no value of the text
+/// that ends above it.
+fn push_aside_sign(result: &mut String, line: &str, aside: bool) {
+    if aside && !line.is_empty() {
+        result.push(super::ASIDE_SENTINEL);
     }
-}
-
-fn push_line_sign(result: &mut String, line: &str, sign: Option<char>) {
-    result.extend(sign.filter(|_| !line.is_empty()));
 }
 
 /// Fuse consecutive monospace paragraphs (each flagged with [`MONO_SENTINEL`])

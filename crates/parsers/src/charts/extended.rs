@@ -1,10 +1,10 @@
 //! Chart types added in Office 2016, which keep their data apart from the series.
 use super::{Cells, Formats, List, MAX_LEVELS, MAX_SERIES, Plan, Series};
 use super::{child, children, points, words};
-use crate::tree::Node;
 use crate::visibility::flagged;
 use doctwill_core::Result;
 use ooxml_numfmt::DateSystem;
+use roxmltree::Node;
 use std::collections::HashMap;
 
 fn kind(series: Node<'_, '_>) -> Option<&'static str> {

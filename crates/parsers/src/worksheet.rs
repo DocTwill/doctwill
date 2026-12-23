@@ -37,10 +37,6 @@ pub struct Worksheet<R: Read> {
     in_sheet: bool,
     depth: usize,
     root: bool,
-    /// Whether the row that has begun is hidden. The one before it was given out first.
-    begun: Option<bool>,
-    /// How many cells the file states again further on, where they count.
-    pub again: usize,
     pub notes: Vec<Note>,
     /// The styles whose text goes on over the blank cells after it, and how many such texts are told.
     centered: HashSet<String>,
@@ -110,8 +106,6 @@ impl<R: Read> Worksheet<R> {
             in_sheet: false,
             depth: 0,
             root: false,
-            begun: None,
-            again: 0,
             notes: Vec::new(),
             centered: HashSet::new(),
             most: 0,
@@ -128,37 +122,9 @@ impl<R: Read> Worksheet<R> {
         self.xml.get_mut().get_mut()
     }
 
-    /// A row with all of its cells from left to right. Of those at one place the last one counts, but an
-    /// empty one takes the place of no other.
-    fn whole(
-        &mut self,
-        mut cells: Vec<RawCell>,
-        hidden: bool,
-        mut centered: Vec<(u32, bool)>,
-    ) -> RawRow {
-        if !cells.is_sorted_by(|a, b| a.0 < b.0) {
-            let full = |cell: &RawCell| cell.3.is_some() || cell.4.is_some();
-            let all = cells.iter().filter(|cell| full(cell)).count();
-            cells.reverse();
-            cells.sort_by_key(|cell| (cell.0, !full(cell)));
-            cells.dedup_by_key(|cell| cell.0);
-            self.again += all - cells.iter().filter(|cell| full(cell)).count();
-        }
-        if centered.len() > 1 {
-            centered.sort_unstable();
-            let found = across(self.number, centered);
-            let room = self.most.saturating_sub(self.across.len());
-            self.across.extend(found.into_iter().take(room));
-        }
-        (self.number, hidden, cells)
-    }
-
     pub fn next_row(&mut self) -> Result<Option<RawRow>> {
-        let begun = self.begun.take();
-        let mut hidden = begun.unwrap_or(false);
-        let mut row = begun.map(|_| Vec::new());
-        // Whether the element of the row has ended. The next one goes on with it if it has the same number.
-        let mut ended = false;
+        let mut row = None;
+        let mut hidden = false;
         let mut last = 0u32;
         let mut current: Option<RawCell> = None;
         let mut centered = Vec::new();
@@ -191,7 +157,7 @@ impl<R: Read> Worksheet<R> {
                     match tag.local_name().as_ref() {
                         "sheetData" => self.in_sheet = true,
                         "row" if self.in_sheet => {
-                            if row.is_some() && !ended {
+                            if row.is_some() {
                                 return Err(invalid("nested rows"));
                             }
                             let n = attr(&tag, "r")?
@@ -199,27 +165,14 @@ impl<R: Read> Worksheet<R> {
                                 .transpose()
                                 .map_err(invalid)?
                                 .unwrap_or(self.number + 1);
-                            let goes_on = n == self.number && row.is_some();
-                            if n <= self.number && !goes_on || n > 1048576 {
+                            if n <= self.number || n > 1048576 {
                                 return Err(invalid("invalid worksheet row number"));
                             }
-                            let closed = crate::visibility::Line::of(&tag)?.closed;
-                            if goes_on {
-                                // Some files write an element for each cell of a row.
-                                hidden |= closed;
-                                ended = false;
-                            } else if let Some(cells) = row.take() {
-                                let found = self.whole(cells, hidden, centered);
-                                self.number = n;
-                                self.begun = Some(closed);
-                                return Ok(Some(found));
-                            } else {
-                                self.number = n;
-                                hidden = closed;
-                                row = Some(Vec::new());
-                            }
+                            self.number = n;
+                            row = Some(Vec::new());
+                            hidden = crate::visibility::Line::of(&tag)?.closed;
                         }
-                        "c" if row.is_some() && !ended => {
+                        "c" if row.is_some() => {
                             if current.is_some() {
                                 return Err(invalid("nested cells"));
                             }
@@ -257,8 +210,7 @@ impl<R: Read> Worksheet<R> {
                                 marked |= script.is_some();
                             }
                         }
-                        name
-                        @ ("mergeCell" | "hyperlink" | "col" | "sheetFormatPr" | "drawing")
+                        name @ ("mergeCell" | "hyperlink" | "col" | "drawing")
                             if !self.in_sheet =>
                         {
                             let mut attrs = HashMap::new();
@@ -322,13 +274,23 @@ impl<R: Read> Worksheet<R> {
                                 }
                             }
                         }
-                        "row" if row.is_some() => ended = true,
-                        "sheetData" => {
-                            self.in_sheet = false;
-                            if let Some(cells) = row.take() {
-                                return Ok(Some(self.whole(cells, hidden, centered)));
+                        "row" if row.is_some() => {
+                            let mut cells = row.take().unwrap();
+                            if !cells.is_sorted_by_key(|x| x.0) {
+                                cells.sort_unstable_by_key(|x| x.0);
                             }
+                            if cells.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                                return Err(invalid("duplicate cell"));
+                            }
+                            if centered.len() > 1 {
+                                centered.sort_unstable();
+                                let found = across(self.number, centered);
+                                let room = self.most.saturating_sub(self.across.len());
+                                self.across.extend(found.into_iter().take(room));
+                            }
+                            return Ok(Some((self.number, hidden, cells)));
                         }
+                        "sheetData" => self.in_sheet = false,
                         _ => (),
                     }
                 }
@@ -381,59 +343,5 @@ mod tests {
         assert_eq!(read(&["1"], 3), all[..3]);
         assert_eq!(read(&["2"], 9), [(2, 1, 2)]);
         assert_eq!(read(&[], 9), []);
-    }
-
-    #[test]
-    fn elements_with_the_same_number_are_one_row() {
-        let read = |rows: &str| {
-            let xml = format!("<worksheet><row/><sheetData>{rows}</sheetData></worksheet>");
-            let mut sheet = Worksheet::new(xml.as_bytes(), 4, 99);
-            let mut found = Vec::new();
-            while let Some((row, hidden, cells)) = sheet.next_row()? {
-                let cells = cells.into_iter().map(|cell| (cell.0, cell.3.unwrap()));
-                found.push((row, hidden, cells.collect::<Vec<_>>()));
-            }
-            Ok::<_, Error>((found, sheet.again))
-        };
-        let cell = |place: &str, value: u32| format!(r#"<c r="{place}"><v>{value}</v></c>"#);
-        let row = |n: u32, cells: &str| format!(r#"<row r="{n}">{cells}</row>"#);
-        let one = |n, place, value| row(n, &cell(place, value));
-        let text = |cells: &[(u32, u32)]| -> Vec<_> {
-            cells.iter().map(|&(c, v)| (c, v.to_string())).collect()
-        };
-        // Each cell in an element of its own, one of them stated again, and one row hidden in its last one
-        let rows = [
-            one(2, "B2", 5),
-            one(2, "A2", 1),
-            one(2, "B2", 7),
-            one(4, "A4", 3),
-        ]
-        .concat();
-        let rows = rows + r#"<row r="4" hidden="1"/><row><c><v>9</v></c><c><v>8</v></c></row>"#;
-        let all = vec![
-            (2, false, text(&[(1, 1), (2, 7)])),
-            (4, true, text(&[(1, 3)])),
-            (5, false, text(&[(1, 9), (2, 8)])),
-        ];
-        assert_eq!(read(&rows).unwrap(), (all, 1));
-        assert_eq!(read("").unwrap(), (vec![], 0));
-        assert_eq!(read(&one(1, "A1", 1)).unwrap().0.len(), 1);
-        // An empty cell takes the place of no other one.
-        let empty = row(2, r#"<c r="A2" s="4"/>"#);
-        for rows in [one(2, "A2", 5) + &empty, empty.clone() + &one(2, "A2", 5)] {
-            assert_eq!(read(&rows).unwrap(), (vec![(2, false, text(&[(1, 5)]))], 0));
-        }
-        // A cell without a place stands behind the last one.
-        let rows = one(1, "B1", 1) + r#"<row r="1"><c><v>2</v></c></row>"#;
-        assert_eq!(
-            read(&rows).unwrap().0,
-            [(1, false, text(&[(2, 1), (3, 2)]))]
-        );
-        // Rows do not go back, and all elements of one row together have a limit.
-        assert!(read(&(one(3, "A3", 1) + &one(2, "A2", 1))).is_err());
-        assert!(read(&row(0, "")).is_err());
-        assert!(read(&one(1, "A1", 1).repeat(4)).is_ok());
-        let many = read(&one(1, "A1", 1).repeat(5));
-        assert!(matches!(many, Err(Error::Limit("max_columns", 4))));
     }
 }

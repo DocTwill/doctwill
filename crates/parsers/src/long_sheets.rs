@@ -9,7 +9,7 @@
 //! nothing, so all its rows are left out.
 use super::{
     bands::MAX_ROWS,
-    office::{encoding::needs_conversion, held, names::relationship},
+    office::{encoding::needs_conversion, names::relationship},
     sheet_media::links,
     visibility::{Line, Raw, away, local, merged},
 };
@@ -79,20 +79,16 @@ pub(super) fn shorten<R: Read + Seek>(
     limits: &Limits,
 ) -> Result<Option<Vec<u8>>> {
     let sheets = sheets(zip)?;
-    let (mut others, mut pictures, mut sizes) = (0u64, 0u64, HashMap::new());
+    let (mut others, mut sizes) = (0u64, HashMap::new());
     for i in 0..zip.len() {
         let part = zip.by_index_data(i).map_err(invalid)?;
         let name = part.name_raw();
         match sheets.iter().find(|(sheet, _)| sheet.as_bytes() == name) {
             Some((sheet, _)) => _ = sizes.insert(sheet.as_str(), part.size()),
             None if unread(name) => (),
-            None if held::picture(name).is_some() => {
-                pictures = pictures.saturating_add(part.size());
-            }
             None => others = others.saturating_add(part.size()),
         }
     }
-    let others = others.saturating_add(held::counted(pictures, limits));
     // Takes the place of a sheet that tells nothing.
     let empty = format!(
         "<worksheet><sheetData><?{} 1?></sheetData></worksheet>",

@@ -3,7 +3,6 @@
 use super::{
     Element, Signs, Styles, attr, complete, family, heavy, is_drawing, is_foot, points, tag, worded,
 };
-use crate::tree::NodeId;
 use crate::{
     office::letters::wide,
     pdf_evidence::right_to_left,
@@ -11,6 +10,7 @@ use crate::{
     slide_order::{self, Letters, Node, Order, Side, Thing, beside, share},
     slide_titles::{self, Hand, Line},
 };
+use roxmltree::NodeId;
 use std::collections::HashMap;
 
 /// How deep groups may stand in one another. What stands deeper keeps the order of the file.
@@ -202,7 +202,6 @@ impl<'a> Scene<'a> {
                 id: part.shape.id().get(),
                 share: part.frame.map_or(0.0, |frame| share(frame, self.size)),
                 file: file.map(|href| (crc32fast::hash(href.as_bytes()), href.len() as u64)),
-                dark: false,
             }
         });
         pictures.collect()
@@ -223,14 +222,7 @@ impl<'a> Scene<'a> {
             .map(|(at, part)| self.thing(styles, part, title == Some(at)))
             .collect();
         let side = self.side(styles);
-        slide_order::order(
-            &self.nodes(),
-            self.size,
-            side,
-            &[],
-            |at| things[at],
-            |_| None,
-        )
+        slide_order::order(&self.nodes(), self.size, side, |at| things[at], |_| None)
     }
 
     /// What a part is for the order of reading, if it says or shows something on the slide.
@@ -323,7 +315,7 @@ impl<'a> Scene<'a> {
                 lines: std::mem::take(&mut text.lines),
                 seen,
                 level: !part.turned,
-                body: attr(part.node, "class") == Some("outline"),
+                listed: attr(part.node, "class") == Some("outline"),
             });
             from.push((at, text));
         }
@@ -343,43 +335,24 @@ impl<'a> Scene<'a> {
     }
 }
 
-/// The style and the level of the list that something stands in.
-type List<'a> = (Option<&'a str>, usize);
-
 /// The lines of a text.
 fn read<'a>(styles: &Styles<'a>, part: &Part<'a>) -> Read {
     let room = part.frame.map_or(1.0, |[left, _, right, _]| right - left);
     let room = (room - FREE).max(1.0);
     let base = styles.drawn(part.shape);
     let mut text = Read::default();
-    let mut open: Vec<(_, Option<List>)> = vec![(part.shape, None)];
-    while let Some((node, list)) = open.pop() {
+    let mut open = vec![(part.shape, false)];
+    while let Some((node, listed)) = open.pop() {
         if styles.gone(node) || matches!(tag(node), "table" | "annotation") {
             continue;
         }
         if matches!(tag(node), "p" | "h") {
-            let header = node.parent().is_some_and(|over| tag(over) == "list-header");
-            let marked = |(style, level)| !header && styles.lists.marked(style, level);
-            paragraph(
-                styles,
-                node,
-                base,
-                room,
-                list.is_some_and(marked),
-                &mut text,
-            );
+            paragraph(styles, node, base, room, listed, &mut text);
             continue;
         }
-        let list = match tag(node) {
-            "list" => {
-                let own = attr(node, "style-name");
-                let (outer, level) = list.map_or((None, 0), |(outer, level)| (outer, level + 1));
-                Some((own.or(outer), level))
-            }
-            _ => list,
-        };
+        let listed = listed || tag(node) == "list";
         let inner = node.children().rev().filter(|n| n.is_element());
-        open.extend(inner.map(|n| (n, list)));
+        open.extend(inner.map(|n| (n, listed)));
     }
     text
 }

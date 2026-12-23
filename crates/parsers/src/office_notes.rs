@@ -13,11 +13,7 @@
 use super::numbering::{is_on, number, setting};
 use super::package::Edits;
 use super::xml::Tags;
-use crate::{
-    media_files::names,
-    symbol_fonts::{Font, drawn, is_code},
-};
-use memchr::memmem;
+use crate::symbol_fonts::{Font, drawn, is_code};
 use office_oxide::{
     DocumentIR,
     docx::{
@@ -192,8 +188,11 @@ fn sign(tag: &BytesStart<'_>) -> Option<String> {
 
 /// Whether `marks` has something to find in a document part.
 pub(super) fn any(xml: &str) -> bool {
-    names(xml, &["noteReference"])
-        || names(xml, &["commentReference"]) && names(xml, &[":del ", ":del>", "moveFrom"])
+    xml.contains("noteReference")
+        || xml.contains("commentReference")
+            && [":del ", ":del>", "moveFrom"]
+                .iter()
+                .any(|tag| xml.contains(tag))
 }
 
 fn found(xml: &str, settings: &str, extra_deleted: &Ids) -> Option<(Marks, Edits)> {
@@ -369,7 +368,7 @@ fn identity(tag: &BytesStart<'_>) -> u32 {
 pub(super) fn refer(xml: &str, ids: &mut Ids) {
     for (kind, ids) in KINDS.iter().zip(ids) {
         let tag = format!("<w:{kind}Reference");
-        for at in memmem::find_iter(xml.as_bytes(), tag.as_bytes()) {
+        for at in memchr::memmem::find_iter(xml.as_bytes(), tag.as_bytes()) {
             if let Ok(Event::Start(tag) | Event::Empty(tag)) =
                 Tags::new(&xml[at..], false).read_event()
             {
@@ -385,10 +384,10 @@ pub(super) fn refer(xml: &str, ids: &mut Ids) {
 pub(super) fn comment_marks(xml: &str) -> Edits {
     const HIDE: &str = "<w:vanish";
     let mut edits = Edits::new();
-    if !names(xml, &[HIDE]) {
+    if !xml.contains(HIDE) {
         return edits;
     }
-    for at in memmem::find_iter(xml.as_bytes(), "<w:commentReference") {
+    for (at, _) in xml.match_indices("<w:commentReference") {
         // The properties of a run are short.
         let from = (at.saturating_sub(4096)..at).find(|&i| xml.is_char_boundary(i));
         let head = &xml[from.unwrap_or(at)..at];

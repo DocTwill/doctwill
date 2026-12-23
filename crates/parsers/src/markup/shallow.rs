@@ -39,7 +39,7 @@ struct Open<'a> {
     hidden: bool,
 }
 
-pub(super) fn block(tag: &str) -> bool {
+fn block(tag: &str) -> bool {
     matches!(tag, "div" | "p" | "li" | "table" | "td" | "th" | "tr") || elements::block(tag)
 }
 

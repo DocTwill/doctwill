@@ -190,26 +190,18 @@ fn base64(raw: &[u8], text: bool, charset: Option<&str>, cut: &mut bool) -> Vec<
     let mut data = Vec::with_capacity(raw.len());
     let mut padding = 0;
     let mut bad = None;
-    'lines: for line in lines(raw) {
-        // Most lines hold nothing but the signs of the alphabet.
-        let signs = without_break(line);
-        if padding == 0 && signs.iter().fold(true, |all, byte| all & symbol(*byte)) {
-            data.extend_from_slice(signs);
-            continue;
-        }
-        for &byte in line {
-            match byte {
-                b' ' | b'\r' | b'\n' | b'\t' => {}
-                b'=' if padding < 2 => padding += 1,
-                _ if padding != 0 => {
-                    *cut = true;
-                    break 'lines;
-                }
-                _ if symbol(byte) => data.push(byte),
-                _ => {
-                    *cut = true;
-                    bad.get_or_insert(data.len());
-                }
+    for &byte in raw {
+        match byte {
+            b' ' | b'\r' | b'\n' | b'\t' => {}
+            b'=' if padding < 2 => padding += 1,
+            _ if padding != 0 => {
+                *cut = true;
+                break;
+            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => data.push(byte),
+            _ => {
+                *cut = true;
+                bad.get_or_insert(data.len());
             }
         }
     }
@@ -237,14 +229,6 @@ fn base64(raw: &[u8], text: bool, charset: Option<&str>, cut: &mut bool) -> Vec<
         }
     }
     decoded
-}
-
-/// The letters, the digits, `+` and `/`.
-fn symbol(byte: u8) -> bool {
-    ((byte | 0x20).wrapping_sub(b'a') < 26)
-        | (byte.wrapping_sub(b'0') < 10)
-        | (byte == b'+')
-        | (byte == b'/')
 }
 
 /// RFC 2045 §6.7. An equals sign starts a hex pair or a soft break,
@@ -301,7 +285,7 @@ fn split<'a>(
     }
     let mut start = None;
     let mut at = 0;
-    for line in lines(body) {
+    for line in body.split_inclusive(|&b| b == b'\n') {
         let before = at;
         at += line.len();
         let Some(rest) = line
@@ -334,87 +318,9 @@ fn split<'a>(
     Ok(false)
 }
 
-/// The lines of some bytes, each with its line feed.
-fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut rest = bytes;
-    std::iter::from_fn(move || {
-        let end = memchr::memchr(b'\n', rest).map_or(rest.len(), |at| at + 1);
-        let (line, after) = rest.split_at(end);
-        rest = after;
-        (!line.is_empty()).then_some(line)
-    })
-}
-
 fn without_break(bytes: &[u8]) -> &[u8] {
     bytes
         .strip_suffix(b"\r\n")
         .or_else(|| bytes.strip_suffix(b"\n"))
         .unwrap_or(bytes)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The signs of a part one by one: those of the alphabet, how much padding ends them, whether
-    /// something is wrong, and how many stand before the first sign that is none.
-    fn slowly(raw: &[u8]) -> (Vec<u8>, usize, bool, Option<usize>) {
-        let (mut data, mut padding, mut wrong, mut bad) = (vec![], 0, false, None);
-        for &byte in raw {
-            match byte {
-                b' ' | b'\r' | b'\n' | b'\t' => {}
-                b'=' if padding < 2 => padding += 1,
-                _ if padding != 0 => return (data, padding, true, bad),
-                b'+' | b'/' => data.push(byte),
-                _ if byte.is_ascii_alphanumeric() => data.push(byte),
-                _ => {
-                    wrong = true;
-                    bad.get_or_insert(data.len());
-                }
-            }
-        }
-        (data, padding, wrong, bad)
-    }
-
-    #[test]
-    fn whole_lines_of_base64_are_read_as_their_signs_are() {
-        for byte in 0..=u8::MAX {
-            let known = byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/');
-            assert_eq!(symbol(byte), known, "{byte}");
-        }
-        let signs = b"QUJDabc019+/QUJDabc019+/QUJDabc019+/\n\r\n \t==-\xe9";
-        let (mut seed, mut whole) = (11_u32, 0);
-        for _ in 0..40_000 {
-            let mut next = |below: usize| {
-                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                (seed >> 16) as usize % below
-            };
-            // Most of these are right for a while.
-            let length = next(40);
-            let known = if next(3) == 0 { signs.len() } else { 38 };
-            let raw: Vec<u8> = (0..length).map(|_| signs[next(known)]).collect();
-            let (data, padding, wrong, bad) = slowly(&raw);
-            let wrong = wrong || !(data.len() + padding).is_multiple_of(4);
-            // Without a text the bytes stay as they are decoded.
-            for text in [false, true] {
-                let mut cut = false;
-                let decoded = base64(&raw, text, Some("latin1"), &mut cut);
-                assert_eq!(cut, wrong, "{raw:?}");
-                if !text || bad.is_none() {
-                    assert_eq!(decoded, base64_decode(&data).unwrap_or_default(), "{raw:?}");
-                }
-            }
-            whole += usize::from(!wrong && data.len() > 8);
-        }
-        assert!(whole > 2_000, "{whole}");
-    }
-
-    #[test]
-    fn lines_keep_their_ends() {
-        for text in ["", "\n", "a", "a\n", "a\n\nb", "\n\n", "a\r\nb\r\n", "a\nb"] {
-            let read: Vec<&[u8]> = lines(text.as_bytes()).collect();
-            let wanted: Vec<&[u8]> = text.as_bytes().split_inclusive(|b| *b == b'\n').collect();
-            assert_eq!(read, wanted, "{text:?}");
-        }
-    }
 }

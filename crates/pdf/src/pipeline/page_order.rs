@@ -97,7 +97,7 @@ fn order_body(
     // Tier 2 only activates behind the conservative multi-column +
     // order-divergence gate in `page_article_bead_rects` — which is provably a
     // no-op on single-column / geometric-order threads.
-    let mut context = build_context(doc, page_index, &spans);
+    let mut context = build_context(doc, page_index);
     if !context.has_structure_tree {
         if let Some(beads) = page_article_bead_rects(doc, page_index, &spans) {
             context = context.with_bead_rects(beads);
@@ -319,11 +319,7 @@ fn page_article_bead_rects(
 ///
 /// Best-effort: any errors reading structure metadata produce a context
 /// without MCID order, which means the pipeline takes the geometric path.
-pub(crate) fn build_context(
-    doc: &PdfDocument,
-    page_index: usize,
-    spans: &[crate::layout::TextSpan],
-) -> ReadingOrderContext {
+pub(crate) fn build_context(doc: &PdfDocument, page_index: usize) -> ReadingOrderContext {
     let media_box = doc
         .get_page_media_box(page_index)
         .unwrap_or((0.0, 0.0, 612.0, 792.0));
@@ -341,7 +337,7 @@ pub(crate) fn build_context(
     // a /StructTreeRoot, and /MarkInfo /Suspects is not true. This accepts
     // PDF-1.4 catalog-only tagged files that the old `!marked` early-return
     // wrongly skipped, and rejects suspect trees.
-    let Some(tree) = doc.struct_tree_of_page(page_index, spans, false) else {
+    let Some(tree) = doc.struct_tree_trustworthy() else {
         return ctx;
     };
 

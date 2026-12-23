@@ -4,8 +4,8 @@
 use super::{PyDocument, Stream, deck::Package, exception, options, workbook};
 use bytes::Bytes;
 use doctwill::{
-    Batch, BatchInput, BatchItem, Beside, Document, Error, Format, Inputs, Loader, Result,
-    is_workbook, label, reading, route, workbook::Workbook,
+    Batch, BatchInput, BatchItem, Beside, Document, Error, Format, Inputs, Loader, Result, label,
+    reading, route, workbook::Workbook,
 };
 use pyo3::{exceptions::PyStopIteration, prelude::*, pybacked::PyBackedBytes, types::PyList};
 use std::path::{Path, PathBuf};
@@ -101,7 +101,7 @@ impl Parsed {
             );
         }
         let mut loader = loader.clone();
-        let is_book = is_workbook(routed.format);
+        let is_book = matches!(routed.format, Format::Xlsx | Format::Xlsm);
         loader.options.include_formulas = true;
         loader.options.include_workflows = is_book || routed.format == Format::Xls;
         // Stored model rows are flat, and each passage already retains

@@ -10,7 +10,7 @@
 //!
 //! Who has no `≤` to type underlines a `<`, and so for `≥`.
 use super::{
-    records::{Piece, Props, Runs, Text, pages, part, properties, take, word},
+    records::{Piece, Props, Runs, Text, pages, part, take, word},
     texts,
 };
 use crate::symbol_fonts::{Font, exists, is_limit, unlisted};
@@ -87,7 +87,7 @@ impl Symbols {
         if !named && angles(doc, &text).next().is_none() {
             return None;
         }
-        let mut runs = Runs::read(doc, index, &[], false, properties)?.0;
+        let mut runs = Runs::read(doc, index, &[], false)?.0;
         let mut letters = limits(doc, &text, &runs);
         runs.retain(|(_, _, run)| run.symbol.is_some() || run.font.and_then(listed).is_some());
         let mut free = free(doc, &text)?;

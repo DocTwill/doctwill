@@ -4,7 +4,7 @@
 //! often than headings. They become paragraphs again, unless the file itself says that they are
 //! headings, and `looks` tells which of them are by all that the page shows. Of files before Word
 //! 97 that reader knows no styles. The headings that they state are made here.
-use super::{super::unstyled, Slots, heads::Looks, records::Props};
+use super::{super::unstyled, Slots, records::Props};
 use office_oxide::{
     DocumentIR,
     ir::{Element, Paragraph, ParagraphAlignment, inline_to_text},
@@ -17,9 +17,7 @@ pub(super) struct Said {
     /// The level of a heading. The title of the document has the first one.
     level: Option<u8>,
     caption: bool,
-    style: Option<u16>,
     centred: bool,
-    mark: u32,
     /// It is the first line of its paragraph.
     first: bool,
 }
@@ -30,23 +28,15 @@ impl Said {
         Self {
             level: level.map(|level| level + 1).or(props.title.then_some(1)),
             caption: props.caption,
-            style: props.style,
             centred: props.place == Some(1),
-            mark: props.mark,
             first,
         }
     }
 }
 
 /// Make paragraphs of the guesses. `said` tells what the file says about each paragraph of the body
-/// with text, and `unread` that the shared reader knows nothing of it. Paragraphs that do not look as
-/// their style says get the name of their own look.
-pub(super) fn correct(
-    ir: &mut DocumentIR,
-    unread: bool,
-    looks: &Looks,
-    said: impl FnOnce() -> Option<Vec<Said>>,
-) {
+/// with text, and `unread` that the shared reader knows nothing of it.
+pub(super) fn correct(ir: &mut DocumentIR, unread: bool, said: impl FnOnce() -> Option<Vec<Said>>) {
     let mut doubts = Vec::new();
     for (s, section) in ir.sections.iter().enumerate() {
         let mut opens = true;
@@ -67,7 +57,7 @@ pub(super) fn correct(
             opens &= matches!(element, Element::TextBox(_) | Element::Image(_));
         }
     }
-    if doubts.is_empty() && !looks.differ() {
+    if doubts.is_empty() {
         return;
     }
     let mut said = said().unwrap_or_default();
@@ -109,32 +99,8 @@ pub(super) fn correct(
         if let Some(level) = said.level {
             unstyled::raise(element, level);
         } else if let Element::Paragraph(paragraph) = element {
-            let name = said
-                .style
-                .and_then(|style| looks.names.get(&style))
-                .cloned();
-            let name = name.filter(|name| !name.is_empty());
-            paragraph.style = if said.caption {
-                Some("Caption".into())
-            } else {
-                name
-            };
+            paragraph.style = said.caption.then(|| "Caption".into());
             paragraph.alignment = said.centred.then_some(ParagraphAlignment::Center);
-        }
-    }
-    if !looks.differ() {
-        return;
-    }
-    let mut slots = Slots::default();
-    for section in &mut ir.sections {
-        slots.visit(&mut section.elements);
-    }
-    for (slot, said) in slots.visible.into_iter().zip(&said) {
-        if let Some(style) = slot.style
-            && let Some((name, own)) = looks.own(said.mark)
-            && style.as_deref().unwrap_or_default() == name
-        {
-            *style = Some(own);
         }
     }
 }

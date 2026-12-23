@@ -155,66 +155,6 @@ def test_cork_evidence_is_local_and_requires_all_pairs(tmp_path, changes, opts):
     assert any("1 glyph " in w for w in doc.warnings)
 
 
-def computer_modern(**accents):
-    """The widths of Computer Modern, and of slots such as xe9 in another half."""
-    letters = "a500 c444 d556 e444 f306 i278 l278 m833 n556 o500 r392 s394 t389 u556 y528 z444"
-    capitals = "A750 E681 L625 N750 O778 S556 U750 Z611 .278 ,278"
-    widths = {ord(item[0]): int(item[1:]) for item in f"{letters} {capitals}".split()}
-    return widths | {int(slot[1:], 16): width for slot, width in accents.items()}
-
-
-@pytest.mark.parametrize(
-    "accents, shown, expected, missing",
-    [
-        # One letter is enough where no other alphabet has a letter of this width.
-        ({"xe9": 444}, b"Aur\xe9lie", "Aurélie", 0),
-        # Without ö nothing speaks against the Vietnamese letter in the slot of í.
-        ({"xed": 278}, b"Sof\xeda", "Sof a", 1),
-        # ü is wider than ö: in the same slots Cyrillic has ь and ц.
-        ({"xe4": 500, "xf6": 500, "xfc": 556}, b"s\xe4en f\xfcr l\xf6sen", "säen für lösen", 0),
-        ({"xf6": 500, "xfc": 556, "xff": 500}, b"f\xfcr s\xf6\xffe", "für söße", 0),
-        ({"xd6": 778, "xf6": 500, "xfc": 556, "x1b": 583}, b"\xd6\x1bne l\xf6sen", "Öffne lösen", 0),
-        # Only Cork has letters with accents below C0.
-        (
-            {"x92": 556, "x9e": 556, "xa2": 444, "xa3": 444, "xb2": 394, "xba": 444},
-            b"\x92ira me\x9eu ra\xa3un \xb2ira \xbaena sre\xa2a",
-            "Šira među račun šira žena sreća",
-            0,
-        ),
-        # Latin-2 has č where Cork has è. ÿ and œ stand where Cork has ß and ff.
-        ({"xe8": 444, "xe9": 444}, b"e\xe8 e\xe9", "e eé", 1),
-        ({"xe9": 444, "xff": 528, "x1b": 722}, b"e\xe9 e\xff\x1b", "eé e", 2),
-        # Cyrillic й is as wide as n, Vietnamese has o there, and б and д are as wide as a.
-        ({"xe9": 556}, b"e\xe9", "e", 1),
-        ({"xe9": 500}, b"e\xe9", "e", 1),
-        ({"xe4": 500, "xe1": 500}, b"e\xe4\xe1", "e", 2),
-        ({"xf6": 500, "xe4": 500}, b"e\xe4\xf6", "e", 2),
-        # Two Cyrillic letters below C0 can have the widths of Latin ones.
-        ({"xa2": 444, "xb2": 394}, b"e\xa2\xb2", "e", 2),
-        # One of the letters contradicts.
-        ({"xe9": 444, "xf6": 510}, b"e\xe9\xf6", "e", 2),
-        # Greek has iota and lambda in the place of i and l.
-        ({"x6c": 528, "xe9": 444}, b"e\xe9", "e", 1),
-    ],
-)
-def test_a_few_letters_with_accents(tmp_path, accents, shown, expected, missing):
-    font, objects = numbered_font(computer_modern(**accents))
-    words = b" 60 0 Td ".join(b"<%s> Tj" % word.hex().encode() for word in shown.split())
-    doc = doctwill.load(page(tmp_path / "accents.pdf", font, words, objects))
-    assert doc.content.split() == expected.split()
-    told = [w for w in doc.warnings if "no Unicode" in w]
-    assert not told if missing == 0 else any(f"{missing} glyph" in w for w in told), doc.warnings
-
-
-@pytest.mark.parametrize("accents, expected", [({"xe9": 444}, "Aurélie"), ({"xe9": 556}, "")])
-def test_a_letter_with_an_accent_proves_a_font_without_a_full_stop(tmp_path, accents, expected):
-    widths = computer_modern(**accents)
-    del widths[ord(".")]
-    font, objects = numbered_font(widths)
-    doc = doctwill.load(page(tmp_path / "foot.pdf", font, b"<%s> Tj" % b"Aur\xe9lie".hex().encode(), objects))
-    assert doc.content.strip() == expected
-
-
 def ot1_widths():
     widths = {n: 510 for n in b'aeinorst,.fcplg1234"\\{|$'}
     widths.update({102: 320, 105: 280, 108: 280, 123: 510, 124: 1020})

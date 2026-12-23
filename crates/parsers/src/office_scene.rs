@@ -14,9 +14,8 @@ use crate::{
     picture_signs::{File, LEAST, Picture},
     pictures,
     sheet_media::links,
-    slide_heads,
     slide_order::{self, Letters, Node, Order, Side, Thing},
-    slide_titles::{self, Line, Text},
+    slide_titles::{self, Text},
     threads::{Table, lock},
 };
 use doctwill_core::{Format, Limits};
@@ -346,16 +345,6 @@ pub(super) struct Look {
     pub order: Option<Order>,
     /// The title, if no placeholder says so, or if it is only the first lines of one.
     pub title: Option<Title>,
-    /// The headings below it.
-    pub heads: Vec<Head>,
-}
-
-/// A heading within a slide.
-pub(super) struct Head {
-    /// Where its lines begin, each a paragraph or a break within one.
-    pub lines: Vec<usize>,
-    /// The same of the line below them in their text, if there is one.
-    pub below: Option<usize>,
 }
 
 /// The title of a slide.
@@ -390,41 +379,6 @@ impl Texts {
         let below = self.all[found].lines.get(lines);
         let cut = below.map(|line| (start + from, start + line.at));
         Some(Title { at, cut })
-    }
-
-    /// The headings below the title, each with its shape and the one that it names.
-    fn heads(
-        &self,
-        shapes: &[Shape],
-        title: Option<Title>,
-        shows: &[[f64; 4]],
-        height: f64,
-    ) -> Vec<slide_heads::Head> {
-        let titled = self.all.iter().zip(&self.from).map(|(text, (at, _))| {
-            let title = title.filter(|title| title.at == *at);
-            match title.map(|title| title.cut) {
-                Some(Some((_, below))) => {
-                    let below = below - shapes[*at].span.start;
-                    text.lines.partition_point(|line| line.at < below)
-                }
-                Some(None) => text.lines.len(),
-                None if shapes[*at].titled() => slide_titles::within(&text.lines),
-                None => 0,
-            }
-        });
-        let titled: Vec<usize> = titled.collect();
-        slide_heads::heads(&self.all, &titled, shows, height)
-    }
-
-    /// Where a heading stands in the markup.
-    fn place(&self, shapes: &[Shape], head: &slide_heads::Head) -> Head {
-        let start = shapes[self.from[head.text].0].span.start;
-        let lines = &self.all[head.text].lines;
-        let place = |line: &Line| start + line.at;
-        Head {
-            lines: lines[head.lines.clone()].iter().map(place).collect(),
-            below: lines.get(head.lines.end).map(place),
-        }
     }
 }
 
@@ -619,7 +573,7 @@ impl<'a> Scene<'a> {
             // Nobody can tell what lies beside a slide of an unknown size, but its shapes have an order.
             let size = reach(&spots);
             let look = (&*spots, &BTreeSet::new(), &Texts::default(), None);
-            let order = self.order(package, xml, shapes, look, &[], size);
+            let order = self.order(package, xml, shapes, look, size);
             return Look {
                 order,
                 ..Look::default()
@@ -642,42 +596,15 @@ impl<'a> Scene<'a> {
                 filled.push(at);
             }
             let file = self.file(package, shape);
-            pictures.push(Picture {
-                id,
-                share,
-                file,
-                dark: false,
-            });
+            pictures.push(Picture { id, share, file });
         }
         if !pictures.is_empty() {
             self.pictures.insert(self.part.clone(), pictures);
         }
         let texts = self.texts(package, xml, shapes, &spots, &gone, size);
-        let holder = |at: usize| shapes[at].titled() && !gone.contains(&at);
-        let title = match (0..shapes.len()).any(holder) {
-            true => None,
-            false => texts.title(shapes, size[1]),
-        };
-        let shows = shapes.iter().zip(&spots).enumerate();
-        let shows = shows.filter_map(|(at, (shape, spot))| {
-            let shows = matches!(shape.kind, Kind::Picture | Kind::Other) && !shape.table;
-            let spot = spot.filter(|spot| shows && !gone.contains(&at) && !spot.beside(size));
-            Some(spot?.sides)
-        });
-        let shows: Vec<[f64; 4]> = shows.collect();
-        let heads = texts.heads(shapes, title, &shows, size[1]);
+        let title = texts.title(shapes, size[1]);
         let look = (&*spots, &gone, &texts, title);
-        let (mut order, heads) = slide_heads::settle(
-            &texts.all,
-            |text| texts.from[text].0,
-            heads,
-            |pairs| {
-                let order = self.order(package, xml, shapes, look, pairs, size);
-                let read = order.as_ref().map(slide_order::flat);
-                let read = read.unwrap_or_else(|| (0..shapes.len()).collect());
-                (order, read)
-            },
-        );
+        let mut order = self.order(package, xml, shapes, look, size);
         let title = title.or_else(|| {
             let read = order.iter().flat_map(Order::values).flatten().copied();
             let shown = |at: &usize| shapes[*at].titled() && !gone.contains(at);
@@ -694,11 +621,10 @@ impl<'a> Scene<'a> {
             filled,
             order,
             title,
-            heads: heads.iter().map(|head| texts.place(shapes, head)).collect(),
         }
     }
 
-    /// The texts that one sees on a slide.
+    /// The texts that one sees on a slide without words in a placeholder for its title.
     fn texts(
         &mut self,
         package: &mut Package<'_>,
@@ -709,6 +635,9 @@ impl<'a> Scene<'a> {
         size: [f64; 2],
     ) -> Texts {
         let mut texts = Texts::default();
+        if (0..shapes.len()).any(|at| shapes[at].titled() && !gone.contains(&at)) {
+            return texts;
+        }
         for (at, (shape, spot)) in shapes.iter().zip(spots).enumerate() {
             let shows = |spot: &Spot| !gone.contains(&at) && !spot.beside(size);
             let Some(spot) = spot.filter(shows) else {
@@ -729,7 +658,7 @@ impl<'a> Scene<'a> {
                 lines: said.lines,
                 seen,
                 level: spot.level() && !said.down,
-                body: shape.holder.is_some(),
+                listed: shape.holder.is_some(),
             });
         }
         texts
@@ -778,7 +707,6 @@ impl<'a> Scene<'a> {
         xml: &str,
         shapes: &[Shape],
         (spots, gone, texts, title): (&[Option<Spot>], &BTreeSet<usize>, &Texts, Option<Title>),
-        heads: &[(usize, usize)],
         size: [f64; 2],
     ) -> Option<Order> {
         let nodes = nodes(shapes);
@@ -802,7 +730,7 @@ impl<'a> Scene<'a> {
             let markup = &xml[shape.span.clone()];
             Some(letters::seen(markup, &usual, spot.sides))
         };
-        slide_order::order(&nodes, size, side, heads, single, letters)
+        slide_order::order(&nodes, size, side, single, letters)
     }
 
     /// The file of the picture in a shape.

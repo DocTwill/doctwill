@@ -529,59 +529,6 @@ def test_an_empty_state_of_a_sheet_and_an_empty_flag_of_a_column_hide_nothing(tm
         assert hidden == ({"sheets": 1} if shows else {"sheets": 2, "columns": 1})
 
 
-@pytest.mark.parametrize("ending", ["xlsx", "xls"])
-@pytest.mark.parametrize("formula", [False, True])
-def test_a_column_without_an_entry_hides_where_the_usual_width_is_none(
-    tmp_path, monkeypatch, ending, formula
-):
-    """Excel gives such a column the usual width of the sheet, and a column without a width does not show."""
-    names = ["Person", "Town", "LEAK-first", "Level", "LEAK-last"]
-    rows = [names, *([f"Person {r}", f"Town {r}", f"LEAK{r}", f"SEEN{r}", 920000 + r] for r in range(1, 6))]
-    f = tmp_path / f"people.{ending}"
-
-    def save(width):
-        if ending == "xlsx":
-            with writer.Workbook(f) as book:
-                sheet = book.add_worksheet("People")
-                sheet.set_column(0, 1, 12)
-                sheet.set_column(3, 3, 12)
-                for at, row in enumerate(rows):
-                    sheet.write_row(at, 0, row)
-                if formula:
-                    sheet.write_formula("A9", "=1+1", None, 2)
-            usual = [("<sheetFormatPr ", f'<sheetFormatPr defaultColWidth="{width}" ')]
-            f.write_bytes(patched(f.read_bytes(), {"xl/worksheets/sheet1.xml": usual}))
-            return
-        xlwt = pytest.importorskip("xlwt")
-        book = xlwt.Workbook()
-        sheet = book.add_sheet("People")
-        for c in (0, 1, 3):
-            sheet.col(c).width = 3000
-        for at, row in enumerate(rows):
-            for c, value in enumerate(row):
-                sheet.write(at, c, value)
-        if formula:
-            sheet.write(8, 0, xlwt.Formula("1+1"))
-        # STANDARDWIDTH stands behind the cells, before the end of the sheet.
-        whole = xlwt.Worksheet.get_biff_data
-        with monkeypatch.context() as patch:
-            usual = struct.pack("<HHH", 0x99, 2, width)
-            patch.setattr(xlwt.Worksheet, "get_biff_data", lambda s: whole(s)[:-4] + usual + whole(s)[-4:])
-            book.save(str(f))
-
-    save(0)
-    assert leaks(f, ["LEAK", "92000"]) == []
-    said = everything(f)
-    for reader in ("load", "ingest", "rows"):
-        assert "Town 5" in said[reader] and "SEEN5" in said[reader], reader
-    assert doctwill.load(f).metadata["hidden_content"] == {"columns": 2}
-    if not (ending == "xls" and formula):
-        assert doctwill.read_workbook(f).sheets[0].hidden_columns == ("C", "E")
-    # Any other width shows.
-    save(9)
-    assert "LEAK5" in doctwill.load(f).content and "hidden_content" not in doctwill.load(f).metadata
-
-
 def test_places_count_from_behind_a_byte_order_mark(tmp_path):
     f = tmp_path / "wages.xlsx"
     changes = [

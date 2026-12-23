@@ -16,14 +16,14 @@ from statistics import mean, median, quantiles
 from compare import ENGINES, HERE, load_inputs
 
 sys.path.insert(0, str(HERE.parent / "realworld"))
-from score import TAGS, TAGS_032, tokens  # noqa: F401 - TAGS_032 for claims/seen.py
+from score import tokens
 from sources import reference
 
 
-def markdown_words(body, tags=TAGS):
+def markdown_words(body):
     # An embedded link target is usually absent from the visible text.
     return tokens(
-        re.sub(r"(?<=\])\((?:https?://|mailto:)[^()\n]{1,4096}\)", " ", body, flags=re.IGNORECASE), True, tags
+        re.sub(r"(?<=\])\((?:https?://|mailto:)[^()\n]{1,4096}\)", " ", body, flags=re.IGNORECASE), True
     )
 
 

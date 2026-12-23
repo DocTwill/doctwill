@@ -706,7 +706,7 @@ mod tests {
 
     fn copy(xml: &str, nodes: usize, bytes: usize) -> Option<String> {
         let copy = shorten(xml.as_bytes(), room(nodes, bytes)).unwrap()?;
-        let used = crate::tree::Document::parse(&copy).unwrap();
+        let used = roxmltree::Document::parse(&copy).unwrap();
         assert!(used.descendants().count() <= nodes && copy.len() <= bytes);
         Some(copy)
     }
@@ -715,7 +715,7 @@ mod tests {
     type Rows = (Vec<String>, Option<(End, bool)>);
 
     fn rows(copy: &str) -> Vec<Rows> {
-        let tree = crate::tree::Document::parse(copy).unwrap();
+        let tree = roxmltree::Document::parse(copy).unwrap();
         let sheets = (tree.descendants()).filter(|n| n.tag_name().name() == "table");
         let words = |sheet: Element<'_>| {
             let rows = (sheet.descendants()).filter(|n| n.tag_name().name() == "table-row");
@@ -746,7 +746,7 @@ mod tests {
         );
         let xml = format!("<?xml version=\"1.0\"?>\n{}\n", body(&sheet));
         let whole = copy(&xml, 1000, 10_000).unwrap();
-        let tree = crate::tree::Document::parse(&whole).unwrap();
+        let tree = roxmltree::Document::parse(&whole).unwrap();
         let nodes = tree.descendants().count();
         assert_eq!(copy(&xml, nodes, whole.len()).as_deref(), Some(&*whole));
         let end = |copy: Option<String>| rows(&copy.unwrap())[0].1;
@@ -827,7 +827,7 @@ mod tests {
         let sheets = part("A", 40) + &part("B", 2) + &part("C", 60) + &part("D", 9);
         let xml = body(&(sheets + "<t:named-expressions/>"));
         let whole = copy(&xml, 10_000, 1 << 20).unwrap();
-        let nodes = crate::tree::Document::parse(&whole).unwrap();
+        let nodes = roxmltree::Document::parse(&whole).unwrap();
         let (nodes, all) = (nodes.descendants().count(), rows(&whole));
         let check = |nodes: usize, bytes: usize| {
             let Some(found) = copy(&xml, nodes, bytes) else {

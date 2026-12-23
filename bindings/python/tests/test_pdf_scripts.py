@@ -186,11 +186,9 @@ def lowered(base, pieces, tail, size=8, shift=1.8):
 
 
 def test_a_digit_set_lower_after_a_number_joins_no_number(tmp_path):
-    text = marked(tmp_path, lowered(b"Gold is article 13", [b"4"], b" of the act."))
-    assert "article 13<sub>4</sub> of the act." in text, text
-    [result] = doctwill.ingest(str(tmp_path / "scripts.pdf"))
-    [packet] = result.chunks
-    assert "13_4 of the act." in packet["index_text"], packet["index_text"]
+    text = read(tmp_path, lowered(b"Gold is article 13", [b"4"], b" of the act."))
+    assert "134" not in text, text
+    assert "article 13" in text, text
 
 
 def test_a_word_set_lower_in_pieces_stays_whole(tmp_path):

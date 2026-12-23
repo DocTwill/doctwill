@@ -13,11 +13,7 @@ import doctwill
 import pytest
 from PIL import Image
 from test_pdf_characters import stream, to_unicode
-from test_pdf_columns import prose
-from test_pdf_gutters import by_rows
 from test_pdf_mapping import composite, page
-from test_pdf_order import page as sheet
-from test_pdf_order import t
 from test_pdf_words import page as write_page
 from test_pdf_words import text
 
@@ -164,41 +160,6 @@ def test_whole_placed_page_with_a_running_head_keeps_its_reading_order(tmp_path)
     assert got.content == expected.content
     assert "First paragraph." in got.content and "Last paragraph." in got.content
     assert "figure_text" not in got.metadata
-
-
-FIGURE = b"/Figure <</MCID 4>> BDC /PlacedPDF /MC0 BDC\n%sEMC EMC\n"
-HEAD = text(60, 750, b"2   Harbour Review", 7)
-CHART = b"".join(text(x, 120, year, 7) for x, year in [(140, b"2021"), (240, b"2022"), (340, b"2023")])
-CHART += b"".join(text(60, y, name, 7) for y, name in [(170, b"North"), (155, b"South"), (140, b"East")])
-
-
-def words(text):
-    return " ".join(text.split())
-
-
-@pytest.mark.parametrize("joined", [False, True], ids=["a-run-each", "one-run"])
-def test_a_page_that_is_placed_as_a_figure_is_read_down_its_columns(tmp_path, joined):
-    texts = prose(2, 24, 40)
-    content = HEAD + FIGURE % by_rows(texts, 24, joined=joined)
-    doc = doctwill.load(sheet(tmp_path / "journal.pdf", content))
-    assert words(" ".join(texts[0] + texts[1])) in words(doc.content), doc.content
-    assert "figure_text" not in doc.metadata
-
-
-def test_articles_that_are_placed_one_by_one_are_text_and_a_chart_is_none(tmp_path):
-    left, right = prose(2, 24, 40)
-    articles = [
-        b"".join(t(x, 90 + 11 * n, line) for n, line in enumerate(part, start))
-        for x, lines in [(60, left), (318, right)]
-        for start, part in [(0, lines[:19]), (20, lines[20:])]
-    ]
-    content = HEAD + b"".join(FIGURE % part for part in [*articles[::-1], CHART])
-    doc = doctwill.load(sheet(tmp_path / "news.pdf", content))
-    for part in (left[:19], left[20:], right[:19], right[20:]):
-        assert words(" ".join(part)) in words(doc.content), doc.content
-    (chart,) = doc.metadata["figure_text"]
-    labels = {run["text"].strip() for run in chart["runs"]}
-    assert labels == {"North", "South", "East", "2021", "2022", "2023"}
 
 
 def test_drawing_before_a_table_keeps_the_table_and_its_block_offsets(tmp_path):

@@ -228,17 +228,12 @@ impl<'m> Tally<'m> {
     /// When deciding whether to join units, a prefix can rule out a
     /// stretch. Use the same sum as count(), stopping at the first excess.
     pub fn fits(&self, text: &str, limit: usize) -> bool {
-        self.up_to(text, limit) <= limit
-    }
-
-    /// The same sum, or the first one above the limit.
-    pub fn up_to(&self, text: &str, limit: usize) -> usize {
         let mut sum = 0;
         self.walk(text, &mut |_, _, count| {
             sum += count;
             sum <= limit
         });
-        sum
+        sum <= limit
     }
 
     /// How many bytes of the text have at most this count.

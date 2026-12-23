@@ -19,7 +19,7 @@ use acadrust::{
     types::DxfVersion,
 };
 
-pub(super) fn text(value: &str, style: &str) -> EntityType {
+fn text(value: &str, style: &str) -> EntityType {
     let mut text = Text::with_value(value, V::ZERO);
     text.style = style.into();
     EntityType::Text(text)
@@ -29,7 +29,7 @@ fn mtext(value: &str) -> EntityType {
     EntityType::MText(Box::new(MText::with_value(value, V::ZERO)))
 }
 
-pub(super) fn drawing(entities: impl IntoIterator<Item = EntityType>) -> CadDocument {
+fn drawing(entities: impl IntoIterator<Item = EntityType>) -> CadDocument {
     let mut doc = CadDocument::with_version(DxfVersion::AC1032);
     let mut symbols = TextStyle::new("SYMBOLS");
     symbols.font_file = "gdt.shx".into();
@@ -40,7 +40,7 @@ pub(super) fn drawing(entities: impl IntoIterator<Item = EntityType>) -> CadDocu
     doc
 }
 
-pub(super) fn both(doc: &CadDocument) -> [Builder; 2] {
+fn both(doc: &CadDocument) -> [Builder; 2] {
     [
         (Format::Dxf, DxfWriter::new(doc).write_to_vec().unwrap()),
         (Format::Dwg, DwgWriter::write_to_vec(doc).unwrap()),

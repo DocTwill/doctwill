@@ -1,5 +1,5 @@
 //! Character-budgeted spans of rendered text. Each chunk can be located in the original document.
-use doctwill_core::{Document, Error, Format, Kind, Result, Source, scripts};
+use doctwill_core::{Document, Error, Format, Kind, Result, Source};
 use serde::Serialize;
 use std::collections::HashSet;
 mod grid;
@@ -135,15 +135,6 @@ fn heading(doc: &Document, index: usize) -> &str {
     text.trim_start_matches('#').trim()
 }
 
-/// The end of the last word or line in the second half of `text[..end]`, with the blank or the mark
-/// behind it. The mark of a cell is `<br>`, which is not cut in two.
-fn word_end(text: &str, end: usize) -> Option<usize> {
-    let word = text[..end].rfind([' ', '\n']).map(|at| at + 1);
-    let line = text[..text.floor_char_boundary(end + 3)].rfind("<br>");
-    let line = line.map(|at| if at + 4 <= end { at + 4 } else { at });
-    word.max(line).filter(|at| *at > end / 2 + 1)
-}
-
 pub fn passages(
     doc: &Document,
     max_chars: usize,
@@ -270,9 +261,7 @@ pub fn passages(
         // Prose is read later, together with its neighbours.
         let read = |piece: &str| match block.kind {
             Kind::Table | Kind::TableHeader | Kind::TableRow => Some(index::plain_rows(piece)),
-            Kind::Code => Some(piece.into()),
-            // A tag in a record is what the file says, but `²` is a raised 2 there as anywhere else.
-            Kind::Record => Some(scripts::typed_signs(piece).into()),
+            Kind::Code | Kind::Record => Some(piece.into()),
             Kind::Heading if piece.len() == size => {
                 Some(index::prose(piece.trim_start_matches('#').trim(), written).into())
             }
@@ -297,8 +286,11 @@ pub fn passages(
                 .char_indices()
                 .nth(max_chars)
                 .map_or(text.len(), |(at, _)| at);
-            if cut < text.len() {
-                cut = word_end(text, cut).unwrap_or(cut);
+            if cut < text.len()
+                && let Some(pos) = text[..cut].rfind([' ', '\n'])
+                && pos > cut / 2
+            {
+                cut = pos + 1;
             }
             let (part, rest) = text.split_at(cut);
             let mut parts = index::Parts::default();

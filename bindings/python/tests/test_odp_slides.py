@@ -192,50 +192,6 @@ def test_smaller_lines_below_a_title_are_text(kind):
     assert lines(body, box(raised, HEAD, more=kind)) == told
 
 
-def test_a_title_is_not_cut_inside_a_phrase():
-    def said(above, below):
-        words = span("The stars ", "large") + span(f"{above}<text:line-break/>{below}", "head")
-        return lines(box("Sales grew", LEFT), box(p(words), HEAD, more=TITLE))
-
-    assert said("Analysis of", "196 stars") == ["The stars Analysis of 196 stars", "Sales grew"]
-    assert said("Analysis", "Ada Novak") == ["The stars Analysis", "Ada Novak", "Sales grew"]
-
-
-def test_two_lines_of_a_list_that_shows_no_mark_are_a_title():
-    entries = [f"<text:list-item>{p(words)}</text:list-item>" for words in ("National Chapter", "Poland")]
-    levels = "".join(f'<text:list-level-style-{{1}} text:level="{at}" {{2}}/>' for at in (1, 2))
-    marks = "".join(
-        f'<text:list-style style:name="{{0}}">{levels}</text:list-style>'.format(name, kind, look)
-        for name, kind, look in (
-            ("Point", "bullet", 'text:bullet-char="•"'),
-            ("Blank", "bullet", 'text:bullet-char=" "'),
-            ("Number", "number", 'style:num-format="1" style:num-suffix="."'),
-            ("None", "number", 'style:num-format=""'),
-        )
-    )
-
-    def said(style, *entries):
-        entries = f'<text:list text:style-name="{style}">{"".join(entries)}</text:list>'
-        head = box(entries, HEAD, "large", ' presentation:class="outline"')
-        doc = load("odp", deck([head, box("Sales grew", LEFT)]), STYLES + marks, COMMON)
-        return [
-            doc.content.encode()[b["start"] : b["end"]].decode() for b in doc.blocks if b["kind"] == "heading"
-        ]
-
-    title = ["## National Chapter Poland"]
-    assert said("Blank", *entries) == said("None", *entries) == title
-    assert said("Point", *entries) == said("Number", *entries) == []
-    # The header of a list has no mark either, whatever the others have.
-    header = [entry.replace("list-item", "list-header") for entry in entries]
-    assert said("Point", *header) == title
-    # What a list inside of another one shows is a question of its own style, or of the one around it.
-    inner = (
-        f'<text:list-item><text:list text:style-name="{{0}}">{"".join(entries)}</text:list></text:list-item>'
-    )
-    assert said("Point", inner.format("None")) == title
-    assert said("None", inner.format("Point")) == []
-
-
 def test_a_title_in_a_list_keeps_its_number():
     entry = f"<text:list-item>{p('Results')}</text:list-item>"
     numbers = (

@@ -11,7 +11,8 @@ mod wmf;
 mod words;
 pub(crate) use words::Words;
 
-use super::{Page, Stand, le16, le32, vector};
+use super::{Page, le16, le32, vector};
+use crate::office_cut::Crop;
 use doctwill_core::{Error, Limits, Result, invalid};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -711,12 +712,12 @@ pub(super) fn words<'a>(
     bytes: &'a [u8],
     limits: &Limits,
     enhanced: bool,
-    stand: Stand,
+    crop: Option<Crop>,
 ) -> Result<Drawn<'a>> {
     if enhanced {
-        emf::words(bytes, limits, stand)
+        emf::words(bytes, limits, crop)
     } else {
-        wmf::words(bytes, limits, stand).map(Drawn::Records)
+        wmf::words(bytes, limits, crop).map(Drawn::Records)
     }
 }
 
@@ -768,10 +769,10 @@ impl Drawing<'_> {
     /// Gather the runs of text while the records are walked once. A crop is a clip that no
     /// record takes back. It is measured on the `frame` of the drawing, so without one it may
     /// hide any part.
-    fn gather(&mut self, size: Point, stand: Stand, frame: bool) {
+    fn gather(&mut self, size: Point, crop: Option<Crop>, frame: bool) {
         self.frame = size;
         let mut shown = size;
-        if let Some([left, top, right, bottom]) = stand.crop {
+        if let Some([left, top, right, bottom]) = crop {
             self.doubt = true;
             let part = [
                 left * size.x,
@@ -783,7 +784,7 @@ impl Drawing<'_> {
             self.dc.meta = sight::Sight::only(some.then_some((part, true)));
             shown = Point::from_xy(part[2] - part[0], part[3] - part[1]);
         }
-        self.scene = Some(sight::Scene::new(shown, stand.dark));
+        self.scene = Some(sight::Scene::sized(shown));
     }
     /// The words that the walk gathered. A record that could not be read ends
     /// the drawing there, and the words before it are kept.
@@ -797,15 +798,14 @@ impl Drawing<'_> {
         };
         let scene = self.scene.take().unwrap_or_default();
         let (pieces, hidden, whole) = scene.settle(self.budget);
-        // An equation without one of its runs is another one, and so is a number without a sign.
-        let whole = whole && self.unread == 0 && !cut;
-        let fits = match whole {
+        // An equation without one of its runs is another one.
+        let fits = match whole && self.unread == 0 && !cut {
             true => words::fits(&pieces),
             false => Vec::new(),
         };
         Ok(Words {
             fits,
-            lines: words::lines(pieces, whole),
+            lines: words::lines(pieces),
             unread: self.unread,
             cut,
             hidden,
@@ -962,7 +962,6 @@ impl Drawing<'_> {
             along,
             length: body.length,
             height: size,
-            exact: stored.is_some(),
         };
         // Of a run that is cut, the words that stand inside still show. A run that is read from
         // right to left does not say which those are.

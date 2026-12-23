@@ -34,7 +34,7 @@ impl Xml {
     // position of their containing paragraph rather than a guessed text match.
     pub(super) fn visit(
         &mut self,
-        node: crate::tree::Node,
+        node: roxmltree::Node,
         index: usize,
         inline: bool,
     ) -> Result<()> {
@@ -112,7 +112,7 @@ impl Xml {
         Ok(())
     }
 
-    pub(super) fn finish(mut self, out: &mut Builder, root: crate::tree::Node) {
+    pub(super) fn finish(mut self, out: &mut Builder, root: roxmltree::Node) {
         if !self.enabled || self.mentions.is_empty() {
             return;
         }

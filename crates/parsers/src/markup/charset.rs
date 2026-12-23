@@ -1,7 +1,7 @@
 //! The character encoding that a markup file names for itself.
 use encoding_rs::{Encoding, ISO_2022_JP, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252, X_USER_DEFINED};
 use regex::bytes::Regex;
-use std::{ops::Range, sync::LazyLock};
+use std::sync::LazyLock;
 
 /// Declarations stand in the head of a file. Browsers look at the first
 /// 1,024 bytes; long scripts and styles before the declaration need more.
@@ -32,8 +32,7 @@ pub(crate) fn declared(bytes: &[u8]) -> Option<&'static Encoding> {
     let head = &bytes[..bytes.len().min(PRESCAN)];
     let encoding = match XML.captures(head) {
         Some(found) => Encoding::for_label(found.get(1)?.as_bytes())?,
-        // Both ways to name an encoding have this word.
-        None => find(head, b"charset").and_then(|_| prescan(head))?,
+        None => prescan(head)?,
     };
     // A declaration read as ASCII cannot mean UTF-16, which HTML reads as
     // UTF-8. x-user-defined, made for scripts that fetch binary data, means
@@ -86,7 +85,7 @@ fn prescan(head: &[u8]) -> Option<&'static Encoding> {
                 return Some(encoding);
             }
         } else {
-            while places(head, &mut at).is_some() {}
+            while attribute(head, &mut at).is_some() {}
         }
         if !closing && TEXT_ONLY.iter().any(|text| tag.eq_ignore_ascii_case(text)) {
             at += close(&head[at..], tag).unwrap_or(head.len() - at);
@@ -168,16 +167,7 @@ fn content(value: &[u8]) -> Option<&'static Encoding> {
 /// prescan reads them. None at the end of the tag or of the bytes; `at` then
 /// stands on the `>`.
 pub(super) fn attribute(bytes: &[u8], at: &mut usize) -> Option<(Vec<u8>, Vec<u8>)> {
-    let (name, value) = places(bytes, at)?;
-    Some((
-        bytes[name].to_ascii_lowercase(),
-        bytes[value].to_ascii_lowercase(),
-    ))
-}
-
-/// Where the name and the value of the next attribute stand.
-fn places(bytes: &[u8], at: &mut usize) -> Option<(Range<usize>, Range<usize>)> {
-    let byte = |at: usize| bytes.get(at).copied();
+    let byte = |at: usize| bytes.get(at).map(u8::to_ascii_lowercase);
     let space = |at: &mut usize| {
         while byte(*at).is_some_and(|b| SPACE.contains(&b)) {
             *at += 1;
@@ -189,43 +179,45 @@ fn places(bytes: &[u8], at: &mut usize) -> Option<(Range<usize>, Range<usize>)> 
     if byte(*at)? == b'>' {
         return None;
     }
-    let start = *at;
-    let name = loop {
+    let (mut name, mut value) = (vec![], vec![]);
+    loop {
         match byte(*at)? {
-            b'=' if *at > start => break start..*at,
+            b'=' if !name.is_empty() => break,
             b if SPACE.contains(&b) => {
-                let name = start..*at;
                 space(at);
                 if byte(*at)? != b'=' {
-                    return Some((name, 0..0));
+                    return Some((name, value));
                 }
-                break name;
+                break;
             }
-            b'/' | b'>' => return Some((start..*at, 0..0)),
-            _ => *at += 1,
+            b'/' | b'>' => return Some((name, value)),
+            b => name.push(b),
         }
-    };
+        *at += 1;
+    }
     *at += 1;
     space(at);
     match byte(*at)? {
-        quote @ (b'"' | b'\'') => {
-            let start = *at + 1;
-            let Some(length) = memchr::memchr(quote, &bytes[start..]) else {
-                *at = bytes.len();
-                return None;
-            };
-            *at = start + length + 1;
-            return Some((name, start..start + length));
-        }
-        b'>' => return Some((name, 0..0)),
+        quote @ (b'"' | b'\'') => loop {
+            *at += 1;
+            match byte(*at)? {
+                b if b == quote => {
+                    *at += 1;
+                    return Some((name, value));
+                }
+                b => value.push(b),
+            }
+        },
+        b'>' => return Some((name, value)),
         _ => {}
     }
-    let start = *at;
-    while !byte(*at).is_some_and(|b| SPACE.contains(&b) || b == b'>') {
-        byte(*at)?;
+    loop {
+        match byte(*at)? {
+            b if SPACE.contains(&b) || b == b'>' => return Some((name, value)),
+            b => value.push(b),
+        }
         *at += 1;
     }
-    Some((name, start..*at))
 }
 
 /// Where the end tag of a text-only element begins, such as `</script>`.
@@ -248,126 +240,7 @@ pub(super) fn close(text: &[u8], tag: &[u8]) -> Option<usize> {
 
 /// The first place of `needle` in `bytes`, in any case of ASCII letters.
 fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
-    let first = needle.first()?;
-    memchr::memchr2_iter(
-        first.to_ascii_lowercase(),
-        first.to_ascii_uppercase(),
-        bytes,
-    )
-    .find(|&at| {
-        let word = bytes[at..].get(..needle.len());
-        word.is_some_and(|word| word.eq_ignore_ascii_case(needle))
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The attributes sign by sign, as the standard describes the reading.
-    fn slowly(bytes: &[u8], at: &mut usize) -> Option<(Vec<u8>, Vec<u8>)> {
-        let byte = |at: usize| bytes.get(at).map(u8::to_ascii_lowercase);
-        let space = |b: u8| SPACE.contains(&b);
-        while byte(*at).is_some_and(|b| space(b) || b == b'/') {
-            *at += 1;
-        }
-        if byte(*at)? == b'>' {
-            return None;
-        }
-        let (mut name, mut value) = (vec![], vec![]);
-        while !(byte(*at)? == b'=' && !name.is_empty()) {
-            match byte(*at)? {
-                b if space(b) => {
-                    while byte(*at).is_some_and(space) {
-                        *at += 1;
-                    }
-                    if byte(*at)? != b'=' {
-                        return Some((name, value));
-                    }
-                    break;
-                }
-                b'/' | b'>' => return Some((name, value)),
-                b => name.push(b),
-            }
-            *at += 1;
-        }
-        *at += 1;
-        while byte(*at).is_some_and(space) {
-            *at += 1;
-        }
-        let quote = byte(*at).filter(|b| matches!(b, b'"' | b'\''));
-        *at += usize::from(quote.is_some());
-        loop {
-            match (quote, byte(*at)?) {
-                (Some(quote), b) if b == quote => {
-                    *at += 1;
-                    return Some((name, value));
-                }
-                (None, b) if space(b) || b == b'>' => return Some((name, value)),
-                (_, b) => value.push(b),
-            }
-            *at += 1;
-        }
-    }
-
-    #[test]
-    fn attributes_are_those_of_a_reading_sign_by_sign() {
-        let signs = b" \t\n/>='\"Aa=<x\xe9\" ";
-        let (mut seed, mut read) = (7_u32, 0);
-        for _ in 0..40_000 {
-            let text: Vec<u8> = (0..14)
-                .map(|_| {
-                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                    signs[(seed >> 16) as usize % signs.len()]
-                })
-                .collect();
-            let (mut quick, mut slow) = (0, 0);
-            loop {
-                let found = attribute(&text, &mut quick);
-                assert_eq!(found, slowly(&text, &mut slow), "{text:?}");
-                assert_eq!(quick, slow, "{text:?}");
-                if found.is_none() {
-                    break;
-                }
-                read += 1;
-            }
-        }
-        assert!(read > 40_000, "{read}");
-    }
-
-    #[test]
-    fn words_are_found_in_any_case() {
-        for (text, needle, at) in [
-            ("a cCharSet=", "charset", Some(3)),
-            ("charse", "charset", None),
-            ("", "charset", None),
-            ("<<</p", "</", Some(2)),
-            ("a--b-->", "-->", Some(4)),
-        ] {
-            assert_eq!(find(text.as_bytes(), needle.as_bytes()), at, "{text}");
-        }
-    }
-
-    #[test]
-    fn a_page_without_the_word_names_no_encoding() {
-        let page = |head: &str| {
-            let mut page = format!("<html><head>{head}</head><body>").into_bytes();
-            page.extend(b"Stra\xdfe</body></html>");
-            page
-        };
-        for named in [
-            "<meta charset=windows-1252>",
-            "<META CharSet = 'windows-1252'>",
-            "<link rel=x href='a>b'><meta http-equiv=content-type content='text/html; CHARSET=latin1'>",
-        ] {
-            assert_eq!(declared(&page(named)), Some(WINDOWS_1252), "{named}");
-        }
-        for nameless in [
-            "<meta name=a content=windows-1252>",
-            "<title><meta charset=latin1></title>",
-            "<meta chars et=latin1>",
-        ] {
-            assert_eq!(declared(&page(nameless)), None, "{nameless}");
-        }
-    }
+    bytes
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle))
 }

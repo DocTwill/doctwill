@@ -6,8 +6,6 @@ import re
 
 import doctwill
 import pytest
-from test_pdf_columns import prose
-from test_pdf_order import key
 
 TABLE = [
     ["Region", "Programme", "Budget", "Status"],
@@ -54,56 +52,6 @@ def rows(text):
                 [re.sub(r"</?[a-z][^>]*>", "", f) for f in re.findall(r"<t[dh][^>]*>.*?</t[dh]>", line)]
             )
     return found
-
-
-def test_titles_painted_before_all_tables_stand_above_their_own(tmp_path):
-    # The last name above the third table has four lines, and its next row begins beside the last of them.
-    path = tmp_path / "titles.pdf"
-    page = canvas(path)
-    for y, size, title in [
-        (677, 12, "Grants for the harbour"),
-        (514, 12, "Grants for the meadow"),
-        (337, 20, "Part five"),
-    ]:
-        page.setFont("Helvetica-Bold", size)
-        page.drawString(57, y, title)
-    page.setFont("Helvetica", 9)
-
-    def row(y, label, rights, values):
-        page.drawString(60, y, label)
-        for right, value in zip(rights, values, strict=True):
-            page.drawRightString(right, y, value)
-
-    harbour = [
-        ["Copper", "3", "3 900", "11 350"],
-        ["Timber", "1", "4 000", "8 000"],
-        ["Total", "4", "7 900", "19 350"],
-    ]
-    meadow = [
-        ["Copper", "3", "111 000", "1"],
-        ["Garnet", "2", "2 200", "11 964"],
-        ["Total", "5", "113 200", "11 965"],
-    ]
-    for top, works in [(655, harbour), (487, meadow)]:
-        for n, text in enumerate(["Number", "of the lanterns", "that are lit"]):
-            page.drawCentredString(252, top + 6 - 11 * n, text)
-        row(top, "", [341, 429], ["2020", "2019"])
-        for middle in (331, 419):
-            page.drawCentredString(middle, top - 18, "Amount")
-        for n, (label, *values) in enumerate(works):
-            row(top - 45 - 14 * n, label, [258, 346, 434], values)
-    page.drawString(114, 248, "FIELD OF WORK")
-    page.drawString(304, 255, "Charges in all")
-    for n, text in enumerate(["Change of", "the amounts", "in percent", "2019/2020"]):
-        page.drawCentredString(484, 263 - 11 * n, text)
-    row(234, "", [306, 406], ["2019", "2020"])
-    for n, label in enumerate(["Lamps of the town", "Ropes of the port", "Sails of the boats"]):
-        row(214 - 14 * n, label, [332, 431, 496], [f"74{n} 405", f"84{n} 954", f"+1{n}%"])
-    page.save()
-    text = doctwill.load(path).content
-    words = ["harbour", "19 350", "meadow", "11 965", "Part five", "FIELD OF WORK", "Lamps"]
-    places = [text.index(word) for word in words]
-    assert places == sorted(places)
 
 
 def test_borderless_table_painted_row_by_row(tmp_path):
@@ -195,118 +143,6 @@ def test_bottom_aligned_header_covers_nothing(tmp_path):
     assert "<th>Visits</th><th>Share</th>" in text
     assert "<th rowspan" not in text
     assert '<td rowspan="2">Adults</td>' in text
-
-
-@pytest.mark.parametrize("size", [2, 3])
-def test_a_field_that_covers_rows_stands_level_with_one_of_them(tmp_path, size):
-    # Word paints row by row, and in the first row of a group also what covers all of its rows: the label, one
-    # value at the middle and one of two lines. The next row begins beside them.
-    path = tmp_path / "trial.pdf"
-    page = canvas(path)
-    page.setFont("Helvetica", 9)
-    xs = [60, 140, 210, 270, 350, 410, 480]
-    head = ["Feature", "Kind", "First", "p", "Second", "p", "Third"]
-    for x, name in zip(xs, head, strict=True):
-        page.drawString(x, 700, name)
-    groups = ["Size", "Stage", "Grade", "Nodes", "Margin"]
-    kinds = ["Low", "Middle", "High"][:size]
-
-    def value(n, k, c):
-        return f"{n + 1}.{k}{c}"
-
-    y = 680
-    for n, label in enumerate(groups):
-        for k, kind in enumerate(kinds):
-            row = {1: [kind], 2: [value(n, k, 2)], 4: [value(n, k, 4)], 6: [value(n, k, 6)]}
-            if k == 0:
-                row |= {0: [label], 3: [f"0.{n}1 (n=25)"], 5: [f"0.{n}7", "(n=27)"]}
-            for c, lines in sorted(row.items()):
-                # The middle of what covers the group is the middle of its rows.
-                middle = 0 if c in (1, 2, 4, 6) else (7 * (size - 1) - 7 * (len(lines) - 1))
-                for i, text in enumerate(lines):
-                    page.drawString(xs[c], y - 14 * k - middle - 14 * i, text)
-        y -= 14 * size + 8
-    page.save()
-    doc = doctwill.load(path, include_table_cells=True)
-    (table,) = doc.tables
-    at = {(c["row"], c["column"]): (c["text"], c.get("rowspan", 1)) for c in table["cells"] if c["text"]}
-    assert [at[1, c + 1][0] for c in range(7)] == head
-    for n, label in enumerate(groups):
-        first = 2 + n * size
-        assert at[first, 1] == (label, size)
-        assert at[first, 4] == (f"0.{n}1 (n=25)", size)
-        assert at[first, 6][0] == f"0.{n}7 (n=27)"
-        for k, kind in enumerate(kinds):
-            own = [at[first + k, c][0] for c in (2, 3, 5, 7)]
-            assert own == [kind, value(n, k, 2), value(n, k, 4), value(n, k, 6)]
-
-
-def test_bullets_of_columns_beside_each_other_are_no_fields(tmp_path):
-    # Painted column by column: the first bullet of a column stands above the last row of the one before it.
-    path = tmp_path / "help.pdf"
-    page = canvas(path)
-    page.setFont("Helvetica", 10)
-    columns = [
-        ["Dog walking", "Kennel enrichment", "Help with training"],
-        ["Kennel cleaning", "Laundry", "Play in groups"],
-        ["Treadmill", "Photographs of pets", "And much more"],
-    ]
-    for c, items in enumerate(columns):
-        for i, item in enumerate(items):
-            page.drawString(72 + 160 * c, 700 - 13 * i, "\u2022")
-            page.drawString(90 + 160 * c, 700 - 13 * i, item)
-    page.save()
-    text = doctwill.load(path).content
-    listed = [line[2:] for line in text.splitlines() if line.startswith("- ")]
-    assert listed == [item for items in columns for item in items]
-    assert "|" not in text
-
-
-def test_captions_of_pictures_at_different_heights_stay_whole(tmp_path):
-    # Below each picture stands its caption, at another height than the ones beside it. The third one of
-    # the second row covers no rows: the line below the first one of its right neighbour is no row.
-    path = tmp_path / "pictures.pdf"
-    page = canvas(path)
-    page.setPageSize((792, 612))
-    page.setFont("Helvetica", 7.5)
-    pictures = [
-        [
-            (465.0, "Girls of the harbour school in uniform, 1938", "Church (a034)"),
-            (
-                455.2,
-                "Girls (not in uniform) in front of the old",
-                "cairn at the lake, near the summer school",
-                "(c57-d10)",
-            ),
-            (449.2, "A service for the pupils who leave, 1941", "(c57-d22)"),
-            (438.8, "Pupils of the hill school with a teacher and", "a guest, 1940 (c57-d12)"),
-        ],
-        [
-            (287.2, "Pupils of the hill school on a Sunday walk", "at the lake (c57-d8)"),
-            (
-                280.5,
-                "Pupils in Sunday clothes, with the cairn",
-                "behind them, at the lake near",
-                "the school (c57-d11)",
-            ),
-            (243.8, "Pupils of the mission school beside", "the mill (c57-d5)"),
-            (280.5, "Pupils of the mission school before", "the new house (c57-d24)"),
-        ],
-        [
-            (114.0, "The chapel of the school at the river", "(c50-d1)"),
-            (126.0, "The chapel of the school from the south", "(c50-d4)"),
-            (129.0, "A pupil of the house at the river with", "two friends (LH16)"),
-            (73.5, "The summer camp (1068)"),
-        ],
-    ]
-    for row in pictures:
-        for c, (top, *lines) in enumerate(row):
-            for i, line in enumerate(lines):
-                page.drawCentredString([128, 292, 457, 622][c], top - 8.2 * i, line)
-    page.save()
-    text = doctwill.load(path).content
-    assert "|" not in text
-    assert all(" ".join(lines) in text for row in pictures for _, *lines in row)
 
 
 def ruled(path, kind):
@@ -401,7 +237,7 @@ def test_link_over_two_lines_is_one_link(tmp_path):
     assert "published in the [annual" in text
 
 
-def test_a_link_in_a_table_stays_with_its_field(tmp_path):
+def test_a_link_in_a_table_leaves_its_field_plain(tmp_path):
     path = tmp_path / "linked.pdf"
     page = canvas(path)
     page.setFont("Helvetica", 8)
@@ -412,9 +248,7 @@ def test_a_link_in_a_table_stays_with_its_field(tmp_path):
     page.save()
     doc = doctwill.load(path)
     assert doc.metadata.get("reflowed_pages") == [1]
-    # As in Word and PowerPoint, the address follows the words of the field.
-    linked = [[f"[{v}](https://example.org/budget)" if v == "1,200,000" else v for v in row] for row in TABLE]
-    assert rows(doc.content) == linked
+    assert rows(doc.content) == TABLE
 
 
 def test_numbered_steps_stay_items(tmp_path):
@@ -525,62 +359,6 @@ def test_complete_tags_keep_their_order(tmp_path):
     assert sorted(LINES, key=text.index) == [LINES[n] for n in order]
 
 
-def tagged_fields(path, heading):
-    """A table whose fields are tagged as paragraphs, and the label of its second group as `heading`."""
-    # So close to each other that the page has no gutter, which would make the tags give up their order.
-    columns = [60, 84, 112, 140, 168, 196, 224]
-    rows = [["", "M", "SE", "", "Std. Error", "", "Std. Error"]]
-    rows += [
-        [f"Pier {n}", f"4.{n}669", f".{n}7888", f"-.{n}57", ".124", f"1.{n}86", ".247"] for n in range(1, 5)
-    ]
-    rows += [["Moles"]]
-    rows += [
-        [f"Mole {n}", f"3.{n}297", f".{n}2836", f"-1.{n}09", ".124", f"2.{n}15", ".247"] for n in range(1, 5)
-    ]
-    fields = [(60, 740, "Height of the water at the piers, with its error", "P")]
-    # The names of two groups stand over their columns, each above a rule as wide as these.
-    fields += [(156, 718, "Morning", "P"), (212, 718, "Evening", "P")]
-    for r, row in enumerate(rows):
-        for x, text in zip(columns, row, strict=False):
-            if text:
-                fields.append((x, 710 - 8 * r, text, heading if text == "Moles" else "P"))
-    fields.append((60, 610, "The office measured it on every day of the week", "P"))
-    content = b"140 716 54 0.3 re f 196 716 54 0.3 re f\n" + b"".join(
-        b"/%s<</MCID %d>>BDC BT /F 6 Tf %d %d Td (%s) Tj ET EMC\n" % (tag.encode(), n, x, y, text.encode())
-        for n, (x, y, text, tag) in enumerate(fields)
-    )
-    first = 8
-    kids = b" ".join(b"%d 0 R" % (first + n) for n in range(len(fields)))
-    write(
-        path,
-        [
-            b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 6 0 R/MarkInfo<</Marked true>>>>",
-            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>",
-            b"<</Length %d>>stream\n%sendstream" % (len(content), content),
-            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
-            b"<</Type/StructTreeRoot/K 7 0 R>>",
-            b"<</Type/StructElem/S/Document/P 6 0 R/K[%s]>>" % kids,
-            *(
-                b"<</Type/StructElem/S/%s/P 7 0 R/Pg 3 0 R/K %d>>" % (tag.encode(), n)
-                for n, (*_, tag) in enumerate(fields)
-            ),
-        ],
-    )
-    return doctwill.load(path)
-
-
-def test_a_table_whose_fields_are_tagged_as_paragraphs_is_a_table(tmp_path):
-    text = tagged_fields(tmp_path / "fields.pdf", "P").content
-    assert '<th colspan="2">Morning</th><th colspan="2">Evening</th></tr>' in text
-    assert "<td>Pier 2</td><td>4.2669</td><td>.27888</td><td>-.257</td><td>.124</td>" in text
-
-
-def test_a_table_takes_no_heading_of_the_tags(tmp_path):
-    text = tagged_fields(tmp_path / "heading.pdf", "H2").content
-    assert "## Moles\n" in text
-
-
 def test_suspect_tags_leave_the_order_to_the_page(tmp_path):
     order = list(reversed(range(len(LINES))))
     path = tagged(tmp_path / "suspect.pdf", order, mark=b"/Marked true/Suspects true")
@@ -611,24 +389,3 @@ def test_coordinates_out_of_range_keep_the_first_reading(tmp_path):
     doc = doctwill.load(path)
     assert rows(doc.content) == TABLE
     assert not doc.metadata.get("reflowed_pages")
-
-
-@pytest.mark.parametrize(("size", "upper", "lower"), [(9, 16, 10), (10, 16, 10), (11, 20, 8)])
-def test_a_page_whose_lower_part_is_painted_first_begins_at_its_top(tmp_path, size, upper, lower):
-    wide = [line.capitalize() for line in prose(1, 30, upper, size)[0]]
-    left, right = prose(2, 30, lower)
-    path = tmp_path / "form.pdf"
-    page = canvas(path)
-    page.setFont("Helvetica-Bold", 16)
-    page.drawString(72, 756, "Disclosure of interests")
-    foot = 610 - 13 * upper
-    page.setFont("Helvetica-Bold", 12)
-    page.drawString(72, foot, "Definitions")
-    lines(page, 72, foot - 20, left, 9, 11)
-    lines(page, 318, foot - 20, right, 9, 11)
-    table(page, lines(page, 72, 730, wide, size) - 8)
-    page.save()
-    text = key(doctwill.load(path).content)
-    parts = ["Disclosure of interests", *wide, "North coast", "Definitions", *left, *right]
-    places = [text.find(key(part)) for part in parts]
-    assert places[0] >= 0 and places == sorted(places), text

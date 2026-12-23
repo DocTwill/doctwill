@@ -15,7 +15,6 @@ pub(crate) use office::{Exchange, StandIns};
 pub(crate) use sheets::{Old, Sheets, old};
 pub(crate) use tables::Chart;
 
-use crate::tree::Node;
 use crate::{
     display::{self, Style, decoded},
     sheet_media::links,
@@ -28,6 +27,7 @@ use doctwill_core::{
     scripts::{self, Script},
 };
 use ooxml_numfmt::{DateSystem, FormatOptions};
+use roxmltree::Node;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},

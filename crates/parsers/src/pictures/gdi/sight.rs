@@ -535,16 +535,13 @@ pub(super) struct Scene {
     pub(super) beside: Option<plus::Beside>,
     /// The height that letters need to be read.
     least: f32,
-    /// The drawing surely stands on a dark ground.
-    dark: bool,
 }
 
 impl Scene {
-    /// Of a drawing that shows a part of this size, on a ground that is surely dark or not.
-    pub(super) fn new(shown: Point, dark: bool) -> Self {
+    /// Of a drawing that shows a part of this size.
+    pub(super) fn sized(shown: Point) -> Self {
         Self {
             least: SMALL * shown.x.max(shown.y),
-            dark,
             ..Self::default()
         }
     }
@@ -577,7 +574,7 @@ impl Scene {
         let mut pieces = Vec::new();
         for run in self.runs {
             // Looking at an area takes little, so a hostile file cannot keep this busy.
-            if visible(&run, &self.areas, self.dark, &mut budget) == Some(true) {
+            if visible(&run, &self.areas, &mut budget) == Some(true) {
                 pieces.push(run.piece);
             } else {
                 hidden.push(run.piece.text);
@@ -592,7 +589,7 @@ impl Scene {
 
 /// Whether every letter of the run stands on another colour and nothing is painted over it.
 /// `None` when the drawing has more areas than can be looked at.
-fn visible(run: &Run, areas: &[Area], dark: bool, budget: &mut u64) -> Option<bool> {
+fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
     let cells = run.body.cells();
     let all = run.body.points(cells, |p| within(ALL, p));
     *budget = budget.checked_sub(areas.len() as u64)?;
@@ -623,8 +620,8 @@ fn visible(run: &Run, areas: &[Area], dark: bool, budget: &mut u64) -> Option<bo
                 break;
             }
         }
-        // White letters do not show on the bare page, unless the document puts them on a dark ground.
-        if !dark && run.ink.iter().all(|v| *v >= 60) {
+        // White letters do not show on the bare page.
+        if run.ink.iter().all(|v| *v >= 60) {
             same = same.or(open.less(other));
         }
         if same.letter() {
@@ -1496,7 +1493,6 @@ mod tests {
                 along: body.along,
                 length: body.length,
                 height: body.size,
-                exact: true,
             },
             span: body.span().unwrap(),
             body,
@@ -1506,7 +1502,7 @@ mod tests {
             above: before.len(),
         };
         let areas: Vec<Area> = before.into_iter().chain(after).collect();
-        visible(&run, &areas, false, &mut 1_000_000).unwrap()
+        visible(&run, &areas, &mut 1_000_000).unwrap()
     }
 
     fn area(span: Span, colour: [u8; 3]) -> Area {

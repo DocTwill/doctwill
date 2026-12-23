@@ -71,9 +71,9 @@ def test_each_slide_begins_with_its_title(tmp_path):
     # An empty line parts two slides, so that no text seems to belong to the title of the slide before.
     slides = [f"## Yards\n{COAL}", f"## Yards\n{WOOD}", "Nobody asks.", "## Barns\nThree."]
     assert packet["text"] == "\n\n".join(slides)
-    # Each slide is searched for itself, with its title.
-    assert [packet["text"][a:b] for _, a, b, *_ in units(packet)] == slides
-    assert [text for text, *_ in units(packet)] == [slide.removeprefix("## ") for slide in slides]
+    # Each slide is a search unit of its own, with its title.
+    assert [packet["text"][slice(*unit["span"])] for unit in packet.units] == slides
+    assert [unit["text"] for unit in packet.units] == [slide.removeprefix("## ") for slide in slides]
 
 
 def test_an_excerpt_ends_neither_with_a_heading_nor_with_an_empty_line(tmp_path):

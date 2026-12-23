@@ -107,9 +107,7 @@ impl Region<'_> {
                 return true;
             };
             let (row, before) = (&asked[n], &asked[above]);
-            // A file can give a size below zero.
-            let em = row.em.abs();
-            let usual = usual.max(TIGHT * em).min(LOOSE * em);
+            let usual = usual.clamp(TIGHT * row.em, LOOSE * row.em);
             let small = texts[n].starts_with(char::is_lowercase) || is_remark(&texts[n]);
             let ends = texts[above].ends_with(['.', '?', '!', ':', '。', '？', '！', '：', '؟']);
             before.y - row.y > APART * usual

@@ -19,13 +19,12 @@ def face(chars):
     return stream(to_unicode(b"\n".join(cmap)))
 
 
-def draw(tmp_path, lines, *, base="rtl", order="read", seen=False, told=False):
+def draw(tmp_path, lines, *, base="rtl", order="read", seen=False):
     """Each line holds its runs in the order in which they are read, `(font, text)`: R is set from right to left, L from left to
     right, S is a sign of a right-to-left run in a font of its own, and B is like R in bold type. `order` tells whether the runs are drawn as they are read
-    or from left to right; `seen` whether the file names a bracket by its shape instead of by the sign that was written;
-    `told` whether each run has a tag that tells its text."""
+    or from left to right; `seen` whether the file names a bracket by its shape instead of by the sign that was written."""
     chars = letters(lines)
-    draws, tags = [], {}
+    draws = []
     for row, line in enumerate(lines):
         x = 380 if base == "rtl" else 40
         shows = []
@@ -34,25 +33,10 @@ def draw(tmp_path, lines, *, base="rtl", order="read", seen=False, told=False):
             width = 6 * len(text)
             x -= width if base == "rtl" else 0
             code = bytes(chars.index(c) + 65 for c in painted).hex().encode()
-            show = b"BT /%s 10 Tf %d %d Td <%s> Tj ET" % (font.encode(), x, 260 - 20 * row, code)
-            if told:
-                show = b"/Span<</MCID %d>>BDC %s EMC" % (len(tags), show)
-                tags[20 + len(tags)] = (
-                    b"<</Type/StructElem/S/Span/P 11 0 R/Pg 3 0 R/K %d/ActualText<FEFF%s>>>"
-                    % (
-                        len(tags),
-                        text.encode("utf-16-be").hex().encode(),
-                    )
-                )
-            shows.append((x, show))
+            shows.append((x, b"BT /%s 10 Tf %d %d Td <%s> Tj ET" % (font.encode(), x, 260 - 20 * row, code)))
             x += width if base == "ltr" else 0
         draws += [show for _, show in (sorted(shows) if order == "left" else shows)]
-    if tags:
-        tags[1] = b"<</Type/Catalog/Pages 2 0 R/MarkInfo<</Marked true>>/StructTreeRoot 10 0 R>>"
-        tags[10] = b"<</Type/StructTreeRoot/K 11 0 R>>"
-        kids = b" ".join(b"%d 0 R" % number for number in tags if number >= 20)
-        tags[11] = b"<</Type/StructElem/S/Document/P 10 0 R/K[%s]>>" % kids
-    return read(tmp_path, chars, draws, tags)
+    return read(tmp_path, chars, draws)
 
 
 def letters(lines):
@@ -80,7 +64,6 @@ def read(tmp_path, chars, draws, more=()):
     ]
 
 
-@pytest.mark.parametrize("told", [False, True], ids=["", "told"])
 @pytest.mark.parametrize("order", ["read", "left"])
 @pytest.mark.parametrize("seen", [False, True], ids=["written", "seen"])
 @pytest.mark.parametrize(
@@ -99,9 +82,9 @@ def read(tmp_path, chars, draws, more=()):
     ],
     ids=lambda line: "".join(text for _, text in line),
 )
-def test_every_run_takes_its_place(tmp_path, line, seen, order, told):
+def test_every_run_takes_its_place(tmp_path, line, seen, order):
     lines = [[("R", text)] for text in HEBREW]
-    found = " ".join(draw(tmp_path, [*lines, line], order=order, seen=seen, told=told))
+    found = " ".join(draw(tmp_path, [*lines, line], order=order, seen=seen))
     want = unicodedata.normalize("NFKC", "".join(text for _, text in line))
     assert want in found
 
