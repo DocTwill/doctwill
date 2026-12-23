@@ -261,6 +261,16 @@ fn layout(rows: &[Row], walls: &[f32]) -> Option<Vec<Column>> {
     }
 }
 
+/// How many rows have two fields in one of their columns.
+fn clashes(rows: &[Row]) -> usize {
+    let cols = layout(rows, &[]).unwrap_or_default();
+    let clash = |r: &&Row| {
+        let places: Vec<_> = r.cells.iter().map(|c| place(c, &cols)).collect();
+        places.windows(2).any(|pair| pair[1].0 <= pair[0].1)
+    };
+    rows.iter().filter(clash).count()
+}
+
 /// Columns that end at an upright rule. Texts on both sides of it can stand close to each other.
 fn walled(rows: &[Row], cols: Vec<Column>, walls: &[f32]) -> Vec<Column> {
     let mut out = Vec::with_capacity(cols.len());
@@ -473,20 +483,70 @@ pub(super) fn parted(words: &[(&str, Option<usize>)]) -> Option<Vec<(usize, Rang
     (values >= 2 && values * 3 >= parts.len() * 2).then_some(parts)
 }
 
+/// The parts of a run that holds a value and the text of the column beside it, which stand so close to each
+/// other as the words of one field do. The widest blank of the run parts them, and in both columns the other
+/// rows have texts and values of the same kind: `own` counts them for each column. Two such fields show each
+/// column where the table has few rows, `short`.
+fn beside(
+    texts: &[String],
+    places: &[Option<usize>],
+    gap: impl Fn(usize) -> f32,
+    own: &[[usize; 2]],
+    short: bool,
+) -> Option<Vec<(usize, Range<usize>)>> {
+    /// So many other fields show the two columns.
+    const KNOWN: usize = 3;
+    let at = (1..texts.len()).max_by(|a, b| gap(*a).total_cmp(&gap(*b)))?;
+    let side = |words: Range<usize>| {
+        let column = places[words.start]?;
+        let same = places[words.clone()].iter().all(|k| *k == Some(column));
+        let value = amount(&texts[words.clone()].join(" "));
+        same.then_some((column, value, own[column][usize::from(value)]))
+    };
+    let (left, right) = (side(0..at)?, side(at..texts.len())?);
+    let known = left.2.min(right.2) >= 1 + usize::from(short) && left.2 + right.2 >= KNOWN;
+    (known && left.0 < right.0 && left.1 != right.1)
+        .then(|| vec![(left.0, 0..at), (right.0, at..texts.len())])
+}
+
 /// The rows with each value of a field over several columns in a field of its own, if there is such
 /// a field.
 pub(super) fn divided<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
-    let runs = runs(rows);
-    let rows = runs.as_deref().unwrap_or(rows);
-    let cols = (!shared(rows)).then(|| ranked(rows)).flatten();
-    let touching = cols.and_then(|cols| ranks::divided(rows, &cols));
-    touching.or(runs)
+    let out = valued(rows);
+    let own = out.as_deref().unwrap_or(rows);
+    // The columns of the other rows can change with a new field, so that two values share one.
+    let pairs = runs(own, Run::Pair).filter(|pairs| clashes(pairs) <= clashes(own));
+    // A label over two columns can have hidden where they part.
+    let again = pairs.as_deref().and_then(valued);
+    again.or(pairs).or(out)
+}
+
+/// The rows with each value of a field that holds nothing else in a field of its own.
+fn valued<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
+    let values = runs(rows, Run::Values);
+    let own = values.as_deref().unwrap_or(rows);
+    let cols = (!shared(own)).then(|| ranked(own)).flatten();
+    let touching = cols.and_then(|cols| ranks::divided(own, &cols));
+    touching.or(values)
+}
+
+/// What a run of text over several columns holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Run {
+    /// Values of several columns.
+    Values,
+    /// A value, and the text of the column before it or behind it.
+    Pair,
 }
 
 /// The rows with each value of a run over several columns in a field of its own, if there is such
-/// a run. The other rows show where the columns are.
-fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
-    let run = |c: &Cell| matches!(&c.lines[..], [line] if line.counts());
+/// a run of this kind. The other rows show where the columns are.
+fn runs<'a>(rows: &[Row<'a>], kind: Run) -> Option<Vec<Row<'a>>> {
+    let run = |c: &Cell| match &c.lines[..] {
+        [line] if kind == Run::Values => line.counts(),
+        [line] => line.names_value(),
+        _ => false,
+    };
     if !rows.iter().flat_map(|r| &r.cells).any(run) {
         return None;
     }
@@ -497,8 +557,18 @@ fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
     let others = rows.iter().map(|r| Row {
         cells: r.cells.iter().filter(|c| !over(c)).cloned().collect(),
     });
-    let columns = columns(&others.collect::<Vec<_>>())?;
-    let parts = |c: &Cell<'a>| {
+    let others: Vec<Row> = others.collect();
+    let columns = columns(&others)?;
+    // How many texts and how many values stand in one column alone.
+    let mut own = vec![[0_usize; 2]; columns.len()];
+    for c in others.iter().flat_map(|r| &r.cells) {
+        let (first, last) = place(c, &columns);
+        if first == last {
+            own[first][usize::from(amount(&cell_text(c)))] += 1;
+        }
+    }
+    // `valued`: the row has a number in a column of its own, so it is no row of names.
+    let parts = |c: &Cell<'a>, valued: bool| {
         let words = c.lines[0].words()?;
         let texts: Vec<String> = words.iter().map(Piece::text).collect();
         let only = |word: &Piece| {
@@ -506,8 +576,17 @@ fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
             let mut under = (0..columns.len()).filter(|&k| under(&columns[k]));
             under.next().filter(|_| under.next().is_none())
         };
-        let places = texts.iter().map(|t| t.as_str()).zip(words.iter().map(only));
-        let parts = parted(&places.collect::<Vec<_>>())?;
+        let places: Vec<Option<usize>> = words.iter().map(only).collect();
+        let parts = match kind {
+            Run::Values => {
+                let places = texts.iter().map(|t| t.as_str()).zip(places);
+                parted(&places.collect::<Vec<_>>())?
+            }
+            Run::Pair => {
+                let gap = |at: usize| words[at].x0 - words[at - 1].x1;
+                beside(&texts, &places, gap, &own, rows.len() < 5).filter(|_| valued)?
+            }
+        };
         let field = |(at, part): (usize, Range<usize>)| {
             let bits = words[part].iter().flat_map(|word| word.bits.clone());
             (at, Cell::of(vec![c.lines[0].with(bits.collect())]))
@@ -518,6 +597,8 @@ fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         let mut cells = Vec::with_capacity(r.cells.len());
+        let number = |c: &Cell| !over(c) && Shown::of(&cell_text(c)) == Shown::Number;
+        let valued = r.cells.iter().any(number);
         for (i, c) in r.cells.iter().enumerate() {
             // No other field of the row stands over one of the columns.
             let free = |parts: &Vec<(usize, Cell)>| {
@@ -526,7 +607,7 @@ fn runs<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
                 before.is_none_or(|k| k < parts[0].0)
                     && after.is_none_or(|k| k > parts[parts.len() - 1].0)
             };
-            match over(c).then(|| parts(c)).flatten().filter(free) {
+            match over(c).then(|| parts(c, valued)).flatten().filter(free) {
                 Some(parts) => {
                     any = true;
                     cells.extend(parts.into_iter().map(|part| part.1));
@@ -887,7 +968,7 @@ pub(super) fn headed(groups: Vec<Group>) -> Vec<Group> {
     for g in groups {
         let head = out.last().filter(|head| checks > 0 && above(head, &g));
         // Values of one run are not under one name.
-        let parted = head.and_then(|_| runs(&g.rows));
+        let parted = head.and_then(|_| runs(&g.rows, Run::Values));
         let body = parted.as_deref().unwrap_or(&g.rows);
         if let Some(head) = head.filter(|head| names(&head.rows[head.rows.len() - 1], body)) {
             checks -= 1;

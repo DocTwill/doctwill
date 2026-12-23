@@ -106,6 +106,22 @@ def test_titles_painted_before_all_tables_stand_above_their_own(tmp_path):
     assert places == sorted(places)
 
 
+def test_a_label_that_reaches_its_value_has_a_field_of_its_own(tmp_path):
+    # The longest label ends so close to its value that both could be the words of one field.
+    path = tmp_path / "trades.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    trades = [["Bakers", "2", "8.7%"], ["Carpenters", "6", "26.1%"], ["Glass painters", "15", "65.2%"]]
+    second = 72 + width(trades[2][0], 10) + 7
+    for n, (label, count, share) in enumerate(trades):
+        y = 700 - 12 * n
+        page.drawString(72, y, label)
+        page.drawString(second, y, count)
+        page.drawString(second + 60, y, share)
+    page.save()
+    assert rows(doctwill.load(path).content) == trades
+
+
 def test_borderless_table_painted_row_by_row(tmp_path):
     path = tmp_path / "budget.pdf"
     page = canvas(path)
