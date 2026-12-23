@@ -2466,7 +2466,31 @@ impl Furniture {
                 || !piece(r) && lines(next) && most(r, true)
                 || piece(r) && everywhere(r) && text(next) && !margins.labels(next, page)
         };
-        let mut head = edge(&rows, &order, pitch, head, cue, joined, over);
+        // The title of a page can stand over lines that all pages have. One with a number begins another paper,
+        // which has these lines of its own. A single line can be the title of the same part on each page.
+        let steady = |r: &Row| {
+            let mut copies = again.iter().filter(|c| c.mark.under(r));
+            let small = r.size < CHAPTERED.0 * wide;
+            small && piece(r) && copies.any(|c| margins.pages(c.mark, true) >= all)
+        };
+        let named = |i: &usize| !rows[*i].text.contains(char::is_numeric);
+        let two = |n: usize| {
+            order[n..]
+                .iter()
+                .take(2)
+                .filter(|&&i| steady(&rows[i]))
+                .count()
+                == 2
+        };
+        let own = order
+            .iter()
+            .take(FEW + 1)
+            .position(|&i| cue(&rows[i]).is_some());
+        let own = own
+            .filter(|&n| order[..n].iter().all(named) && two(n))
+            .unwrap_or(0);
+        let below = |r: &Row| cue(r).filter(|_| own == 0 || steady(r));
+        let mut head = edge(&rows, &order[own..], pitch, head, below, joined, over);
         // Under the title of a chapter, which not most pages have, a line with cells over two rows with as many
         // of them is the head of a table.
         let chapter = |r: &Row| r.size > NOT_LARGER * wide && !most(r, true);
