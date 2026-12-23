@@ -330,8 +330,18 @@ impl Line {
     fn holds(&self, run: &Run) -> bool {
         let (em, less) = (self.em.max(run.em), self.em.min(run.em));
         let rise = (self.y - run.y).abs();
-        // A raised or lowered sign in smaller letters stands on the line of its neighbour.
-        let level = rise <= 0.35 * em || less < 0.85 * em && rise < 0.65 * em;
+        // A raised or lowered sign in smaller letters stands on the line of its neighbour, and a
+        // text on that of the large letter that begins it, or of the number before it. What stands
+        // right below a title in very large letters has a line of its own.
+        let large = || match self.em > run.em {
+            true => self.count,
+            false => run.text.chars().count(),
+        };
+        let level = if less < 0.3 * em && large() > 2 {
+            rise <= 0.35 * less
+        } else {
+            rise <= 0.35 * em || less < 0.85 * em && rise < 0.65 * em
+        };
         level && self.gap(run) <= 3. * em
     }
 

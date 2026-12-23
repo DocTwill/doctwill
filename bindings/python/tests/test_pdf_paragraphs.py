@@ -491,6 +491,25 @@ def test_bold_words_go_on_over_the_end_of_a_line(tmp_path):
     assert first.replace("*", "") == " ".join("".join(line) for line in lines)
 
 
+def test_the_text_right_below_very_large_letters_has_lines_of_its_own(tmp_path):
+    """Its first line stood closer to the title than a raised sign can to its word."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Times-Bold", 52)
+    canvas.drawString(LEFT, 700, "THE FERRY")
+    text = wrap(canvas, f"{WORDS} {MORE} {LAST}", size=8)
+    for i, line in enumerate(text):
+        x = LEFT
+        *head, a, b = line.split()
+        for words, font in [(f"{' '.join(head)} ", FONT), (f"{a} {b}", "Times-Bold")][:: (-1) ** i]:
+            canvas.setFont(font, 8)
+            canvas.drawString(x, 682 - 9.6 * i, words)
+            x += canvas.stringWidth(words, font, 8)
+    canvas.save()
+    title, *rest = blocks(tmp_path)
+    assert title.startswith("#") and title.endswith(" THE FERRY")
+    assert not any(line.startswith("#") for line in rest)
+
+
 @pytest.mark.parametrize("below", [False, True], ids=["read", "painted"])
 def test_a_line_behind_a_comma_is_no_title(tmp_path, below):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
