@@ -242,8 +242,7 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
     let mut out: Vec<Line> = Vec::new();
     for r in rows {
         let from = out.len();
-        let level = r.top() - r.low() < 0.4 * r.em();
-        if level || noted(r) {
+        if on_line(r) || noted(r) {
             let mut pieces: Vec<&Piece> = r.cells.iter().flat_map(|c| &c.lines).collect();
             while let Some(end) = contents::beside(&pieces) {
                 let rest = pieces.split_off(end);
@@ -274,6 +273,14 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
         }
     }
     out
+}
+
+/// Whether the fields of a row stand on one line. That of a scan can run up or down a little.
+fn on_line(r: &Row) -> bool {
+    let near = 0.4 * r.em();
+    let beside = |w: &[Cell]| (w[0].top() - w[1].top()).abs() < near;
+    r.top() - r.low() < near
+        || r.cells.iter().all(|c| c.lines.len() == 1) && r.cells.windows(2).all(beside)
 }
 
 /// Whether the fields of a row are one printed line but for the raised signs of notes, as in a line
@@ -1473,15 +1480,16 @@ impl Composer<'_> {
         }
     }
 
-    /// Writes some rows as a table, the first ones as its `head`, if they are one.
-    fn table(&mut self, rows: &[Row], head: usize, axis: i8) -> bool {
+    /// Writes some rows as a table, the first ones as its `head`. None if they are no table, and false
+    /// if they are the lines of a paragraph, which are left to the text around them.
+    fn table(&mut self, rows: &[Row], head: usize, axis: i8) -> Option<bool> {
         let divided = columns::divided(rows);
         let rows = divided.as_deref().unwrap_or(rows);
         let edges = &self.rules(axis).edges;
         // Fields are plain text, as in the tables of the first view.
         let Some(grid) = columns::grid(rows, head, edges, paint::cell_text) else {
             self.evidence.listed += columns::items(rows);
-            return false;
+            return None;
         };
         self.fields(rows);
         let fields = match grid {
@@ -1490,6 +1498,9 @@ impl Composer<'_> {
                     crate::ruled::subrows::painted(rows, fields, merges);
                 }
                 body
+            }
+            columns::Grid::Lines if running(rows) && !columns::equation(&rows[head..]) => {
+                return Some(false);
             }
             // Plain text, as the fields of a table are.
             columns::Grid::Lines => {
@@ -1504,19 +1515,17 @@ impl Composer<'_> {
                         });
                     }
                 }
-                return true;
+                return Some(true);
             }
         };
-        let Some(rect) = paint::bounds(
+        let rect = paint::bounds(
             rows.iter()
                 .flat_map(|r| &r.cells)
                 .flat_map(|c| &c.lines)
                 .flat_map(|l| l.bits.iter()),
-        ) else {
-            return false;
-        };
+        )?;
         self.parts.push(Part { rect, body: fields });
-        true
+        Some(true)
     }
 
     /// The rows with several fields and those between them, without a running header or footer.
@@ -1686,20 +1695,20 @@ impl Composer<'_> {
     /// returns how many rows above it are text. None if they are no table. `limit` is the baseline of
     /// the text above them.
     fn band(&mut self, rows: &[Row], head: usize, limit: f32, axis: i8) -> Option<usize> {
-        if self.table(rows, head, axis) {
-            return Some(0);
+        if let Some(written) = self.table(rows, head, axis) {
+            return written.then_some(0);
         }
         // A row of headings has fields too, which are wider than the columns. A list has none.
         let most = if columns::marked(&rows[head..]) { 0 } else { 4 };
         for more in head + 1..rows.len().min(head + most) {
             let (above, body) = rows.split_at(more);
             if columns::head(above, body, limit, self.rules(axis)) == more
-                && self.table(rows, more, axis)
+                && self.table(rows, more, axis) == Some(true)
             {
                 return Some(0);
             }
         }
-        (head > 0 && self.table(&rows[head..], 0, axis)).then_some(head)
+        (head > 0 && self.table(&rows[head..], 0, axis) == Some(true)).then_some(head)
     }
 }
 
@@ -1711,9 +1720,24 @@ impl Composer<'_> {
 // a column of single words the widest of them sets it, and no word fits
 // behind another.
 fn runs_on(a: &Piece, b: &Piece, right: f32) -> bool {
-    if a.text().split_whitespace().nth(1).is_none() {
-        return false;
-    }
+    a.text().split_whitespace().nth(1).is_some() && wraps(a, b, right)
+}
+
+/// Whether the rows are the lines of a paragraph whose words stand far apart, as in the recognised text of
+/// a scan: most of them run on into the next one.
+fn running(rows: &[Row]) -> bool {
+    let right = rows.iter().filter_map(|r| r.cells.last()).map(|c| c.x1);
+    let right = right.fold(f32::MIN, f32::max);
+    let on = rows.windows(2).filter(|w| {
+        let last = w[0].cells.last().and_then(|c| c.lines.last());
+        let next = w[1].cells.first().and_then(|c| c.lines.first());
+        last.zip(next).is_some_and(|(a, b)| wraps(a, b, right))
+    });
+    rows.len() > 2 && 2 * on.count() > rows.len() - 1
+}
+
+/// Whether the text of a line that ends with `a` goes on in the line below, which begins with `b`.
+fn wraps(a: &Piece, b: &Piece, right: f32) -> bool {
     let last = a.bits.last().map_or("", |b| b.text.trim_end());
     let first = b.bits.first().map_or("", |b| b.text.trim_start());
     let lower = first
@@ -4049,6 +4073,59 @@ pub(super) mod tests {
             bodies(&painted(&lines, 5.)).1,
             ["The boats of the harbour earned some Profit for the town in the years"]
         );
+    }
+
+    #[test]
+    fn lines_whose_words_stand_far_apart_are_a_paragraph() {
+        // The recognised text of a scan: its blanks are uneven, and its lines run up a little.
+        let read = |lines: &[&str; 4]| {
+            let mut spans = Vec::new();
+            for (i, line) in lines.iter().enumerate() {
+                let mut x = 72.;
+                for (n, word) in line.split(' ').enumerate() {
+                    let y = 700. - 13. * i as f32 + 0.5 * n as f32;
+                    spans.push(run(word, x, y, 5., spans.len()));
+                    let wide = (n + 3 * i) % 4 == 0;
+                    x += 5. * word.len() as f32 + if wide { 14. } else { 4. };
+                }
+            }
+            let (tables, texts) = bodies(&spans);
+            assert!(tables.is_empty());
+            texts
+        };
+        let text = [
+            "The boats of the harbour left on the first day of the",
+            "month and all of them returned with so much fish that",
+            "the town had to help everybody with the salt until the",
+            "end of the next day when the pilots closed the old gates",
+        ];
+        assert_eq!(read(&text), [text.join(" ")]);
+        // The entries of a list are as long, but none of them goes on in the next one.
+        let notes = [
+            "Anna Berg of the old town and her boat Good Hope of Riga",
+            "Karl Dorn of the new dock and his boat Old Gull of Turku",
+            "Emil Falk of the west pier and his boat Star of Dover",
+            "Olga Hahn of the salt house and her boat Wind of Malmo",
+        ];
+        assert_eq!(read(&notes), notes);
+    }
+
+    #[test]
+    fn the_rows_of_a_formula_are_no_lines_of_a_paragraph() {
+        // Each row is a line of its own, although its parts stand at different heights.
+        let rows = [
+            ["x + y = 4", "a = 2", "(3)"],
+            ["x − y = 2", "b = 3", "(4)"],
+            ["y + z = 6", "c = 5", "(5)"],
+        ];
+        let mut lines = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let y = 700. - 20. * i as f32;
+            lines.extend([(row[0], 72., y), (row[1], 200., y + 4.5), (row[2], 330., y)]);
+        }
+        let (tables, texts) = bodies(&painted(&lines, 5.));
+        assert!(tables.is_empty());
+        assert_eq!(texts, rows.map(|row| row.join(" ")));
     }
 
     #[test]
