@@ -877,6 +877,8 @@ pub struct PdfDocument {
     /// The programs of fonts that are in use, and whether they are compact ones
     /// (`/FontFile3`). Fonts with the same program share its bytes.
     font_programs: Mutex<HashMap<(ObjectRef, bool), std::sync::Weak<Vec<u8>>>>,
+    /// Those of them whose packed data is damaged, by their place in memory.
+    damaged_programs: Mutex<HashMap<usize, std::sync::Weak<Vec<u8>>>>,
     /// Font dictionaries sharing a FontFile2 stream share its parsed
     /// cmap as well. Distinct indirect objects retain separate mappings.
     program_cmaps: Mutex<
@@ -1787,6 +1789,7 @@ impl PdfDocument {
             font_cache: Mutex::new(BoundedEntryCache::new(512)),
             font_turns: Default::default(),
             font_programs: Mutex::default(),
+            damaged_programs: Mutex::default(),
             program_cmaps: Mutex::new(BoundedEntryCache::new(512)),
             program_weights: Mutex::new(BoundedEntryCache::new(512)),
             font_set_cache: Mutex::new(BoundedEntryCache::new(256)),
@@ -2146,7 +2149,9 @@ impl PdfDocument {
         if let Some(program) = known {
             return Ok(program);
         }
+        crate::decoders::met_damage();
         let mut program = self.decode_stream_with_encryption(stream, id)?;
+        let is_damaged = crate::decoders::met_damage();
         if compact && program.len() > 4 && program[0] == 1 {
             program = crate::fonts::font_dict::wrap_cff_in_opentype(&program);
         }
@@ -2155,8 +2160,20 @@ impl PdfDocument {
             program.clear();
         }
         let program = Arc::new(program);
+        if is_damaged {
+            let mut damaged = self.damaged_programs.lock_or_recover();
+            damaged.insert(Arc::as_ptr(&program) as usize, Arc::downgrade(&program));
+        }
         programs().insert((id, compact), Arc::downgrade(&program));
         Ok(program)
+    }
+
+    /// Whether the packed data of a font program was damaged. What stands in it then is not
+    /// what its author wrote.
+    pub(crate) fn is_damaged_program(&self, program: &Arc<Vec<u8>>) -> bool {
+        // No other program gets the place of one that is known here.
+        let damaged = self.damaged_programs.lock_or_recover();
+        damaged.contains_key(&(Arc::as_ptr(program) as usize))
     }
 
     /// Authenticate with a password to decrypt encrypted PDFs.

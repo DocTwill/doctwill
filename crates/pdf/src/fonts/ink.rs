@@ -61,6 +61,16 @@ pub struct KnownInk {
 }
 
 impl KnownInk {
+    /// For a font whose program is `damaged`, as the sum of its packed data tells. Its glyphs
+    /// are not those of the author then, and no letter was hidden by them.
+    pub(crate) fn new(damaged: bool) -> Self {
+        let known = Self::default();
+        if damaged {
+            let _ = known.program.set(None);
+        }
+        known
+    }
+
     /// Where the answer for a code is, and at which bit.
     fn place(&self, code: u16, width: usize) -> (&AtomicU64, u16) {
         let at = usize::from(code >> 5);
