@@ -13,6 +13,7 @@ H = 792
 # The large signs have the widths of an extension font, by which their size is known.
 SIGNS = {"\u0338": 0, "∈": 667, "≡": 778, "⊂": 778, "∞": 1000, "=": 778}
 SIGNS |= {"∑": 1444, "∏": 1278, "⋃": 1111, "∫": 556, "[": 417, "]": 417, "√": 833, "−": 778}
+SIGNS |= {"⇒": 1000}
 CODES = {sign: code for code, sign in enumerate(SIGNS, 1)}
 
 
@@ -97,6 +98,24 @@ def test_two_integrals_with_a_kern_between_them_are_read_on_their_line(tmp_path)
     pair = b"BT /S 10 Tf 1 0 0 1 235 %.2f Tm [<%02X> -102 <%02X>] TJ ET\n" % (H - 186.4, sign, sign)
     text = read(tmp_path, t(200, 200, "y(x) = ") + pair + t(249, 200, "w(s) f(t) ds dt"))
     assert "y(x) = ∫∫ w(s) f(t) ds dt" in text
+
+
+def test_the_sign_at_the_edge_of_a_column_is_no_ornament(tmp_path):
+    """Formulas below each other are read in columns: what follows the sign in the reading is not beside it."""
+    content = t(100, 200, "Tf(x) m(dx)")
+    for top, sign in ((200, "="), (230, "+")):
+        content += t(190, top, sign) + t(204, top - 13.6, "∫") + t(222, top - 13.6, "∫")
+        content += t(250, top, "f(x, y) p(dy) m(dx)")
+    text = read(tmp_path, content)
+    assert text.count("=") == 1
+    assert text.count("+") == 1
+
+
+def test_an_arrow_beside_formulas_is_no_ornament(tmp_path):
+    lines = t(72, 200, "a(x) + b(x)") + t(300, 200, "⇒") + t(72, 214, "c(x) + d(x)")
+    assert "⇒" in read(tmp_path, lines)
+    lines = t(72, 200, "the first step") + t(300, 200, "⇒") + t(72, 214, "the second step")
+    assert "⇒" not in read(tmp_path, lines)
 
 
 def test_a_large_bracket_is_read_on_the_line_of_its_formula(tmp_path):
