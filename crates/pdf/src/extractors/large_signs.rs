@@ -67,20 +67,25 @@ fn hangs(span: &TextSpan) -> Option<f32> {
     if count == 1 && text.len() == span.text.len() {
         return Some(drop(text.chars().next()?, span.bbox.width / em)? * em);
     }
-    let mut all = None;
     if span.char_widths.len() != span.text.chars().count() {
         return None;
     }
-    for (c, width) in span.text.chars().zip(&span.char_widths) {
+    // From the last sign to the first. The width of a sign holds a kern before
+    // the next one, as in "∫∫": the last of equal signs shows their size.
+    let mut last: Option<(char, f32)> = None;
+    let signs = span.text.chars().rev().zip(span.char_widths.iter().rev());
+    for (c, width) in signs {
         if c.is_whitespace() {
             continue;
         }
-        let one = drop(c, width / em)?;
-        if *all.get_or_insert(one) != one {
+        let same = last.filter(|(sign, _)| *sign == c).map(|(_, drop)| drop);
+        let one = drop(c, width / em).or(same)?;
+        if last.is_some_and(|(_, drop)| drop != one) {
             return None;
         }
+        last = Some((c, one));
     }
-    all.map(|drop| drop * em)
+    last.map(|(_, drop)| drop * em)
 }
 
 /// A run on its line: the row of its feet, its ends, its feet.

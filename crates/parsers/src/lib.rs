@@ -2,6 +2,7 @@
 mod bands;
 pub mod biff;
 mod cad;
+mod captions;
 mod charts;
 mod data;
 mod data_tables;
@@ -12,6 +13,7 @@ mod edges;
 #[cfg(test)]
 mod effort;
 mod folders;
+mod frames;
 mod legacy_cad;
 mod long_sheets;
 mod odf;
@@ -102,6 +104,7 @@ pub use powerbi::{
     ArchiveProjects, ModelRows, is_model_dir, project_input, referenced_sibling, standalone_model,
 };
 mod ppt95;
+mod ppt_feet;
 mod ppt_hidden;
 mod ppt_lists;
 mod ppt_outline;
@@ -340,6 +343,7 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
             }
         }
     }
+    captions::mark(&mut out.doc);
     without_text::file(out);
     Ok(())
 }

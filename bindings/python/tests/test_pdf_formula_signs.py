@@ -12,7 +12,8 @@ from test_pdf_characters import stream, write
 H = 792
 # The large signs have the widths of an extension font, by which their size is known.
 SIGNS = {"\u0338": 0, "∈": 667, "≡": 778, "⊂": 778, "∞": 1000, "=": 778}
-SIGNS |= {"∑": 1444, "∏": 1278, "⋃": 1111, "[": 417, "]": 417, "√": 833, "−": 778}
+SIGNS |= {"∑": 1444, "∏": 1278, "⋃": 1111, "∫": 556, "[": 417, "]": 417, "√": 833, "−": 778}
+SIGNS |= {"⇒": 1000}
 CODES = {sign: code for code, sign in enumerate(SIGNS, 1)}
 
 
@@ -91,6 +92,32 @@ def test_a_large_sign_is_read_on_the_line_of_its_formula(tmp_path, sign):
     assert f"y(x) = {sign} w(i) f(x)" in text
 
 
+def test_two_integrals_with_a_kern_between_them_are_read_on_their_line(tmp_path):
+    """The kern counts to the width of the first one, which is no known width then."""
+    sign = CODES["∫"]
+    pair = b"BT /S 10 Tf 1 0 0 1 235 %.2f Tm [<%02X> -102 <%02X>] TJ ET\n" % (H - 186.4, sign, sign)
+    text = read(tmp_path, t(200, 200, "y(x) = ") + pair + t(249, 200, "w(s) f(t) ds dt"))
+    assert "y(x) = ∫∫ w(s) f(t) ds dt" in text
+
+
+def test_the_sign_at_the_edge_of_a_column_is_no_ornament(tmp_path):
+    """Formulas below each other are read in columns: what follows the sign in the reading is not beside it."""
+    content = t(100, 200, "Tf(x) m(dx)")
+    for top, sign in ((200, "="), (230, "+")):
+        content += t(190, top, sign) + t(204, top - 13.6, "∫") + t(222, top - 13.6, "∫")
+        content += t(250, top, "f(x, y) p(dy) m(dx)")
+    text = read(tmp_path, content)
+    assert text.count("=") == 1
+    assert text.count("+") == 1
+
+
+def test_an_arrow_beside_formulas_is_no_ornament(tmp_path):
+    lines = t(72, 200, "a(x) + b(x)") + t(300, 200, "⇒") + t(72, 214, "c(x) + d(x)")
+    assert "⇒" in read(tmp_path, lines)
+    lines = t(72, 200, "the first step") + t(300, 200, "⇒") + t(72, 214, "the second step")
+    assert "⇒" not in read(tmp_path, lines)
+
+
 def test_a_large_bracket_is_read_on_the_line_of_its_formula(tmp_path):
     content = t(200, 200, "T(s) = ") + t(235, 191.9, "[") + t(240, 200, "1 + m(x)")
     text = read(tmp_path, content + t(280, 191.9, "]"))
@@ -146,3 +173,45 @@ def test_a_sign_alone_is_an_ornament(tmp_path, sign):
 
 def test_the_tick_of_a_form_stays(tmp_path):
     assert "√" in read(tmp_path, t(300, 200, "√"))
+
+
+def rows(top, *lines):
+    """Lines 20 points apart, each a list of fields with their places."""
+    each = ((top + 20 * n, x, words) for n, line in enumerate(lines) for x, words in line)
+    return b"".join(t(x, y, words) for y, x, words in each)
+
+
+def test_the_text_behind_a_formula_is_no_row_of_a_table(tmp_path):
+    """The fields of a formula with several cases stand below each other as those of a table do."""
+    text = read(
+        tmp_path,
+        rows(
+            160,
+            [(120, "a(m) b,"), (220, "m = 0"), (320, "for s = 0"), (430, "first")],
+            [(120, "c(m) d,"), (220, "m = 1"), (320, "for s = 1"), (430, "second (2.8)")],
+            [(72, "The weight has this property and as a consequence of it we can say that")],
+            [(72, "both of them are the same for all of the nodes.")],
+            [(200, "f(a, b) = g(b, a)"), (450, "(2.9)")],
+            [(72, "or, which says the same,")],
+            [(200, "g(a, b) = f(b, a)"), (450, "(2.10)")],
+        ),
+    )
+    assert "|" not in text and "<t" not in text, text
+    assert "c(m) d, m = 1 for s = 1 second (2.8) The weight has this property" in text
+    assert "f(a, b) = g(b, a) (2.9) or, which says the same, g(a, b) = f(b, a) (2.10)" in text
+
+
+def test_a_table_of_estimates_with_errors_in_brackets_stays_a_table(tmp_path):
+    text = read(
+        tmp_path,
+        rows(
+            160,
+            [(72, "Age"), (300, "Estimate"), (400, "Error")],
+            [(72, "x = 65 and more"), (300, "1.21"), (400, "(0.3)")],
+            [(72, "x = 75 and more"), (300, "1.43"), (400, "(0.4)")],
+            [(72, "Years at school")],
+            [(72, "x = 9 and more"), (300, "0.71"), (400, "(0.2)")],
+            [(72, "x = 12 and more"), (300, "0.62"), (400, "(0.1)")],
+        ),
+    )
+    assert "| x = 75 and more | 1.43 | (0.4) | | Years at school | | | | x = 9 and more |" in text

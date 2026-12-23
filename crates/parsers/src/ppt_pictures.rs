@@ -81,7 +81,7 @@ pub(crate) const PATRIARCH: u8 = 0x04;
 /// `OfficeArtFSP.fBackground`, in its second byte: the shape is the background of its slide.
 const BACKGROUND: u8 = 0x04;
 /// What a slide shows of its master ([MS-PPT] 2.5.10 `slideFlags`): its shapes, its background.
-const MASTER_OBJECTS: u16 = 0x0001;
+pub(crate) const MASTER_OBJECTS: u16 = 0x0001;
 const MASTER_BACKGROUND: u16 = 0x0004;
 /// The type of a shape that shows a picture in a rectangle ([MS-ODRAW] `msosptPictureFrame`).
 const PICTURE_FRAME: u16 = 75;
@@ -134,11 +134,15 @@ pub(crate) struct Shapes {
 
 /// What holds the place of the picture of a shape among the elements of its slide until it is known
 /// whether the picture shows: a picture without a file that has its place among those of the slide for
-/// its width. `object` is the name of the embedded object that the picture stands for.
-pub(crate) fn mark(place: usize, object: Option<Element>) -> Element {
+/// its width. `object` is the name of the embedded object that the picture stands for, which then has a
+/// height too, and `words` is what somebody wrote about the picture.
+pub(crate) fn mark(place: usize, object: Option<Element>, words: Option<String>) -> Element {
+    let named = object.is_some();
     let mut own = object.unwrap_or_else(|| Element::Image(Image::default()));
     if let Element::Image(image) = &mut own {
         image.pixel_width = u32::try_from(place).ok();
+        image.pixel_height = named.then_some(0);
+        image.alt_text = image.alt_text.take().or(words);
     }
     own
 }
@@ -176,7 +180,7 @@ impl Placed<'_> {
             {
                 let found = own[..named].binary_search_by_key(&Some(marked), |own| own.0);
                 let found = found.ok().filter(|&at| std::mem::take(&mut left[at]));
-                if apart && image.alt_text.is_some() {
+                if image.pixel_height.take().is_some() && apart && image.alt_text.is_some() {
                     places.push(None);
                     elements.push(Element::Image(std::mem::take(image)));
                 }
@@ -640,6 +644,28 @@ pub(crate) fn pib(body: &[u8]) -> Option<usize> {
     (value as usize).checked_sub(1)
 }
 
+/// What somebody wrote about a shape ([MS-ODRAW] 2.3.4.17, `wzDescription`).
+pub(crate) fn description(body: &[u8]) -> Option<String> {
+    const DESCRIPTION: u16 = 0x0381;
+    let mut tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    tables.find_map(|(version, count, kind, data)| {
+        // What a complex property holds stands behind all entries of its table, in their order.
+        let mut held = data.get(6 * usize::from(count)..)?;
+        let entries = properties(std::iter::once((version, count, kind, data)));
+        for (id, _, length) in entries.filter(|own| own.1) {
+            let (own, rest) = held.split_at_checked(length as usize)?;
+            if id == DESCRIPTION {
+                let units = own.as_chunks::<2>().0.iter();
+                let units: Vec<u16> = units.map(|unit| u16::from_le_bytes(*unit)).collect();
+                let words = String::from_utf16_lossy(&units);
+                return Some(words.trim_end_matches('\0').to_owned());
+            }
+            held = rest;
+        }
+        None
+    })
+}
+
 /// The picture that fills a shape, counted from one, and whether the shape is the background of its
 /// slide. Patterns are none.
 pub(crate) fn fill(body: &[u8]) -> Option<(usize, bool)> {
@@ -802,7 +828,7 @@ fn group_zero_size(body: &[u8]) -> bool {
 
 /// `masterIdRef` that a slide or title master follows for `what`: its shapes or its background.
 /// `[MS-PPT] §2.5.2`: `geom`(4)@0, `rgPlaceholderTypes`(8)@4, `masterIdRef`(4)@12, `notesIdRef`(4)@16, `slideFlags`(2)@20.
-fn slide_master_ref(body: &[u8], what: u16) -> Option<u32> {
+pub(crate) fn slide_master_ref(body: &[u8], what: u16) -> Option<u32> {
     let (_, _, _, data) = records(body).find(|r| r.2 == SLIDE_ATOM)?;
     if data.len() < 22 {
         return None;

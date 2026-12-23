@@ -50,6 +50,8 @@ const NEAR: usize = 64;
 const AROUND: usize = 2;
 /// The longest marker of an item, in bytes.
 const MARKER: usize = 32;
+/// A longer line of several words is running text, by the letter size.
+const RUNNING: f32 = 8.0;
 
 /// What a cut does.
 pub(super) enum Cut {
@@ -635,7 +637,8 @@ impl<'a> Region<'a> {
     /// text on the other side. A label ends with a colon or is the marker of an item, or its text is longer than
     /// itself, and white follows it as far as the text goes on.
     fn rows(&self, part: Range<usize>) -> Option<Vec<Range<usize>>> {
-        let labels = self.labels(&part, Side::Left, Side::Right);
+        let begins = |rows: Vec<(usize, _)>| rows.into_iter().map(|(row, _)| row).collect();
+        let labels = self.labels(&part, Side::Left, Side::Right).map(begins);
         let mut rows = match labels.or_else(|| self.answers(&part)) {
             Some(rows) => rows,
             None => self.above(&part, self.labels(&part, Side::Right, Side::Left)?),
@@ -649,39 +652,64 @@ impl<'a> Region<'a> {
     }
 
     /// Where the rows of labels at the right begin. The number of a page stands beside the title, and the author above:
-    /// a text begins after the widest space since the label before.
-    fn above(&self, part: &Range<usize>, rows: Vec<usize>) -> Vec<usize> {
+    /// a text begins after the widest space since the label before. The text that follows a label is a row without one:
+    /// the label is read behind the text beside it, not behind all texts down to the next label.
+    fn above(&self, part: &Range<usize>, labels: Vec<(usize, Option<usize>)>) -> Vec<usize> {
         let step = |k: usize| self.step(part.start, k).unwrap_or(0.0);
         let mut from = part.start;
-        let begin = |row: usize| {
+        let mut rows = Vec::new();
+        let mut behind = None;
+        for (row, next) in labels {
             let since = from..row + 1;
             from = row + 1;
             let widest = |&a: &usize, &b: &usize| safe_float_cmp(step(a), step(b));
-            self.of(&since, Side::Left).max_by(widest).unwrap_or(row)
-        };
-        rows.into_iter().map(begin).collect()
+            let begin = self.of(&since, Side::Left).max_by(widest).unwrap_or(row);
+            rows.extend(behind.filter(|&behind| behind < begin));
+            rows.push(begin);
+            behind = next;
+        }
+        rows.extend(behind);
+        rows
     }
 
-    /// Where the rows of the labels begin, if the side `own` has labels for the text of the side `other`.
-    fn labels(&self, part: &Range<usize>, own: Side, other: Side) -> Option<Vec<usize>> {
+    /// Where the rows of the labels begin, and where the next text begins behind each of them, if the side `own` has
+    /// labels for the text of the side `other`.
+    fn labels(
+        &self,
+        part: &Range<usize>,
+        own: Side,
+        other: Side,
+    ) -> Option<Vec<(usize, Option<usize>)>> {
+        // The marker of an item and the text beside it on the same side are one line. Where the markers have the side
+        // for themselves, they are the labels.
+        let listed = self.listed(part.clone());
+        let before_text = |k: usize| {
+            let text = |j: usize| !self.marker(j);
+            !listed && self.marker(k) && self.beside(k, self.sides[k]).any(text)
+        };
+        let marks: Vec<bool> = part.clone().map(before_text).collect();
+        let marks =
+            |k: usize| k.checked_sub(part.start).and_then(|at| marks.get(at)) == Some(&true);
+        let marks = &marks;
+        let of = |part: &Range<usize>, side: Side| self.of(part, side).filter(move |&k| !marks(k));
         // Labels stand one below the other, and so do their texts. Beside columns every line finds a neighbour.
         let single = |side: Side| {
-            let alone = |&k: &usize| self.beside(k, side).all(|j| j == k);
-            let count = self.of(part, side).filter(alone).count();
-            count as f32 >= MOST * self.of(part, side).count() as f32
+            let alone = |&k: &usize| self.beside(k, side).all(|j| j == k || marks(j));
+            let count = of(part, side).filter(alone).count();
+            count as f32 >= MOST * of(part, side).count() as f32
         };
         if !single(own) || !single(other) {
             return None;
         }
         // A block begins after a wider distance than the usual one, which is larger for larger letters.
-        let usual = self.usual(self.of(part, other))?;
+        let usual = self.usual(of(part, other))?;
         let usual = |k: usize| usual.max(TIGHT * self.lines[k].em);
         let step = |k: usize| self.step(part.start, k);
         let begins = |&k: &usize| step(k).is_none_or(|step| step > APART * usual(k));
-        let texts: Vec<usize> = self.of(part, other).filter(begins).collect();
+        let texts: Vec<usize> = of(part, other).filter(begins).collect();
         let mut labels: Vec<usize> = Vec::new();
         let mut ended = false;
-        for k in self.of(part, own) {
+        for k in of(part, own) {
             if ended || begins(&k) {
                 labels.push(k);
             }
@@ -696,9 +724,15 @@ impl<'a> Region<'a> {
         for (at, &first) in labels.iter().enumerate() {
             let next = labels.get(at + 1).copied();
             let row = first..next.unwrap_or(part.end);
-            let last = self.of(&row, own).last().unwrap_or(first);
-            let (lines, below) = (self.of(&row, own).count(), self.of(&row, other).count());
-            let (colon, marker) = (self.colon(last), self.marker(last));
+            let last = of(&row, own).last().unwrap_or(first);
+            let (lines, below) = (of(&row, own).count(), of(&row, other).count());
+            // The last word of a running text can look like a marker too.
+            let running = |k: usize| {
+                let line = &self.lines[k];
+                k < last && line.x1 - line.x0 > RUNNING * line.em && self.word(k).is_none()
+            };
+            let marker = self.marker(last) && !of(&row, own).any(running);
+            let colon = self.colon(last);
             let sign = colon || marker;
             // The text begins beside the first line of its label. Beside the last one it is no shorter than the label.
             let level = |k: usize| {
@@ -720,14 +754,14 @@ impl<'a> Region<'a> {
             let white = |k: usize| self.lines[last].y - self.lines[k].y > WHITE * usual(k);
             signed += usize::from(fits && sign);
             sure += usize::from(fits && (sign || below > lines && next.is_some_and(white)));
-            // The first line of the text can stand a little above its label.
-            rows.push(
-                self.beside(first, other)
-                    .min()
-                    .map_or(first, |j| j.min(first)),
-            );
+            // The first line of the text can stand a little above its label, and the marker of an item before it.
+            let start = |k: usize| self.beside(k, other).min().map_or(k, |j| j.min(k));
+            let below = &texts[texts.partition_point(|&k| k <= last)..];
+            let behind = |&&k: &&usize| !self.lines[k].beside(&self.lines[last]);
+            let behind = below.iter().find(behind).map(|&k| start(k));
+            rows.push((start(first), behind));
         }
-        rows.dedup();
+        rows.dedup_by_key(|row| row.0);
         let fits = fit >= LABELS && fit as f32 >= MOST * with_text as f32;
         // Two texts beside each other, as in two languages, have their titles on the same height too.
         let narrow = self.wide(part, own) <= NARROW * self.wide(part, other);
@@ -735,11 +769,21 @@ impl<'a> Region<'a> {
         (fits && labels && sure >= 2.max(with_text / 4)).then_some(rows)
     }
 
-    /// How wide the lines of one side of a part are together.
+    /// How wide the lines on one side of a part are together that stand one below the other. More than one column can
+    /// stand there.
     fn wide(&self, part: &Range<usize>, side: Side) -> f32 {
-        let lines = || self.of(part, side).map(|k| &self.lines[k]);
-        let start = lines().map(|l| l.x0).fold(f32::MAX, f32::min);
-        lines().map(|l| l.x1).fold(start, f32::max) - start
+        let lines = self.of(part, side).map(|k| &self.lines[k]);
+        let mut places: Vec<(f32, f32)> = lines.map(|l| (l.x0, l.x1)).collect();
+        places.sort_by(|a, b| safe_float_cmp(a.0, b.0));
+        let (mut widest, mut start, mut end) = (0.0, 0.0, f32::MIN);
+        for (x0, x1) in places {
+            if x0 >= end {
+                (start, end) = (x0, x1);
+            }
+            end = f32::max(end, x1);
+            widest = f32::max(widest, end - start);
+        }
+        widest
     }
 
     /// The runs of the parts in the order in which the parts are read. In each of them they keep their own order.
@@ -976,6 +1020,147 @@ mod tests {
                 .collect();
             assert_eq!(told(spans), expected, "{weight:?}");
         }
+    }
+
+    /// The number of an item, and the lines of its text behind it.
+    fn item(number: &str, name: &str, x: f32, lines: &[f32]) -> Vec<TextSpan> {
+        let mut mark = run("", x, x + 8.0, lines[0]);
+        mark.text = number.to_owned();
+        let text = |&y: &f32| run(name, x + 27.0, x + 340.0, y);
+        [mark].into_iter().chain(lines.iter().map(text)).collect()
+    }
+
+    #[test]
+    fn labels_stay_beside_a_text_that_has_a_list() {
+        // The minutes of a meeting: the items have numbers with lines of their own beside those of their texts.
+        let mut spans = vec![
+            run("present|", 78.0, 140.0, 700.0),
+            run("they|", 156.0, 510.0, 700.0),
+            run("order|", 78.0, 120.0, 590.0),
+            run("opened|", 156.0, 550.0, 590.0),
+            run("opened|", 156.0, 480.0, 576.0),
+            run("matters|", 78.0, 136.0, 540.0),
+            run("advised|", 156.0, 560.0, 540.0),
+        ];
+        spans.extend((1..4).map(|k| run("advised|", 156.0, 560.0, 540.0 - 14.0 * k as f32)));
+        for (k, name) in ["one|", "two|", "three|"].iter().enumerate() {
+            let y = 678.0 - 22.0 * k as f32;
+            spans.extend(item(&format!("{}.", k + 1), name, 176.0, &[y]));
+        }
+        let expected = "present| they| 1. one| 2. two| 3. three| order| opened| matters| advised|";
+        assert_eq!(told(spans), names(expected));
+    }
+
+    #[test]
+    fn a_label_at_the_right_stands_behind_the_text_beside_it() {
+        // The agenda of a meeting: the number of a resolution stands beside the first line of its item. Other items
+        // follow before the next one that has a number. The labels are painted first.
+        let items = [
+            ("1.", "accounts|", Some("first|")),
+            ("2.", "directors|", Some("second|")),
+            ("3.", "business|", None),
+            ("4.", "auditors|", Some("third|")),
+            ("5.", "shares|", Some("fourth|")),
+            ("6.", "notice|", None),
+        ];
+        let (mut spans, mut texts, mut expected) = (Vec::new(), Vec::new(), Vec::new());
+        for (k, (number, name, label)) in items.into_iter().enumerate() {
+            let y = 700.0 - 60.0 * k as f32;
+            spans.extend(label.map(|label| run(label, 478.0, 532.0, y)));
+            texts.extend(item(number, name, 56.0, &[y, y - 12.0, y - 24.0]));
+            expected.extend([number, name]);
+            expected.extend(label);
+        }
+        spans.extend(texts);
+        let every: Vec<usize> = (0..spans.len()).collect();
+        let Cut::InParts(parts) = Lines::of(&spans, &every).judge(470.0) else {
+            panic!("no labels");
+        };
+        let name = |&at: &usize| spans[at].text.trim_end_matches(['n', ' ']);
+        let mut found: Vec<&str> = parts.iter().flatten().map(name).collect();
+        found.dedup();
+        assert_eq!(found, expected);
+    }
+
+    /// The parts of a cut, each with the names of its runs in the order in which they are read.
+    fn parts(spans: &[TextSpan], x: f32) -> Option<Vec<Vec<&str>>> {
+        let every: Vec<usize> = (0..spans.len()).collect();
+        let Cut::InParts(parts) = Lines::of(spans, &every).judge(x) else {
+            return None;
+        };
+        let name = |&at: &usize| spans[at].text.trim_end_matches(['n', ' ']);
+        let names = |part: &Vec<usize>| part.iter().map(name).collect();
+        Some(parts.iter().map(names).collect())
+    }
+
+    #[test]
+    fn the_number_below_a_short_label_marks_it() {
+        // The rooms of a flat: the number of each stands below that of the flat, and the name of the room between.
+        let mut spans = Vec::new();
+        for k in 0..4 {
+            let y = 430.0 - 30.0 * k as f32;
+            let mut number = run("", 82.0, 103.0, y - 13.0);
+            number.text = format!("2.0{}", k + 1);
+            let mut flat = run("", 82.0, 94.0, y);
+            flat.text = "G1".to_owned();
+            spans.extend([flat, number, run("room|", 126.0, 200.0, y - 6.0)]);
+            spans.push(run("floor|", 126.0, 190.0, y - 16.0));
+        }
+        let found = parts(&spans, 115.0).expect("labels");
+        assert_eq!(found.concat()[..5], ["G1", "2.01", "room|", "floor|", "G1"]);
+    }
+
+    #[test]
+    fn labels_beside_names_that_stand_in_steps_are_narrow() {
+        // The wines of a card: each name is little longer than the price at the right, but they begin at several places.
+        let mut spans = Vec::new();
+        for k in 0..5 {
+            let y = 600.0 - 40.0 * k as f32;
+            let x = 420.0 + 11.0 * (k % 4) as f32;
+            spans.push(run("wine|", x, x + 95.0, y));
+            spans.push(run("grape|", x, x + 80.0, y - 11.0));
+            spans.push(run("price|", 560.0, 635.0, y));
+        }
+        let found = parts(&spans, 555.0).expect("labels");
+        assert_eq!(found.concat()[..4], ["wine|", "grape|", "price|", "wine|"]);
+    }
+
+    #[test]
+    fn columns_whose_texts_end_like_a_marker_are_no_labels() {
+        // Two columns of references. The last line of some is the end of an address, such as "8.".
+        let mut spans = Vec::new();
+        for (name, x) in [("left|", 50.0), ("right|", 320.0)] {
+            for k in 0..6 {
+                let y = 700.0 - 64.0 * k as f32;
+                spans.extend((0..3).map(|line| run(name, x, x + 240.0, y - 11.0 * line as f32)));
+                let mut end = run("", x, x + 9.0, y - 33.0);
+                end.text = format!("{k}.");
+                spans.push(end);
+            }
+        }
+        let every: Vec<usize> = (0..spans.len()).collect();
+        let cut = Lines::of(&spans, &every).judge(305.0);
+        assert!(matches!(cut, Cut::Between(x) if x > 290.0 && x < 320.0));
+    }
+
+    #[test]
+    fn a_column_as_wide_as_each_of_two_others_has_no_labels() {
+        // The manual of a car: titles in the first and the third column stand on the same height, the second is short.
+        let mut spans = Vec::new();
+        let mut text = |name: &str, x: f32, block: usize| {
+            let y = 500.0 - 44.0 * block as f32;
+            spans.push(run(name, x, x + 60.0, y));
+            spans.push(run(name, x, x + 176.0, y - 14.0));
+            spans.push(run(name, x, x + 150.0, y - 26.0));
+        };
+        (0..10).for_each(|block| text("left|", 80.0, block));
+        text("middle|", 272.0, 0);
+        [0, 4, 8]
+            .into_iter()
+            .for_each(|block| text("right|", 464.0, block));
+        let every: Vec<usize> = (0..spans.len()).collect();
+        let cut = Lines::of(&spans, &every).judge(456.0);
+        assert!(matches!(cut, Cut::Between(x) if x > 448.0 && x < 464.0));
     }
 
     #[test]

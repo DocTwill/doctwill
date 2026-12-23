@@ -3,6 +3,7 @@ use super::model::{Formula, Sheet};
 use std::{
     collections::HashMap,
     hash::{BuildHasher, Hash, Hasher, RandomState},
+    ops::Range,
 };
 
 /// The columns and rows of a sheet.
@@ -331,45 +332,96 @@ pub(super) fn pieces(formula: &str) -> impl Iterator<Item = (Token<'_>, &str)> {
     })
 }
 
-/// Shared formulas move only the relative axes of cell references. Names
-/// such as Q1 inside a quoted sheet, text or table column are not cells.
-pub(crate) fn translated(formula: &str, from: (u32, u32), to: (u32, u32)) -> String {
-    let mut text = String::with_capacity(formula.len());
-    let axis = |a: Axis, from: u32, to: u32, end: u32| {
-        if a.fixed {
-            a.at
-        } else {
-            (a.at + to + end - from) % end
-        }
-    };
-    let write = |text: &mut String, corner: Corner| {
-        if let Some(col) = corner.column {
-            if col.fixed {
-                text.push('$');
+/// A formula that a sheet states once for many cells. Its parts are looked for only once.
+///
+/// Shared formulas move only the relative axes of cell references. Names such as Q1 inside a quoted
+/// sheet, text or table column are not cells.
+pub(crate) struct Template {
+    text: String,
+    /// The cell that states it.
+    from: (u32, u32),
+    /// Where cells stand in the text, without their sheet, and which.
+    places: Vec<(Range<usize>, Corner, Option<Corner>)>,
+    /// Whether each of these is a word of its own, and so it stays with any other digits.
+    apart: bool,
+}
+
+impl Template {
+    pub fn new(text: String, from: (u32, u32)) -> Self {
+        let (mut places, mut apart, mut at) = (Vec::new(), true, 0);
+        for (token, piece) in pieces(&text) {
+            if let Token::Place { sheet, first, last } = token {
+                let begin = at + sheet.map_or(0, |sheet| sheet.len() + 1);
+                let written = begin..at + piece.len();
+                let area = text[written.clone()].contains(':');
+                apart &= begin == 0 || !is_word(text.as_bytes()[begin - 1]);
+                places.push((written, first, area.then_some(last)));
             }
-            text.push_str(&super::packet::letters(axis(col, from.1, to.1, COLUMNS)));
+            at += piece.len();
         }
-        if let Some(row) = corner.row {
-            if row.fixed {
-                text.push('$');
-            }
-            text.push_str(&(1 + axis(row, from.0, to.0, ROWS)).to_string());
-        }
-    };
-    for (token, piece) in pieces(formula) {
-        if let Token::Place { sheet, first, last } = token {
-            let offset = sheet.map_or(0, |s| s.len() + 1);
-            text.push_str(&piece[..offset]);
-            write(&mut text, first);
-            if piece[offset..].contains(':') {
-                text.push(':');
-                write(&mut text, last);
-            }
-        } else {
-            text.push_str(piece);
+        Self {
+            text,
+            from,
+            places,
+            apart,
         }
     }
-    text
+
+    /// The formula of another cell. One that reaches over an edge of the sheet goes on at the other
+    /// side. All others have the same [mark](Marks). Whether it is one of these.
+    pub fn at(&self, to: (u32, u32)) -> (String, bool) {
+        let (mut text, mut alike) = (String::with_capacity(self.text.len() + 8), self.apart);
+        let mut axis = |axis: Axis, from: u32, to: u32, end: u32| {
+            if axis.fixed {
+                return axis.at;
+            }
+            let at = axis.at + to + end - from;
+            alike &= (end..2 * end).contains(&at);
+            at % end
+        };
+        let mut write = |text: &mut String, corner: Corner| {
+            if let Some(column) = corner.column {
+                if column.fixed {
+                    text.push('$');
+                }
+                add(text, b'A', 26, axis(column, self.from.1, to.1, COLUMNS));
+            }
+            if let Some(row) = corner.row {
+                if row.fixed {
+                    text.push('$');
+                }
+                add(text, b'0', 10, axis(row, self.from.0, to.0, ROWS) + 1);
+            }
+        };
+        let mut copied = 0;
+        for (written, first, last) in &self.places {
+            text.push_str(&self.text[copied..written.start]);
+            write(&mut text, *first);
+            if let Some(last) = last {
+                text.push(':');
+                write(&mut text, *last);
+            }
+            copied = written.end;
+        }
+        text.push_str(&self.text[copied..]);
+        (text, alike)
+    }
+}
+
+/// Adds a row in digits or a column in letters.
+fn add(text: &mut String, first: u8, base: u32, mut number: u32) {
+    // From the end: ten digits, or fewer letters.
+    let (mut signs, mut at) = ([0; 10], 10);
+    loop {
+        at -= 1;
+        signs[at] = first + (number % base) as u8;
+        if number < base {
+            break;
+        }
+        // There is no letter for zero.
+        number = number / base - u32::from(first == b'A');
+    }
+    text.extend(signs[at..].iter().map(|&sign| char::from(sign)));
 }
 
 /// Marks formulas, so that those have the same mark that are copies of each other from cell to cell.
@@ -491,10 +543,119 @@ mod tests {
 
     #[test]
     fn a_shared_child_can_move_left_or_up_across_the_origin() {
+        let template = Template::new("A1+$B1+C$1".into(), (1, 2));
         assert_eq!(
-            translated("A1+$B1+C$1", (1, 2), (0, 1)),
-            "XFD1048576+$B1048576+B$1"
+            template.at((0, 1)),
+            ("XFD1048576+$B1048576+B$1".into(), false)
         );
+        assert_eq!(template.at((1, 3)), ("B1+$B1+D$1".into(), true));
+    }
+
+    /// The same step by step: the parts of the formula are looked for in each cell.
+    fn translated(formula: &str, from: (u32, u32), to: (u32, u32)) -> String {
+        let write = |corner: Corner| {
+            let axis = |a: Axis, from: u32, to: u32, end: u32| match a.fixed {
+                true => (a.at, "$"),
+                false => ((a.at + to + end - from) % end, ""),
+            };
+            let column = corner.column.map(|a| axis(a, from.1, to.1, COLUMNS));
+            let column =
+                column.map(|(at, sign)| format!("{sign}{}", super::super::packet::letters(at)));
+            let row = corner.row.map(|a| axis(a, from.0, to.0, ROWS));
+            let row = row.map(|(at, sign)| format!("{sign}{}", at + 1));
+            column.unwrap_or_default() + &row.unwrap_or_default()
+        };
+        let mut text = String::new();
+        for (token, piece) in pieces(formula) {
+            if let Token::Place { sheet, first, last } = token {
+                let offset = sheet.map_or(0, |s| s.len() + 1);
+                text += &piece[..offset];
+                text += &write(first);
+                if piece[offset..].contains(':') {
+                    text += ":";
+                    text += &write(last);
+                }
+            } else {
+                text += piece;
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn a_template_gives_each_cell_the_formula_and_the_mark_that_it_has_by_itself() {
+        let parts = [
+            "A1",
+            "$B$2",
+            "b$7",
+            "$XFD12",
+            "C:D",
+            "$3:9",
+            "A1:B$2",
+            "Z26",
+            "AA27",
+            "ZZ1048576",
+            "'A 1'!C3",
+            "Data!C3:D4",
+            "[7]Soy!HV21",
+            "First:Last!B2",
+            "SUM(",
+            "LOG10(",
+            ")",
+            "+",
+            ",",
+            " ",
+            "\"A1 \"\"x\"\"\"",
+            "Rate",
+            "A1B2",
+            "1.5",
+            "1E",
+            "2",
+            "7",
+            "D5",
+            "#REF!",
+            "!",
+            "'",
+            "[",
+            "Data[[#This Row],[Net]]",
+            "\u{e9}",
+            ":",
+            "$",
+        ];
+        let mut state = 17_u64;
+        let mut next = move |below: u32| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) as u32 % below
+        };
+        let marks = Marks::default();
+        let mut found = [0; 3];
+        for _ in 0..20_000 {
+            let count = 1 + next(6);
+            let text: String = (0..count)
+                .map(|_| parts[next(parts.len() as u32) as usize])
+                .collect();
+            let mut cell = || match next(4) {
+                0 => (next(3), next(3)),
+                1 => (ROWS - 1 - next(3), COLUMNS - 1 - next(3)),
+                _ => (next(ROWS), next(COLUMNS)),
+            };
+            let (from, cells) = (cell(), [cell(), cell(), cell()]);
+            let template = Template::new(text.clone(), from);
+            let mut mark = None;
+            for to in cells {
+                let (copy, alike) = template.at(to);
+                assert_eq!(copy, translated(&text, from, to), "{text} {from:?} {to:?}");
+                found[0] += usize::from(!template.apart);
+                found[1 + usize::from(alike)] += 1;
+                if alike {
+                    let own = marks.of(&copy, to);
+                    assert_eq!(*mark.get_or_insert(own), own, "{text} {from:?} {to:?}");
+                }
+            }
+        }
+        assert!(found.iter().all(|&count| count > 1000), "{found:?}");
     }
 
     fn say(formula: &str) -> Vec<String> {
@@ -585,7 +746,7 @@ mod tests {
             (5, 1, (6, 3)),
             (9, 9, (u32::MAX, u32::MAX)),
         ] {
-            book.formula(row, column, "SUM(A1:A3)", Some(end));
+            book.formula((row, column), "SUM(A1:A3)", Some(end), 0);
         }
         book.close(HashMap::new(), false);
         let sheet = &book.sheets[0];

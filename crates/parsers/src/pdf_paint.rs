@@ -9,8 +9,8 @@ use crate::pdf_sheet::Blank;
 use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
     geometry::{Point, Rect},
-    layout::{TextChar, TextSpan, had_room, line_runs_on, numbered, runs_on},
-    pipeline::converters::Run,
+    layout::{TextChar, TextSpan, begins, had_room, line_runs_on, runs_on},
+    pipeline::converters::{Run, list_sign},
 };
 use std::{
     borrow::Cow,
@@ -252,7 +252,20 @@ fn bits<'a>(span: &'a TextSpan, next: Option<&TextSpan>, out: &mut Vec<Bit<'a>>)
     let (lead, trail) = (width(&text[..first]), width(&text[last..]));
     let scale = if lead + trail > room * 0.8 { 0. } else { 1. };
     let at = text[..first].chars().count();
-    push(first, last, at, x + lead * scale, x + room - trail * scale);
+    let (start, mut end) = (x + lead * scale, x + room - trail * scale);
+    // The blank behind a sign can be as wide as any sign of its font, and reach over the words.
+    let mut ink = text[first..last].chars();
+    if last < text.len()
+        && ink.next().is_some_and(list_sign)
+        && ink.next().is_none()
+        && let Some((x, below, turned)) = next.map(frame)
+        && turned == axis
+        && (below - y).abs() < 0.2 * em
+        && x > start
+    {
+        end = end.min(x);
+    }
+    push(first, last, at, start, end);
 }
 
 // Moves of the pen on one line that are narrower than most of a common blank.
@@ -1111,11 +1124,19 @@ pub(crate) fn cjk(c: char) -> bool {
 }
 
 /// Whether the text of one run goes on in the next one without a blank, as their whole
-/// line tells for Chinese and Japanese. None for other text and for parts of a run.
+/// line tells for Chinese and Japanese. None for other text.
 fn goes_on(a: &Bit, b: &Bit) -> Option<bool> {
-    let parted = a.after || b.before || std::ptr::eq(a.span, b.span);
+    if a.after || b.before {
+        return None;
+    }
+    if std::ptr::eq(a.span, b.span) {
+        // The text of a run has a blank where one is meant, however wide its letters are set.
+        let next = a.at + a.text.chars().count() == b.at;
+        let letter = |c: char| cjk(c) && c.is_alphanumeric();
+        return (next && a.text.ends_with(letter) && b.text.starts_with(letter)).then_some(true);
+    }
     let (end, start) = (a.x1 - a.span.bbox.right(), b.x0 - b.span.bbox.x);
-    if parted || end.abs().max(start.abs()) >= 0.1 * a.em {
+    if end.abs().max(start.abs()) >= 0.1 * a.em {
         return None;
     }
     runs_on(a.span, b.span)
@@ -1167,7 +1188,7 @@ pub(crate) fn wrap(last: &str, next: &str) -> &'static str {
         || matches!(c, '-' | '\u{2010}')
             && end.next().is_some_and(char::is_alphabetic)
             && !crate::pdf_torn::shared(next)
-        || cjk(c) && next.chars().next().is_some_and(cjk) && !numbered(last, next)
+        || cjk(c) && next.chars().next().is_some_and(cjk) && !begins(last, next)
         || unit()
     {
         ""
@@ -2163,6 +2184,20 @@ pub(crate) mod tests {
         assert_eq!(count(&[blank(68., 75.), blank(75., 82.)]), 1);
         // Near miss: glyphs far behind the first word leave the gap open.
         assert_eq!(count(&[blank(75., 82.)]), 2);
+    }
+
+    #[test]
+    fn a_sign_with_a_wide_blank_stays_on_the_line_of_its_words() {
+        // The blank is as wide as a sign of its font, and the words begin over it.
+        let read = |sign: &str| {
+            let mut sign = run(sign, 50., 0., 9., 0);
+            (sign.char_x_offsets, sign.char_widths) = (Vec::new(), Vec::new());
+            let spans = [sign, run("Return the unit", 59., 0., 5., 1)];
+            pieces(&spans).unwrap().len()
+        };
+        assert_eq!(read("• "), 1);
+        // Near miss: an amount and its blank are painted over other words.
+        assert_eq!(read("9,668,758 "), 2);
     }
 
     #[test]
