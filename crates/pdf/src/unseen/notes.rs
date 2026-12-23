@@ -1,10 +1,8 @@
 //! What the annotations of a page draw over its content (ISO 32000-1, 12.5).
+use super::light::{Blend, Mark};
 use super::scan::Scan;
 use super::shape::{corners, on, outline, Area};
-use super::{
-    entry, matrix, number, parts, stands_out, Dict, Drawn, Frame, Ink, Mark, Paint, Source, State,
-    Walk, PIXELS,
-};
+use super::{entry, matrix, number, parts, Dict, Drawn, Frame, Paint, Source, State, Walk, PIXELS};
 use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
 use crate::extractors::forms::MAX_LOOKS;
@@ -282,12 +280,8 @@ impl Walk<'_> {
             return None;
         }
         let ground = self.ground(&Area([x0 - 0.1, y0 - 0.1, x1 + 0.1, y1 + 0.1]));
-        let under = ground.colour([(x0 + x1) / 2.0, (y0 + y1) / 2.0]);
-        let shows = |mark: &Mark| {
-            let mark = state.mix(*mark);
-            let stands_out = |under| stands_out(mark, under);
-            mark.0 != Ink::Nothing && mark.1 > 0.0 && under.is_none_or(stands_out)
-        };
+        let under = ground.shade([(x0 + x1) / 2.0, (y0 + y1) / 2.0]);
+        let shows = |mark: &Mark| mark.paints() && under.shows(mark);
         marks.iter().any(shows).then_some((area, strokes))
     }
 
@@ -388,7 +382,9 @@ impl Walk<'_> {
     /// its own.
     fn make(&mut self, content: String, drawing: &Drawing, drawn: bool) {
         let mut state = State::new(self.page);
-        state.mixed = drawn;
+        if drawn {
+            state.blend = Blend::Unknown;
+        }
         let opacity = drawing.note.get("CA").and_then(number);
         state.fill_alpha = opacity.unwrap_or(1.0);
         self.frames.push(Frame {
