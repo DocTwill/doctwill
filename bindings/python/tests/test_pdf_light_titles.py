@@ -2,6 +2,8 @@
 
 import doctwill
 import pytest
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from test_pdf_paint import canvas
 from test_pdf_section_numbers import BODY, headings
 
@@ -169,3 +171,21 @@ def test_the_name_of_an_author_above_an_address_is_no_title(tmp_path):
     names = ["Jane Doe", "John Roe", "Ada Poe"]
     parts = [[(name, "Helvetica", 12.5), *((line, "Helvetica", 11) for line in places)] for name in names]
     assert headings(page_of(tmp_path / "authors.pdf", [*parts, TEXT, TEXT])) == []
+
+
+def test_japanese_titles_have_wide_digits_and_a_font_without_serifs(tmp_path):
+    serif, sans = "HeiseiMin-W3", "HeiseiKakuGo-W5"
+    for font in (serif, sans):
+        pdfmetrics.registerFont(UnicodeCIDFont(font))
+    lines = [
+        "港の事務所は令和7年の春に川の向こう側へ移り、窓口の数も二",
+        "倍になりました。古い建物は町の人たちが集まる場所として使わ",
+        "れ、毎月15日には市が立ちます。",
+    ]
+    text = [(line, serif, 11) for line in lines]
+    names = ["１．港の概要", "２．船の数", "３．事務所の手紙"]
+    parts = [part for name in names for part in ([(name, sans, 11)], text)]
+    assert headings(page_of(tmp_path / "wide.pdf", [text, *parts])) == names
+    # In the type of the text they are items.
+    parts = [part for name in names for part in ([(name, serif, 11)], text)]
+    assert headings(page_of(tmp_path / "items.pdf", [text, *parts])) == []

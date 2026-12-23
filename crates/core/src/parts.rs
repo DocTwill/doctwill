@@ -146,6 +146,11 @@ pub fn vague(name: &str) -> bool {
     LISTS[1].contains(name.as_str()) && !LISTS[0].contains(name.as_str())
 }
 
+/// Whether a letter is a small one. Those of Georgian are all of one kind, which Unicode counts as small.
+pub fn small_letter(c: char) -> bool {
+    c.is_lowercase() && !('\u{10d0}'..='\u{10ff}').contains(&c)
+}
+
 /// The part of a text that a line begins with. None for words that refer to one: "Article 5(2)".
 pub fn part(text: &str) -> Option<Part<'_>> {
     let text = text.trim().trim_start_matches(OPENING);
@@ -188,10 +193,9 @@ fn named(text: &str) -> Option<Part<'_>> {
         None => word(text),
     };
     let short = || rest.starts_with('.') && LISTS[2].contains(small(name).as_str());
-    // "section 6" refers to a part. The letters of Georgian are all of one kind.
-    let refers = |c: char| c.is_lowercase() && !('\u{10d0}'..='\u{10ff}').contains(&c);
+    // "section 6" refers to a part.
     if name.is_empty()
-        || name.starts_with(refers)
+        || name.starts_with(small_letter)
         || !(name.starts_with('§') || names(name) || short())
     {
         return None;

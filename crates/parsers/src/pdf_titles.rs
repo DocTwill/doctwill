@@ -718,7 +718,7 @@ impl Parts<'_> {
         let lines = &self.drawn.frame.lines;
         let below = cell_below(lines, place, print)?;
         let larger = print.size - below.size >= LARGER;
-        if !larger && (parts < 2 || parts == PLAIN) {
+        if !larger && parts == PLAIN {
             return None;
         }
         let count = numbers(words);
@@ -749,7 +749,8 @@ impl Parts<'_> {
             PLAIN if formula(words) || !text() => None,
             // The label of a drawing can stand above its caption.
             PLAIN => Some((false, titles::title(&below).is_none())),
-            1 => (own() && text()).then_some((true, true)),
+            // "１．概要" in a font without serifs. An item of a list can have one as well.
+            1 => (own() && text()).then_some((larger, true)),
             _ if own() => Some(text()).map(|text| (text, text)),
             _ => (larger && text()).then_some((true, true)),
         }
@@ -1281,7 +1282,7 @@ fn title(text: &str) -> bool {
     let signs = words.chars().filter(|c| !c.is_whitespace()).count();
     let count = words.split_whitespace().count();
     let first = words.trim_start_matches(OPENING);
-    let opens = first.starts_with(|c: char| c.is_alphabetic() && !c.is_lowercase());
+    let opens = first.starts_with(|c: char| c.is_alphabetic() && !parts::small_letter(c));
     let last = words.trim_end_matches(CLOSING);
     let stops = last.ends_with(STOPS) && !last.ends_with("...") || last.ends_with(PAUSES);
     let lead = words.ends_with(COLONS) && count > LABEL;
@@ -1925,7 +1926,7 @@ fn open_end(words: &str, next: &str) -> bool {
 /// Whether the last word is a small one, as "of" and "the" are.
 fn small_end(words: &str) -> bool {
     let last = words.split_whitespace().last().unwrap_or_default();
-    last.chars().count() < 4 && last.chars().all(char::is_lowercase)
+    last.chars().count() < 4 && last.chars().all(parts::small_letter)
 }
 
 /// The edges of the column of running text around a title, by the lines near it.
