@@ -575,6 +575,8 @@ pub struct FontInfo {
     /// Type3 with `FontMatrix [1 0 0 1 0 0]`: 1.0 (widths already in text-space units).
     /// `advance_in_text_space = width × font_matrix_a × font_size`
     pub font_matrix_a: f32,
+    /// Whether the matrix of a bitmap font turns its glyphs over.
+    pub(crate) turns_over: bool,
     /// Character widths in 1000ths of em (PDF units)
     /// For simple fonts (Type1, TrueType): array indexed by (char_code - first_char)
     /// PDF Spec: ISO 32000-1:2008, Section 9.7.4
@@ -980,6 +982,26 @@ fn tex_text_slots(
     Some(text)
 }
 
+/// Modified by DocTwill: whether the matrix of a bitmap font turns its glyphs over, as the sign of its
+/// determinant tells. The unit of such a Type 3 font is a pixel, not a thousandth of its size.
+fn turns_over(doc: &PdfDocument, font_dict: &HashMap<String, Object>) -> bool {
+    let resolve = |object: &Object| match object.as_reference() {
+        Some(id) => doc.load_object(id).ok(),
+        None => Some(object.clone()),
+    };
+    let number = |object: &Object| {
+        let object = resolve(object)?;
+        let whole = object.as_integer().map(|number| number as f64);
+        object.as_real().or(whole)
+    };
+    let matrix = font_dict.get("FontMatrix").and_then(resolve);
+    let numbers = matrix.as_ref().and_then(|matrix| {
+        let numbers = matrix.as_array()?.iter().take(4);
+        numbers.map(number).collect::<Option<Vec<f64>>>()
+    });
+    matches!(numbers.as_deref(), Some(&[a, b, c, d]) if a * d < b * c && a.abs() >= 0.01)
+}
+
 fn defined_simple_encoding(name: &str) -> bool {
     matches!(
         name,
@@ -1256,6 +1278,8 @@ impl FontInfo {
         } else {
             0.001
         };
+
+        let turns_over = subtype == "Type3" && turns_over(doc, font_dict);
 
         let (mut program_ref, mut cff_ref) = (None, None);
         // Parse FontDescriptor FIRST to get font flags (needed for encoding decision)
@@ -2254,6 +2278,7 @@ impl FontInfo {
             cid_system_info,
             cid_font_type,
             font_matrix_a,
+            turns_over,
             widths,
             first_char,
             last_char,

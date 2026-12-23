@@ -2837,6 +2837,17 @@ fn run_rotation(text: &Matrix, ctm: &Matrix) -> f32 {
     }
 }
 
+/// Modified by DocTwill: the text matrix as the glyphs see it. The matrix of a bitmap font can turn them
+/// over (ISO 32000-1, 9.6.5), and a text matrix that turns them back mirrors nothing. Distiller writes the
+/// fonts of TeX like that.
+fn glyph_matrix(state: &GraphicsState) -> Matrix {
+    let mut matrix = state.text_matrix;
+    if state.font.as_ref().is_some_and(|font| font.turns_over) {
+        (matrix.c, matrix.d) = (-matrix.c, -matrix.d);
+    }
+    matrix
+}
+
 /// Snap a run's display rotation (from the composed `T_m × CTM` rotation block,
 /// `θ = atan2(b, a)`) to the nearest of `0 / 90 / 180 / -90` when it is within
 /// `SNAP_TOL_DEG` of one, and treat everything within tolerance of `0` as exactly
@@ -3041,7 +3052,7 @@ impl TjBuffer {
         // Transform the writing axis in the same order as the origin
         // (§9.4.4). Reversing the factors makes sheared upright letters
         // appear diagonal when a page is turned by a quarter.
-        let rotation_degrees = run_rotation(&state.text_matrix, &state.ctm);
+        let rotation_degrees = run_rotation(&glyph_matrix(state), &state.ctm);
         // Pre-compute user-space position: text_matrix origin → CTM transform
         let text_pos = state.text_matrix.transform_point(0.0, 0.0);
         let user_pos = state.ctm.transform_point(text_pos.x, text_pos.y);
@@ -3078,7 +3089,7 @@ impl TjBuffer {
             user_pos_y: user_pos.y,
             user_h_scale,
             rotation_degrees,
-            mirrored: run_is_mirrored(&combined),
+            mirrored: run_is_mirrored(&state.ctm.multiply(&glyph_matrix(state))),
             wmode: state.text_wmode,
             text_rise: if state.font_size > 0.0 {
                 state.text_rise / state.font_size
@@ -11697,7 +11708,7 @@ impl<'doc> TextExtractor<'doc> {
             char_widths: vec![],
             char_x_offsets: Vec::new(),
             heading_level: None,
-            rotation_degrees: run_rotation(&state.text_matrix, &state.ctm),
+            rotation_degrees: run_rotation(&glyph_matrix(state), &state.ctm),
             wmode: state.text_wmode,
             text_rise: if state.font_size > 0.0 {
                 state.text_rise / state.font_size
@@ -11710,7 +11721,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_place: None,
             rtl_glyphs: None,
             blank_before: None,
-            mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
+            mirrored: run_is_mirrored(&state.ctm.multiply(&glyph_matrix(state))),
             page_rotation_applied: 0,
             is_invisible: state.render_mode == 3
                 || state
@@ -12412,7 +12423,7 @@ impl<'doc> TextExtractor<'doc> {
             char_widths: vec![space_width],
             char_x_offsets: Vec::new(),
             heading_level: None,
-            rotation_degrees: run_rotation(&state.text_matrix, &state.ctm),
+            rotation_degrees: run_rotation(&glyph_matrix(state), &state.ctm),
             wmode: state.text_wmode,
             text_rise: if state.font_size > 0.0 {
                 state.text_rise / state.font_size
@@ -12425,7 +12436,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_place: None,
             rtl_glyphs: None,
             blank_before: None,
-            mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
+            mirrored: run_is_mirrored(&state.ctm.multiply(&glyph_matrix(state))),
             page_rotation_applied: 0,
             is_invisible: state.render_mode == 3,
         };

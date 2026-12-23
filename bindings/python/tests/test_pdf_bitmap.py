@@ -2,6 +2,7 @@
 
 import doctwill
 import pytest
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from test_pdf_characters import stream, to_unicode
 from test_pdf_mapping import page
 
@@ -420,3 +421,32 @@ def test_a_dot_on_the_line_proves_a_font_of_formulas(tmp_path, boxes, expected):
         assert doc.content.strip() == expected, doc.content
     else:
         assert "." not in doc.content and "α" not in doc.content, doc.content
+
+
+@pytest.mark.parametrize("up", [1, -1], ids=["upright", "turned over and back"])
+def test_glyphs_that_are_turned_over_twice_stand_upright(tmp_path, up):
+    """The matrix of the font turns them over, and that of the text turns them back. Then a small digit above the line
+    is raised, as in any other text."""
+    signs = {"=": b"equal", "(": b"parenleft", ".": b"period", "2": b"two"}
+    font = b"/Subtype/Type3/FontBBox[0 -36 32 36]/FontMatrix[.025 0 0 %.3f 0 0]/Resources<<>>" % (up / 40)
+    font += b"/FirstChar 0/LastChar 127/Widths[%s]" % b" ".join([b"20"] * 128)
+    font += b"/CharProcs<<%s>>" % b" ".join(b"/%s 7 0 R" % name for name in signs.values())
+    font += b"/Encoding<</Differences[%s]>>" % b" ".join(b"%d /%s" % (ord(c), n) for c, n in signs.items())
+    content, x = b"", 40
+    for text in ["the pipe where h", "=", "d has a width", "(", "of 4 m", "2", ") at most", "."]:
+        lone, raised = text in signs, text == "2"
+        size = 6 if raised else 10
+        content += b"/%s %d Tf 1 0 0 %d %.2f %d Tm (%s) Tj " % (
+            b"Ink" if lone else b"Plain",
+            size,
+            up if lone else 1,
+            x + (3 if text in ("=", "(") else 0),
+            384 if raised else 380,
+            text.replace("(", r"\(").replace(")", r"\)").encode(),
+        )
+        x += size * (0.5 if lone else stringWidth(text, "Helvetica", 1)) + (
+            6 if text == "=" else 3 * (text == "(")
+        )
+    ink = stream(b"20 0 d0 1 1 3 22 re f")
+    text = doctwill.load(page(tmp_path / "turned.pdf", font, content, {7: ink})).content.strip()
+    assert text == "the pipe where h = d has a width (of 4 m<sup>2</sup>) at most.", text
