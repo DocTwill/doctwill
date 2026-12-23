@@ -135,6 +135,9 @@ struct Line<'a, 'b> {
     number: bool,
     /// Text in the type of a typewriter, whose letters look larger than others of its size.
     typed: bool,
+    /// How many of its pieces are the label beside a field of several lines. The others are the first line of
+    /// that field, and the line has their place and type.
+    label: usize,
 }
 
 impl contents::Printed for Line<'_, '_> {
@@ -175,11 +178,22 @@ impl<'a, 'b> Line<'a, 'b> {
             entry: contents::entry(&pieces),
             number: false,
             typed: false,
+            label: 0,
             pieces,
         }
     }
     fn runs(&self) -> impl Iterator<Item = Run<'a>> {
-        (self.pieces.iter().flat_map(|p| &p.bits)).map(Bit::run)
+        (self.pieces[self.label..].iter().flat_map(|p| &p.bits)).map(Bit::run)
+    }
+    /// Where the text behind the first colon of the line begins, and whether a wide blank stands before it.
+    fn value(&self) -> Option<(f32, bool)> {
+        if self.label > 0 {
+            return Some((self.x0, true));
+        }
+        let mut bits = self.pieces.iter().flat_map(|p| &p.bits);
+        let label = bits.find(|b| b.text.trim_end().ends_with([':', '：']))?;
+        let text = bits.find(|b| !b.text.trim().is_empty())?;
+        Some((text.x0, text.x0 - label.x1 >= WIDE * self.em))
     }
     /// Looks for the line among the items of the first view. Only the lines around it tell whether a
     /// dash or the letter "o" is the sign of an item, and that view has looked at them.
@@ -223,7 +237,8 @@ impl<'a, 'b> Line<'a, 'b> {
     /// Where the text behind the widest gap begins if it has fields side by side: two of them stand far
     /// apart, and the words of a field do not. The sign or the number of an item is no field.
     fn fields(&self) -> Option<f32> {
-        let bits: Vec<&Bit> = self.pieces.iter().flat_map(|p| &p.bits).collect();
+        let pieces = &self.pieces[self.label..];
+        let bits: Vec<&Bit> = pieces.iter().flat_map(|p| &p.bits).collect();
         let sign =
             |b: &Bit| columns::enumerator(b.text) || label(b.text) || b.text.starts_with(bullet);
         let from = usize::from(bits.first().is_some_and(|b| sign(b)));
@@ -301,6 +316,16 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
             {
                 put(&mut out, vec![mark, first]);
                 next.iter().for_each(|l| put(&mut out, vec![l]));
+                cells = rest;
+            }
+            // A label stands before the first line of its value.
+            while labels::before(cells)
+                && let [name, text, rest @ ..] = cells
+            {
+                let from = out.len();
+                out.extend(text.lines.iter().map(|l| Line::new(vec![l])));
+                out[from].label = name.lines.len();
+                out[from].pieces.splice(..0, &name.lines);
                 cells = rest;
             }
             for l in cells.iter().flat_map(|c| &c.lines) {
@@ -618,6 +643,19 @@ fn fields_part(a: &Line, b: &Line) -> bool {
     short(a, true).is_some_and(|field| !word(field))
         || !lower(b.first()) && short(b, false).is_some()
         || a.last().ends_with(':') && sign()
+        || labelled(a, b)
+}
+
+/// Whether line `b` begins with a label and its value. A word before a colon can stand at the start of a line
+/// of running text as well, with a wide blank behind it: a label with a small letter has its value right below
+/// that of the line above.
+fn labelled(a: &Line, b: &Line) -> bool {
+    let Some((x, wide)) = b.value() else {
+        return false;
+    };
+    let below = |(y, far): (f32, bool)| (far || wide) && (x - y).abs() < 0.25 * b.em;
+    let field = || field(b, false).is_some_and(|(_, to)| labels::named(to));
+    b.label > 0 || a.value().is_some_and(below) || wide && !lower(b.first()) && field()
 }
 
 fn single(piece: &Piece) -> bool {
@@ -630,11 +668,13 @@ fn short<'a, 'b>(line: &Line<'a, 'b>, last: bool) -> Option<&'b Piece<'a>> {
     (2. * (to.x1 - from.x0) < line.x1 - line.x0).then_some(from)
 }
 
+/// The least blank between two fields of a line, in type sizes.
+const WIDE: f32 = 1.3;
+
 /// The first and the last piece of the last or the first field of a line whose blanks part it into
 /// fields. None for another line: one that is set to the width of its column has blanks of one width.
 fn field<'a, 'b>(line: &Line<'a, 'b>, last: bool) -> Option<(&'b Piece<'a>, &'b Piece<'a>)> {
-    const WIDE: f32 = 1.3;
-    let mut pieces = &line.pieces[..];
+    let mut pieces = &line.pieces[line.label..];
     // The number or the sign of an item stands apart from its text.
     if let [sign, text @ ..] = pieces
         && (single(sign) || columns::enumerator(&sign.text()))
@@ -1046,6 +1086,8 @@ pub(super) struct Evidence {
     items: Joints,
     small: Joints,
     listed: usize,
+    /// How many items of lists stand behind a label, on its line.
+    behind: usize,
     lines: Vec<crate::pdf_lines::Line>,
     beside: usize,
     /// Whether the text was painted in layers, which says little about its order.
@@ -1369,6 +1411,13 @@ impl Composer<'_> {
         for line in &mut lines {
             line.look_up(self.listed);
         }
+        let item = |line: &&Line| {
+            let behind = |x: f32| line.pieces.iter().filter(move |p| p.x0 >= x);
+            let text = |x: f32| behind(x).map(|p| p.text()).collect::<Vec<_>>().join(" ");
+            let value = line.value().filter(|(_, wide)| *wide);
+            value.is_some_and(|(x, _)| begins_with_sign(&text(x)))
+        };
+        self.evidence.behind += lines.iter().filter(item).count();
         let text = Text::of(lines.iter().map(Line::runs));
         let turns = text.turns();
         let first = self.parts.len();
@@ -1436,7 +1485,7 @@ impl Composer<'_> {
                 if !entry && begins {
                     break;
                 }
-                let cut = cut(a, b);
+                let cut = cut(a, b) && !labelled(a, b);
                 let (left, right) = margins(&lines, end, all);
                 // Lists of short entries have no right margin to wrap at. A title in large type wraps in
                 // a narrow column too.
@@ -2761,6 +2810,7 @@ pub(super) fn recover(
         return tables(parts, None);
     }
     let parts = grow::add(parts, view);
+    let behind = evidence.behind;
     let whole = || {
         let tables = parts.iter().filter_map(|p| match &p.body {
             Body::Table(rows, _) => Some(rows),
@@ -2769,7 +2819,7 @@ pub(super) fn recover(
         let filled = |row: &&Vec<String>| row.iter().filter(|c| !c.trim().is_empty()).count() > 1;
         tables.clone().count() >= tables_of(view)
             && tables.flatten().filter(filled).count() * 2 >= table_rows_of(view)
-            && items_of(&text_of(&parts)) * 10 >= items_of(view) * 9
+            && (items_of(&text_of(&parts)) + behind) * 10 >= items_of(view) * 9
             && in_order(&parts)
     };
     let torn = kept.mended + evidence.text.absent(&before);
@@ -3037,21 +3087,22 @@ fn in_order(parts: &[Part]) -> bool {
     above.count() <= most && before.count() <= most
 }
 
-/// The items of lists in a view and the headings with a number: lines that begin with a sign or a
-/// number and go on behind it.
+/// The items of lists in a view and the headings with a number.
 fn items_of(view: &str) -> usize {
-    let item = |line: &&str| {
-        let line = line.trim_start_matches([' ', '#']);
-        let Some((sign, text)) = line.split_once(' ') else {
-            return false;
-        };
-        let sign = sign.trim_matches('*');
-        !text.trim().is_empty()
-            && !line.starts_with(['|', '<', '`'])
-            && !sign.starts_with(char::is_alphabetic)
-            && (columns::enumerator(sign) || label(sign))
+    view.lines().filter(|line| begins_with_sign(line)).count()
+}
+
+/// Whether a line begins with a sign or a number and goes on behind it.
+fn begins_with_sign(line: &str) -> bool {
+    let line = line.trim_start_matches([' ', '#']);
+    let Some((sign, text)) = line.split_once(' ') else {
+        return false;
     };
-    view.lines().filter(item).count()
+    let sign = sign.trim_matches('*');
+    !text.trim().is_empty()
+        && !line.starts_with(['|', '<', '`'])
+        && !sign.starts_with(char::is_alphabetic)
+        && (columns::enumerator(sign) || label(sign))
 }
 
 /// The number of tables in a view: runs of lines that begin with a bar, and tags.
@@ -4868,6 +4919,51 @@ pub(super) mod tests {
         ];
         let read = above_text(&[labels, list, values, more].concat());
         assert_eq!(read[..2], ["Topic:", "Number:"]);
+    }
+
+    #[test]
+    fn a_label_stands_before_the_first_line_of_its_value() {
+        let text = [
+            ("The pilots of the harbour meet the captains", 200., 700.),
+            ("in the old hall and tell them of the ice on", 200., 688.),
+            ("the lake.", 200., 676.),
+        ];
+        let read = |label: &[(&str, f32, f32)]| above_text(&[label, &text].concat());
+        let whole = text.map(|(text, ..)| text).join(" ");
+        let label = [("Purpose of", 72., 700.), ("the visit:", 72., 688.)];
+        assert_eq!(read(&label), [format!("Purpose of the visit: {whole}")]);
+        assert_eq!(
+            read(&[("Purpose:", 72., 700.)]),
+            [format!("Purpose: {whole}")]
+        );
+        // Two labels in small letters are two paragraphs, as narrow as the blanks behind them may be.
+        let small = [
+            ("address:", 72., 700.),
+            ("Pier 3 of the old harbour", 117., 700.),
+            ("phone:", 72., 688.),
+            ("193003", 117., 688.),
+        ];
+        let two = ["address: Pier 3 of the old harbour", "phone: 193003"];
+        assert_eq!(above_text(&small), two);
+        // Near misses: a name without a colon, and a word before a colon in a sentence, with a wide
+        // blank behind it.
+        let name = [("Purpose of", 72., 700.), ("the visit", 72., 688.)];
+        assert_eq!(read(&name), ["Purpose of", "the visit", &whole]);
+        let sentence = [
+            (
+                "The clerk told the men of the town what the captains had to",
+                72.,
+                700.,
+            ),
+            ("say:", 72., 688.),
+            (
+                "that the boats stay in the harbour until the ice is gone.",
+                105.,
+                688.,
+            ),
+        ];
+        let whole = sentence.map(|(text, ..)| text).join(" ");
+        assert_eq!(above_text(&sentence), [whole]);
     }
 
     #[test]

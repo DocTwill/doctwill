@@ -40,6 +40,27 @@ fn titled(mut g: Group) -> (Group, Option<Group>) {
     (Group::of(0, g.rows), Some(labels))
 }
 
+/// Whether the first of these fields is the label of the second one, which has several lines: a label of a
+/// few lines, of which only the last one ends in a colon, and the first one stands beside the first line of
+/// the text. A text before a field of one line is itself the name of that field.
+pub(super) fn before(fields: &[Cell]) -> bool {
+    const LINES: usize = 4;
+    let label = |c: &Cell| {
+        let mut lines = c.lines.iter().map(named).rev();
+        lines.next() == Some(true) && !lines.any(|named| named)
+    };
+    let [name, text, rest @ ..] = fields else {
+        return false;
+    };
+    text.lines.len() > 1
+        && name.lines.len() <= LINES.min(text.lines.len())
+        && label(name)
+        && !text.lines.last().is_some_and(named)
+        && level(&name.lines[0], &text.lines[0])
+        && name.x1 <= text.x0
+        && rest.first().is_none_or(|c| c.lines.len() > 1 || label(c))
+}
+
 /// Whether the rows of a block are the lines of a form: most of its rows of several fields begin with a
 /// label, and what stands behind it is none.
 pub(super) fn form(g: &Group) -> bool {
@@ -270,6 +291,59 @@ mod tests {
             ])[2..],
             ["Seal:", "Telephone: | 555 1234"]
         );
+    }
+
+    #[test]
+    fn only_a_label_level_with_a_text_stands_before_it() {
+        // Fields from the left, each with its first line at a height and the others below it.
+        let stands = |fields: &[(&[&str], f32)]| {
+            let spans = |(i, &(lines, top)): (usize, &(&[&str], f32))| -> Vec<_> {
+                let lines = lines.iter().enumerate();
+                let span = |(n, t): (usize, &&str)| {
+                    run(t, 72. + 150. * i as f32, top - 12. * n as f32, 5., n)
+                };
+                lines.map(span).collect()
+            };
+            let spans: Vec<Vec<_>> = fields.iter().enumerate().map(spans).collect();
+            let cells = spans.iter().map(|s| Cell::of(pieces(s).unwrap()));
+            before(&cells.collect::<Vec<_>>())
+        };
+        let text: &[&str] = &[
+            "The pilots of the harbour",
+            "meet the captains",
+            "at the lake",
+        ];
+        assert!(stands(&[(&["Purpose:"], 700.), (text, 700.)]));
+        assert!(stands(&[
+            (&["Purpose of", "the visit:"], 700.),
+            (text, 700.)
+        ]));
+        let (day, other) = (&["Day:"][..], &["Die Lotsen", "am See"][..]);
+        assert!(stands(&[(&["Purpose:"], 700.), (text, 700.), (day, 700.)]));
+        assert!(stands(&[
+            (&["Purpose:"], 700.),
+            (text, 700.),
+            (other, 700.)
+        ]));
+        // The value of a name of several lines stands behind that name.
+        let value = &["12"][..];
+        assert!(!stands(&[
+            (&["Purpose:"], 700.),
+            (text, 700.),
+            (value, 700.)
+        ]));
+        assert!(!stands(&[(&["Purpose:"], 688.), (text, 700.)]));
+        assert!(!stands(&[(&["Purpose"], 700.), (text, 700.)]));
+        assert!(!stands(&[(&["Purpose:"], 700.), (&text[..1], 700.)]));
+        assert!(!stands(&[
+            (&["Purpose:"], 700.),
+            (&["Day", "of the visit:"], 700.)
+        ]));
+        let long = &["Purpose", "of", "this", "visit:"][..];
+        assert!(!stands(&[(long, 700.), (text, 700.)]));
+        // Two labels, and the values of both of them.
+        let two = &["Purpose:", "Day:"][..];
+        assert!(!stands(&[(two, 700.), (text, 700.)]));
     }
 
     #[test]
