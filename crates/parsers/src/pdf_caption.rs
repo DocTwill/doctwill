@@ -129,10 +129,10 @@ fn only_notice(text: &str) -> bool {
 
 /// Letters and digits without case, for comparisons.
 pub fn squeeze(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let mut key = String::with_capacity(text.len());
+    let letters = text.chars().filter(|c| c.is_alphanumeric());
+    letters.for_each(|c| super::pdf_evidence::lower(&mut key, c));
+    key
 }
 
 pub fn letters(text: &str) -> usize {
