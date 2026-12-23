@@ -1279,6 +1279,8 @@ pub(super) struct Evidence {
     body: f32,
     /// Whether the text was painted in layers, which says little about its order.
     layered: bool,
+    /// Whether the page has the index of a book whose pages stand in fields of their own.
+    index: bool,
     /// Whether columns that are painted by themselves went behind the names of their rows.
     paired: bool,
     /// Whether fields that cover rows of two blocks have joined them.
@@ -2242,7 +2244,8 @@ impl Composer<'_> {
         for entry in entries {
             let mut lines: Vec<Line> = entry.title.into_iter().map(Line::new).collect();
             if let Some(number) = entry.number {
-                let mut line = Line::new(vec![number]);
+                let numbers = std::iter::once(number).chain(entry.more);
+                let mut line = Line::new(numbers.collect());
                 line.number = true;
                 lines.push(line);
             }
@@ -2546,10 +2549,16 @@ pub(super) fn read(spans: &[TextSpan], ctx: &Context) -> Option<(Vec<Part>, Evid
 
 /// Read the page, with the lines of each band in `plain` read one after the
 /// other from the top, and the rest of their blocks as before.
-fn compose<'a>(
+fn compose(spans: &[TextSpan], ctx: &Context, plain: &Plain) -> Option<(Vec<Part>, Evidence)> {
+    compose_as(spans, ctx, plain, false)
+}
+
+/// The same for a page that is known to have the `index` of a book.
+fn compose_as<'a>(
     spans: &'a [TextSpan],
     ctx: &Context,
     plain: &Plain,
+    index: bool,
 ) -> Option<(Vec<Part>, Evidence)> {
     let pieces = paint::pieces_over(spans, ctx.blanks, plain.ordered)?;
     let mut headings = HashMap::new();
@@ -2577,8 +2586,8 @@ fn compose<'a>(
         boxes: ctx.boxes,
         rules: HashMap::new(),
         page: match ctx.contents {
-            true => page.known(),
-            false => page,
+            true => page.known(index),
+            false => page.with(index),
         },
         parts: Vec::new(),
         before: None,
@@ -2776,10 +2785,15 @@ fn compose<'a>(
     // Where a page has contents, a few titles with numbers above them are the rest of the last page.
     if composer.page.doubt() && !composer.evidence.gaps.is_empty() {
         let contents = true;
-        return compose(spans, &Context { contents, ..*ctx }, plain);
+        return compose_as(spans, &Context { contents, ..*ctx }, plain, index);
+    }
+    // Where one column of a page is an index, the others are as well.
+    if !index && composer.page.index() == Some(false) {
+        return compose_as(spans, ctx, plain, true);
     }
     composer.numbers();
     composer.halves();
+    composer.evidence.index = composer.page.index().is_some();
     Some((composer.parts, composer.evidence))
 }
 
@@ -3289,6 +3303,7 @@ fn weigh(
     let torn = kept.mended + evidence.text.absent(&before);
     let worse = !tagged && (torn > 0 || evidence.unlisted(view) || evidence.glued(view));
     let places = if tagged { 0 } else { evidence.against(view) };
+    let index = evidence.index;
     // Whether contents need this reading, `share` of all its parts at least.
     let mut entries = |share: usize| {
         let known = gaps::Page::new(view, ctx.pages, ctx.boxes).placed(spans);
@@ -3306,7 +3321,7 @@ fn weigh(
         alone.is_some_and(|(alone, entries)| alone >= share && needs(entries))
     };
     if tagged {
-        if !contents::shown(view) || !entries(parts.len().div_ceil(2)) {
+        if !(index || contents::shown(view)) || !entries(parts.len().div_ceil(2)) {
             return tables(parts, None);
         }
     } else if places == 0 && !(worse && whole()) && !entries(0) {

@@ -62,6 +62,8 @@ mod grow;
 mod gutters;
 #[path = "pdf_heads.rs"]
 pub(super) mod heads;
+#[path = "pdf_index.rs"]
+mod index;
 #[path = "pdf_inner.rs"]
 pub(super) mod inner;
 #[path = "pdf_labels.rs"]
