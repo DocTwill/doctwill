@@ -260,6 +260,11 @@ fn alike(a: &str, b: &str) -> bool {
     folded(a).eq(folded(b))
 }
 
+/// Whether a text stands in brackets.
+fn in_brackets(text: &str) -> bool {
+    text.starts_with(['(', '（', '[']) && text.ends_with([')', '）', ']'])
+}
+
 /// The letters of a text. A character of Chinese or Japanese says about as much as three.
 fn size(text: &str) -> usize {
     let size = |c: char| if c >= '\u{2E80}' { 3 } else { 1 };
@@ -471,7 +476,10 @@ impl<'a> Lines<'a> {
         let (end, last) = (rows.end, self.cells.len());
         let more = !rows.is_empty() && rows.len() < DEPTH && end < last && self.parts(end);
         let rows = rows.start..end + usize::from(more);
-        if self.crossed(&rows) { 0..0 } else { rows }
+        match self.crossed(&rows, merges) {
+            true => 0..0,
+            false => rows,
+        }
     }
 
     /// Whether something sets the rows of the header apart from the rows below them. The first row of
@@ -600,6 +608,10 @@ impl<'a> Lines<'a> {
         let (mut numbers, mut dates, mut codes, mut long, mut all) = (0, 0, 0, 0, 0);
         for value in below.clone().flat_map(|row| self.under(name, row)) {
             let text = self.text(value);
+            // Dashes and marks stand for a value that is missing.
+            if !text.contains(char::is_alphanumeric) {
+                continue;
+            }
             all += 1;
             match value.kind {
                 Shown::Number => numbers += 1,
@@ -664,6 +676,12 @@ impl<'a> Lines<'a> {
     /// below such a group can be numbers, as in `Loss at a distance of | 2 | 4 | 8`. In a table of
     /// records the next one is cut in the same way, or has one value for the whole group.
     fn tied(&self, row: usize, merges: &[Merge]) -> Option<usize> {
+        let last = self.framed(row, merges)?;
+        (last + 1 < self.cells.len()).then_some(last)
+    }
+
+    /// The same, also where the table ends with this row.
+    fn framed(&self, row: usize, merges: &[Merge]) -> Option<usize> {
         let line = self.own(row);
         let name = line.first()?;
         // The corner can be empty.
@@ -672,7 +690,7 @@ impl<'a> Lines<'a> {
             Ok(last) if last > row => (0, last),
             _ => (name.column, name.bottom),
         };
-        if last == row || last - row >= DEPTH || last + 1 >= self.cells.len() {
+        if last == row || last - row >= DEPTH || last >= self.cells.len() {
             return None;
         }
         let inside = |row: usize| {
@@ -748,10 +766,13 @@ impl<'a> Lines<'a> {
             let (deep, all) = reach.fold((0, 0), |(deep, all), bottom| {
                 (deep + usize::from(bottom >= end), all + 1)
             });
+            let beside = row + 1..last.min(first.bottom + 1);
             (first.column == 0
                 && first.bottom >= end
                 && deep * 2 <= all
-                && !named(row, first.right))
+                && !named(row, first.right)
+                && !self.explains(beside)
+                && !self.ends_with_names(row, merges))
             .then_some(first)
         };
         if let Some(row) = (top + 1..end).find(|&row| label(row).is_some()) {
@@ -787,15 +808,40 @@ impl<'a> Lines<'a> {
         rows
     }
 
+    /// Whether the table is only a header from this row on, and its values follow in the next one: beside
+    /// a group of columns that divides, another name reaches down to the last row or another group divides.
+    /// With one of each, it can be the label of a form.
+    fn ends_with_names(&self, row: usize, merges: &[Merge]) -> bool {
+        let rows = self.cells.len();
+        let tells = |cell: &&&Cell| {
+            cell.bottom > row && cell.bottom + 1 == rows
+                || self.divides(cell, cell.bottom + 1..rows)
+        };
+        self.framed(row, merges)
+            .is_some_and(|last| last + 1 == rows)
+            && self.own(row).iter().filter(tells).count() > 2
+    }
+
+    /// Whether all that begins in these rows are words in brackets, one below each name, and more rows
+    /// follow. A single one is the unit of a table, and the last ones explain where to sign.
+    fn explains(&self, rows: Range<usize>) -> bool {
+        let words = |text: &str| in_brackets(text) && text.contains(char::is_alphabetic);
+        let more = rows.end < self.cells.len();
+        let mut cells = rows.flat_map(|row| self.own(row));
+        more && cells.clone().nth(1).is_some() && cells.all(|cell| words(self.text(cell)))
+    }
+
     /// Whether most rows below the names are cut in other places, so that a cell stands below parts
     /// of two names. A form is like that, and the answers in its first row name nothing. In a row
-    /// with as many cells as there are names, only the borders stand elsewhere.
-    fn crossed(&self, rows: &Range<usize>) -> bool {
-        if rows.is_empty() {
+    /// with as many cells as there are names, only the borders stand elsewhere: with as many texts,
+    /// or as many cells drawn. Names of amounts stay, however the cells below them are cut.
+    fn crossed(&self, rows: &Range<usize>, merges: &[Merge]) -> bool {
+        if rows.is_empty() || self.over_amounts(rows.end) {
             return false;
         }
         let names = &self.cells[rows.end - 1];
         let corner = usize::from(names.first().is_some_and(|name| name.column > 0));
+        let drawn = self.drawn(rows.end - 1, merges);
         let crosses = |cell: &&Cell| {
             let from = names.partition_point(|name| name.right < cell.column);
             let upto = names.partition_point(|name| name.column <= cell.right);
@@ -803,16 +849,73 @@ impl<'a> Lines<'a> {
                 && (names[from].column < cell.column || names[upto - 1].right > cell.right)
         };
         let (mut crossing, mut all) = (0, 0);
-        for row in rows.end..self.cells.len() {
+        for (row, cells) in (rows.end..self.cells.len()).zip(&drawn[1..]) {
             let line = self.own(row);
             if line.len() > 1 {
                 let more = self.cells[row].len().checked_sub(names.len());
-                let fits = more.is_some_and(|more| more <= corner);
+                let fits = more.is_some_and(|more| more <= corner)
+                    || *cells == names.len()
+                    || *cells == drawn[0];
                 crossing += usize::from(!fits && line.iter().any(crosses));
                 all += 1;
             }
         }
         crossing > 1 && crossing * 2 > all
+    }
+
+    /// How many cells each row from this one on has, also without a text or from a row above.
+    fn drawn(&self, from: usize, merges: &[Merge]) -> Vec<usize> {
+        let rows = self.rows.len();
+        // The rows end with their last text.
+        let mut width = self.rows.iter().map(Vec::len).max().unwrap_or(0);
+        // The places that merged cells cover at their right, as differences from the row before.
+        let mut covered = vec![0_isize; rows - from + 1];
+        for merge in merges.iter().take_while(|m| m.row <= rows) {
+            let first = merge.row - 1;
+            let last = first.saturating_add(merge.rowspan.max(1)).min(rows);
+            let more = merge.colspan.saturating_sub(1);
+            width = width.max(merge.column.saturating_add(more));
+            if last > from {
+                covered[first.max(from) - from] += more as isize;
+                covered[last - from] -= more as isize;
+            }
+        }
+        covered.pop();
+        let mut all = 0;
+        let cells = covered.iter().map(|more| {
+            all += more;
+            width.saturating_sub(all as usize)
+        });
+        cells.collect()
+    }
+
+    /// Whether amounts or years stand below two names side by side, in the first part of a table with
+    /// titles inside. The answers in a form do not, as each of them has its label before it.
+    fn over_amounts(&self, from: usize) -> bool {
+        let width = self.rows.iter().map(Vec::len).max().unwrap_or(0);
+        let title = |line: &[Cell]| match line {
+            [cell] => cell.column == 0 && cell.right + 1 >= width,
+            _ => false,
+        };
+        let lines = &self.cells[from..];
+        let first = lines.iter().take_while(|line| line.len() < 2).count();
+        let part = lines[first..].iter().take_while(|line| !title(line));
+        let below = from..from + first + part.count();
+        let amounts = |name: &Cell| {
+            let values = below.clone().flat_map(|row| self.under(name, row));
+            let values = values.filter(|value| value.kind != Shown::Nothing);
+            let (count, all) = values.fold((0, 0), |(count, all), value| {
+                let amount = matches!(value.kind, Shown::Number | Shown::Year);
+                (count + usize::from(amount), all + 1)
+            });
+            count > 0 && count * 4 >= all * 3
+        };
+        let mut before = false;
+        self.cells[from - 1].iter().any(|name| {
+            let both = [before, amounts(name)];
+            before = both[1];
+            both == [true, true]
+        })
     }
 
     /// The rows of a header without those at its end that are data.
@@ -869,9 +972,8 @@ impl<'a> Lines<'a> {
         }
         let line = self.own(row);
         let mut words: Vec<_> = line.iter().map(|cell| self.text(cell)).collect();
-        let brackets = |w: &str| w.starts_with(['(', '（']) && w.ends_with([')', '）']);
         let amounts = |w: &str| w.split_whitespace().all(|n| Shown::of(n) == Shown::Number);
-        let others = (words.iter()).filter(|w| brackets(w) || amounts(w));
+        let others = (words.iter()).filter(|w| in_brackets(w) || amounts(w));
         let others = others.count();
         words.sort_unstable();
         words.dedup();

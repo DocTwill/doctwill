@@ -394,3 +394,89 @@ def test_the_answers_in_a_form_name_no_columns(tmp_path):
     # One row alone proves nothing.
     rows = [[("<b>Place</b>", 2, 1), ("<b>Time</b>", 2, 1)], ["Hall", ("open from 8 to 9", 2, 1), "noon"]]
     assert of_merged(tmp_path, rows)[1] == [1]
+
+
+def bold(*cells):
+    cells = [cell if isinstance(cell, tuple) else (cell, 1, 1) for cell in cells]
+    return [(f"<b>{text}</b>" if text else "", wide, high) for text, wide, high in cells]
+
+
+def pairs(*texts):
+    """Cells over two columns."""
+    return [(text, 2, 1) for text in texts]
+
+
+MEMBERS = ["Ada Berg", "Ben Dale", "Cleo Fox", "Dan Holm", "Eva Lund", "Finn Moe"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "header"),
+    [
+        # The rows of a vote begin one column beside their names, and most fields are empty.
+        (
+            [bold("No.", *pairs("Member", "For", "Against", "Remark"), "")]
+            + [pairs(f"{n}.", name, "yes" if n % 3 else "", "", "") for n, name in enumerate(MEMBERS, 1)],
+            [1],
+        ),
+        # A checklist, where one name stands above the number and the text, and nobody has filled it in.
+        (
+            [bold("Part", ("Item", 2, 1), "What to look for", "Found on page")]
+            + [["", f"{n}a", (f"What {name} says of the yard", 2, 1), ""] for n, name in enumerate(MEMBERS)],
+            [1],
+        ),
+        # One name for the code and the label, and amounts that begin one column beside their name.
+        (
+            [bold(("Class", 4, 1), *pairs("Paid in 2023", "Budget for 2024", "Plan for 2025"))]
+            + [["6", ("Income", 3, 1), *pairs("2,371", "2,063", "3,418")]]
+            + [["", f"{n}1", (name, 3, 1), f"{n}8", "", f"{n}4", "", "75"] for n, name in enumerate(MEMBERS)],
+            [1],
+        ),
+        # Another part of the table has other columns.
+        (
+            [bold("No.", ("Programme", 2, 1), "General", "Special", "Total")]
+            + [["1", ("Roads", 2, 1), "30", "42", "72"], ["2", ("Quay", 2, 1), "11", "24", "35"]]
+            + [[("Results of the year", 6, 1)]]
+            + [[(f"{n}", 2, 1), (f"Places in {name}", 3, 1), "piece"] for n, name in enumerate(MEMBERS, 1)],
+            [1],
+        ),
+        # The values follow in the next table.
+        (
+            [bold(("Month", 1, 2), ("All", 1, 2), ("Change in %", 2, 1), "Flats", ("Change in %", 2, 1))]
+            + [["Year", "Month", "Year", "Month"]],
+            [1],
+        ),
+        (
+            [bold(("Reference", 2, 1), ("Amount", 4, 1))]
+            + [bold(("Date", 1, 3), ("Text", 1, 3), ("Due", 1, 2), ("Paid", 1, 2), ("Rest", 2, 1))]
+            + [bold("not yet due", "due"), ["(a)", "(b)", "(a-b)", "(b-c)"]],
+            [1, 2, 3],
+        ),
+        # Words in brackets below the names explain them.
+        (
+            [bold(("What was counted", 1, 2), "North", "South"), ["[register A]", "[register B]"]]
+            + [
+                row
+                for n, name in enumerate(MEMBERS)
+                for row in ([(name, 1, 2), f"{n} of 9 [A]", f"{n} of 8 [B]"], ["not yet all", "all"])
+            ],
+            [1],
+        ),
+        # A unit, or where to sign and write a name, explains no names.
+        ([[("5.", 1, 2), ("What the money is spent on:", 3, 1)], ["(in euros)", "", ""]], []),
+        ([[("Head of the yard", 1, 2), "________", "A. Berg"], ["(signature)", "(name)"]], []),
+        # The answers of a form name nothing, also where they are numbers.
+        (
+            [
+                bold(("Family name", 3, 1), ("Lindqvist", 9, 1)),
+                pairs("Age", "36", "Rooms", "3", "Rent", "500"),
+                [("Children", 4, 1), ("2", 3, 1), ("Telephone", 2, 1), ("555", 3, 1)],
+                [("Street", 2, 1), ("Harbour Road", 3, 1), ("Number", 4, 1), ("5", 3, 1)],
+                [("Reason", 2, 1), ("The course before had no free place", 10, 1)],
+                [("Place and day", 5, 1), ("Aldermouth, 2 April 2026", 7, 1)],
+            ],
+            [],
+        ),
+    ],
+)
+def test_names_stay_above_cells_that_are_cut_in_other_places(tmp_path, rows, header):
+    assert of_merged(tmp_path, rows)[1] == header
