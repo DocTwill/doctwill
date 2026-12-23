@@ -15,8 +15,8 @@ use doctwill_pdf::{
     pipeline::{
         HeadingMarks,
         converters::{
-            Items, Look, Run, Turn, adorned, depth, heads_nothing, list_sign, may_mark, no_title,
-            numbered_title, speaks, tick_box, turns, unmarked,
+            Items, Look, Run, Turn, adorned, depth, ends_clause, heads_nothing, list_sign,
+            may_mark, no_title, numbered_title, speaks, tick_box, turns, unmarked,
         },
     },
 };
@@ -407,6 +407,14 @@ impl Writer<'_> {
     }
 
     fn put(&mut self, text: &str, sep: &str, style: (bool, bool), link: Option<usize>) {
+        // No language has a blank between a link and the sign that ends the
+        // clause behind it, or the bracket that opens before it.
+        let tight = match (self.link, link) {
+            (None, Some(_)) => self.out.ends_with(['(', '[']),
+            (Some(_), None) => ends_clause(text),
+            _ => false,
+        };
+        let sep = if tight { "" } else { sep };
         if link != self.link || style != self.style {
             self.close();
             self.out.push_str(sep);
@@ -561,6 +569,12 @@ fn goes_on(text: &str) -> bool {
 fn heads(text: &str) -> bool {
     let text = text.trim();
     !ends_sentence(text) && !text.ends_with(['-', ',']) && crate::pdf_caption::label(text).is_none()
+}
+
+/// Whether a paragraph ends with a comma, also with a quotation mark behind it.
+fn pauses(text: &str) -> bool {
+    text.trim_end_matches(['*', '"', '\'', '”', '’', '»', ')', '」', '』', '）'])
+        .ends_with([',', '،', '，', '、'])
 }
 
 fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
@@ -931,8 +945,25 @@ impl Composer<'_> {
         // An item of a list is no title, however large its letters are, and no entry of contents.
         let sign = plain.strip_prefix(|c| bullet(c) || dash(c) || "*·".contains(c));
         let signed = item || sign.is_some_and(|rest| rest.starts_with(char::is_whitespace));
+        // What stands right below a comma in letters of that size goes on with the sentence.
+        let amid = || {
+            let look = place.checked_sub(1).and_then(|at| self.looks.get(&at));
+            self.parts
+                .last()
+                .zip(look)
+                .is_some_and(|(last, (look, _))| {
+                    let (last, text) = (&last.rect, last.text().filter(|_| look.plain));
+                    let em = lines[0].em;
+                    let below = (last.y - rect.y - rect.height) / em;
+                    let beside = rect.x < last.x + last.width && last.x < rect.x + rect.width;
+                    text.is_some_and(pauses)
+                        && (0.8..1.25).contains(&(look.size / em))
+                        && beside
+                        && (-0.5..1.).contains(&below)
+                })
+        };
         let level = known
-            .or_else(|| level(&lines[0], &plain, self.body))
+            .or_else(|| level(&lines[0], &plain, self.body).filter(|_| !amid()))
             .filter(|_| !signed && !lines.iter().any(|l| l.entry));
         let look = Look {
             size: lines[0].em,
