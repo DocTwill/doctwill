@@ -51,7 +51,6 @@ use shape::{
     Clip, Grid, Point, Shape,
 };
 use smallvec::SmallVec;
-use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -557,7 +556,6 @@ struct Names {
     procedures: RefCell<HashMap<String, Rc<Object>>>,
     spaces: RefCell<HashMap<String, Space>>,
     looks: RefCell<HashMap<String, Look>>,
-    tiles: RefCell<HashMap<String, Tile>>,
     properties: RefCell<HashMap<Vec<u8>, Property>>,
 }
 
@@ -658,18 +656,9 @@ impl Names {
         found
     }
 
-    /// What a pattern paints.
-    fn tile(&self, doc: &PdfDocument, name: &str, may: impl Fn(usize) -> bool) -> Tile {
-        if let Some(known) = self.tiles.borrow().get(name) {
-            return *known;
-        }
+    fn pattern(&self, doc: &PdfDocument, name: &str) -> Option<ObjectRef> {
         let patterns = self.part(doc, "Pattern");
-        let pattern = patterns.as_dict().and_then(|patterns| patterns.get(name));
-        let id = pattern.and_then(Object::as_reference);
-        let found = id.and_then(|id| Tile::of(doc, id, may));
-        let found = found.unwrap_or(Tile::UNKNOWN);
-        self.tiles.borrow_mut().insert(name.into(), found);
-        found
+        patterns.as_dict()?.get(name)?.as_reference()
     }
 
     fn look(&self, doc: &PdfDocument, name: &str) -> Look {
@@ -1682,6 +1671,9 @@ struct Walk<'d> {
     /// Whether there is any picture, and what those are like that text lies on.
     pictured: bool,
     pixels: RefCell<HashMap<Source, Pixels>>,
+    /// What the patterns paint, and how many bytes of their contents may still be read.
+    tiles: RefCell<HashMap<ObjectRef, Tile>>,
+    tiled: Cell<usize>,
     /// The soft masks so far, by what tells them and their matrix, and whether this follows one.
     soft_masks: HashMap<(*const Soft, [u32; 6]), Rc<Mask>>,
     in_mask: bool,
@@ -1759,6 +1751,8 @@ impl<'d> Walk<'d> {
             absent: HashMap::new(),
             pictured: false,
             pixels: RefCell::default(),
+            tiles: RefCell::default(),
+            tiled: Cell::new(tiles::MOST),
             soft_masks: HashMap::new(),
             in_mask: false,
             shown: RefCell::default(),
@@ -2064,8 +2058,8 @@ impl<'d> Walk<'d> {
         let Space::Pattern(under) = space else {
             return self.ink(space, operands);
         };
-        let tile = |name: Cow<str>| scope.tile(self.doc, &name, |count| self.may(count));
-        match name(operands).map_or(Tile::UNKNOWN, tile) {
+        let pattern = name(operands).and_then(|name| scope.pattern(self.doc, &name));
+        match pattern.map_or(Tile::UNKNOWN, |id| self.tile(id)) {
             Tile::Own(ink) => ink,
             Tile::Given => match under.as_deref().map(|under| self.ink(under, operands)) {
                 Some(Ink::Colour(own)) => Ink::Dots(own),
