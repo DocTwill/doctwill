@@ -61,10 +61,17 @@ const CLEAR: f32 = 0.2;
 /// It is smaller than its text by this much. The number of an equation is not, nor is
 /// that of a pin in a circuit, and both can stand half a line higher than other text.
 const SMALLER: f32 = 0.85;
+/// The number of an item with a bracket is as small as this.
+const ITEM: f32 = 0.8;
 /// And it stands at least this far behind what has its own height, or it is the last
 /// number of a row, such as the price or the page behind a name.
 const ALONE: f32 = 8.0;
-/// The most signs of such a run.
+/// Two lines that stand closer, in em of the smaller one, are one label: "STEP" above
+/// its number, a day above its year, the scale of a chart.
+const STACK: f32 = 1.3;
+const STACKED: [f32; 2] = [0.7, 1.15];
+/// The most signs of such a run, and of one that lists the numbers of references:
+/// 6,8–10,12,15,16,18,27.
 const SIGNS: usize = 16;
 const LISTED: usize = 96;
 /// The most letters of an index. A longer word stands beside an initial or in
@@ -660,6 +667,25 @@ fn numbers(signs: impl Iterator<Item = char>) -> bool {
     }
 }
 
+/// Whether a number is a piece of a label or of a scale: a line of its size stands close
+/// above or below it.
+fn stacked(runs: &[Run], rows: &Rows, group: &Group) -> bool {
+    let reach = group.size * STACK;
+    let mut near = rows.near(runs[group.runs.start].row, reach, reach);
+    near.any(|row| {
+        let line = &runs[row.clone()];
+        let at = line.partition_point(|run| run.left < group.right);
+        let last = at.checked_sub(1).map(|i| &line[i]);
+        last.is_some_and(|run| run.right > group.left && between(run.size / group.size, STACKED))
+    })
+}
+
+/// Whether one of two runs is white and the other is not: it has a ground of its own, as a
+/// label has.
+fn on_ground(a: &Run, b: &Run) -> bool {
+    let white = |color: Color| color.r.min(color.g).min(color.b) > 1.0 - SHADE;
+    white(a.color) != white(b.color)
+}
 /// Whether a run is a phrase: two words, or more, of two letters or more. Each letter
 /// of them can be a run of its own.
 fn phrase(runs: &[Run]) -> bool {
@@ -780,8 +806,12 @@ fn seek(runs: &[Run], rows: &Rows, group: &Group, high: f32) -> Option<(usize, b
                     let clear = first.y - word.y >= word.size * CLEAR;
                     // The next cell of a table has often no letters.
                     let note = word.text.contains(char::is_alphabetic);
-                    let far = gap > BEFORE[1] && small && clear && note;
-                    match far && numbers(signs(runs, group)) && opens(last, word) {
+                    let item = group.size > word.size * ITEM
+                        && signs(runs, group).last().is_some_and(|c| c == ')');
+                    let far = gap > BEFORE[1] && small && clear && note && !item;
+                    let number = || numbers(signs(runs, group));
+                    let piece = || !on_ground(first, word) && stacked(runs, rows, group);
+                    match far && number() && opens(last, word) && !piece() {
                         true => (gap, [BEFORE[0], tab()]),
                         false => (gap, BEFORE),
                     }
@@ -1247,6 +1277,9 @@ impl Scripts {
                 let own = runs[group.runs.clone()].iter();
                 self.bases.extend(own.map(|run| (run.span, word.span)));
             }
+            if before && goes && on_ground(own, word) {
+                continue;
+            }
             if word.base.is_some() {
                 // A sign on a sign is part of it.
                 let last = self.runs[part.1..].last_mut();
@@ -1673,6 +1706,35 @@ mod tests {
         assert_eq!(line("held in the long summer"), []);
         assert_eq!(line(&"1,".repeat(60)), []);
     }
+
+    #[test]
+    fn the_piece_of_a_label_is_no_number_of_a_note() {
+        let line = |number, size, rise, gap| {
+            page(&[(number, size, rise, 0.), ("Fill the bottle", 10., 0., gap)])
+        };
+        let marked = |spans: &[TextSpan]| shown(spans).len();
+        assert_eq!(marked(&line("3", 7., 3.6, 8.)), 1);
+        // "STEP" above it, and a year below it.
+        for (text, y, size) in [("STEP", 710.6, 6.), ("2021", 700.3, 5.)] {
+            let mut spans = line("3", 7., 3.6, 8.);
+            spans.push(TextSpan {
+                text: text.to_owned(),
+                bbox: Rect::new(70., y, 12., size),
+                font_size: size,
+                sequence: 2,
+                ..Default::default()
+            });
+            assert_eq!(marked(&spans), 0, "{text}");
+        }
+        // White on a ground of its own. It stays on the line of the text.
+        let mut white = line("3", 7., 3.6, 8.);
+        white[0].color = Color::new(1., 1., 1.);
+        assert_eq!(marked(&white), 0);
+        // The number of an item, nearly as large as its text.
+        assert_eq!(marked(&line("3)", 8.3, 3.6, 8.)), 0);
+        assert_eq!(marked(&line("3)", 7., 3.6, 8.)), 1);
+    }
+
     #[test]
     fn the_signs_before_a_run_and_the_parts_of_its_line() {
         let cells = page(&[
