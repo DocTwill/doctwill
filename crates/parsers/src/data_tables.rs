@@ -113,7 +113,7 @@ impl Open {
         if self.rows == 0 {
             return;
         }
-        let (headers, header_rows) = self.header.read(&[], 0);
+        let (headers, header_rows) = self.header.read(&[], 0, None);
         out.doc.tables.push(Table {
             source: self.source,
             parent_cell: None,

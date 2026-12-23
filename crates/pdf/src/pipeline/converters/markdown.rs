@@ -425,6 +425,17 @@ fn collapse_numeric_heading_runs(s: &str) -> String {
             .unwrap()
     });
     let lines: Vec<&str> = s.split('\n').collect();
+    // Modified by DocTwill: the pattern is built only for a text with a heading
+    // that begins with a number, which nearly no page has.
+    let may_match = |line: &&str| {
+        let body = line.strip_prefix('#').unwrap_or_default();
+        let body = body.trim_start_matches('#').trim_start();
+        let body = body.trim_start_matches(['$', '£', '€']);
+        body.starts_with(char::is_numeric)
+    };
+    if !lines.iter().any(may_match) {
+        return s.to_owned();
+    }
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut i = 0;
     while i < lines.len() {
@@ -522,6 +533,17 @@ fn coalesce_camelcase_bold_fragments(s: &str) -> String {
     static RE_CAMELCASE_BOLD_BOUND: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\*\*(\p{Lu})\s+(\p{Ll}+\p{Lu}\p{Ll}*)\*\*\s*(\p{Ll}+)").unwrap()
     });
+    // Modified by DocTwill: both patterns begin with a capital by itself in bold
+    // type. To build them costs more than to read a small page, and nearly no
+    // page has one.
+    let is_lone_capital = |rest: &str| {
+        let mut signs = rest.trim_start_matches('*').chars();
+        signs.next().is_some_and(char::is_uppercase)
+            && signs.next().is_some_and(char::is_whitespace)
+    };
+    if !s.split("**").skip(1).any(is_lone_capital) {
+        return s.to_owned();
+    }
     let pass1 = RE_CAMELCASE_BOLD_INLINE
         .replace_all(s, |caps: &regex::Captures| {
             format!("**{}{}{}**", &caps[1], &caps[2], &caps[3])
@@ -4159,4 +4181,37 @@ fn isolate_a_single_rule_without_slicing_past_it() {
     assert!(is_table_separator_line("|:-|-:|"));
     assert_eq!(escape_stray_leading_pipes(table), table);
     assert_eq!(escape_stray_leading_pipes(" |text"), " \\|text");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both patterns are asked only for a text that can hold what they look
+    /// for: a text that begins like one is still put right.
+    #[test]
+    fn torn_names_and_loose_numbers_are_still_found() {
+        for (torn, whole) in [
+            ("**S alesF orce**", "**SalesForce**"),
+            ("**S alesF** orce", "**SalesForce**"),
+            ("***Ä\u{a0}rzteV\u{2003}erband** x", "***ÄrzteVerband** x"),
+            ("** ** **S alesF orce**", "** ** **SalesForce**"),
+            ("**USB** Type **C** and I am", "**USB** Type **C** and I am"),
+            ("S alesF orce", "S alesF orce"),
+            ("**", "**"),
+            ("", ""),
+        ] {
+            assert_eq!(coalesce_camelcase_bold_fragments(torn), whole);
+        }
+        for (loose, list) in [
+            ("# 23,500\n\n# 99.2%\ntext", "- 23,500\n- 99.2%\n\ntext"),
+            ("## $ 5\n## 7", "## $ 5\n## 7"),
+            ("## €5 M\n## ٣", "- €5 M\n- ٣\n"),
+            ("# 2024 Report\n# 2025", "# 2024 Report\n# 2025"),
+            ("12\n13\r\n", "12\n13\r\n"),
+            ("", ""),
+        ] {
+            assert_eq!(collapse_numeric_heading_runs(loose), list);
+        }
+    }
 }

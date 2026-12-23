@@ -44,8 +44,10 @@ def outcome(path):
 @pytest.mark.parametrize("levels", (5, 33, 40, 3000))
 def test_deeply_nested_tables_keep_every_paragraph_in_order(tmp_path, levels):
     paragraph = "<w:p><w:r><w:t>level {}.</w:t></w:r></w:p>"
+    cells = "".join(f"<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>" for text in "ABC")
     opened = "".join(
-        f'<w:tbl><w:tblPr><w:tblW w:w="0"/></w:tblPr><w:tr><w:tc>{paragraph.format(n)}' for n in range(levels)
+        f'<w:tbl><w:tblPr><w:tblW w:w="0"/></w:tblPr><w:tr>{cells}</w:tr><w:tr>{cells}<w:tc>{paragraph.format(n)}'
+        for n in range(levels)
     )
     body = opened + "<w:p/></w:tc></w:tr></w:tbl>" * levels + paragraph.format("after")
     doc = doctwill.load(word(tmp_path / "nested.docx", body))

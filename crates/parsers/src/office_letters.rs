@@ -3,6 +3,7 @@
 //! The frame of a text on a slide says little about its place: a title of one line can stand in a frame
 //! as high as half the slide.
 use super::xml::Tags;
+use crate::{slide_titles::Line, visibility::truth};
 use quick_xml::events::{BytesStart, Event};
 
 /// English Metric Units in a hundredth of a point.
@@ -18,11 +19,20 @@ enum Side {
     End,
 }
 
+/// What is said of the lines of a level.
+#[derive(Clone, Copy, Default)]
+struct Level {
+    /// The size of their letters in hundredths of a point, and whether these are bold.
+    size: Option<i32>,
+    bold: Option<bool>,
+    /// The side that they lean to.
+    lean: Option<Side>,
+}
+
 /// What is said of the letters of a text: by itself, by the placeholder that it fills, or for all texts.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Style {
-    /// For each level the size in hundredths of a point, and the side that its lines lean to.
-    levels: [(Option<i32>, Option<Side>); 9],
+    levels: [Level; 9],
     /// What stays free in the frame on the left, on top, on the right and below.
     free: [Option<i32>; 4],
     anchor: Option<Side>,
@@ -62,7 +72,8 @@ impl Style {
             }
             "defRPr" => {
                 if let Some(own) = self.levels.get_mut(*level) {
-                    own.0 = number(tag, "sz").filter(|size| *size > 0);
+                    own.size = number(tag, "sz").filter(|size| *size > 0);
+                    own.bold = flag(tag, "b");
                 }
             }
             name => {
@@ -70,7 +81,7 @@ impl Style {
                 if let Some(own) = own.and_then(|own| own.strip_suffix("pPr")) {
                     *level = own.parse::<usize>().unwrap_or(0).wrapping_sub(1);
                     if let Some(own) = self.levels.get_mut(*level) {
-                        own.1 = side(tag, "algn");
+                        own.lean = side(tag, "algn");
                     }
                 }
             }
@@ -80,7 +91,9 @@ impl Style {
     /// This one, with what it does not say taken from `below`.
     pub fn over(mut self, below: &Self) -> Self {
         for (own, below) in self.levels.iter_mut().zip(below.levels) {
-            *own = (own.0.or(below.0), own.1.or(below.1));
+            own.size = own.size.or(below.size);
+            own.bold = own.bold.or(below.bold);
+            own.lean = own.lean.or(below.lean);
         }
         for (own, below) in self.free.iter_mut().zip(below.free) {
             *own = own.or(below);
@@ -99,6 +112,10 @@ fn value(tag: &BytesStart<'_>, key: &str) -> Option<String> {
 
 fn number(tag: &BytesStart<'_>, key: &str) -> Option<i32> {
     value(tag, key)?.parse().ok()
+}
+
+fn flag(tag: &BytesStart<'_>, key: &str) -> Option<bool> {
+    truth(&value(tag, key)?)
 }
 
 fn side(tag: &BytesStart<'_>, key: &str) -> Option<Side> {
@@ -140,17 +157,18 @@ struct Lines {
 impl Lines {
     /// The size of the letters of a level that say nothing of it.
     fn usual(&self, level: usize) -> i32 {
-        self.style.levels[level].0.unwrap_or(1800)
+        self.style.levels[level].size.unwrap_or(1800)
     }
 
     /// Add a paragraph with these lines, each as wide as so many letters of the height 1. `filled` says
-    /// whether one sees something of it.
-    fn add(&mut self, widths: &[f64], size: i32, filled: bool, lean: Option<Side>) {
+    /// whether one sees something of it. It gives the number of rows with letters.
+    fn add(&mut self, widths: &[f64], size: i32, filled: bool, lean: Option<Side>) -> f64 {
         let open = self.style.open == Some(true);
         let size = f64::from(size) * self.fit * UNIT;
-        let (mut rows, mut across) = (0.0, 0.0_f64);
+        let (mut rows, mut empty, mut across) = (0.0, 0.0, 0.0_f64);
         for wide in widths {
             let wide = wide * size;
+            empty += f64::from(u8::from(wide == 0.0));
             rows += match open {
                 true => 1.0,
                 false => (wide / self.room - 0.02).ceil().max(1.0),
@@ -167,12 +185,33 @@ impl Lines {
         } else {
             self.before += high;
         }
+        rows - empty
     }
+}
+
+/// The paragraphs of a text that show something.
+#[derive(Default)]
+pub(super) struct Said {
+    pub lines: Vec<Line>,
+    /// Where the first paragraph of all begins in the markup.
+    pub from: usize,
+    /// Whether the lines run down.
+    pub down: bool,
 }
 
 /// The left, top, right and bottom of the letters in a text box with this markup, whose frame stands at
 /// `frame`. `usual` holds where the box says nothing itself. It is the frame where nobody can tell.
 pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
+    read(shape, usual, frame, None)
+}
+
+/// The same, and what the text says in each paragraph.
+pub(super) fn read(
+    shape: &str,
+    usual: &Style,
+    frame: [f64; 4],
+    mut said: Option<&mut Said>,
+) -> [f64; 4] {
     let [left, top, right, bottom] = frame;
     let mut lines = Lines {
         style: Style::default(),
@@ -190,15 +229,23 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
     // The size of the run in hand, the largest one of the paragraph and that of its blanks, and the widths
     // of its lines.
     let (mut own, mut size, mut blank, mut widths) = (None, None, None, Vec::new());
+    // The paragraph for `said`, the weight of the run in hand, how many letters are bold and how many are
+    // not, and how many formulas are open.
+    let (mut line, mut weight, mut heavy, mut formula) = (Line::default(), None, [0; 2], 0usize);
+    let mut from = 0;
     while let Ok(event) = tags.read_event() {
         let alone = matches!(event, Event::Empty(_));
+        let start = std::mem::replace(&mut from, tags.buffer_position() as usize);
         match event {
             Event::Start(tag) | Event::Empty(tag) => match tag.local_name().as_ref() {
                 "p" => {
                     if !std::mem::replace(&mut begun, true) {
                         lines.style = lines.style.over(usual);
-                        if lines.style.down == Some(true) {
-                            return frame;
+                        let down = lines.style.down == Some(true);
+                        match &mut said {
+                            Some(said) => (said.from, said.down) = (start, down),
+                            None if down => return frame,
+                            None => {}
                         }
                         let [l, t, r, b] = lines.style.free;
                         free = [
@@ -213,6 +260,12 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
                     (level, lean, size, blank) = (0, None, None, None);
                     widths.clear();
                     widths.push(0.0);
+                    heavy = [0; 2];
+                    line = Line {
+                        at: start,
+                        formula: true,
+                        ..Line::default()
+                    };
                     if alone {
                         lines.add(&widths, lines.usual(level), false, None);
                     }
@@ -221,11 +274,27 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
                     level = number(&tag, "lvl").map_or(0, |own| own.clamp(0, 8) as usize);
                     lean = side(&tag, "algn");
                 }
-                "r" | "fld" => own = None,
-                "rPr" => own = number(&tag, "sz").filter(|size| *size > 0),
+                "r" | "fld" => (own, weight) = (None, None),
+                "rPr" => {
+                    let mut attributes = tag.attributes();
+                    for attribute in attributes.with_checks(false).flatten() {
+                        match attribute.key.as_ref() {
+                            "sz" => {
+                                own = attribute.value.trim().parse().ok().filter(|own| *own > 0)
+                            }
+                            "b" => weight = truth(&attribute.value),
+                            _ => {}
+                        }
+                    }
+                }
                 "endParaRPr" => blank = number(&tag, "sz").filter(|size| *size > 0).or(blank),
-                "br" => widths.push(0.0),
+                "br" => {
+                    widths.push(0.0);
+                    line.text.push(' ');
+                }
                 "t" => text = true,
+                "oMath" if !alone => formula += 1,
+                "buChar" | "buAutoNum" | "buBlip" => line.listed = true,
                 "normAutofit" => {
                     let scale = number(&tag, "fontScale").filter(|scale| *scale > 0);
                     lines.fit = f64::from(scale.unwrap_or(100_000)) / 100_000.0;
@@ -241,6 +310,12 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
                     blank = own.or(blank);
                 } else {
                     size = size.max(Some(own.unwrap_or(lines.usual(level))));
+                    line.formula &= formula > 0;
+                }
+                if said.is_some() {
+                    line.text.push_str(&words);
+                    let bold = weight.or(lines.style.levels[level].bold) == Some(true);
+                    heavy[usize::from(bold)] += words.len();
                 }
             }
             // A sign that the markup names, such as `&amp;`.
@@ -248,13 +323,23 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
                 if let Some(width) = widths.last_mut() {
                     *width += wide('&');
                 }
+                line.text.push('&');
             }
             Event::End(tag) => match tag.local_name().as_ref() {
                 "t" => text = false,
+                "oMath" => formula = formula.saturating_sub(1),
                 "p" => {
-                    let lean = lean.or(lines.style.levels[level].1);
+                    let lean = lean.or(lines.style.levels[level].lean);
                     let high = size.or(blank).unwrap_or(lines.usual(level));
-                    lines.add(&widths, high, size.is_some(), lean);
+                    let rows = lines.add(&widths, high, size.is_some(), lean);
+                    if let (Some(said), Some(_)) = (&mut said, size) {
+                        said.lines.push(Line {
+                            size: (f64::from(high) * lines.fit / 10.0).round() as u32,
+                            bold: heavy[1] > heavy[0],
+                            rows,
+                            ..std::mem::take(&mut line)
+                        });
+                    }
                 }
                 _ => {}
             },
@@ -262,7 +347,7 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
             _ => {}
         }
     }
-    let Some(lean) = lines.lean else {
+    let Some(lean) = lines.lean.filter(|_| lines.style.down != Some(true)) else {
         return frame;
     };
     let place = |side: Side, from: f64, to: f64, long: f64| match side {
@@ -360,7 +445,7 @@ mod tests {
         let own =
             Style::read(r#"<a:bodyPr anchor="b"/><a:lvl2pPr><a:defRPr sz="700"/></a:lvl2pPr>"#);
         let both = own.over(&usual);
-        assert!(both.anchor == Some(Side::End) && both.levels[1].0 == Some(700));
-        assert!(both.levels[0].0 == Some(2000) && both.free == [Some(0); 4]);
+        assert!(both.anchor == Some(Side::End) && both.levels[1].size == Some(700));
+        assert!(both.levels[0].size == Some(2000) && both.free == [Some(0); 4]);
     }
 }
