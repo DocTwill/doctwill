@@ -12,6 +12,7 @@ mod levels;
 mod lighter;
 mod notes;
 mod old;
+mod old_lists;
 mod pale;
 mod pictures;
 mod raised;
@@ -23,7 +24,7 @@ mod turns;
 
 use super::notes::Marks;
 use super::numbering::{CLOSE, OPEN};
-use crate::looks::Run;
+use super::unstyled::Old;
 use doctwill_core::{Builder, Error, Result};
 use office_oxide::{
     DocumentIR,
@@ -31,10 +32,7 @@ use office_oxide::{
     ir::{Element, HeaderFooter, InlineContent, List, Paragraph, Section, TextSpan},
 };
 use records::{Part, long, word};
-use std::{
-    collections::HashMap,
-    io::{Cursor, Write},
-};
+use std::io::{Cursor, Write};
 
 const CONFLICT: &str = "Hidden DOC text could not be fully removed. The text may contain words that Word does not show.";
 
@@ -55,10 +53,11 @@ pub(super) struct Labels {
     boxes: boxes::Boxes,
     /// What the file says about each paragraph of the body with text, if that is known.
     said: Option<Vec<guesses::Said>>,
-    /// How the styles for each level of headings look.
-    heads: HashMap<u8, Run>,
+    looks: Option<heads::Looks>,
     /// The shared reader does not read the styles of the file.
     unread: bool,
+    /// The marks of such a file.
+    marks: old_lists::Marks,
     /// Walk the text even if the file needs nothing else from it.
     thorough: bool,
     /// What left the text because the shared reader would take too long with it, or why it must not see
@@ -98,7 +97,7 @@ impl Labels {
                 boxes: labels.boxes,
                 even: labels.even,
                 title_pages: labels.title_pages,
-                heads: labels.heads,
+                looks: labels.looks,
                 limit: labels.limit,
                 skipped: true,
                 ..Self::default()
@@ -107,8 +106,11 @@ impl Labels {
         labels
     }
 
-    pub(super) fn heads(&mut self) -> HashMap<u8, Run> {
-        std::mem::take(&mut self.heads)
+    /// How the styles look, if they could be read.
+    pub(super) fn styles(&mut self) -> Option<Old> {
+        self.looks
+            .as_mut()
+            .map(|looks| std::mem::take(&mut looks.styles))
     }
 
     pub(super) fn even(&self) -> bool {
@@ -124,7 +126,7 @@ impl Labels {
 
     fn collect(&mut self, bytes: &[u8], available: &mut usize) -> Option<()> {
         if old::flat(bytes) {
-            self.before_97(bytes.to_vec());
+            self.before_97(bytes.to_vec(), available);
             return Some(());
         }
         let Ok(mut file) = CfbReader::new(Cursor::new(bytes)) else {
@@ -133,7 +135,7 @@ impl Labels {
         let mut doc = file.open_stream("WordDocument").ok()?;
         let magic = word(&doc, 0)?;
         if old::wrote(magic) && word(&doc, 10)? & 0x100 == 0 {
-            self.before_97(doc);
+            self.before_97(doc, available);
             return Some(());
         }
         if magic != 0xa5ec || word(&doc, 10)? & 0x100 != 0 {
@@ -148,8 +150,11 @@ impl Labels {
             self.conflict = records::may_hide(&doc, &[]);
             return None;
         };
-        self.heads = heads::looks(&doc, &table).unwrap_or_default();
-        let settled = scripts::settle(&mut doc, &table).unwrap_or(false);
+        let looks = heads::Looks::read(&mut doc, &table);
+        let settled = looks.as_ref().is_some_and(|looks| looks.settled);
+        self.thorough |= looks.as_ref().is_some_and(heads::Looks::differ);
+        self.looks = looks;
+        let settled = scripts::settle(&mut doc, &table).unwrap_or(false) | settled;
         self.pages = dense::Pages::read(&doc, &table, name).unwrap_or_default();
         (self.even, self.title_pages) = records::margins(&doc, &table);
         let may_hide = records::may_hide(&doc, &table);
@@ -259,8 +264,9 @@ impl Labels {
         Some(())
     }
 
-    /// The text of a file before Word 97, in the right language and without what Word hides.
-    fn before_97(&mut self, mut doc: Vec<u8>) {
+    /// The text of a file before Word 97, in the right language and without what Word hides, and the
+    /// marks of its lists.
+    fn before_97(&mut self, mut doc: Vec<u8>, available: &mut usize) {
         let language = records::word6_lid(&doc);
         if let Some(lid) = language {
             doc[6..8].copy_from_slice(&lid.to_le_bytes());
@@ -270,7 +276,7 @@ impl Labels {
         self.conflict = withheld.is_none() && old::may_hide(&doc);
         let withheld = withheld.unwrap_or_default();
         self.unread = true;
-        let said = old::said(&mut doc).unwrap_or_default();
+        let said = old::said(&mut doc, &mut self.marks, available).unwrap_or_default();
         let said = said.iter();
         self.said = Some(
             said.map(|(props, first)| guesses::Said::of(props, *first))
@@ -396,7 +402,8 @@ impl Labels {
         self.pictures.strip(ir, out);
         let marks = self.notes.place(ir);
         self.raised.show(ir);
-        guesses::correct(ir, self.unread, || {
+        let looks = self.looks.take().unwrap_or_default();
+        guesses::correct(ir, self.unread, &looks, || {
             self.said.take().or_else(|| {
                 let mut again = Self {
                     thorough: true,
@@ -430,6 +437,11 @@ impl Labels {
             }
         }
         let mut skipped = self.skipped;
+        if self.unread {
+            let body = Part::Body as usize;
+            skipped |= self.marks.skipped;
+            self.parts[body] = self.marks.story(slots[body].visible.len());
+        }
         for (i, (story, slots)) in self.parts.into_iter().zip(slots).enumerate() {
             // Boxes may be reordered by anchor. Header stories are
             // redistributed across sections. Neither has a stable ordinal.
@@ -443,6 +455,9 @@ impl Labels {
             out.warn(
                 "Some automatic DOC list labels could not be determined and were omitted.".into(),
             );
+        }
+        if self.unread {
+            old_lists::gather(ir);
         }
         let ([notes, comments], conflict) = self.notes.withhold(ir);
         crate::visibility::left_out(out, "notes", notes);
@@ -556,6 +571,8 @@ impl Story {
 
 struct Slot<'a> {
     content: &'a mut Vec<InlineContent>,
+    /// The style of a paragraph. A heading has none.
+    style: Option<&'a mut Option<String>>,
     list: bool,
     label: Option<String>,
 }
@@ -567,12 +584,22 @@ struct Slots<'a> {
 }
 
 impl<'a> Slots<'a> {
-    fn paragraph(&mut self, content: &'a mut Vec<InlineContent>, list: bool) {
+    fn paragraph(&mut self, p: &'a mut Paragraph, list: bool) {
+        self.line(&mut p.content, Some(&mut p.style), list);
+    }
+
+    fn line(
+        &mut self,
+        content: &'a mut Vec<InlineContent>,
+        style: Option<&'a mut Option<String>>,
+        list: bool,
+    ) {
         let shown = content
             .iter()
             .any(|item| matches!(item, InlineContent::Text(span) if !span.text.trim().is_empty()));
         let slot = Slot {
             content,
+            style,
             list,
             label: None,
         };
@@ -587,8 +614,8 @@ impl<'a> Slots<'a> {
         for element in elements {
             match element {
                 Element::List(list) => self.list(list),
-                Element::Paragraph(p) => self.paragraph(&mut p.content, false),
-                Element::Heading(h) => self.paragraph(&mut h.content, false),
+                Element::Paragraph(p) => self.paragraph(p, false),
+                Element::Heading(h) => self.line(&mut h.content, None, false),
                 Element::Table(table) => {
                     for row in &mut table.rows {
                         for cell in &mut row.cells {
@@ -609,7 +636,7 @@ impl<'a> Slots<'a> {
                 item.content.push(Element::Paragraph(Paragraph::default()));
             }
             if let Some(Element::Paragraph(p)) = item.content.first_mut() {
-                self.paragraph(&mut p.content, true);
+                self.paragraph(p, true);
             }
             if let Some(nested) = &mut item.nested {
                 self.list(nested);

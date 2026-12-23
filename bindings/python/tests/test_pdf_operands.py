@@ -61,6 +61,16 @@ def test_letters_too_far_away_for_a_number_leave_the_rest_of_the_page(tmp_path, 
     assert "Words on the page" in doctwill.load(path).content
 
 
+@pytest.mark.parametrize("first", [False, True])
+def test_moves_beyond_the_numbers_leave_the_rest_of_the_page(tmp_path, first):
+    # Letters in even gaps can fill the cells of a form. The sum of these two moves is no number.
+    even, odd = (f"[(A) {gap} (B) {gap} (C) {gap} (D)] TJ" for gap in (-900, f"-1{'0' * 39} 1{'0' * 39}"))
+    lines = [even, odd, even] if first else [odd, even]
+    body = f"BT /F1 10 Tf 72 700 Td {' 0 -20 Td '.join(lines)} ET ".encode()
+    path = page(tmp_path / "wide.pdf", body + text(72, 600, b"Words"))
+    assert "Words" in doctwill.load(path).content
+
+
 def test_damaged_trailer_with_many_short_lines_fails_promptly():
     # The same broken header can be repeated by a partial transfer. There
     # is only one final endobj. Scanning each growing prefix used to cost

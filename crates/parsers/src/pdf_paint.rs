@@ -906,14 +906,15 @@ impl<'a> Cell<'a> {
         self.x1 = self.x1.max(p.x1);
         self.lines.push(p);
     }
+    // All lines of a field can have gone to the ones beside it. It counts for no row then.
     pub fn top(&self) -> f32 {
-        self.lines[0].y
+        self.lines.first().map_or(f32::MIN, |line| line.y)
     }
     pub fn low(&self) -> f32 {
         self.lines.iter().map(|l| l.y).fold(f32::MAX, f32::min)
     }
     pub fn em(&self) -> f32 {
-        self.lines[0].em
+        self.lines.first().map_or(0., |line| line.em)
     }
     /// Characters in the field, wherever they are.
     pub fn length(&self) -> usize {
@@ -1057,12 +1058,17 @@ fn names_item(text: &str) -> bool {
 /// Visible pieces of a page in paint order, or none if the page needs a
 /// different treatment (right-to-left or vertical scripts, broken geometry).
 pub(crate) fn pieces(spans: &[TextSpan]) -> Option<Vec<Piece<'_>>> {
-    pieces_over(spans, &[])
+    pieces_over(spans, &[], false)
 }
 
 /// The pieces of a page on which `blanks`, glyphs that pdf_oxide reads as no
-/// letter, take their room as the first view gives it to them.
-pub(crate) fn pieces_over<'a>(spans: &'a [TextSpan], blanks: &[Blank]) -> Option<Vec<Piece<'a>>> {
+/// letter, take their room as the first view gives it to them. `ordered`: each run holds a whole
+/// stretch of a line, also one that is read from the right.
+pub(crate) fn pieces_over<'a>(
+    spans: &'a [TextSpan],
+    blanks: &[Blank],
+    ordered: bool,
+) -> Option<Vec<Piece<'a>>> {
     if spans.len() > 20_000 {
         return None;
     }
@@ -1071,7 +1077,8 @@ pub(crate) fn pieces_over<'a>(spans: &'a [TextSpan], blanks: &[Blank]) -> Option
     for s in items.iter().filter(|s| !blank(&s.text)) {
         let b = s.bbox;
         if s.wmode != 0
-            || !s.text.is_ascii()
+            || !ordered
+                && !s.text.is_ascii()
                 && (s.text.chars())
                     .any(|c| matches!(c, '\u{0590}'..='\u{08ff}' | '\u{fb1d}'..='\u{fefc}'))
             || ![b.x, b.y, b.width, b.height, s.font_size]
@@ -2042,6 +2049,22 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_field_without_lines_counts_for_no_row() {
+        let spans = [run("Area", 50., 700., 5., 0), run("Size", 50., 688., 5., 1)];
+        let pieces = pieces(&spans).unwrap();
+        let row = |n: usize| Row {
+            cells: vec![Cell::of(vec![pieces[n].clone()]), Cell::of(Vec::new())],
+        };
+        let rows = [row(0), row(1)];
+        assert_eq!(
+            (rows[0].top(), rows[0].low(), rows[0].em()),
+            (700., 700., 10.)
+        );
+        let beside = super::super::weave::beside(&rows, true);
+        assert_eq!(beside, [695.5..695.5, 683.5..683.5]);
+    }
+
     /// The places of the letters, with a list of those that are no blanks.
     fn edges_by_a_list(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
         let n = span.char_x_offsets.len();
@@ -2586,7 +2609,7 @@ pub(crate) mod tests {
         // around the glyphs stand a word space from them.
         let spans = [run("45%", 50., 0., 5., 0), run("quarter", 85., 0., 5., 1)];
         let blank = |x0: f32, x1: f32| Blank { x0, x1, y: 0. };
-        let count = |blanks: &[Blank]| pieces_over(&spans, blanks).unwrap().len();
+        let count = |blanks: &[Blank]| pieces_over(&spans, blanks, false).unwrap().len();
         assert_eq!(count(&[]), 2);
         assert_eq!(count(&[blank(68., 75.), blank(75., 82.)]), 1);
         // Near miss: glyphs far behind the first word leave the gap open.
@@ -2631,7 +2654,7 @@ pub(crate) mod tests {
                 y: 0.,
             }];
             let owned = |p: Vec<&str>| p.into_iter().map(String::from).collect::<Vec<_>>();
-            let read = pieces_over(&spans, &blanks).unwrap();
+            let read = pieces_over(&spans, &blanks, false).unwrap();
             texts(&read).into_iter().map(owned).collect::<Vec<_>>()
         };
         for late in [false, true] {

@@ -83,14 +83,22 @@ impl Frame {
             && (all(&self.xs, &below.xs) || all(&below.xs, &self.xs))
     }
 
-    fn gap(&self, below: &Self, texts: &Texts) -> Gap {
+    /// `lone` are the level rules that touch no upright one, from the lowest one up.
+    fn gap(&self, below: &Self, lone: &[Edge], texts: &Texts) -> Gap {
         let (low, top) = (below.top, self.low);
         let runs = texts.all().iter().filter(|(p, _)| low < p.y && p.y < top);
         let runs = runs.map(|(_, s)| *s).take(MAX_RUNS);
         let mut lines = paint::fields(runs, &[], 1, |_| 0).swap_remove(0);
         lines.retain(|l| l.x1 > self.left && l.x0 < self.right);
         let Some(em) = lines.first().map(|l| l.em) else {
-            return if top - low < 3. {
+            // A triple rule has another one between the two.
+            let between = lone.partition_point(|e| e.axis < low)..;
+            let between = lone[between].iter().take_while(|e| e.axis < top);
+            let same = |e: &&Edge| near(e.lo, self.left) && near(e.hi, self.right);
+            let mut at = low;
+            let rules = between.filter(same).map(|e| e.axis).chain([top]);
+            let narrow = |y: f32| y - std::mem::replace(&mut at, y) < 3.;
+            return if rules.take(MAX_ROWS).all(narrow) && at == top {
                 Gap::Narrow
             } else {
                 Gap::Wide
@@ -230,7 +238,7 @@ pub(super) fn frames(
             return Gap::Wide;
         }
         checks -= 1;
-        pair[0].gap(&pair[1], texts)
+        pair[0].gap(&pair[1], &lone, texts)
     };
     let mut gaps: Vec<Gap> = parts.windows(2).map(gap).collect();
     gaps.push(Gap::Wide);

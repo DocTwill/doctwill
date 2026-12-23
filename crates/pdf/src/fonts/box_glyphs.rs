@@ -17,6 +17,9 @@ const WIDTHS: std::ops::Range<f32> = 0.35..1.5;
 /// The part of each side of its square that a line follows, at least. The shadow of a box and the end of a tick
 /// that stands out of it take the rest.
 const SIDE: f32 = 0.8;
+/// The width of a box in its heights, at least, and of the picture that a font has for what it lacks.
+const SQUARE: f32 = 0.8;
+const LACKING: f32 = 0.7;
 /// The part of its square that lies inside a line where neither a shadow nor a tick takes more of it.
 const FULL: f32 = 0.93;
 /// What is this near to a straight line lies on it, in ems.
@@ -35,11 +38,14 @@ struct Around {
     part: f32,
     /// Whether the line goes any other way than across and upwards.
     is_bent: bool,
+    /// Whether it cuts off two corners across from each other and has the other two. That is a shadow, and no letter.
+    is_cut: bool,
 }
 
 impl Around {
-    /// `None` if the line has no straight stretch along each side of a square.
-    fn of(line: &[Corner]) -> Option<Self> {
+    /// `None` if the line has no straight stretch along each side of a square, whose shorter sides have the part `least`
+    /// of the longer ones.
+    fn of(line: &[Corner], least: f32) -> Option<Self> {
         // The longest stretches to the right, upwards, to the left and downwards, and where they are.
         let mut longest = [(0., 0.); 4];
         let (mut twice, mut is_bent) = (0., false);
@@ -76,19 +82,28 @@ impl Around {
         // Both are below 0 if the line turns to the right.
         let turn = if width > 0. && height > 0. { 1. } else { -1. };
         let (width, height) = (turn * width, turn * height);
-        let is_square = width.min(height) > SIDE * width.max(height) && width.min(height) > GRAIN;
+        let is_square = width.min(height) > least * width.max(height) && width.min(height) > GRAIN;
         let is_side = |(long, _): (f32, f32), side: f32| long > SIDE * side;
         let is_around = is_side(below, width)
             && is_side(above, width)
             && is_side(left, height)
             && is_side(right, height);
-        (is_square && is_around).then(|| Self {
-            left: left.1.min(right.1),
-            low: below.1.min(above.1),
-            right: left.1.max(right.1),
-            high: below.1.max(above.1),
-            part: twice / 2. / (width * height),
-            is_bent,
+        let has = |x: f32, y: f32| {
+            let is_there = |p: &Corner| (p.0 - x).abs().max((p.1 - y).abs()) <= GRAIN;
+            line.iter().any(is_there)
+        };
+        (is_square && is_around).then(|| {
+            let ends = [has(left.1, below.1), has(right.1, above.1)];
+            let others = [has(right.1, below.1), has(left.1, above.1)];
+            Self {
+                left: left.1.min(right.1),
+                low: below.1.min(above.1),
+                right: left.1.max(right.1),
+                high: below.1.max(above.1),
+                part: twice / 2. / (width * height),
+                is_bent,
+                is_cut: ends[0] == ends[1] && others[0] == others[1] && ends[0] != others[0],
+            }
         })
     }
 
@@ -131,12 +146,12 @@ fn is_tick(line: &[Corner]) -> bool {
     let is_wide = |end: (f32, f32)| is_near(end.0, left) && is_near(end.1, right);
     let is_cross = is_wide(above) && is_wide(below);
     let is_hook = is_near(above.0, right) && !is_near(below.1, right);
-    let is_square = Around::of(line).is_some();
+    let is_square = Around::of(line, SQUARE).is_some();
     !is_square && (is_cross || is_hook)
 }
 
-/// The box that a glyph is, if it is one.
-fn box_of(path: &Path) -> Option<char> {
+/// The box that a glyph is, if it is one, with sides that differ by the part `least`.
+fn box_of(path: &Path, least: f32) -> Option<char> {
     let twice = |line: &[Corner]| {
         let next = line.iter().cycle().skip(1);
         let parts = line.iter().zip(next).map(|(a, b)| a.0 * b.1 - b.0 * a.1);
@@ -150,14 +165,14 @@ fn box_of(path: &Path) -> Option<char> {
         [(_, outer), (_, hole), (_, sign)] => (outer, hole, Some(sign)),
         _ => return None,
     };
-    let (outer, hole) = (Around::of(outer)?, Around::of(hole)?);
+    let (outer, hole) = (Around::of(outer, least)?, Around::of(hole, least)?);
     let corners = [(hole.left, hole.low, true), (hole.right, hole.high, true)];
     let is_frame = WIDTHS.contains(&outer.width())
         && corners.iter().all(|corner| outer.holds(corner))
         && outer.part * hole.part < 0.
         && outer.part.abs() > FULL
         && hole.width() > 0.6 * outer.width();
-    let is_free = hole.part.abs() > FULL && !hole.is_bent && !outer.is_bent;
+    let is_free = hole.part.abs() > FULL && !hole.is_bent && (!outer.is_bent || outer.is_cut);
     match sign {
         _ if !is_frame => None,
         // The end of a tick runs into the frame, and the hole goes around the rest of it.
@@ -185,16 +200,22 @@ impl FontInfo {
                 _ => self.is_pictures && !c.is_whitespace() && !is_box(c),
             }) && chars.next().is_none()
         });
+        // No sign of the font Symbol has one of these numbers. Who writes one wants the empty box that a font shows for
+        // what it does not have.
+        let first = text.as_deref().and_then(|text| text.chars().next());
+        let is_unset = self.is_pictures && matches!(first, Some('\u{f07f}'..='\u{f09f}'));
         let drawn = || {
             let program = self.embedded_font_data.as_deref()?;
             let key = self.key_of(code, width)?;
             // At the first place a font keeps the picture for what it does not have.
-            let place = self.place_of(key).filter(|place| *place != 0)?;
+            let place = self.place_of(key).filter(|place| *place != 0);
+            let place = place.or(is_unset.then_some(0))?;
             let mut outlines = Outlines::new(program, &self.glyph_steps)?;
             // To open the program takes some time for each of its glyphs.
             self.glyph_steps
                 .take(LOOK + usize::from(outlines.count()) / 8)?;
-            Some(box_of(&outlines.path(place)?)?.to_string())
+            let least = if place == 0 { LACKING } else { SQUARE };
+            Some(box_of(&outlines.path(place)?, least)?.to_string())
         };
         let found = (can_be_box && self.subtype != "Type3")
             .then(drawn)

@@ -1142,6 +1142,11 @@ impl Writer<'_> {
     }
 }
 
+/// Whether a file is a worksheet of Excel 2. Each of its cells says itself how it looks.
+pub(super) fn is_of_excel_2(bytes: &[u8]) -> bool {
+    word(bytes, 0) == Some(0x0009) && word(bytes, 6) == Some(0x0010)
+}
+
 /// The records of a workbook, and whether they stand alone, without a compound file.
 fn stream(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Version)> {
     let version = match word(bytes, 0) {

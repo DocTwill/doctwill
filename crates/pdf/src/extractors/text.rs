@@ -3198,6 +3198,13 @@ impl TjBuffer {
         if self.leftward {
             return (text, true, false);
         }
+        // The tags tell a text for a picture of letters as they do for glyphs.
+        let told = self
+            .cached_font
+            .as_ref()
+            .is_some_and(|font| font.base_font == crate::TOLD_FONT);
+        let replacement = self.replacement || told;
+        let hidden = self.render_mode == 3 && !told;
         let mut numeric_or_mark = false;
         let mut letters = text.chars().filter(|&c| {
             if !crate::text::rtl_detector::is_rtl_text(c as u32) {
@@ -3211,11 +3218,7 @@ impl TjBuffer {
             // evidence for the new run pass. Retain the numeric path, but
             // never turn the letters of another script.
             let other = |c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::L;
-            if numeric_or_mark
-                && !text.contains(other)
-                && self.accumulated_width > 0.0
-                && self.render_mode != 3
-            {
+            if numeric_or_mark && !text.contains(other) && self.accumulated_width > 0.0 && !hidden {
                 return (
                     crate::text::bidi::reverse_rtl_keep_numbers(&text),
                     false,
@@ -3239,10 +3242,10 @@ impl TjBuffer {
         let plain = self.clusters.is_empty() && crate::text::bidi::plain_hebrew(&text);
         // One joined form and blanks show their order by their places alone.
         if (!resolved && !plain && !self.shaped)
-            || self.render_mode == 3
+            || hidden
             || self.wmode != 0
             || self.mirrored
-            || self.replacement
+            || replacement
         {
             // Inside `/ReversedChars BMC ... EMC` (§14.8.2.3.2), Chrome/Skia
             // emits per-glyph `/Span<</ActualText ...>>` (including 2-char
@@ -3251,16 +3254,16 @@ impl TjBuffer {
             // without setting `keep_order = true`, which would lock the entire
             // enclosing `/ReversedChars` line backwards.
             if in_reversed_chars
-                && self.render_mode != 3
+                && !hidden
                 && self.wmode == 0
                 && !self.mirrored
-                && (!resolved || self.replacement)
+                && (!resolved || replacement)
             {
                 self.keep_order = false;
                 return (text, resolved, true);
             }
-            if !self.mirrored && self.wmode == 0 && self.render_mode != 3 {
-                if self.replacement {
+            if !self.mirrored && self.wmode == 0 && !hidden {
+                if replacement {
                     // The file says what these glyphs mean, often a lam-alef alone. That
                     // is in reading order, and stands as one word at the place of the glyphs.
                     self.unturned = Painted::of(&text, std::slice::from_ref(&(0..text.len())));

@@ -1543,3 +1543,21 @@ def test_a_full_text_types_as_many_units_as_fit(name, tmp_path):
     for unit, sign in zip(units, kept):
         words = unit[: sign and sign.start()]
         assert "7 m2" in words and "0^2" in words
+
+
+def test_the_time_for_a_page_grows_with_its_rules_and_not_with_their_square():
+    """A page can have as many rules for a class as elements of it, and each of these asks for its rules."""
+
+    def seconds(many):
+        page = (
+            b"<style>"
+            + b".a{vertical-align:super}" * many
+            + b"</style><p>"
+            + b"<span class=a>x</span> " * many
+        )
+        start = time.process_time()
+        doctwill.load_bytes("a.html", page)
+        return time.process_time() - start
+
+    # A machine that is busy for a moment is asked again.
+    assert any(seconds(60_000) < 9 * max(seconds(15_000), 0.05) for _ in range(3))

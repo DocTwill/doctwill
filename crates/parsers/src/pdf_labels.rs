@@ -112,7 +112,9 @@ fn values(labels: &[&Piece], lines: &[&Piece]) -> Option<Vec<Option<usize>>> {
         let own = lines
             .get(at)
             .filter(|p| level(p, label) && p.x0 >= label.x1);
-        if own.is_some() && at > 0 && goes_on(lines[at - 1], lines[at], right) {
+        // A line in large type can be level with two labels, and nothing tells whose value it is.
+        let is_taken = own.is_some() && found.iter().flatten().last() == Some(&at);
+        if is_taken || own.is_some() && at > 0 && goes_on(lines[at - 1], lines[at], right) {
             return None;
         }
         found.push(own.map(|_| at));
@@ -291,6 +293,27 @@ mod tests {
             ])[2..],
             ["Seal:", "Telephone: | 555 1234"]
         );
+    }
+
+    #[test]
+    fn a_line_that_two_labels_claim_belongs_to_none() {
+        // The type of the dash is so large that it is level with two labels.
+        let labels = [("Boat:", 700.), ("Captain:", 688.), ("Pier:", 676.)];
+        let labels = labels.map(|(text, y)| run(text, 72., y, 5., 0));
+        let mut dash = run("-", 200., 682., 20., 1);
+        dash.font_size = 60.;
+        let lines = [
+            run("11400", 200., 700., 5., 0),
+            dash,
+            run("Lake Road 1117", 200., 676., 5., 2),
+        ];
+        // Read by itself, for a line in small type beside so large a sign would be one piece with it.
+        let alone = lines.iter().map(|line| pieces(std::slice::from_ref(line)));
+        let right: Vec<_> = alone.flat_map(Option::unwrap).collect();
+        let left = pieces(&labels).unwrap();
+        let [left, right] = [&left, &right].map(|p| p.iter().collect::<Vec<_>>());
+        assert!(level(left[1], right[1]) && level(left[2], right[1]));
+        assert_eq!(values(&left, &right), None);
     }
 
     #[test]

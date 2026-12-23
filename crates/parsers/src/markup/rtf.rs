@@ -602,8 +602,8 @@ fn same(text: &str) -> String {
 /// Whether a word says what nothing here reads: borders, widths and margins of cells, fonts of other
 /// scripts, languages, spaces, editing sessions. In files from Word these are two of three words, so
 /// their first letters tell them before they are compared with all others.
-fn idle(word: &str) -> bool {
-    let Some((first, rest)) = word.as_bytes().split_first() else {
+fn idle(word: &[u8]) -> bool {
+    let Some((first, rest)) = word.split_first() else {
         return false;
     };
     let has = |start: &[u8]| rest.starts_with(start);
@@ -706,7 +706,16 @@ impl Reader<'_> {
                 }
                 b'\\' => self.control()?,
                 b'\r' | b'\n' | 0 => {}
-                _ => self.byte(byte),
+                _ => {
+                    let rest = &self.bytes[self.at - 1..];
+                    let end = memchr::memchr3(b'{', b'}', b'\\', rest);
+                    let signs = &rest[..end.unwrap_or(rest.len())];
+                    self.at += signs.len() - 1;
+                    // Ends of lines and zeros say nothing wherever they stand.
+                    for line in signs.split(|byte| matches!(byte, b'\r' | b'\n' | 0)) {
+                        self.signs(line);
+                    }
+                }
             }
         }
         let complete = self.stack.is_empty();
@@ -922,10 +931,10 @@ impl Reader<'_> {
                     let digit = |i: usize| rest.get(i).and_then(|c| char::from(*c).to_digit(16));
                     if let (Some(a), Some(b)) = (digit(1), digit(2)) {
                         self.at += 2;
-                        self.byte((a * 16 + b) as u8);
+                        self.signs(&[(a * 16 + b) as u8]);
                     }
                 }
-                b'\\' | b'{' | b'}' => self.byte(first),
+                b'\\' | b'{' | b'}' => self.signs(&[first]),
                 b'~' => self.sign(" "),
                 b'_' => self.sign("-"),
                 b'\r' | b'\n' if self.state.place == Place::Body => {
@@ -951,7 +960,7 @@ impl Reader<'_> {
             .take_while(|c| c.is_ascii_alphabetic())
             .take(32)
             .count();
-        let word = std::str::from_utf8(&rest[..length]).map_err(invalid)?;
+        let word = &rest[..length];
         let minus = usize::from(rest.get(length) == Some(&b'-'));
         let digits = rest[length + minus..]
             .iter()
@@ -972,6 +981,15 @@ impl Reader<'_> {
             end += 1;
         }
         self.at += end;
+        // Two of three words end here. They only end the text before them.
+        let usual = !self.starred && self.flat.depth == 0 && self.state.place != Place::Alternate;
+        if usual && idle(word) {
+            self.flush();
+            self.shadow = 0;
+            self.high = None;
+            return Ok(());
+        }
+        let word = std::str::from_utf8(word).map_err(invalid)?;
         let number = number.map(|n| n.clamp(i32::MIN.into(), i32::MAX.into()) as i32);
         let start = self.at - end - 1;
         let first = self.bytes[..start]
@@ -983,40 +1001,41 @@ impl Reader<'_> {
     }
 
     /// One byte of text.
-    fn byte(&mut self, byte: u8) {
+    /// Signs that stand for themselves.
+    fn signs(&mut self, signs: &[u8]) {
         if self.flat.skip.is_some() || self.state.place == Place::Picture && self.flat.concealed() {
             return;
         }
-        if self.shadow > 0 {
-            self.shadow -= 1;
-            return;
-        }
-        if matches!(self.state.place, Place::Omitted | Place::Concealed) {
-            self.omitted_text |= !byte.is_ascii_whitespace();
-            return;
-        }
-        if self.state.place == Place::Picture {
-            // Two hexadecimal digits a byte, up to the media limit.
-            let room = self.limits.max_media_bytes;
-            if let Some(pic) = self.picture.as_mut()
-                && (self.reading || pic.metafile)
-                && let Some(digit) = (byte as char).to_digit(16)
-            {
-                match pic.half.take() {
-                    Some(high) if pic.bytes.len() < room => {
-                        pic.bytes.push(high << 4 | digit as u8);
+        // Those for old readers behind a sign in Unicode.
+        let shadow = self.shadow.min(signs.len());
+        self.shadow -= shadow;
+        let signs = &signs[shadow..];
+        match self.state.place {
+            Place::Omitted | Place::Concealed => {
+                self.omitted_text |= !signs.iter().all(u8::is_ascii_whitespace);
+            }
+            Place::Picture => {
+                // Two hexadecimal digits a byte, up to the media limit.
+                let room = self.limits.max_media_bytes;
+                let reading = self.reading;
+                let Some(pic) = self.picture.as_mut().filter(|pic| reading || pic.metafile) else {
+                    return;
+                };
+                let digits = signs
+                    .iter()
+                    .filter_map(|sign| char::from(*sign).to_digit(16));
+                for digit in digits {
+                    match pic.half.take() {
+                        Some(high) if pic.bytes.len() < room => {
+                            pic.bytes.push(high << 4 | digit as u8);
+                        }
+                        Some(_) => {}
+                        None => pic.half = Some(digit as u8),
                     }
-                    Some(_) => {}
-                    None => pic.half = Some(digit as u8),
                 }
             }
-            return;
-        }
-        if !matches!(
-            self.state.place,
-            Place::Skip | Place::Alternate | Place::Shape | Place::Info | Place::Property
-        ) {
-            self.raw.push(byte);
+            Place::Skip | Place::Alternate | Place::Shape | Place::Info | Place::Property => {}
+            _ => self.raw.extend_from_slice(signs),
         }
     }
 
@@ -1035,7 +1054,14 @@ impl Reader<'_> {
         if self.raw.is_empty() {
             return;
         }
-        let raw = std::mem::take(&mut self.raw);
+        let mut raw = std::mem::take(&mut self.raw);
+        self.text(&raw);
+        // The next text takes the same room.
+        raw.clear();
+        self.raw = raw;
+    }
+
+    fn text(&mut self, raw: &[u8]) {
         self.high = None;
         let font = match self.state.place {
             Place::Fonts => self.fonts.get(&self.entry.id),
@@ -1048,18 +1074,17 @@ impl Reader<'_> {
             return self.put(&text);
         }
         if raw.is_ascii() {
-            let text = String::from_utf8(raw).unwrap_or_default();
-            return self.put(&text);
+            return self.put(std::str::from_utf8(raw).unwrap_or_default());
         }
         let page = font.and_then(|font| font.page).unwrap_or(self.page);
-        let (mut text, problem) = decode(page, &raw);
+        let (mut text, problem) = decode(page, raw);
         // The associated-font controls loch and hich explicitly mark
         // single-byte text. If a double-byte font cannot decode the
         // bytes, retain the file's ANSI text and report the contradiction.
         if problem.is_some()
             && self.state.single_byte
             && matches!(page, 932 | 936 | 949 | 950 | 1361)
-            && let (fallback, None) = decode(self.page, &raw)
+            && let (fallback, None) = decode(self.page, raw)
         {
             text = fallback;
         }
@@ -1407,7 +1432,7 @@ impl Reader<'_> {
             }
             self.enter(Part::RecoveredTable);
         }
-        if !starred && idle(word) || self.destination(word) {
+        if self.destination(word) {
             return Ok(());
         }
         if self.state.place == Place::Styles && word == "cs" {
@@ -2402,7 +2427,11 @@ mod tests {
             let mut before = "";
             for (at, piece) in line.split('"').enumerate() {
                 if at % 2 == 1 && !before.ends_with('b') {
-                    assert!(!super::idle(piece), "{piece} is read: {}", line.trim());
+                    assert!(
+                        !super::idle(piece.as_bytes()),
+                        "{piece} is read: {}",
+                        line.trim()
+                    );
                     read += 1;
                 }
                 before = piece;
