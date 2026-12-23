@@ -568,6 +568,45 @@ fn below(a: &Line, b: &Line) -> bool {
     drop > 0.5 * b.em && drop < 2.5 * a.em.max(b.em) && shared > 0.
 }
 
+/// The runs of lines that begin with a label in bold type: the text behind it goes on in the next line or ends as
+/// a sentence does, a colon parts the two, or it is much longer than the label. Another line in two weights can be a title.
+pub(super) fn labels(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
+    let lines = lines(spans);
+    let mut out = HashSet::new();
+    for (n, line) in lines.iter().enumerate().filter(|(_, line)| !line.bold) {
+        let runs = || {
+            let runs = spans[line.from..line.to].iter().map(|s| &s.span);
+            runs.filter(|run| !run.text.trim().is_empty())
+        };
+        let bold = |run: &&TextSpan| run.font_weight.is_bold();
+        let (label, plain) = (
+            runs().take_while(bold).last(),
+            runs().find(|run| !bold(run)),
+        );
+        let Some((label, plain)) = label.zip(plain) else {
+            continue;
+        };
+        let colon =
+            label.text.trim_end().ends_with(COLONS) || plain.text.trim_start().starts_with(COLONS);
+        let last = runs().last().filter(|run| !bold(run));
+        let stop = last.is_some_and(|run| run.text.trim_end().ends_with(STOPS));
+        let rest = &lines[n + 1..];
+        let on = rest.first().is_some_and(|next| {
+            let alike = !next.bold && (next.em - line.em).abs() < 0.05 * line.em;
+            last.is_some() && alike && below(line, next) && !ended(line, rest, spans)
+        });
+        let letters = |own: bool| -> usize {
+            let runs = runs().filter(|run| bold(run) == own);
+            let letters = |run: &TextSpan| run.text.chars().filter(|c| c.is_alphabetic()).count();
+            runs.map(letters).sum()
+        };
+        if colon || on || stop || letters(false) > 3 * letters(true) {
+            out.extend(line.from..line.to);
+        }
+    }
+    out
+}
+
 /// The runs of bold lines that stand in a row of more than a title has, with no other line between them: a poem,
 /// an address, words set apart in a frame. A title stands above plain text.
 pub(super) fn bold_rows(spans: &[&OrderedTextSpan]) -> HashSet<usize> {
