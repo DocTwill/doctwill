@@ -1587,6 +1587,10 @@ fn relinked(mut text: String, addresses: &[&str]) -> Option<String> {
     let part = |c: char| c.is_alphanumeric() || "[]()/@-_.%".contains(c);
     for address in addresses {
         let shown = address.strip_prefix("mailto:").unwrap_or(address);
+        // An address without a word can stand nowhere.
+        if shown.is_empty() {
+            continue;
+        }
         let alone = |&(at, _): &(usize, &str)| {
             let after = || text[at + shown.len()..].trim_start_matches('.');
             !text[..at].ends_with(part) && !after().starts_with(part)
@@ -2126,5 +2130,8 @@ mod tests {
             None
         );
         assert_eq!(relinked(text.to_owned(), &["quay.example"]), None);
+        // An address without a word stands nowhere.
+        let empty = relinked(text.to_owned(), &["mailto:", ""]);
+        assert_eq!(empty.as_deref(), Some(text));
     }
 }
