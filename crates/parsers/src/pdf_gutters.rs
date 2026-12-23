@@ -29,7 +29,7 @@ use std::{
 
 /// The least width of a gutter, in the size of the text. Less is the space of a word.
 const NARROW: f32 = 0.35;
-/// White that is more than the space of a word, in the size of the text and in the spaces of its line.
+/// White that is more than the space of a word, in the size of the text and in the spaces of its line and beside it.
 const WIDE: f32 = 0.55;
 const SPACES: f32 = 1.6;
 /// The lines on both sides of a gutter that show it.
@@ -621,21 +621,30 @@ fn rows(pieces: &[Piece], lean: f32) -> Vec<Row> {
         let em = rows[r].em;
         // A large title beside the text asks for no more white than the text.
         let least = NARROW * seen.iter().map(|&i| pieces[i].em).fold(em, f32::min);
-        let mut right = f32::MAX;
-        for &(from, to) in &ink {
-            if from - right >= least {
-                let width = from - right;
-                rows[r].white.push(White {
-                    from: right,
-                    to: from,
-                    wide: width >= WIDE * em && width >= SPACES * space,
-                    open: width >= WIDE * em,
-                });
+        ink.dedup_by(|next, last| {
+            let one = next.0 <= last.1;
+            if one {
+                last.1 = last.1.max(next.1);
             }
-            right = if right == f32::MAX { to } else { right.max(to) };
+            one
+        });
+        let gap = |n: usize| ink.get(n + 1).map(|next| next.0 - ink[n].1);
+        for n in 0..ink.len() {
+            let Some(width) = gap(n).filter(|&width| width >= least) else {
+                continue;
+            };
+            // A line set to both edges can have wider spaces than the one beside it in the other column.
+            let beside = [n.checked_sub(1).and_then(gap), gap(n + 1)];
+            let beside = beside.into_iter().flatten().reduce(f32::min);
+            rows[r].white.push(White {
+                from: ink[n].1,
+                to: ink[n + 1].0,
+                wide: width >= WIDE * em && width >= SPACES * space.max(beside.unwrap_or(0.0)),
+                open: width >= WIDE * em,
+            });
         }
-        if let Some(first) = ink.first() {
-            rows[r].ink = (first.0, right);
+        if let Some((first, last)) = ink.first().zip(ink.last()) {
+            rows[r].ink = (first.0, last.1);
         }
     }
     rows
