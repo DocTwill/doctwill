@@ -8150,6 +8150,8 @@ impl<'doc> TextExtractor<'doc> {
                         .rev()
                         .find_map(|outer| outer.get(&font))
                 });
+                // Modified by DocTwill: the size that the letters have.
+                let size = size * selected.map_or(1.0, |font| font.letter_scale());
                 let same_font = match (&state.font, selected) {
                     (Some(old), Some(new)) => old.is(new),
                     (None, None) => true,
@@ -8574,7 +8576,17 @@ impl<'doc> TextExtractor<'doc> {
                     }
                 }
             }
-            Operator::TJ { array } => {
+            Operator::TJ { mut array } => {
+                // Modified by DocTwill: a move is a thousandth of the size that Tf sets.
+                let font = self.state_stack.current().font.as_deref();
+                let scale = font.map_or(1.0, |font| font.letter_scale());
+                if scale != 1.0 {
+                    for element in &mut array {
+                        if let TextElement::Offset(offset) = element {
+                            *offset /= scale;
+                        }
+                    }
+                }
                 // Note: We do NOT skip /Artifact content here.
                 // Many PDFs incorrectly mark page content as artifacts.
                 // For tagged PDFs, the structure tree already excludes artifacts
@@ -11313,7 +11325,7 @@ impl<'doc> TextExtractor<'doc> {
         // Type3 with identity FontMatrix: font_matrix_a = 1.0 (no /1000 division).
         // Assumes FontMatrix[1] = 0 (no glyph-axis rotation), which holds for all
         // standard fonts and virtually all Type3 fonts encountered in practice.
-        let font_matrix_a = font.map(|f| f.font_matrix_a).unwrap_or(0.001);
+        let font_matrix_a = font.map(|f| f.letter_unit()).unwrap_or(0.001);
         let fs_factor = font_size * font_matrix_a;
         let hs_factor = horizontal_scaling / 100.0;
         let cs_hs = char_space * hs_factor;
@@ -11513,7 +11525,7 @@ impl<'doc> TextExtractor<'doc> {
         // Type3 with identity FontMatrix: font_matrix_a = 1.0 (no /1000 division).
         // Assumes FontMatrix[1] = 0 (no glyph-axis rotation), which holds for all
         // standard fonts and virtually all Type3 fonts encountered in practice.
-        let font_matrix_a = font.map(|f| f.font_matrix_a).unwrap_or(0.001);
+        let font_matrix_a = font.map(|f| f.letter_unit()).unwrap_or(0.001);
         let fs_factor = font_size * font_matrix_a;
         let hs_factor = horizontal_scaling / 100.0;
         let cs_hs = char_space * hs_factor;
@@ -11625,7 +11637,7 @@ impl<'doc> TextExtractor<'doc> {
         // Type3 with identity FontMatrix: font_matrix_a = 1.0 (no /1000 division).
         // Assumes FontMatrix[1] = 0 (no glyph-axis rotation), which holds for all
         // standard fonts and virtually all Type3 fonts encountered in practice.
-        let font_matrix_a = font.map(|f| f.font_matrix_a).unwrap_or(0.001);
+        let font_matrix_a = font.map(|f| f.letter_unit()).unwrap_or(0.001);
         let fs_factor = font_size * font_matrix_a;
         let hs_factor = horizontal_scaling / 100.0;
         let cs_hs = char_space * hs_factor;
@@ -12420,7 +12432,7 @@ impl<'doc> TextExtractor<'doc> {
             // Type3 with identity FontMatrix: font_matrix_a = 1.0 (no /1000 division).
             // Assumes FontMatrix[1] = 0 (no glyph-axis rotation), which holds for all
             // standard fonts and virtually all Type3 fonts encountered in practice.
-            let font_matrix_a = font.map(|f| f.font_matrix_a).unwrap_or(0.001);
+            let font_matrix_a = font.map(|f| f.letter_unit()).unwrap_or(0.001);
             let fs_factor = font_size * font_matrix_a;
             let hs_factor = horizontal_scaling / 100.0;
             let glyph_width_user_space = glyph_width_font_units * fs_factor * hs_factor;
