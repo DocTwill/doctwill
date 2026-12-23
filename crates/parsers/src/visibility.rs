@@ -48,6 +48,64 @@ impl Objects {
     }
 }
 
+/// Columns of a sheet, a bit for each. An entry of a few letters can name all of them.
+#[derive(Default)]
+pub(crate) struct Columns(Vec<u64>);
+
+impl Columns {
+    fn add(&mut self, columns: std::ops::Range<u32>) {
+        let end = columns.end.min(MAX_COLUMNS) as usize;
+        let start = columns.start as usize;
+        if start >= end {
+            return;
+        }
+        let words = start / 64..(end - 1) / 64 + 1;
+        if self.0.len() < words.end {
+            self.0.resize(words.end, 0);
+        }
+        for word in words {
+            // The columns of this word in front of the first one and behind the last one stay.
+            let (from, to) = (start.max(64 * word), end.min(64 * word + 64));
+            self.0[word] |= u64::MAX >> (64 - (to - from)) << (from - 64 * word);
+        }
+    }
+
+    /// All that these are not.
+    fn others(&self) -> Self {
+        let words = self.0.iter().map(|word| !word);
+        let words = words.chain(std::iter::repeat(u64::MAX));
+        Self(words.take(MAX_COLUMNS.div_ceil(64) as usize).collect())
+    }
+
+    fn join(&mut self, others: &Self) {
+        if self.0.len() < others.0.len() {
+            self.0.resize(others.0.len(), 0);
+        }
+        self.0.iter_mut().zip(&others.0).for_each(|(a, b)| *a |= b);
+    }
+
+    pub fn contains(&self, column: u32) -> bool {
+        let word = self.0.get(column as usize / 64);
+        word.is_some_and(|word| word >> (column % 64) & 1 == 1)
+    }
+
+    /// In ascending order.
+    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        let words = (0..).step_by(64).zip(&self.0);
+        words
+            .filter(|(_, word)| **word != 0)
+            .flat_map(|(from, word)| {
+                let set = (0..64).filter(move |bit| word >> bit & 1 == 1);
+                set.map(move |bit| from + bit)
+            })
+    }
+
+    /// The bytes that they take.
+    pub fn size(&self) -> usize {
+        self.0.capacity() * size_of::<u64>()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Hidden {
     pub part: String,
@@ -55,7 +113,7 @@ pub(crate) struct Hidden {
     pub code_name: Option<String>,
     pub rich: Vec<(usize, u32, u32)>,
     pub rows: HashSet<u32>,
-    pub columns: HashSet<u32>,
+    pub columns: Columns,
     /// How many columns the entries of the hidden ones have named in all.
     named: u32,
     /// The columns of the entries that show.
@@ -120,7 +178,7 @@ impl Hidden {
     pub(super) fn hide_columns(&mut self, columns: std::ops::Range<u32>) {
         self.named = self.named.saturating_add(columns.end - columns.start);
         match self.named <= 64 * MAX_COLUMNS {
-            true => self.columns.extend(columns),
+            true => self.columns.add(columns),
             false => self.unclear = true,
         }
     }
@@ -135,12 +193,9 @@ impl Hidden {
 
     /// Hides each column without an entry that shows, in a sheet whose usual width is none.
     pub(super) fn hide_other_columns(&mut self) {
-        let mut open = [false; MAX_COLUMNS as usize];
-        for columns in self.open.drain(..) {
-            open[columns.start as usize..columns.end as usize].fill(true);
-        }
-        let others = (0..).zip(open).filter(|(_, open)| !open);
-        self.columns.extend(others.map(|(column, _)| column));
+        let mut open = Columns::default();
+        self.open.drain(..).for_each(|columns| open.add(columns));
+        self.columns.join(&open.others());
     }
 
     /// Takes in what a cell of the usual form says. `row` is the number of the row that it stands in,
@@ -172,11 +227,9 @@ impl Hidden {
     }
     /// Hidden rows and hidden columns, each in ascending order.
     pub fn sorted(&self) -> [Vec<u32>; 2] {
-        [&self.rows, &self.columns].map(|lines| {
-            let mut lines: Vec<_> = lines.iter().copied().collect();
-            lines.sort_unstable();
-            lines
-        })
+        let mut rows: Vec<_> = self.rows.iter().copied().collect();
+        rows.sort_unstable();
+        [rows, self.columns.iter().collect()]
     }
     /// The row behind the absent ones that this one is among.
     fn absent(&self, row: u32) -> Option<u32> {
@@ -185,7 +238,7 @@ impl Hidden {
         (from <= row).then_some(end)
     }
     pub fn contains(&self, row: u32, col: u32) -> bool {
-        self.away(row) || self.columns.contains(&col)
+        self.away(row) || self.columns.contains(col)
     }
 
     /// Whether a row is hidden, or nothing tells that it is not.
@@ -270,7 +323,7 @@ impl super::bands::Hiding for Hidden {
         self.away(row) || self.absent(row).is_some()
     }
     fn column(&self, column: u32) -> bool {
-        self.unclear || self.columns.contains(&column)
+        self.unclear || self.columns.contains(column)
     }
     fn behind(&self, row: u32) -> u32 {
         match self.unclear || self.end.is_some_and(|end| row >= end) {
@@ -1718,6 +1771,37 @@ mod tests {
     }
 
     #[test]
+    fn a_set_of_columns_holds_what_was_added() {
+        let ends = [
+            0, 1, 2, 63, 64, 65, 127, 128, 200, 16_320, 16_383, 16_384, 16_385,
+        ];
+        for start in ends {
+            for end in ends {
+                let mut columns = Columns::default();
+                columns.add(70..72);
+                columns.add(start..end);
+                let expected = |column: &u32| {
+                    (70..72).contains(column)
+                        || (start..end).contains(column) && *column < MAX_COLUMNS
+                };
+                let all: Vec<u32> = (0..MAX_COLUMNS).filter(expected).collect();
+                assert_eq!(columns.iter().collect::<Vec<_>>(), all, "{start}..{end}");
+                assert!(!columns.contains(MAX_COLUMNS) && !columns.contains(u32::MAX));
+                let others: Vec<u32> = columns.others().iter().collect();
+                assert_eq!(all.len() + others.len(), MAX_COLUMNS as usize);
+                assert!(others.iter().all(|column| !expected(column)));
+                assert!(columns.size() <= 4096);
+                columns.join(&columns.others());
+                assert_eq!(columns.iter().count(), MAX_COLUMNS as usize);
+            }
+        }
+        // Whoever names the wrong places gets no large list.
+        let mut far = Columns::default();
+        far.add(4_000_000_000..4_000_000_005);
+        assert_eq!((far.iter().count(), far.size()), (0, 0));
+    }
+
+    #[test]
     fn a_column_of_no_usual_width_shows_only_by_an_entry_of_its_own() {
         let closed = |format: &str, columns: &str| {
             let xml = format!("<x><sheetFormatPr {format}/><cols>{columns}</cols><sheetData/></x>");
@@ -1884,11 +1968,11 @@ mod tests {
 
     #[test]
     fn a_stretch_is_covered_when_all_its_rows_or_all_its_columns_are_hidden() {
-        let hidden = Hidden {
+        let mut hidden = Hidden {
             rows: [4, 5, 9, 10, 11].into(),
-            columns: [3].into(),
             ..Default::default()
         };
+        hidden.hide_columns(3..4);
         let folds = hidden.folds();
         for rows in [[4, 5], [5, 5], [9, 11]] {
             assert!(folds.cover(rows, [0, 0]), "{rows:?}");
