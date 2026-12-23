@@ -58,6 +58,13 @@ pub(super) fn settle(
             }
         }
     }
+    for &(i, _) in &entries {
+        if !lines.contains_key(&i)
+            && let Some(line) = signed(text(i))
+        {
+            lines.insert(i, line);
+        }
+    }
     entries.sort_unstable();
     let named = |i: usize| gaps::name(text(i));
     let bold = |text: &str| text.starts_with("**") && text.ends_with("**");
@@ -131,6 +138,16 @@ fn entry(text: &str, pages: RangeInclusive<u32>) -> Option<(String, u32)> {
     Some((format!("{title}\t{last}"), value))
 }
 
+/// An entry whose leaders began the bold type of its number, `**The** *Mill***⇥7**`: the signs open it
+/// right before the number.
+fn signed(text: &str) -> Option<String> {
+    let (title, page) = text.rsplit_once('\t')?;
+    let signs = &page[page.trim_end_matches('*').len()..];
+    let before = title.strip_suffix(signs)?;
+    let open = !signs.is_empty() && !page.starts_with('*') && before.ends_with('*');
+    open.then(|| format!("{before}\t{signs}{page}"))
+}
+
 /// Write some blocks as other lines, and move the blocks behind them to match.
 fn write(doc: &mut Document, lines: &BTreeMap<usize, String>) {
     let Some((&first, _)) = lines.first_key_value() else {
@@ -201,6 +218,20 @@ mod tests {
         (want[1], want[3], want[4]) = ("**Part I**", "**Part II**", "*The River*");
         assert_eq!(texts, want);
         assert_eq!(parts, [1, 3, 4, 7]);
+    }
+
+    #[test]
+    fn the_signs_of_bold_type_stand_at_the_words() {
+        let blocks = [
+            "# Contents",
+            "**The** ***Mill*****\t7**",
+            "**The Flood\t9**",
+            "**The Dam**\t**12**",
+            "***Boats*** *and Bridges\t14*",
+        ];
+        let mut want = blocks;
+        want[1] = "**The** ***Mill***\t**7**";
+        assert_eq!(lines(&blocks).0, want);
     }
 
     #[test]
