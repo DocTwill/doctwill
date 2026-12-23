@@ -3155,6 +3155,42 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
 /// the page.
 pub(super) fn recover(
     spans: &[TextSpan],
+    seen: (&str, &Listed, bool, bool),
+    marks: &HeadingMarks,
+    links: &Links,
+    values: &super::pdf_numbers::Values,
+    (height, sheet): (f32, Option<&crate::pdf_sheet::Sheet>),
+    pages: &dyn Fn() -> usize,
+) -> Option<Better> {
+    let mut better = chosen(spans, seen, marks, links, values, (height, sheet), pages)?;
+    if let Better::Page(parts) = &mut better {
+        addressed(parts, seen.0, links, height);
+    }
+    Some(better)
+}
+
+/// Writes links at the addresses which a page shows in its text and to which the file gives no area, as
+/// its view does. "[f](x)" can be a formula, and a running line with a link would not leave the page.
+fn addressed(parts: &mut [Part], view: &str, links: &Links, height: f32) {
+    let (_, mut known) = super::links::apart(view);
+    known.retain(|address| address.contains(':') && !links.known.contains_key(*address));
+    if known.is_empty() {
+        return;
+    }
+    let inside = |part: &&mut Part| !super::margin(part.rect.y, height);
+    for part in parts.iter_mut().filter(inside) {
+        if let Body::Text(text) | Body::Heading(text, _) = &mut part.body
+            && !text.starts_with("```")
+            && let Some(linked) = super::links::again(text, &known)
+        {
+            *text = linked;
+        }
+    }
+}
+
+/// The page as it was painted or its view, whichever is better; see `recover`.
+fn chosen(
+    spans: &[TextSpan],
     (view, listed, tagged, by_rows): (&str, &Listed, bool, bool),
     marks: &HeadingMarks,
     links: &Links,

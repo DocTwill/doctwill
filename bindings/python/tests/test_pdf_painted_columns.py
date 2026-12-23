@@ -367,6 +367,29 @@ def test_the_title_of_a_page_is_no_row_of_the_right_one_of_two_tables(tmp_path):
     assert -1 < order[0] < order[1] < order[2] < order[3], text
 
 
+def test_an_address_on_a_page_with_joined_columns_is_a_link(tmp_path):
+    """The file gives no area for these words. The first view of the page makes links of them, and so does the page."""
+    names = [
+        ("Entrance", "141"),
+        ("Gradual", "30"),
+        ("Offertory", "569"),
+        ("Communion", "262"),
+        ("Final", "300"),
+    ]
+    content = (
+        t(90, 60, "Vicar: Ann Moore", 10, b"F2")
+        + t(90, 74, "Tel: 555 0134, Email: ann.moore@harbour.example (Rest day: Friday)", 10)
+        + t(90, 104, "Churchwarden: Sue Leaney", 10, b"F2")
+        + t(90, 118, "Tel: 555 0171, Email: leaney@harbour.example", 10)
+        + t(90, 150, "Hymns this morning", 14, b"F2")
+        + by_column(names, [90, 260], 190)
+    )
+    text = load(tmp_path, content)
+    assert ["Gradual", "30"] in rows(text), text
+    for address in ("ann.moore@harbour.example", "leaney@harbour.example"):
+        assert f"Email: [{address}](mailto:{address})" in text, text
+
+
 def test_a_plot_does_not_change_the_order_of_the_columns_below_it(tmp_path):
     """The text of the page is painted first, then a plot above both columns and the axis of another one in the left
     column. No order of the paint and no order by place fits, so the page keeps the one that it had."""
