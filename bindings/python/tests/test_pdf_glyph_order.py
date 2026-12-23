@@ -162,8 +162,11 @@ def type3(words, names):
     return font + b"/CharProcs<<%s>>" % procedures + by_name(words, names), drawings
 
 
-def cff(words, names):
-    """A font with a Type 1C program that has the letters in the order of their names."""
+def cff(words, names, entries=None, codes=b""):
+    """A font with a Type 1C program that has the letters in the order of their names.
+
+    The program can have an encoding of its own, with a code for each letter.
+    """
 
     def index(*items):
         ends = [1 + sum(map(len, items[:at])) for at in range(len(items) + 1)]
@@ -180,11 +183,13 @@ def cff(words, names):
     letters = sorted(set(words) - {" "})
     strings, glyphs = index(*names), index(b"\x0e", *(drawing(drawn(c)[1]) for c in letters))
     charset = b"\0" + b"".join(pack(">H", 391 + at) for at in range(len(names)))
+    own = bytes([0, len(codes), *codes]) if codes else b""
     head = bytes([1, 0, 4, 2]) + index(b"Orchid")
-    start = len(head + index(bytes(12)) + strings) + 2
-    top = index(pack(">BiBBiB", 29, start, 15, 29, start + len(charset), 17))
-    program = head + top + strings + b"\0\0" + charset + glyphs
-    font = b"/Subtype/Type1/BaseFont/Orchid/FontDescriptor 7 0 R" + by_name(words, names)
+    start = len(head + index(bytes(18 if own else 12)) + strings) + 2
+    places = {15: start, 17: start + len(charset + own)} | ({16: start + len(charset)} if own else {})
+    top = index(b"".join(pack(">BiB", 29, place, key) for key, place in places.items()))
+    program = head + top + strings + b"\0\0" + charset + own + glyphs
+    font = b"/Subtype/Type1/BaseFont/Orchid/FontDescriptor 7 0 R" + (entries or by_name(words, names))
     descriptor = b"<</Type/FontDescriptor/FontName/Orchid/Flags 4/FontFile3 8 0 R>>"
     return font, {7: descriptor, 8: stream(program, b"/Subtype/Type1C")}
 
@@ -195,6 +200,23 @@ def test_a_name_that_is_the_number_of_the_character(tmp_path, build, form):
     codes, names = names_of(TEXT, form)
     font, more = build(TEXT, names)
     text, warnings = read(tmp_path / "names.pdf", font, shown(TEXT, codes), more)
+    assert text == TEXT
+    assert not warnings
+
+
+@pytest.mark.parametrize("listed", [b"", b"65/G54", b"127/G7F", b"128/G80", b"127/G7F/G80"])
+def test_a_list_that_names_a_code_or_two(tmp_path, listed):
+    """Each other code keeps the glyph that the program itself gives it."""
+    words = TEXT + "–"
+    codes = {c: min(ord(c), 128) for c in sorted(set(words) - {" "})}
+    widths = {codes[c]: drawn(c)[0] for c in codes}
+    entries = b"/Encoding<</Differences[%s]>>/FirstChar 33/LastChar 128/Widths[%s]" % (
+        listed,
+        b" ".join(b"%d" % widths.get(code, 0) for code in range(33, 129)),
+    )
+    names = [b"G%02X" % code for code in codes.values()]
+    font, more = cff(words, names, entries, codes.values())
+    text, warnings = read(tmp_path / "listed.pdf", font, shown(TEXT, codes), more)
     assert text == TEXT
     assert not warnings
 
