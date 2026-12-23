@@ -2925,17 +2925,20 @@ fn parse_float(token: &[u8]) -> Option<f32> {
 }
 
 /// The number that `str::parse` gives for the token at the start, and the length of this. A
-/// drawing has millions of them, nearly all with few digits. Their digits and the power of ten are
-/// exact numbers then, so that one division gives the nearest number, as `parse` does.
-#[inline]
+/// drawing has millions of them, nearly all with less than 16 digits. Their digits and the power
+/// of ten are exact numbers of 64 bits then, so that one division gives the nearest one of these,
+/// and that lies on the same side of each half between two numbers of 32 bits as the token does.
+#[inline(always)]
 fn first_float(data: &[u8]) -> Option<(f32, usize)> {
-    const TENS: [f32; 8] = [1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7];
+    const TENS: [f64; 16] = [
+        1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
     let start = usize::from(data.first() == Some(&b'-'));
-    let (mut at, mut point, mut value) = (start, None, 0u32);
+    let (mut at, mut point, mut value) = (start, None, 0i64);
     while let Some(&byte) = data.get(at) {
         match byte {
             b'0'..=b'9' => {
-                let digit = u32::from(byte - b'0');
+                let digit = i64::from(byte - b'0');
                 value = value.wrapping_mul(10).wrapping_add(digit);
             }
             b'.' if point.is_none() => point = Some(at),
@@ -2945,11 +2948,15 @@ fn first_float(data: &[u8]) -> Option<(f32, usize)> {
         at += 1;
     }
     let digits = at - start - usize::from(point.is_some());
-    // With more signs than that the value is not the one of the digits.
-    if at - start > TENS.len() || digits == 0 || digits == TENS.len() {
+    if digits == 0 || digits >= TENS.len() {
         return any_float(data);
     }
-    let number = value as f32 / TENS[point.map_or(0, |point| at - point - 1)];
+    let number = value as f64 / TENS[point.map_or(0, |point| at - point - 1)];
+    // The digits say to which side of the half the token belongs.
+    if number.to_bits() << (u64::BITS - 29) == 1 << 63 {
+        return any_float(data);
+    }
+    let number = number as f32;
     Some((if start > 0 { -number } else { number }, at))
 }
 
@@ -4768,6 +4775,20 @@ mod literal_tests {
                 *byte = b"0123456789012345678901234567890.. -+e"[(state >> 16) as usize % 37];
             }
             same::<1>(&token);
+        }
+        // Long numbers, and those near the half between two numbers of 32 bits.
+        for step in 0..100_000u32 {
+            let bits = step.wrapping_mul(2_654_435_761);
+            let number = f32::from_bits(0x3b00_0000 + bits % 0x1000_0000);
+            let next = f32::from_bits(number.to_bits() + 1);
+            let half = (f64::from(number) + f64::from(next)) / 2.0;
+            let whole = format!("{half:.0}").len();
+            for digits in [8, 9, 14, 15, 16] {
+                let places = usize::saturating_sub(digits, whole);
+                same::<1>(format!("{half:.places$}").as_bytes());
+                same::<1>(format!("-{number:.places$}").as_bytes());
+            }
+            same::<1>(half.to_string().as_bytes());
         }
     }
 
