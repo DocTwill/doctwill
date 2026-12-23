@@ -49,9 +49,9 @@ advantage from it. Equal values are all bold; the columns of right answers have 
   without OCR, is not counted here. A file of which a reader gave only a part counts as read, for every reader. As far
   as the readers say so themselves, that holds for 87 files of DocTwill (in 76 a damaged part is left out, in 11 it
   stops at a limit of its own), 60 of Tika (it stopped with an error after a part of the text) and 1,671 of Xberg (it
-  cuts long sheets at a limit of its own); MarkItDown, Docling and PyMuPDF4LLM name none. Not among them are PDFs with
-  letters whose font does not tell which characters they are: DocTwill leaves such letters out and says so, in 1,426
-  PDFs.
+  cuts long sheets at a limit of its own); MarkItDown, Docling and PyMuPDF4LLM name none. Not among them are files with
+  letters whose font does not tell which characters they are: DocTwill leaves such letters out and says so, in 1,412
+  PDFs and 14 Word files.
 - **No visible word:** of the files whose words are counted, those for which a reader gave none of them, whether it
   failed or finished. With OCR off, a scan gives no text in any reader.
 - **Right answers:** the questions whose answer is in their file; all six question sets together as plain shares, and
@@ -972,9 +972,20 @@ no passage to send. All formats of a set together, also those that a reader does
 ### What rule 16 changes in the search
 
 The marks of HTML leave a text before it is cut into windows; [rule 16](../benchmarks/claims/CONDITIONS-040.md) added
-`<sub>` and long comments to them. The model answered once, from windows cut so. In how many questions this changes what
-the search alone finds, without the model, is still being counted; the table is added as soon as it is ready, whatever
-it says.
+`<sub>` and long comments to them. The model answered once, from windows cut so. The search alone, without the model,
+was run with and without this change, for 1,256 questions of set A and for 98,705 more on the benchmark files, nearly
+all of them made by a program. The table says for how many of them the first hit with the answer comes to another place
+among the first five, and in brackets how often an answer came into the first three hits or fell out of them.
+
+| Reader | Set A, all files | Set A, right file | Made by a program, all files | Made by a program, right file |
+| --- | ---: | ---: | ---: | ---: |
+| DocTwill `ingest()` | 0 | 0 | 4 (3 gained, 0 lost) | 17 (16 gained, 0 lost) |
+| Tika | 0 | 0 | 0 | 0 |
+| Xberg | 1 | 0 | 281 (53 gained, 46 lost) | 655 (111 gained, 115 lost) |
+| MarkItDown | 0 | 0 | 21 (2 gained, 4 lost) | 13 (1 gained, 2 lost) |
+| Docling † | 0 | 0 | 1 | 1 |
+
+PyMuPDF4LLM, which we ran on PDF only: 0 and 0 of set A's questions, 1 and 0 of the program's.
 
 ## Formulas and macros of XLSM workbooks
 
@@ -1139,13 +1150,13 @@ half.
 data revision `54a96a6fb6a2`, scored with [allenai/olmocr](https://github.com/allenai/olmocr) at commit `f7cfe4c22098`,
 unchanged, on all its pages ([how it was run](../benchmarks/independent/README.md)). OCR was off in every reader, so
 scanned pages and formulas drawn as pictures cannot be read by any of them. By default, DocTwill gives formulas as text
-and so passes none of the ArXiv tests, which ask for LaTeX; its option for LaTeX was off here. How well a scan is read
-depends on the OCR model that you choose, so we did not measure it; two of the eight categories are scans, where every
-reader scores what an empty page scores; they narrow the gaps between the totals and change no order. Each category
-shows the share of its tests passed. Overall, the benchmark's own score, is the mean of the eight categories, with the
-scorer's interval. These scores are shown, and no claim rests on them. The benchmark scores the text of a page, which is
-what `load()` gives, so `ingest()`, which gives passages for search, was not run on it. DocTwill's score on this
-benchmark was also used during its development.
+and so passes only one of the 2,927 ArXiv tests, which ask for LaTeX; its option for LaTeX was off here. How well a scan
+is read depends on the OCR model that you choose, so we did not measure it; two of the eight categories are scans, where
+every reader scores what an empty page scores; they narrow the gaps between the totals and change no order. Each
+category shows the share of its tests passed. Overall, the benchmark's own score, is the mean of the eight categories,
+with the scorer's interval. These scores are shown, and no claim rests on them. The benchmark scores the text of a page,
+which is what `load()` gives, so `ingest()`, which gives passages for search, was not run on it. DocTwill's score on
+this benchmark was also used during its development.
 
 | Reader | ArXiv (2,927 tests) | Old scans math (458 tests) | Tables (1,022 tests) | Old scans (526 tests) | Headers & footers (760 tests) | Multi column (884 tests) | Long tiny text (442 tests) | Base (1,394 tests) | Overall |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
