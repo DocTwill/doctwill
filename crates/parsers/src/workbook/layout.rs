@@ -25,9 +25,9 @@ const TITLE_GAP: u32 = 4;
 /// A header has at most this many lines.
 pub(super) const NAMES: usize = 6;
 pub(super) const TITLE_ROWS: usize = 8;
-const TITLE_BYTES: usize = 300;
+pub(super) const TITLE_BYTES: usize = 300;
 /// A title has at most this many lines.
-const TITLE_LINES: usize = 4;
+pub(super) const TITLE_LINES: usize = 4;
 /// The name of a column has at most this many characters.
 const SHORT: usize = 80;
 /// Bytes of the name of a column for which there is room everywhere.
