@@ -3456,7 +3456,11 @@ mod tests {
             }
         };
         // Without optimization the frames are so large that 40 tables inside each other need nearly 2 MiB.
-        let stack = if cfg!(debug_assertions) { 4 << 20 } else { 2 << 20 };
+        let stack = if cfg!(debug_assertions) {
+            4 << 20
+        } else {
+            2 << 20
+        };
         let worker = thread::Builder::new().stack_size(stack).spawn(read);
         worker.unwrap().join().unwrap();
     }
