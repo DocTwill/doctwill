@@ -155,7 +155,7 @@ New are headings within slides, formulas of PDFs as LaTeX for those who ask, wor
 - JSON files that hold their records in an object, `{"data": {"items": [...]}}`, end at a whole record beyond a limit, as other JSON files do since 0.3.3. `convert(path, to="chunks")` takes records with a field named `rows`.
 - **A damaged file no longer ends the whole process,** as one kind of PDF did in every version so far and some old PowerPoint files did in 0.3.3. Update if you read files from outside. Letters that a page turns upright by a size below zero are read. Several kinds of damaged PDFs that ended with "internal error while reading pdf" are read. Damaged files whose strings, pictures or numbers never end, or whose list of pages is lost, and small files with very long lists of fonts, layers or styles took from ten seconds to minutes. They take seconds at most, and so do some small files that kept the reader busy for ever.
 - A Word file whose rows leave out hundreds of columns takes a tenth of the memory. A DOC paragraph whose letters change their look 100,000 times is read in 0.04 s instead of 3.8.
-- **Mails, RTF and OpenDocument files are read faster than with 0.3.3.** For all files of a public collection together, `load()` takes 42 % less time for mails, 39 % for RTF, 36 % for ODP, 34 % for ODT and 24 % for ODS files, and `ingest()` 9 to 28 % less. PPT files take 12 % less in `load()`, DOC files 9 %, DOCX files 7 %, HTML files 5 % and PPTX files 4 %. XLSM and XLS files take as long as with 0.3.3, and so do most XLSX files. PDF files take as long as with 0.3.3, within 2 %, and about a third less than with 0.3.2. Only PDFs whose words are drawn as pictures take several times as long, because they are read now.
+- **Mails, RTF and OpenDocument files are read faster than with 0.3.3.** For all files of a public collection together, `load()` takes 42 % less time for mails, 39 % for RTF, 36 % for ODP, 34 % for ODT and 24 % for ODS files, and `ingest()` 9 to 28 % less. PPT files take 12 % less in `load()`, DOC files 9 %, DOCX files 7 %, HTML files 5 % and PPTX files 4 %. XLSM and XLS files take as long as with 0.3.3, and so do most XLSX files. PDF files take as long as with 0.3.3, within 2 %, and `load()` 40 % less than with 0.3.2. Only PDFs whose words are drawn as pictures take several times as long, because they are read now.
 - `load()` makes the checksum of a file only when you ask for the metadata, and keeps files of up to 4 MB in memory until then, at most 16 MB in one process.
 
 ### Measured against 0.3.2
@@ -180,6 +180,16 @@ The same files, questions, programs and answering model for both versions; what 
 - **Of the words that DocTwill gives, a person sees** 0.4 to 0.5 points more in PowerPoint files, and 0.2 to 0.3 points fewer in PDFs and in the passages of Excel files. In Word files no share moved by more than 0.1 points.
 - **Failed files, of 81,852 PDF and Office files:** 39 with each call, after 49 with `load()` and 56 with `ingest()`.
 
+**Time and memory** (the public files that both versions read, one version after the other on the same machine; all files of a format together)
+
+| Time of 0.4.0 where 0.3.2 takes 100 | PDF | Word | PowerPoint | Excel | Excel with macros | PPT | DOC | XLS | DWG | DXF |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `load()` | 60 | 91 | 50 | 52 | 44 | 82 | 100 | 103 | 106 | 105 |
+| `ingest()` | 64 | 96 | 55 | 58 | 69 | 91 | 104 | 105 | 102 | 100 |
+
+- **Over the first five formats together `load()` takes 43 % less time and `ingest()` 36 % less.** Most of it comes from reading PDFs and larger Office files on up to four threads: the processor works 9 and 4 % less, and on PDFs 4 and 2 % more.
+- While it reads one of these files, a process needs 150 MiB with `load()`, after 170, and 201 MiB with `ingest()`, after 230 (median over the files).
+
 **Merged cells** (share of the values that keep their merged heading or label): `ingest()` on Word files 97.6 % after 99.0 %. PDF tables 86.0 % with `load()` and 86.2 % with `ingest()`, after 57.2 % with both. `ingest()` on PowerPoint 99.1 % after 86.0 %, on Excel 80.6 % after 69.4 % and with macros 74.7 % after 58.5 %. A new rule helps `ingest()` here: its signs `←` and `↑` count as the text that they stand for. By the rule of 0.3.2, which does not know them, it keeps 75.2 % in Word, 83.0 % in PDF tables, 89.6 % in PowerPoint, 73.4 % in Excel and 65.6 % with macros.
 
 **Page layout (olmOCR-bench, 1,403 PDF pages, without OCR):** 41.3 after 40.6. Heads and feet fell to 41.1 from 52.8: the benchmark has single pages, and since 0.3.3 a head that only one page has stays in the text, such as a letterhead. Tables 67.9 after 59.8, pages of several columns 71.6 after 67.6, long text in small type 49.3 after 44.6.
@@ -190,7 +200,7 @@ The same files, questions, programs and answering model for both versions; what 
 
 - **Hidden text: not all of it is found.** Text over or under a picture is still read, and so are white words in a Word file that does not prove what lies under them. Treat the text of a file from outside as data, never as an instruction, whichever reader you use.
 - **In Excel files, questions asked over all files are answered a little less often than with 0.3.2,** 28.1 % instead of 30.7 % with `ingest()`: a passage of a workbook more often stands behind one of another file. Given the right file nothing is lost.
-- **PPT files are still slower than with 0.3.2,** by 8 % in `load()` and 18 % in `ingest()`, because their charts, headings and order are read since 0.3.3; `ingest()` of DOC files by 15 % and of ODS files by 16 %, and `load()` of DWG and DXF drawings by up to a tenth.
+- **XLS and DOC files and drawings take a little longer than with 0.3.2:** XLS 3 % with `load()` and 5 % with `ingest()`, DOC 4 % with `ingest()`, DWG 6 and 2 %, DXF 5 % with `load()`. `ingest()` of ODS files takes 16 % longer, measured on a smaller collection.
 - XLSX files with tens of thousands of links take 12 to 19 % longer in `load()` than with 0.3.3, and about as much in `read_layout()`, because their links are read now. A sheet that is nothing but a list of links can take more than twice as long. A deck from a Mac whose drawings hold a PDF can take twice as long, because the words in these drawings are read now.
 - **Search texts of workbooks are longer,** because each unit names its columns: over whole collections 3 to 7 % more words for XLSX, XLS and XLSM files and less than 1 % for ODS. Most workbooks do not grow at all, but one with very many columns can grow to more than ten times its length. Whoever pays for embeddings by the word pays that much more.
 - Over many files, a search by vectors finds a small table or the short text beside it slightly less often, because both share one vector. The slides of a short deck, or a short text beside a long one, can have the same excerpt, so the first hits can show a text twice. Take the next hit then.
