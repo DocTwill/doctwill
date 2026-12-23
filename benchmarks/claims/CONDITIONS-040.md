@@ -159,6 +159,19 @@ nothing of 0.4.0 is scored before that.
       was handed out. All its machines are spot machines, up to 120 at a time. *A correction for 22 December:* that run
       cost about 65 USD and not 93. The counter had counted machines that had shut themselves down as running until the
       end, and had left out the traffic between the zones, about 7 USD.
+    - **The result.** *Added on 23 December, 22:51, after the run:* every block was read, all 104,049 files, by 116
+      machines between 19:58 on 23 December and 22:46 on 23 December, for 75 USD. 9 tries were broken off, each
+      because AWS took the machine back, and the block was done again from the start elsewhere; nothing of a broken
+      try is used. For the 4 blocks that would end last, a second try ran on 4 machines on demand from 21:45 on, in
+      case AWS took back a machine once more. By the rule the try that began first counts; that was the first one
+      every time, so no reading of the second is used. No fault of the set-up was found, so no time was thrown away.
+      PyPI's wheel was compared with the timed one: the Python files are the same, and so are the 13,038,928
+      instructions of the compiled code; only the time of the build differs. **0.3.2 beside 0.4.0:** on the five
+      formats 0.3.2 took 1.77 (1.73 to 1.80) times as long as 0.4.0 with `load()` and 1.56 (1.53 to 1.58) times with
+      `ingest()`. **The check:** by the time of `load()` of 0.3.2, Tika took 1.98 times as long on the five formats
+      (1.98 on 22 December) and Xberg 1.81 times (1.80). Files over 300 seconds: Docling 243. The timer, the programs
+      that cut the blocks and count the numbers, and one row for each file and reader, without the names of the files,
+      are in [benchmarks/speed](../speed/README.md).
 14. **The references** are those of 0.3.2, those of the Excel files as they were made again on 22 December, with the kinds of
     rules 17 to 19 added for PDF and PPTX files. Before any score, a program writes down for each format how many files have
     no reference, and why. If a format has more of them than in the results of 0.3.2, nothing is scored until the reason
@@ -314,8 +327,180 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       texts say that of the readers here only DocTwill reads DWG files. Other programs read them, too; none of them is in
       this benchmark. *The lengths of Tika's texts and the line on PyMuPDF4LLM were added at 22:07.*
     - **The answers stand beside it as numbers**: 325 questions of the six sets, 40 of them blind. No second judge has
-      graded them, so no advantage is claimed from them, as with every other format.
+      graded them, so no advantage is claimed from them, as with every other format. *Since 24 December three language
+      models grade them, and whether a lead is claimed follows from rule 22, as with every other format.*
     - **Speed.** Where a text says that another reader is quicker on DWG files, it says in the same place how much text that
       reader gives.
     - **DXF** stays without such a sentence. Xberg and MarkItDown hand out the raw file there, and that answers some
       questions.
+21. **A second search for all six question sets.** *Written on 23 December 2026, 22:57, after the scores of all sets
+    with the first search were known, for every reader, and before any request of the second one was built. The point on
+    files left out, and the numbers that follow from it, were added at 23:05, and at 23:10 the owner of DocTwill decided
+    that all six sets are asked again, not set F alone, with the answering model of the first search. For the time that
+    this takes, the reranker reads 30 passages and not 50, and the model gets 8,000 characters and not 16,000. The
+    engine of the answering model and the number of questions were entered at 23:35. All of this was entered before a
+    request of the second search was answered, but for the trials on set D that are named below.* The question test of
+    these rules finds its passages with a small encoder of 256 numbers a passage and hands the model three passages of
+    at most 1,600 characters. That is no longer how such a search is built, and it holds the scores of all readers down:
+    in at least 354 of the 409 questions that `ingest()` missed over all files, the answer did not stand in the three
+    passages. So the questions of all six sets are asked a second time, with the search below. When all of it is graded,
+    the second result takes the place of the first in the README, on the web page and in the report. The first stays in
+    the repository with its rows, and the results page gives both.
+    - **What was known.** We knew every score of every set with the first search when we chose this one, so the choice
+      to ask again is not blind. From a trial on other questions (18 December) we also knew that a stronger encoder
+      raises every reader, and `load()` and `ingest()` more than the others. On the same evening gemini-4-hydrogen had
+      been asked part of the questions of set F with the passages of the first search. For `ingest()` over all files it
+      answered 276 of 635 right, Qwen3.8 Flash Next 273 of the same; replies to requests that held text of a file left
+      out below were thrown away. **No setting of the new search was tried on set F or chosen by a score.** Each one is
+      common practice or the default on the model's own page. The programs were tried on 100 questions of set D.
+    - **Files left out.** Files that our public lists leave out are not in the second search. Of the 7,205 files of set
+      F these are 97: 67 hold private data of people, 6 have an address that names a person, 21 one that holds a key,
+      and 3 are spam or copied books. They are neither in the index nor in the questions, for any reader, so none of
+      their text goes to a machine that is not ours. With them 57 of the 1,120 questions of set F's main list fall away
+      and 8 of the 98 on merged cells. The same holds for the lists of the other sets, 250 files in all six together. 50
+      questions that our public lists do not hold, because they ask about private people or account numbers, are left
+      out as well. So 5,993 questions stay: A 1,271, B 591, C 920, D 1,044, E 1,014, F 1,063 and 90. Where the two
+      searches stand side by side, the first is counted on the same questions; it had looked through all files.
+    - **What stays:** the other questions, the seven rows and, for the questions on macros of the sets D, E and F, Tika
+      with macros on, the texts of the measurement of 0.4.0 (no file is read again), the windows of 256 words and the
+      units of `ingest()`, both ways to search (the right file; all files of the index), the answering model with its
+      settings, the instruction to it, and the grader.
+    - **Vectors:** harrier-oss-v1-0.6b of Microsoft (MIT licence, March 2026; commit `f9b9dc8d`), as its page says: its
+      instruction for searches in front of a question, nothing in front of a passage, the last token, all 1,024 numbers.
+      We chose it from public tables: 69.0 on the multilingual MTEB v2, by its own page. A larger encoder
+      (Qwen3-Embedding-8B) had been named first; it would have read the 2.2 billion tokens of the index for about 70
+      hours on a rented card. That was the only reason to leave it: the two were not compared on any question.
+    - **Words:** BM25 (k1 1.2, b 0.75) over the same passages, with the word counts of the reader's whole index; words
+      in lower case, runs of Chinese, Japanese, Thai, Lao, Khmer and Burmese as pairs of characters.
+    - **Together:** the first 100 of each list by reciprocal rank fusion (k 60).
+    - **Order:** Qwen3-Reranker-4B (commit `22e68366`) reads the first 30 of that list with the question, as its page
+      says. Its order comes first, then the rest of the list in the order of the fusion.
+    - **What the model gets:** the first passages in that order until 8,000 characters are full, however many they are;
+      the last one is cut where they end. The point of this rule is the same amount of text for every reader. **Beside a
+      fixed number of passages it helps `ingest()`,** whose passages are shorter than windows (1,033 characters on
+      average against 1,216 to 1,495): with the same number of passages for everybody it would have got about a third
+      less text than the others.
+    - **For `ingest()`** a unit is searched and reranked by its `text`, and the model gets its `excerpt`, as the
+      documentation tells users. For the other rows the window is both. A passage over 8,192 tokens is read in parts and
+      counts with the best one, for the encoder and for the reranker.
+    - **Text that would stand twice is joined, for every reader.** *Entered on 24 December 2026, 00:16, after set F had
+      been answered and before a single reply of the second search was graded; it takes the place of an entry of 00:11
+      that spoke of `ingest()` alone.* Two hits can share text: excerpts of `ingest()` in one packet overlap or are the
+      same, and a window shares its last 32 words with the next one of its file. The first requests gave such text
+      twice. For `ingest()` that was about a tenth of what it handed to the model over all files and about a seventh
+      with the right file (counted on set F); the shares of the other rows stand with the results. Now overlapping
+      excerpts, and windows that follow each other, are joined at the place of the better one, the shared text stands
+      there once, and the next hit fills the room. The [documentation](../../docs/ingestion.md) of the released version
+      tells users of `ingest()` to do so. The entry of 00:11 said that windows do not overlap; that was wrong, and it
+      would have helped `ingest()` alone. The requests that change are asked again, for all rows, sets and ways; the
+      replies without joining are kept.
+    - **Blanks.** A run of blanks becomes one blank and a run of four or more dashes becomes three, for every reader, in
+      what is searched and in what the model gets. **This helps Docling and nobody else:** it draws its tables to an
+      even width, and 79 % of the characters of its passages are such runs, against 0 to 3 % for the others. Without
+      this rule they would have filled its 8,000 characters. The first search has no such rule.
+    - **The engine of the answering model changes, too.** It is Qwen3.8 Flash Next in four bits, as before, but in the
+      version that NVIDIA has published (`nvidia/Qwen3.8-Flash-Next-NVFP4`, commit `fc694b54`) on vLLM 0.35.0. The
+      engine of the first search takes one request after the other, 0.8 a second; this one answers 6.3 a second on one
+      rented machine. On 200 requests of set D the grader gave the same outcome (right, wrong, refused) to 194 replies
+      of the two engines; right were 123 with the first and 126 with this one. The weights of the first search in a
+      third engine agreed with the first in 193. So the two results differ by the search and, much less, by the engine.
+    - **A control on the budget.** *Entered at 23:40.* Set F is asked once more with 16,000 characters in place of
+      8,000, from the same order of passages, for all rows and both ways. It says how much each reader gains from more
+      text and whether the order of the readers changes. It replaces no number.
+    - **Where it ran.** Texts of files with a public address were encoded on a rented graphics card and on others that
+      are not ours alone, those of the others on our own machine only. The answering model runs on rented servers of our
+      own set-up, as in the first search.
+    - **The result is published whatever it is,** for all six sets, all seven rows and both ways.
+22. **Three language models grade the answers, and two of three decide.** *Written on 23 and 24 December 2026; entered
+    on 24 December at 07:53. The scores of the first search were known, for every reader. Of the second search nothing
+    was graded, but for the 200 requests of set D in rule 21.* The owner of DocTwill decided on 23 December, 23:41 and
+    23:47, that every reply of the answering model is recorded first, for all readers and all sets, and that language
+    models then grade them; and on 24 December, 07:41, that three of them do and two of three decide. No reply is graded
+    before this rule stands on main. The fixed program (`grade_frozen.py`, its hash in rule 6) grades the same replies,
+    as it did before, and its numbers are published, too.
+    - **What this replaces.** Until now the program gave the main number. A judge could take its place only if it agreed
+      with labelled replies on at least 95 %, more often than the program did, and favoured no reader. TypeSafe was
+      tried for that twice in December and did not get there (89.6 % in the second trial, the program 87.7 %), and our
+      [page on the answers](../answers/README.md#a-second-grader-typesafe) said that there is no third round. This rule
+      ends that: the models give the main number without such a bar. How often they agree with the labels is measured
+      all the same and stands below.
+    - **What was known about the direction.** The program is strict: it compares words and numbers and does not
+      understand a reply. Of the replies that were labelled in December it refuses many right ones as it stands today,
+      47 of 162 in the first draw and 31 of 207 in the second. In the first draw this hits all readers alike, with 8 to
+      13 points too few for each. In the second it hits `ingest()` most: 14 points too few, against 6 for `load()`, 3
+      for Xberg, 1 for Tika and 0 for Docling and MarkItDown. So we expect that the models raise the shares of all
+      readers, and that of `ingest()` perhaps more than the others. This was written down before they graded.
+    - **The three graders:** Jev 1.16 of TypeSafe (`jev-1.16.0`), Gemini 4 Hydrogen of Google (`gemini-4-hydrogen`,
+      thinking level low) and Qwen3.8 Flash Next in the version of rule 21 (temperature 0, with thinking at the model's
+      default effort). Qwen3.8 Flash Next also wrote the answers. It wrote them for all readers alike and is not told
+      whose passages it had, so it can favour itself, but no reader; and its vote alone decides nothing.
+    - **What each of them sees:** the question, the expected answer with its other accepted forms and its unit, and the
+      reply. Not the reader, the way of searching, the passages, the name of the file, what the program says or what the
+      other two say. Jev and Qwen get one reply in a request. Hydrogen gets 20, each by itself with its question, in the
+      order of their SHA-256, so by chance, so that the replies of one reader do not stand together. The same question
+      with the same reply is asked once, so equal replies get one verdict, whoever gave them. No question about a file
+      that our lists leave out is among them (rule 21).
+    - **What they decide.** The measure is our rule "How a reply is labelled" of December: every part of the expected
+      answer and the same facts, in any words, language or order; a number that is equal, or rounded to the precision of
+      the expected one, or given in another unit of the same quantity; a unit where one is needed. Hydrogen and Qwen get
+      this rule word for word and say `right`, `part` (only a part of the answer), `several` (more than one candidate),
+      `wrong` or `refused` (the reply says that it cannot be told). Jev gets it as five yes-or-no questions: does the
+      reply say that it cannot be told, does it offer several candidates, does it state the same, does it answer every
+      part, does it leave out a unit that is needed. A program makes one of the same five words from the answers, in
+      this order and at a probability of 0.5 each. The instructions and the program are
+      [three_graders.py](../answers/three_graders.py) (SHA-256
+      `7249d8321a6a8ee23108e59a3e11b3a84393462a1442249617b871c1209d4a8b`).
+    - **The number of the passage.** The answering model is told to end its reply with the number of the passage. The
+      program takes that number off before anybody grades, for every reader alike: behind a word such as "passage"
+      always; in brackets, if the request held that many passages; of bare numbers only the last, if the request held
+      that many. Where a small number still stands last, all three graders get the same note, that it may be the number
+      of a passage. The fixed program knows the numbers 1 to 3 only, from the first search; it gets the cleaned reply
+      with the number 1 behind it.
+    - **Two of three.** A reply counts as right when at least two of them call it right. Where the file does not hold
+      the answer, `refused` counts as right as well, for each of them. A reply that is not right counts as refused when
+      at least two say `refused`, else as wrong. Where a grader gives no verdict, its word is `wrong`; the results page
+      says how often that was. Where a reader gave no passage there is no reply: nobody grades that, and it counts as
+      not answered.
+    - **How often they agree with the labels.** A Claude agent made them in December, no person. Seven of the 480
+      replies are left out: their question is about a file that our lists leave out, or a request for it may have held a
+      passage of one. One of the seven had been sent, without a passage, before this was noticed. The wording and the
+      settings were tried on the first draw, 236 replies, and chosen there: Jev agreed on 92.8 % with the whole rule as
+      one question and on 96.2 % with the five; Hydrogen on 97.0 % with one reply in a request and on 96.6 % with 20
+      (96.2 and 97.0 % at the high thinking level); Qwen on 94.1 % without thinking and on 95.8 % with it. Asked again
+      with the final program, Jev agreed on 95.3 %, Hydrogen on 96.6 %, Qwen on 94.9 % and two of three on 96.2 % (93.6
+      to 98.3). The second draw, 237 replies, was asked once, when the instructions and the settings were fixed (after
+      it only the step that takes off the number of the passage was repaired, which the labelled replies do not go
+      through): Jev 95.4 %, Hydrogen 96.2 %, Qwen 97.0 %, two of three 96.6 % (94.1 to 98.7); the program 86.5 % (81.5
+      to 91.1). Two of three accept 2 of the 30 wrong replies and refuse 6 of the 207 right ones. What they accept less
+      what the labels call right, by reader: `ingest()` −1.2, `load()` −1.7, Tika 0.0, Xberg 0.0, Docling 0.0,
+      MarkItDown 0.0 points.
+    - **Where the numbers stand.** Those of two of three are the main ones in every text. Those of each grader alone and
+      of the program stand at the end of the results page and in the appendix of the report, for every reader and way.
+      The public rows hold every verdict for every question, so that anybody can count with any of them.
+    - **A lead is claimed only where every model shows it:** with two of three and with Jev, Hydrogen and Qwen each
+      alone, each time with an interval that leaves out zero by at least a twentieth of its width. This holds over all
+      questions of the six sets (rule 23), in a single format, and in the blocks on macros and merged cells. Set F
+      alone, which nobody knew, has to point the same way with each of them. Elsewhere the texts give the numbers and
+      claim nothing.
+    - **The program is not asked for a lead, and with that a part of our rules of 16 and 17 December ends.** They want a
+      lead "under each grader where a row has two" ([conditions](CONDITIONS.md), "A claim is a statement about signs"),
+      that is "under the rules and also under the judge" ([page on the answers](../answers/README.md)). The rules are
+      the fixed program, so until today a lead that it did not show could not be claimed. From now on it can. We know
+      that this makes a claim easier, and for `ingest()` perhaps most, by what is written above about the direction. The
+      reason: the program refuses 15 to 29 of 100 right replies and not the same share for every reader, so a lead can
+      be missing there through the program alone. The rest of the rule of 17 December stays. Where we claim a lead that
+      the program does not show, the results page says so beside the program's numbers.
+    - **The first search** keeps the program's verdicts; no model graded it. Where the two searches stand side by side,
+      both are counted with the program, so that the grader is no part of the difference.
+    - **No change afterwards.** From the first graded reply on, the instructions, the models and this rule stay as they
+      are. A fault that is found later is repaired for all readers, and both numbers are given.
+23. **One number in front.** *Written with rule 22.* The owner of DocTwill decided at 23:44 that the README, the web
+    page and the report give one number for each reader and way of searching: over all questions of the six sets
+    together. In each of the five formats every question counts once, in Excel with macros, too; then the mean of the
+    five. The blocks on macros and on merged cells stay apart, as in rules 4 and 5.
+    - **What was known.** With the first search, on the questions that stay and graded by the program, `ingest()` stood
+      6.1 points before Tika over all files and 0.2 given the right file. On set F alone it was 6.4 and 1.1. So we did
+      not choose the number that looks better for us.
+    - **What every text says once,** where it tells the limits: five of the six sets were known, and partly used, while
+      the reader was being developed; and what set F alone shows, the only blind one, whoever leads there.
+    - **The numbers of each set** stand in one place, at the end of the results page, and in the appendix of the report.

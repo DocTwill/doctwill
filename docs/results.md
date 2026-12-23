@@ -57,9 +57,12 @@ advantage from it. Equal values are all bold; the columns of right answers have 
 - **Right answers:** the questions whose answer is in their file; all six question sets together as plain shares, and
   each set by the rule under [The six question sets](#the-six-question-sets).
 - **Clear** and **beyond the measuring error**, where a difference has a 95 % interval: its nearer end lies at least a
-  twentieth of the interval's width from zero. The interval comes from 2,000 random draws, and other draws would move
-  its ends by less than that. Nearer to zero, a lead is on the edge of the measuring error, and we do not call it clear.
-- **Time:** Time and memory are still being measured; they are added as soon as they are ready, whatever they say.
+  twentieth of the interval's width from zero, for ratios of times from 1. The interval comes from 2,000 random draws,
+  for times from 10,000, and other draws would move its ends by less than that. Nearer to zero, a lead is on the edge of
+  the measuring error, and we do not call it clear.
+- **Time:** a multiple of `load()`'s, then the seconds (the times of all files from which every reader got text, added
+  up; read one after the other, without a GPU), and the median time of a file. The ratios below each table stand with
+  their 95 % intervals.
 
 ### PDF
 
@@ -98,7 +101,9 @@ on 12,478, both the same on 10,144.
 | Docling † | 91.1 % | 96.4 % | 84.0 % | 93.8 % |
 | PyMuPDF4LLM † | 95.1 % | 96.0 % | 61.7 % | 95.1 % |
 
-PyMuPDF4LLM read 29,355 of the 30,000 PDFs; 595 of its 645 failures were time-outs.
+PyMuPDF4LLM read 29,355 of the 30,000 PDFs; 595 of its 645 failures were time-outs. On the 25,354 PDFs from which every
+reader got text it needed 576 MiB (median) and at most 1,763; the memory of the other readers stands under [The five
+formats together](#the-five-formats-together).
 
 The share of all PDF words that a person sees, by half of the [public files](#public-files):
 
@@ -158,6 +163,23 @@ questions; set A 15 makers, 188 questions; set B 114 questions. Most right answe
 searching all files (38.2 %), Tika given the right file (50.8 %). On the blind set alone (149 questions): DocTwill
 `ingest()` (35.6 %) and Xberg (53.7 %). None of these leads is clear of the next other reader.
 
+**Time in PDF**, the 25,354 PDFs from which every reader got text:
+
+| Reader | Time | Seconds | Median of a file, ms |
+| --- | ---: | ---: | ---: |
+| DocTwill `load()` | **1.0×** | **545.2** | **10.2** |
+| DocTwill `ingest()` | 1.3× | 685.6 | 12.7 |
+| Tika | 1.7× | 901.4 | 16.3 |
+| Xberg | 3.1× | 1,671 | 22.9 |
+| MarkItDown | 37× | 20,244 | 303.4 |
+| Docling † | 533× | 290,698 | 3,251.8 |
+| PyMuPDF4LLM † | 80× | 43,689 | 588.9 |
+
+On the files that both read, seconds of the other reader to seconds of `load()`, and their ratio with its 95 % interval:
+Tika 1,449 to 896.6 (1.62, 1.56 to 1.68); Xberg 3,080 to 879.1 (3.50, 3.31 to 3.73); MarkItDown 26,172 to 699.9 (37.4,
+36.6 to 38.2); Docling 336,337 to 680.9 (494, 478 to 510); PyMuPDF4LLM 45,953 to 582.2 (78.9, 77.2 to 80.6). Files that
+took more than 300 seconds are in no ratio: Docling on 243; these numbers are not comparable ([why](#speed-and-memory)).
+
 ### Word
 
 | Reader | Words found | Words really there | Merged cells | Words found, all words together | Words really there, all words together | Left out without a notice | Failed, of 20,000 | No visible word, of 19,818 |
@@ -216,6 +238,21 @@ questions; set A 7 makers, 32 questions; set B 103 questions. Most right answers
 searching all files (55.0 %), DocTwill `ingest()` given the right file (71.2 %). On the blind set alone (143 questions):
 DocTwill `ingest()` (59.4 %) and DocTwill `ingest()` (75.5 %). Clear of the next other reader: searching all files on
 all six sets together and on the blind set. In set A Word rests on 7 makers, too few for a claim by our rules.
+
+**Time in Word**, the 19,765 files from which every reader got text:
+
+| Reader | Time | Seconds | Median of a file, ms |
+| --- | ---: | ---: | ---: |
+| DocTwill `load()` | **1.0×** | **102.7** | **2.5** |
+| DocTwill `ingest()` | 1.6× | 166.4 | 3.8 |
+| Tika | 4.4× | 452.2 | 10.9 |
+| Xberg | 1.3× | 133.0 | 3.5 |
+| MarkItDown | 54× | 5,542 | 102.6 |
+| Docling † | 206× | 21,111 | 86.0 |
+
+On the files that both read, seconds of the other reader to seconds of `load()`, and their ratio with its 95 % interval:
+Tika 479.9 to 108.7 (4.41, 4.30 to 4.54); Xberg 136.2 to 106.5 (1.28, 1.25 to 1.31); MarkItDown 5,619 to 104.2 (53.9,
+52.8 to 54.9); Docling 21,515 to 106.3 (202, 190 to 216). No reader took more than 300 seconds for a file.
 
 ### PowerPoint
 
@@ -278,6 +315,21 @@ questions; set A 4 makers, 31 questions; set B 110 questions. Most right answers
 searching all files (58.9 %), Tika given the right file (73.1 %). On the blind set alone (152 questions): DocTwill
 `ingest()` (59.9 %) and Tika (80.9 %). Clear of the next other reader: searching all files on all six sets together. In
 set A PowerPoint rests on 4 makers, too few for a claim by our rules.
+
+**Time in PowerPoint**, the 9,140 files from which every reader got text:
+
+| Reader | Time | Seconds | Median of a file, ms |
+| --- | ---: | ---: | ---: |
+| DocTwill `load()` | 1.0× | 62.4 | 4.3 |
+| DocTwill `ingest()` | 1.8× | 113.4 | 7.2 |
+| Tika | 12× | 777.3 | 39.9 |
+| Xberg | **0.9×** | **58.1** | **4.0** |
+| MarkItDown | 12× | 771.0 | 39.6 |
+| Docling † | 322× | 20,081 | 527.0 |
+
+On the files that both read, seconds of the other reader to seconds of `load()`, and their ratio with its 95 % interval:
+Tika 788.9 to 63.2 (12.5, 12.0 to 13.0); Xberg 58.6 to 62.9 (0.93, 0.90 to 0.97); MarkItDown 774.4 to 62.8 (12.3, 11.5
+to 13.2); Docling 20,097 to 62.8 (320, 304 to 337). No reader took more than 300 seconds for a file.
 
 ### Excel
 
@@ -342,6 +394,21 @@ questions; set A 64 questions; set B 106 questions. Most right answers, all six 
 files (28.8 %), Tika given the right file (58.9 %). On the blind set alone (148 questions): Tika (34.5 %) and DocTwill
 `ingest()` (67.6 %). None of these leads is clear of the next other reader.
 
+**Time in Excel**, the 14,577 workbooks from which every reader got text:
+
+| Reader | Time | Seconds | Median of a file, ms |
+| --- | ---: | ---: | ---: |
+| DocTwill `load()` | **1.0×** | **128.5** | **1.3** |
+| DocTwill `ingest()` | 2.4× | 304.0 | 2.7 |
+| Tika | 5.1× | 650.9 | 6.7 |
+| Xberg | 4.8× | 615.5 | 5.0 |
+| MarkItDown | 76× | 9,819 | 46.6 |
+| Docling † | 79× | 10,184 | 31.9 |
+
+On the files that both read, seconds of the other reader to seconds of `load()`, and their ratio with its 95 % interval:
+Tika 1,473 to 333.6 (4.42, 4.06 to 4.77); Xberg 918.2 to 330.8 (2.78, 2.54 to 3.03); MarkItDown 10,029 to 131.6 (76.2,
+72.9 to 79.6); Docling 12,915 to 179.9 (71.8, 67.2 to 76.7). No reader took more than 300 seconds for a file.
+
 ### Excel with macros
 
 | Reader | Words found | Words really there | Merged cells | Words found, all words together | Words really there, all words together | Left out without a notice | Failed, of 7,400 | No visible word, of 6,957 |
@@ -404,6 +471,21 @@ file (49.2 %). On the blind set alone (127 questions; the shares are means over 
 (28.1 %) and DocTwill `load()` (60.8 %). Clear of the next other reader: searching all files on all six sets together
 and on the blind set; given the right file on all six sets together and on the blind set. The questions on formulas and
 macros are a block of their own, under [Formulas and macros of XLSM workbooks](#formulas-and-macros-of-xlsm-workbooks).
+
+**Time in Excel with macros**, the 6,680 workbooks from which every reader got text:
+
+| Reader | Time | Seconds | Median of a file, ms |
+| --- | ---: | ---: | ---: |
+| DocTwill `load()` | **1.0×** | **103.2** | **5.4** |
+| DocTwill `ingest()` | 4.8× | 499.2 | 19.3 |
+| Tika | 5.7× | 583.1 | 29.6 |
+| Xberg | 5.5× | 564.6 | 28.5 |
+| MarkItDown | 98× | 10,147 | 406.3 |
+| Docling † | 92× | 9,466 | 328.0 |
+
+On the files that both read, seconds of the other reader to seconds of `load()`, and their ratio with its 95 % interval:
+Tika 1,317 to 194.9 (6.76, 6.31 to 7.31); Xberg 883.4 to 218.4 (4.04, 3.82 to 4.29); MarkItDown 10,594 to 107.5 (98.5,
+93.4 to 104); Docling 15,316 to 158.3 (96.8, 91.8 to 102). No reader took more than 300 seconds for a file.
 
 ### Merged cells
 
@@ -699,19 +781,33 @@ of these files, Xberg 14, MarkItDown 233 and Docling 67.
 ### The five formats together
 
 The readers that we ran on all five formats, that is, all but PyMuPDF4LLM. Right answers are the mean of the five
-formats, each format once, all question sets together; failures count the PDF and Office files together.
+formats, each format once, all question sets together; time, memory and failures count the PDF and Office files
+together.
 
-| Reader | Right answers, all files | Right answers, right file |
-| --- | ---: | ---: |
-| DocTwill `load()` | 35.2 % | 58.8 % |
-| DocTwill `ingest()` | 41.3 % | 58.7 % |
-| Tika | 35.4 % | 58.9 % |
-| Xberg | 32.5 % | 55.1 % |
-| MarkItDown | 26.9 % | 51.4 % |
-| Docling † | 29.7 % | 45.6 % |
+| Reader | Right answers, all files | Right answers, right file | Time | Seconds | Median of a file, ms | Memory, MiB | Highest of 75,516 files, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 35.2 % | 58.8 % | **1.0×** | **942.1** | **4.6** | **148** | **947** |
+| DocTwill `ingest()` | 41.3 % | 58.7 % | 1.9× | 1,769 | 7.3 | 200 | 1,985 |
+| Tika | 35.4 % | 58.9 % | 3.6× | 3,365 | 14.4 | 731 | 4,643 |
+| Xberg | 32.5 % | 55.1 % | 3.2× | 3,042 | 7.9 | 224 | 4,000 |
+| MarkItDown | 26.9 % | 51.4 % | 49× | 46,523 | 129.3 | 263 | 2,665 |
+| Docling † | 29.7 % | 45.6 % | 373× | 351,539 | 611.9 | 1,180 | 5,915 |
 
-Right answers: 3,857 questions. Time and memory are still being measured; they are added as soon as they are ready,
-whatever they say.
+Memory: the median file, at its highest while it is read; every process reads files of one format only. Right answers:
+3,857 questions. Time and memory: the 75,516 PDF and Office files from which every reader got text. In all, 81,852 were
+read; on the others a reader may have needed more memory.
+
+Memory by format, MiB: the median file / the highest of the files from which every reader got text (PDF 25,354, Word
+19,765, PowerPoint 9,140, Excel 14,577, Excel with macros 6,680).
+
+| Reader | PDF | Word | PowerPoint | Excel | Excel with macros |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 219 / 947 | **103** / 424 | 192 / 435 | **113** / **383** | **116** / **497** |
+| DocTwill `ingest()` | **214** / **709** | 112 / 348 | 198 / 462 | 450 / 1,985 | 264 / 1,410 |
+| Tika | 688 / 4,643 | 610 / 2,437 | 870 / 2,440 | 738 / 3,799 | 860 / 1,475 |
+| Xberg | 298 / 4,000 | 113 / **272** | **86** / **132** | 275 / 562 | 265 / 602 |
+| MarkItDown | 274 / 2,665 | 224 / 1,299 | 540 / 1,952 | 270 / 2,019 | 269 / 1,391 |
+| Docling † | 2,615 / 5,915 | 952 / 2,440 | 1,188 / 2,857 | 944 / 2,959 | 989 / 3,033 |
 
 | Reader | Failed, of 81,852 | Failed, per 10,000 files | No visible word, of 77,207 | No visible word, per 10,000 files |
 | --- | ---: | ---: | ---: | ---: |
@@ -979,6 +1075,7 @@ among the first five, and in brackets how often an answer came into the first th
 
 | Reader | Set A, all files | Set A, right file | Made by a program, all files | Made by a program, right file |
 | --- | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 1 | 1 | 242 (47 gained, 38 lost) | 709 (147 gained, 131 lost) |
 | DocTwill `ingest()` | 0 | 0 | 4 (3 gained, 0 lost) | 17 (16 gained, 0 lost) |
 | Tika | 0 | 0 | 0 | 0 |
 | Xberg | 1 | 0 | 281 (53 gained, 46 lost) | 655 (111 gained, 115 lost) |
@@ -1032,9 +1129,41 @@ procedures in the workbooks checked, and `ingest()` names 260.
 
 ## Drawings, DWG and DXF
 
-A feature of DocTwill without a ranking: the other readers read drawings as raw text, where at all. Public files, one
-table for each format, counted by the questions, shares in %. A reader that reads fewer than half of a format's public
-files has no row: Xberg, MarkItDown and Docling under DWG; Docling under DXF.
+Of the six readers, only DocTwill reads DWG files ([rule 20](../benchmarks/claims/CONDITIONS-040.md)): it gives text
+from 4,454 of 4,473. Tika gives a few words from 196, 49 characters in the median one; Xberg gives text from 1,
+MarkItDown from 7 and Docling from 1. Of 325 questions about them, `ingest()` answers 203 with the right file and
+`load()` 190, the other readers none. PyMuPDF4LLM, which is made for PDF, was given none. Other programs read DWG files
+too; none of them is in this benchmark. Xberg and MarkItDown hand out a DXF file as it stands, as raw text, so we say
+nothing of the kind about DXF.
+
+That we say this of DWG was decided after the counts were known. Until then our rules kept drawings [without a
+ranking](../benchmarks/claims/CONDITIONS.md), and for DXF that stays so. No second judge has graded the answers, so we
+claim no advantage from them.
+
+Public files. With text: the reader did not fail and gave at least 20 characters. Almost empty: it finished with less.
+
+| Reader | DWG, with text, of 4,473 | DWG, failed | DWG, almost empty | DXF, with text, of 4,796 | DXF, failed | DXF, almost empty |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | **4,454** | 2 | 17 | **4,793** | 3 | 0 |
+| DocTwill `ingest()` | **4,454** | 2 | 17 | **4,793** | 3 | 0 |
+| Tika | 196 | 387 | 3,890 | 55 | 0 | 4,741 |
+| Xberg | 1 | 4,470 | 2 | 4,768 | 27 | 1 |
+| MarkItDown | 7 | 4,449 | 17 | 4,110 | 685 | 1 |
+| Docling † | 1 | 4,472 | 0 | 0 | 4,796 | 0 |
+
+Right answers, counted, in all six question sets and in the blind one alone:
+
+| Reader | DWG, all files, of 325 | DWG, right file, of 325 | DXF, all files, of 287 | DXF, right file, of 287 | Set F: DWG, all files, of 40 | Set F: DWG, right file, of 40 | Set F: DXF, all files, of 38 | Set F: DXF, right file, of 38 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 36 | 190 | 16 | 125 | 1 | 20 | 6 | 12 |
+| DocTwill `ingest()` | 102 | 203 | 68 | 128 | 11 | 22 | 9 | 13 |
+| Tika | 0 | 0 | 0 | 12 | 0 | 0 | 0 | 0 |
+| Xberg | 0 | 0 | 0 | 25 | 0 | 0 | 0 | 1 |
+| MarkItDown | 0 | 0 | 0 | 25 | 0 | 0 | 0 | 0 |
+| Docling † | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+Public files by question set, one table for each format, counted by the questions, shares in %. A reader that reads
+fewer than half of a format's public files has no row: Xberg, MarkItDown and Docling under DWG; Docling under DXF.
 
 **DWG** (set F (blind) 40 questions; set E 44 questions; set D 41 questions; set C 51 questions)
 
@@ -1178,10 +1307,76 @@ On two public PDF benchmarks made by others, DocTwill is level with Docling, wit
 
 ## Speed and memory
 
-Time and memory are still being measured; they are added as soon as they are ready, whatever they say. Every reader
-reads all 104,049 [public files](#public-files) in the formats that it takes ([rule
-13](../benchmarks/claims/CONDITIONS-040.md)).
+The times of the README's five formats stand in their sections under [its
+numbers](#the-readmes-numbers-pdf-and-office-files-only), their memory under [The five formats
+together](#the-five-formats-together); the older Office formats and drawings stand below. DocTwill was given all 104,049
+[public files](#public-files), every other reader those in the formats that it takes, except what it had not finished
+when words and failures were counted: that stands in its failures and its time in no column, which favours the readers
+that ran out of time there. So the numbers of files over 300 seconds are not comparable: those of DocTwill are all that
+it has, those of the others come on top of what they had not finished before. The test ran on 116 rented AWS m7i.2xlarge
+machines (8 vCPU on 4 cores, 32 GiB, no GPU, nothing else on them), in 424 blocks. The files of each format were cut
+into blocks of about 250. One machine read a block with all readers that take the format, one after the other in an
+order that turns from block to block, each in a new process, one file at a time and with at most 300 seconds for a file.
+Readers get faster while they run, so each process first read up to 200 other files of the format, which are not
+counted. Every reader read a file once, and a time is only compared with times of the same block. For the intervals the
+blocks were drawn again 10,000 times. We call a reader quicker only where the interval lies on one side of 1, by at
+least a twentieth of its width, and DocTwill only where the ratio also holds in each of the two halves of the public
+files.
 
 Docling is made for a GPU: in our own trial on 20 PDFs, on another machine, a GPU took 67 s and the processor 1,978 s.
 DocTwill reads a PDF of two pages or more, and larger Office files, on up to four threads, Tika on the calling thread
 ([how each reader was run](../benchmarks/speed/README.md)).
+
+The five formats together, on the files that both read, seconds of the other reader to seconds of `load()`, and their
+ratio with its 95 % interval: Tika 5,508 to 1,597 (3.45, 3.33 to 3.57), Xberg 5,076 to 1,598 (3.18, 3.05 to 3.32),
+MarkItDown 53,189 to 1,106 (48.1, 47.3 to 48.9) and Docling 406,181 to 1,188 (342, 333 to 351).
+
+The older Office formats and drawings are in none of the averages. In the same form, with the number of files that both
+read, that is, whose text has at least one letter or digit:
+
+- **DOC**, 5,000 files: Tika 78.6 to 22.1 (3.55, 3.37 to 3.76) on 4,995; Xberg 30.7 to 21.6 (1.42, 1.35 to 1.50) on
+  4,959; Docling 16,396 to 20.6 (795, 743 to 853) on 4,894. MarkItDown takes none.
+- **XLS**, 4,928 files: Tika 191.8 to 34.0 (5.64, 5.36 to 5.92) on 4,862; Xberg 82.5 to 24.0 (3.44, 3.09 to 3.83) on
+  4,745; MarkItDown 3,214 to 23.8 (135, 128 to 142) on 4,828; Docling 8,951 to 30.4 (294, 271 to 323) on 4,782.
+- **PPT**, 3,000 files: Tika 174.8 to 15.3 (11.4, 11.0 to 11.8) on 2,981; Xberg 25.3 to 15.2 (1.67, 1.50 to 1.83) on
+  2,920; Docling 6,883 to 15.0 (458, 434 to 482) on 2,961. MarkItDown takes none.
+- **DWG**, 4,473 files: Tika 3.6 to 184.2 (0.02, 0.01 to 0.02) on 2,465, with text from only 196. Xberg, MarkItDown and
+  Docling take none.
+- **DXF**, 4,796 files: Tika 0.3 to 0.3 (0.97, 0.49 to 2.95) on 55, with text from only 55; Xberg 344.2 to 158.8 (2.17,
+  2.02 to 2.33) on 4,766; MarkItDown 113.4 to 131.8 (0.86, 0.80 to 0.93) on 4,108. Docling takes none.
+
+No reader took more than 300 seconds for one of these files.
+
+Where another reader takes less time than `load()` on the files that both read: PowerPoint against Xberg (58.6 s to 62.9
+s); DWG against Tika (3.6 s to 184.2 s), which gives text from only 196 of 4,473 files; DXF against MarkItDown (113.4 s
+to 131.8 s). No clear difference in time: DXF against Tika.
+
+Where another reader takes less time than `ingest()` on the files that both read: Word against Xberg (136.2 s to 171.4
+s); PowerPoint against Xberg (58.6 s to 114.3 s); DOC against Xberg (30.7 s to 46.2 s); XLS against Xberg (82.5 s to
+106.7 s); DWG against Tika (3.6 s to 331.6 s), which gives text from only 196 of 4,473 files; DXF against MarkItDown
+(113.4 s to 284.4 s). No clear difference in time: Excel with macros against Xberg; DXF against Tika; DXF against Xberg.
+
+Their memory, MiB: the median file / the highest of the files from which every reader with a number got text (DOC 4,855,
+XLS 4,493, PPT 2,890, DWG 4,471, DXF 4,108). Too few: it read fewer than half of the files.
+
+| Reader | DOC | XLS | PPT | DWG | DXF |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DocTwill `load()` | 115 / 448 | **123** / **362** | **126** / 370 | 263 / 3,143 | 192 / 1,491 |
+| DocTwill `ingest()` | 119 / 459 | 133 / 695 | 132 / 375 | 313 / 4,242 | 236 / 1,634 |
+| Tika | 616 / 1,449 | 1,076 / 2,405 | 754 / 4,713 | too few | too few |
+| Xberg | **98** / **149** | 198 / 367 | 153 / **352** | takes none | 215 / **420** |
+| MarkItDown | takes none | 251 / 1,269 | takes none | takes none | **185** / 582 |
+| Docling † | 1,146 / 4,384 | 1,101 / 5,115 | 1,315 / 4,203 | takes none | takes none |
+
+The first document, for nearly every process the same PDF, from the start of the process to the end of the file, the
+median over the processes that read PDF:
+
+| Reader | First document, ms |
+| --- | ---: |
+| DocTwill `load()` | 68 |
+| DocTwill `ingest()` | 159 |
+| Tika | 1,116 |
+| Xberg | 234 |
+| MarkItDown | 2,133 |
+| Docling † | 12,063 |
+| PyMuPDF4LLM † | 1,901 |
