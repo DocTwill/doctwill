@@ -1428,19 +1428,19 @@ impl<'a> Columns<'a> {
                 places[b.strip] = 2;
             }
         }
-        // But a column can go on below the end of the white beside it. Only what stands across both columns ends it, or
-        // the last line of the page, as its number.
-        let mut counts = vec![0; strips.len()];
+        // But a column can go on below the end of the white beside it. Only what stands across both columns ends it. Lines
+        // that stand alone are no column: the title of the next text, or the number of the page.
+        let mut texts = vec![false; strips.len()];
         let mut crossed = vec![false; strips.len()];
         for (n, b) in blocks.iter().enumerate() {
-            counts[b.strip] += b.lines.len();
+            texts[b.strip] |= b.lines.len() > 1;
             crossed[b.strip] |= across.contains(&n);
         }
         let below = |s: &usize| places[*s] == 2;
         let bar = (0..strips.len()).filter(|s| below(s) && crossed[*s]);
         let bar = bar.map(|s| strips[s].0).fold(f32::MIN, f32::max);
         let on = |s: &usize| below(s) && !crossed[*s] && strips[*s].0 > bar;
-        let last = (0..strips.len()).filter(|s| on(s) && counts[*s] > 1);
+        let last = (0..strips.len()).filter(|s| on(s) && texts[*s]);
         let last = last.map(|s| strips[s].0).fold(f32::MAX, f32::min);
         let on: Vec<usize> = (0..strips.len())
             .filter(|s| on(s) && strips[*s].0 >= last)
