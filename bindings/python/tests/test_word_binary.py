@@ -55,10 +55,10 @@ def style_sheet(styles):
     return sheet
 
 
-def word_97(stories, fonts=(), wide=False, tables=(), data=b"", styles=(), marks=()):
+def word_97(stories, fonts=(), wide=False, tables=(), data=b"", styles=(), marks=(), objects=()):
     """`stories` holds the runs of each story, (text, properties), `tables` more of the table stream. `marks` gives
     every paragraph its style and its properties, for the `styles` of `style_sheet`. A font is a name, or a name and
-    the number of its character set, which is 2 for symbols."""
+    the number of its character set, which is 2 for symbols. `objects` are the streams of each embedded object."""
     runs = [run for at in range(BODY, HEADER_BOXES + 1, 4) for run in stories.get(at, [])]
     if len(stories) > 1:
         runs.append(("\r", b""))
@@ -100,7 +100,12 @@ def word_97(stories, fonts=(), wide=False, tables=(), data=b"", styles=(), marks
         table += record
     text = bytes(head) + body + bytes(page)
     streams = {"WordDocument": text, "0Table": bytes(table), "Data": data}
-    return compound_file({name: text.ljust(4096, b"\0") for name, text in streams.items() if text})
+    streams = {name: text.ljust(4096, b"\0") for name, text in streams.items() if text}
+    if objects:
+        streams["ObjectPool"] = {
+            f"_{i}": {name: bytes(4096) for name in names} for i, names in enumerate(objects)
+        }
+    return compound_file(streams)
 
 
 def officeart(kind, body, instance=0, version=15):
@@ -793,6 +798,29 @@ def test_deleted_text_leaves_a_word_97_file_without_notes(tmp_path):
     checked(path, ["SEEN 1", "SEEN 2"])
     path.write_bytes(boxed([("SEEN 1.\r", b"")], [("SEEN 2", b""), (" LEAK", DELETED)]))
     checked(path, ["SEEN 1", "SEEN 2"])
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_objects_inside_of_a_word_97_file_bring_no_text_that_nobody_wrote(tmp_path, wide):
+    # The page shows a picture of each object, and no line such as "Embedded OLE Object".
+    path = tmp_path / "objects.doc"
+    body = [("SEEN 1.\r", b""), ("SEEN 2.\r", b"")]
+    path.write_bytes(word_97({BODY: body}, wide=wide))
+    plain = doctwill.load(path)
+    assert plain.content.split("\n\n") == ["SEEN 1.", "SEEN 2."]
+    assert "embedded_packages_omitted" not in plain.metadata
+    (passages,) = doctwill.ingest(path)
+    kinds = ["Workbook", "WordDocument", "PowerPoint Document", "Equation Native", "Package", "\1CompObj"]
+    for objects in ([[kind] for kind in kinds], [["\1Ole", kinds[0]]] * 3):
+        path.write_bytes(word_97({BODY: body}, wide=wide, objects=objects))
+        doc = doctwill.load(path)
+        assert doc.content == plain.content
+        assert doc.metadata["embedded_packages_omitted"] is True
+        (result,) = doctwill.ingest(path)
+        assert [p["text"] for p in result.chunks] == [p["text"] for p in passages.chunks]
+    path.write_bytes(word_97({BODY: [("\r", b"")]}, wide=wide, objects=[["Workbook"]]))
+    empty = doctwill.load(path)
+    assert not empty.content.strip() and empty.metadata["embedded_packages_omitted"] is True
 
 
 def raised(points):

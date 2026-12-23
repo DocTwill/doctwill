@@ -294,7 +294,7 @@ When text is missing, inspect the warnings, status and any `hidden_content` coun
 
 `metadata["attachments"]` lists the names of the files embedded in a PDF, such as the data of an electronic invoice. Their content is not read.
 
-`metadata["embedded_packages_omitted"]` is `true` when a DOCX, ODT, ODP or ODS file holds other packages, such as a workbook or an OpenDocument chart. Their content is not read.
+`metadata["embedded_packages_omitted"]` is `true` when a DOCX, DOC, ODT, ODP or ODS file holds other packages, such as a workbook or an OpenDocument chart. Their content is not read.
 
 `metadata["hidden_content"]` counts what an Office, OpenDocument or PDF file or a web page hides and the text therefore leaves out, such as `{"sheets": 1, "rows": 12, "columns": 2, "cells": 3}`. It holds counts only and is absent when nothing is hidden. In Office, OpenDocument and PDF files the count itself adds no warning. An HTML or XHTML page, an HTML mail body or an HTML value in XML can report `Left out 3 hidden parts of the page that nothing on it shows.` In `convert()` this is a `DocumentWarning`. For a file with visible text and only that note, `convert_all()` gives `ok` on text outputs and `ingest()` can give `partial`. Hidden content counts include:
 
