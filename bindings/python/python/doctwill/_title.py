@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 
 from ._native import _plain_scripts, _typed_title
 
@@ -136,12 +137,22 @@ def shows(text, name):
     """Whether a text holds the title, also where a reader parted a wrapped title into a heading and the line
     below it, or into two headings of a path: its words in their order, whatever breaks or path marks stand
     between them."""
+    typed, flat, longest = _sought(name)
     # A passage has tags around raised figures, and its index text has them as people type them.
-    if (typed := _typed_title(name, True)) != name:
-        name, text = typed, _typed_title(text, True)
-    name = _flat(name)
-    # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text.
-    return max(name.split(" "), key=len) in text.casefold() and name in _flat(text)
+    if typed:
+        text = _typed_title(text, True)
+    # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text. Without the
+    # marks of paths most texts are ASCII, whose letters are lowered at once.
+    return longest in text.replace("›", " ").casefold() and flat in _flat(text)
+
+
+@lru_cache(maxsize=64)
+def _sought(name):
+    """What to look for in a passage that may show this title: whether to look at raised figures as people type them,
+    its words, and the longest of them. Each passage of a document asks for the same."""
+    typed = _typed_title(name, True)
+    flat = _flat(typed)
+    return typed != name, flat, max(flat.split(" "), key=len)
 
 
 def _flat(text):

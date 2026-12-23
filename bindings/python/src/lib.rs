@@ -1363,6 +1363,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     memory::keep();
     stream::register(m)?;
     m.add_function(wrap_pyfunction!(json_size::_fits_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(json_size::_json_left, m)?)?;
     m.add_function(wrap_pyfunction!(json_size::_json, m)?)?;
     m.add_function(wrap_pyfunction!(json_size::_json_within, m)?)?;
     m.add_function(wrap_pyfunction!(_video_sample, m)?)?;

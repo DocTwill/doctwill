@@ -52,7 +52,11 @@ def unsigned(text: str, headings) -> str:
     `# 3 of 4`, keeps it."""
     if not headings or "# " not in text:
         return text
-    return "\n".join(heading_text(line) if line in headings else line for line in text.split("\n"))
+    if "\n#" in text:
+        return "\n".join(heading_text(line) if line in headings else line for line in text.split("\n"))
+    # Most passages have one heading, and begin with it.
+    first = text.split("\n", 1)[0]
+    return heading_text(first) + text[len(first) :] if first in headings else text
 
 
 def signs(packet: dict) -> set[str]:

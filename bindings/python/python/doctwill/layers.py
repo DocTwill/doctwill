@@ -52,7 +52,7 @@ class LayeredRecord(TypedDict):
 class ChunkPacket(dict):
     """A doctwill.chunk.v1 dictionary. Its layers and search units are computed on demand."""
 
-    __slots__ = ("_headings", "_lettering", "_limit", "_tall", "_titled", "_units")
+    __slots__ = ("_headings", "_left", "_lettering", "_limit", "_tall", "_titled", "_units")
 
     def __init__(
         self,
@@ -75,6 +75,8 @@ class ChunkPacket(dict):
         self._units = units
         # Each line of a drawing's lettering and its index form, where the drawing writes in capitals.
         self._lettering = None
+        # While the packet is made: how many bytes of its budget its JSON leaves at least, where that is known.
+        self._left = None
 
     @property
     def layers(self) -> list[EmbeddingLayer]:

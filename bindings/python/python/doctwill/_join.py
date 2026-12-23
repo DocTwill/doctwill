@@ -182,11 +182,11 @@ def _titled(parts, lookup):
             and _announces(chunk.text[chunk.text.rfind("\n") + 1 :], count_tokens)
         ):
             texts = paragraphs(lookup, chunk, area, head)
-        if count := titles(texts):
+        if count := texts and titles(texts):
             if count < len(texts):
                 out.append((cut(chunk, head, texts[:-count]), area, head, False))
             chunk = cut(chunk, head, texts[-count:])
-        out.append((chunk, area, head, count > 0))
+        out.append((chunk, area, head, bool(count)))
     return out
 
 
@@ -225,9 +225,11 @@ def _head(lookup, chunk):
         parent = node.parent
     if not path:
         return None
-    whole, text = path_line(reversed(path)), heading_text(chunk.text)
-    head = next((x for x in (whole, *path) if text.startswith(x + "\n")), None)
-    return head and chunk.text[: len(chunk.text) - len(text) + len(head)]
+    text = heading_text(chunk.text)
+    for head in (path_line(reversed(path)), *path):
+        if text.startswith(head) and text[len(head) : len(head) + 1] == "\n":
+            return chunk.text[: len(chunk.text) - len(text) + len(head)]
+    return None
 
 
 def _last_names(text):
