@@ -280,6 +280,36 @@ def test_cards_are_read_row_by_row_and_each_of_them_whole(tmp_path, count, step,
     assert order([TITLE], *cards) in key(text), text
 
 
+@pytest.mark.parametrize(("count", "step", "pitch"), [(3, 100, 16), (4, 100, 16), (4, 130, 20)])
+def test_a_line_that_several_cards_have_stays_in_its_card(tmp_path, count, step, pitch):
+    """The cards were painted column by column and are read row by row. No line of one goes to another."""
+    names = [
+        "Bridge",
+        "Harbour",
+        "Road",
+        "Gate",
+        "Tower",
+        "Mill",
+        "School",
+        "Market",
+        "Garden",
+        "Well",
+        "Church",
+        "Inn",
+    ]
+    kinds, times = ["stone", "wood", "brick"], ["all year", "in summer", "in spring", "on Mondays"]
+    content, cards = t(60, 60, TITLE, 18), []
+    for n in range(3 * count):
+        kind, time = kinds[n * 5 % 3], times[n * 3 % 4]
+        cards.append([names[n], f"Made of: {kind}", f"Opening: {time}", f"Number: {301 + 17 * n}"])
+    for n in sorted(range(3 * count), key=lambda n: n % count):
+        for m, line in enumerate(cards[n]):
+            place = (60 + n % count * 492 / count, 130 + n // count * step + pitch * m)
+            content += t(*place, line, 9 if m else 11, b"F1" if m else b"F2")
+    text = doctwill.load(page(tmp_path / "a.pdf", content)).content
+    assert order([TITLE], *cards) in key(text), text
+
+
 @pytest.mark.parametrize("turns", [False, True], ids=["in-turn", "by-paragraph"])
 @pytest.mark.parametrize("gap", [12, 30])
 def test_a_law_in_two_languages_is_read_one_after_the_other(tmp_path, gap, turns):

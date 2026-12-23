@@ -68,6 +68,12 @@ pub fn several(row: &[Vec<Piece>]) -> bool {
     first > 1 && same && count > 2
 }
 
+/// Whether two numbers stand beside each other in a drawn cell, as those of several columns do.
+pub fn values_beside(cell: &[Piece]) -> bool {
+    let number = |line: &Piece| Shown::of(&line.text()) == Shown::Number;
+    (cell.windows(2)).any(|w| level(&w[0], &w[1]) && number(&w[0]) && number(&w[1]))
+}
+
 /// Whether a sign stands before the items of a list and is no value, as crosses and ticks can be.
 fn bullet(c: char) -> bool {
     "•▪●○■□◦‣·➢►▶❖".contains(c) || ('\u{e000}'..='\u{f8ff}').contains(&c)
@@ -112,6 +118,19 @@ fn goes_on(a: &Piece, b: &Piece, dashes: bool) -> bool {
     sign && right.contains(char::is_alphabetic)
         || gap < 1.3 && left.ends_with(cjk) && right.starts_with(cjk)
         || (a.bits.last().zip(b.bits.first())).and_then(|(a, b)| paint::goes_on(a, b)) == Some(true)
+}
+
+/// Whether a text is the label of the last of these rows alone: it stands on their line, and they are the
+/// only values below rows of names.
+fn heads_values(label: &Cell, rows: &[Row]) -> bool {
+    let number = |c: &&Cell| Shown::of(&cell_text(c)) == Shown::Number;
+    let numbers = |row: &Row| row.cells.iter().filter(number).count();
+    let Some((last, names)) = rows.split_last() else {
+        return false;
+    };
+    numbers(last) * 2 > last.cells.len()
+        && names.iter().all(|row| numbers(row) == 0)
+        && matches!(&label.lines[..], [line] if last.cells.iter().all(|c| level(line, &c.lines[0])))
 }
 
 /// Puts texts into a row from left to right.
@@ -256,8 +275,14 @@ impl<'a, 'b> Drawn<'a, 'b> {
         for (m, mut cell) in solid {
             let within = m.row - 1..m.row - 1 + m.rowspan;
             let rows = out.iter().map(|r| self.row(r.top()));
-            let first = rows.clone().position(|row| within.contains(&row))?;
+            let mut first = rows.clone().position(|row| within.contains(&row))?;
             cell.rows = rows.filter(|row| within.contains(row)).count();
+            // The first values can stand in one drawn row with the names above them. The drawn cell of
+            // their label goes up to the top then, and covers no row of names.
+            if cell.rows > m.rowspan && heads_values(&cell, &out[first..first + cell.rows]) {
+                first += cell.rows - 1;
+                cell.rows = 1;
+            }
             let cells = &mut out[first].cells;
             let at = cells.partition_point(|c| c.x0 < cell.x0);
             cells.insert(at, cell);

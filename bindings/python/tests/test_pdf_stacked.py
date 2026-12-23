@@ -4,7 +4,7 @@ from itertools import pairwise
 
 import pytest
 from test_pdf_crowded import BODY, NAMES, SIDES, STEP, WALLS, cells, draw, line, load
-from test_pdf_paint import rows
+from test_pdf_paint import canvas, rows
 
 
 @pytest.mark.parametrize("walls", [[130], WALLS])
@@ -146,6 +146,36 @@ def test_the_last_name_of_a_row_needs_no_rule_behind_it(tmp_path, sides):
     doc = load(draw(tmp_path / "names.pdf", lines, level, upright, before=caption))
     assert rows(doc.content)[1:] == [NAMES, *BODY]
     assert {(1, 2, 1, 2, "Strong"), (1, 4, 1, 2, "Weak")} <= cells(doc)
+
+
+def test_values_beside_each_other_in_a_drawn_cell_are_no_field(tmp_path):
+    # Upright rules stand behind the labels only, and a name over both of them shows the side of the table.
+    # Each drawn row has two printed ones, the second of them with dashes.
+    path = tmp_path / "chains.pdf"
+    page = canvas(path, (595, 842))
+    heights = [465, 436, 399, 362, 324]
+    for y in heights:
+        page.line(119, y, 508, y)
+    page.line(190, heights[0], 190, heights[-1])
+    page.line(159, heights[1], 159, heights[-1])
+    page.setFont("Helvetica", 8)
+    places = [196 + 39.5 * k for k in range(8)]
+    page.drawString(121, 446, "Alternative chains")
+    for k, x in enumerate(places):
+        page.drawString(x + 3, 446, f"Set {k + 1}")
+    body = [[f"1.{n}{k}375" for k in range(8)] for n in (4, 5, 6)]
+    for n, (y, values) in enumerate(zip([418, 381, 344], body, strict=True), 1):
+        page.drawString(144, y - 9, f"A{n}")
+        page.drawString(165, y, f"Lot{n}")
+        for x, value in zip(places, values, strict=True):
+            page.drawString(x, y, value)
+        page.drawString(165, y - 18, f"Cost{n}")
+        for x in places:
+            page.drawString(x + 11, y - 18, "-")
+    page.save()
+    found = [row[-9:] for row in rows(load(path).content)]
+    lots = [[f"Lot{n}", *values] for n, values in enumerate(body, 1)]
+    assert [row for row in found if row[0].startswith("Lot")] == lots
 
 
 def test_a_triple_rule_parts_no_table(tmp_path):
