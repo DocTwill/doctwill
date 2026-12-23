@@ -62,11 +62,6 @@ mod traced;
 const SAME: f32 = 0.04;
 /// A font size, in points on the page, that leaves dots instead of letters.
 const SMALLEST: f32 = 1.0;
-/// The longer side of the largest page that letters and papers have, in points.
-/// A plan is looked at in parts. One that is some times as long may have letters
-/// that are as many times smaller, but not below the second number.
-const PAGE: f32 = 1100.0;
-const ON_A_PLAN: f32 = 0.1;
 /// How many of the nine points of a glyph must show.
 const ENOUGH: u32 = 3;
 /// All points of a glyph.
@@ -147,10 +142,9 @@ impl PdfDocument {
             names: Rc::new(Names::new(Arc::new(resources), &sets)),
             outer: None,
         });
-        let read = |smallest: f32, traced: Option<Traced>| {
+        let read = |traced: Option<Traced>| {
             let mut walk = Walk::new(self, area, unit);
             walk.sets = Rc::clone(&sets);
-            walk.smallest = smallest;
             walk.traced = traced;
             walk.frames.push(Frame {
                 content: Arc::clone(&content),
@@ -161,16 +155,13 @@ impl PdfDocument {
             walk.annotate(&drawings);
             walk
         };
-        let mut walk = read(SMALLEST, None);
-        if walk.is_plan() {
-            walk = read((PAGE / walk.length()).max(ON_A_PLAN), None);
-        }
+        let walk = read(None);
         let layers = walk.runs.iter();
         let scanned = layers.map(|run| run.layer.then(|| walk.scanned(run)));
         let scanned: Vec<_> = scanned.collect();
         // Letters that no picture shows may be drawn as lines.
         let traced = match scanned.iter().flatten().any(|read| read.contains(&false)) {
-            true => read(walk.smallest, Some(Traced::new(&walk))).into_traced(),
+            true => read(Some(Traced::new(&walk))).into_traced(),
             false => None,
         };
         walk.finish(&scanned, traced.as_ref())
@@ -1273,8 +1264,6 @@ struct Walk<'d> {
     doc: &'d PdfDocument,
     page: Area,
     unit: f32,
-    /// The font size below which letters are dots.
-    smallest: f32,
     frames: Vec<Frame>,
     /// What the names in each form stand for, what they stand for in each
     /// object with resources, and the fonts of each object that lists fonts.
@@ -1296,6 +1285,8 @@ struct Walk<'d> {
     runs: Vec<Run>,
     known: usize,
     replaced: Vec<Replaced>,
+    /// Where the reading of a frame stopped. What follows is left out.
+    ends: Vec<(usize, usize)>,
     notes: Vec<Note>,
     /// What a shape as large as the page hid, as it was before, and the part of
     /// the page that pictures have covered since then.
@@ -1333,7 +1324,6 @@ impl<'d> Walk<'d> {
             doc,
             page,
             unit,
-            smallest: SMALLEST,
             frames: Vec::new(),
             scopes: HashMap::new(),
             names: HashMap::new(),
@@ -1347,6 +1337,7 @@ impl<'d> Walk<'d> {
             runs: Vec::new(),
             known: 0,
             replaced: Vec::new(),
+            ends: Vec::new(),
             notes: Vec::new(),
             sheet: Vec::new(),
             scan: Area::NONE,
@@ -1386,14 +1377,20 @@ impl<'d> Walk<'d> {
         let mut sequences: Vec<Sequence> = Vec::new();
         // Where the current path starts, and the rule by which it clips.
         let (mut path, mut clip) = (None, None);
+        let mut before: &[u8] = b"";
         while let Some((op, operands)) = scan.next() {
             let args = &data[operands.clone()];
             let bytes = operands.start..scan.at;
+            let same = std::mem::replace(&mut before, op) == b"q";
             match op {
                 b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
                     path.get_or_insert(operands.start);
                 }
-                b"q" => saved.save(&state),
+                b"q" if saved.is_full() => {
+                    self.ends.push((frame, operands.start));
+                    break;
+                }
+                b"q" => saved.save(&state, same),
                 b"Q" => state = saved.restore().unwrap_or(state),
                 b"cm" => {
                     if let Some([a, b, c, d, e, f]) = numbers(args) {
@@ -2023,31 +2020,7 @@ impl<'d> Walk<'d> {
         let high = em * (m.c * m.c + m.d * m.d).sqrt();
         let area = em * em * stretch * (m.a * m.d - m.b * m.c).abs();
         // Also where one of them is no number.
-        let least = self.smallest;
-        !(wide >= least && high >= least && area >= least * wide.max(high))
-    }
-
-    /// The longer side of the sheet, in points.
-    fn length(&self) -> f32 {
-        let Area([x0, y0, x1, y1]) = self.page;
-        (x1 - x0).max(y1 - y0) * self.unit
-    }
-
-    /// Whether the page is a plan: a sheet larger than a page to be read as a
-    /// whole, most of whose letters would be dots on such a page. They stand
-    /// apart, each text at what it names. A text that is hidden by its size
-    /// stands in one piece.
-    fn is_plan(&self) -> bool {
-        if self.length() <= PAGE {
-            return false;
-        }
-        let runs = self.runs.iter().filter(|run| !run.layer);
-        let (small, large): (Vec<_>, Vec<_>) = runs.partition(|run| self.too_small(run));
-        let letters = |runs: &[&Run]| runs.iter().map(|run| run.count).sum::<usize>();
-        let around = small.iter().map(|run| run.core);
-        let around = around.reduce(|all, core| all.join(&core));
-        let own: f32 = small.iter().map(|run| run.core.size()).sum();
-        letters(&small) > letters(&large) && around.is_some_and(|all| own < all.size() / 10.0)
+        !(wide >= SMALLEST && high >= SMALLEST && area >= SMALLEST * wide.max(high))
     }
 
     /// Whether text may have the colour of what lies under it.
@@ -2704,7 +2677,7 @@ impl<'d> Walk<'d> {
                 missing.fill(None);
             }
         }
-        if missing.iter().flatten().count() == 0 {
+        if missing.iter().flatten().count() == 0 && self.ends.is_empty() {
             return None;
         }
         let pairs = self.runs.iter().zip(&missing);
@@ -2718,6 +2691,9 @@ impl<'d> Walk<'d> {
                 cuts[run.frame].push((run.bytes.clone(), text));
             }
         }
+        for (frame, end) in &self.ends {
+            cuts[*frame].push((*end..self.frames[*frame].content.len(), Vec::new()));
+        }
         // A replacement text would still say what the glyphs did.
         for mark in &self.replaced {
             if missing[mark.runs.clone()].iter().any(Option::is_some) {
@@ -2730,7 +2706,10 @@ impl<'d> Walk<'d> {
                 cuts[mark.frame].push((mark.bytes.clone(), text));
             }
         }
-        let hidden = |note: &&Note| missing[note.runs.clone()].iter().any(Option::is_some);
+        let hidden = |note: &&Note| {
+            missing[note.runs.clone()].iter().any(Option::is_some)
+                || self.ends.iter().any(|end| note.frame == Some(end.0))
+        };
         let notes = Vec::from_iter(self.notes.iter().filter(hidden));
         let mut looks: HashMap<usize, ShownForm> = HashMap::new();
         let mut forms: Vec<Vec<ShownForm>> = Vec::new();
@@ -2778,7 +2757,9 @@ impl<'d> Walk<'d> {
                         forms: inner,
                         notes: notes.collect(),
                         withheld,
-                        unclear: !self.may(0) || traced.is_some_and(|traced| traced.unclear),
+                        unclear: !self.may(0)
+                            || !self.ends.is_empty()
+                            || traced.is_some_and(|traced| traced.unclear),
                     });
                 }
             };

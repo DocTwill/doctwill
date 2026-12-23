@@ -5203,7 +5203,7 @@ impl<'doc> TextExtractor<'doc> {
             self.inside_placed_pdf || memchr::memmem::find(content_stream, b"PlacedPDF").is_some();
         let lost = if self.has_emission_filter() || drawing {
             execute_with_drawings(content_stream, |op| {
-                if drawing && self.clip_points(&op) {
+                if self.state_stack.is_full() || drawing && self.clip_points(&op) {
                     return Ok(());
                 }
                 self.look_for_columns(&op, content_stream);
@@ -5211,6 +5211,9 @@ impl<'doc> TextExtractor<'doc> {
             })?
         } else {
             execute_with_recovery(content_stream, |op| {
+                if self.state_stack.is_full() {
+                    return Ok(());
+                }
                 self.look_for_columns(&op, content_stream);
                 self.execute_operator(op)
             })?
@@ -5219,9 +5222,10 @@ impl<'doc> TextExtractor<'doc> {
             if lost.operand {
                 document.note_incomplete_operands();
             }
-            if let (true, Some(crate::structure::McidScope::Page(page))) =
-                (lost.rest, self.mcid_scope_stack.first())
-            {
+            if let (true, Some(crate::structure::McidScope::Page(page))) = (
+                lost.rest || self.state_stack.is_full(),
+                self.mcid_scope_stack.first(),
+            ) {
                 document.note_unread_rest(*page as usize);
             }
         }
