@@ -152,7 +152,7 @@ pub mod workbook;
 mod xml_salvage;
 use doctwill_core::{Builder, Error, Format, Result, invalid};
 pub use route::Route;
-pub use services::{Answer, Recognizer, Services, Tesseract};
+pub use services::{Answer, PictureRequest, Recognizer, Services, Tesseract};
 pub use to_png::to_png;
 
 /// Reads a workbook that the shared reader does not know, or not well, by way of the package that it
