@@ -842,7 +842,9 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
     }
     let mut drops: Vec<usize> = vec![];
     let mut runs: Vec<Run> = vec![];
-    let mut brackets: Vec<(usize, bool)> = vec![];
+    // Brackets that are open: where each stands, whether it begins a line and whether it is one of the
+    // page. The others begin a link or a picture.
+    let mut brackets: Vec<(usize, bool, bool)> = vec![];
     // False once no code span or no link ends in the rest of the text.
     let (mut spans, mut links) = (true, true);
     // The marks that are open here, and whether one was at the start of the line. An item of a list
@@ -868,6 +870,10 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
             ']' if links && rest[1..].starts_with('(') => {
                 let length = rest.find(')').map(|end| end + 1);
                 links = length.is_some();
+                if links {
+                    // A bracket of the page that stays open inside of a link needs its backslash.
+                    while brackets.pop().is_some_and(|(_, _, typed)| typed) {}
+                }
                 length
             }
             _ => None,
@@ -916,6 +922,13 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
             at = end;
             continue;
         }
+        match sign {
+            '[' if !escaped => brackets.push((at, first, false)),
+            ']' if !escaped => {
+                brackets.pop_if(|(_, _, typed)| !*typed);
+            }
+            _ => {}
+        }
         if escaped {
             let after = &rest[2..];
             let next = after.chars().next();
@@ -923,17 +936,22 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
                 '\\' => next.is_none_or(|c| c == '\n' || c.is_ascii_punctuation()),
                 '&' => reference(after),
                 '[' => {
-                    brackets.push((at, first));
+                    brackets.push((at, first, true));
                     true
                 }
                 ']' => match brackets.pop() {
-                    Some((_, first))
+                    // It would end the link around it.
+                    Some(link @ (_, _, false)) => {
+                        brackets.push(link);
+                        true
+                    }
+                    Some((_, first, _))
                         if matches!(next, Some('(' | '[')) || first && next == Some(':') =>
                     {
                         true
                     }
                     opened => {
-                        drops.extend(opened.map(|(at, _)| at));
+                        drops.extend(opened.map(|(at, ..)| at));
                         false
                     }
                 },
@@ -973,7 +991,8 @@ pub(super) fn plain(text: &str) -> Cow<'_, str> {
         last = Some(sign);
         at += width.max(sign.len_utf8());
     }
-    drops.extend(brackets.into_iter().map(|(at, _)| at));
+    let open = brackets.into_iter().filter(|(_, _, typed)| *typed);
+    drops.extend(open.map(|(at, ..)| at));
     for sign in ['*', '_', '~', '`'] {
         let mut open = false;
         for run in runs.iter_mut().filter(|run| run.sign == sign) {
