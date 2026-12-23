@@ -462,6 +462,30 @@ pub(super) fn unlisted(common: &str) -> bool {
     names.any(|name| name.starts_with("\"\"") || name.starts_with("''"))
 }
 
+/// The outermost list around a paragraph
+pub(super) fn outermost(node: Element<'_>) -> Option<Element<'_>> {
+    let around = std::iter::successors(node.parent(), |node| node.parent());
+    let around =
+        around.take_while(|node| matches!(tag(*node), "list" | "list-item" | "list-header"));
+    around.filter(|node| tag(*node) == "list").last()
+}
+
+/// Whether a list has one entry with text, and no other list stands right beside it. Slides write each
+/// change of style as a list of its own.
+pub(super) fn is_alone<'a>(list: Element<'a>) -> bool {
+    let says = |node: &Element<'a>| {
+        let text = node.descendants().filter_map(|node| node.text());
+        tag(*node) == "list-item" && text.into_iter().any(|text| !text.trim().is_empty())
+    };
+    let is_list = |node: Option<Element<'a>>| node.is_some_and(|node| tag(node) == "list");
+    let elements = |next: fn(&Element<'a>) -> Option<Element<'a>>| {
+        std::iter::successors(next(&list), next).find(|node| node.is_element())
+    };
+    list.descendants().filter(says).nth(1).is_none()
+        && !is_list(elements(|node| node.prev_sibling()))
+        && !is_list(elements(|node| node.next_sibling()))
+}
+
 /// What a list or an entry holds, and where each part of it stands.
 pub(super) fn within<'a>(
     node: Element<'a>,
