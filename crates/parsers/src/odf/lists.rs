@@ -3,13 +3,12 @@
 //! A file says how deep an entry stands and what the label of each level looks like. The program
 //! that opens it counts the labels. They are counted here as LibreOffice does it (ODF 1.3 part 3,
 //! 5.3 and 19.880).
-use super::{Element, attr, tag};
+use super::{Element, Map, attr, tag};
 use crate::office::numbering;
 use memchr::memmem;
 use std::{
     borrow::Cow,
     cell::{OnceCell, RefCell},
-    collections::HashMap,
     rc::Rc,
 };
 
@@ -39,9 +38,9 @@ struct Counted<'a> {
     /// The lists in their order, with their styles and the names that the file gives them. Few
     /// lists go on with an earlier one, so they are sorted into the two below only for those.
     begun: Vec<(Option<&'a str>, Option<&'a str>, usize)>,
-    names: HashMap<&'a str, usize>,
+    names: Map<&'a str, usize>,
     /// The last list of each style
-    last: HashMap<Option<&'a str>, usize>,
+    last: Map<Option<&'a str>, usize>,
 }
 
 impl<'a> Counted<'a> {
@@ -56,13 +55,13 @@ impl<'a> Counted<'a> {
 /// The list styles, and how far each list has come.
 #[derive(Default)]
 pub(super) struct Lists<'a> {
-    kept: HashMap<&'a str, Element<'a>>,
+    kept: Map<&'a str, Element<'a>>,
     outline: Option<Rc<Style>>,
     /// The file with the shared styles, when nothing else in it is needed. The styles that a list
     /// names are read from it.
     common: &'a str,
-    named: OnceCell<HashMap<&'a str, &'a str>>,
-    styles: RefCell<HashMap<&'a str, Option<Rc<Style>>>>,
+    named: OnceCell<Map<&'a str, &'a str>>,
+    styles: RefCell<Map<&'a str, Option<Rc<Style>>>>,
     /// The style that was asked for last, with its name
     recent: RefCell<(&'a str, Option<Rc<Style>>)>,
     counted: RefCell<Counted<'a>>,
@@ -130,9 +129,9 @@ fn style(node: Element<'_>) -> Style {
 }
 
 /// The list styles of a file that was not read, by their names, as they are written there.
-fn named(common: &str) -> HashMap<&str, &str> {
+fn named(common: &str) -> Map<&str, &str> {
     const TAG: &str = ":list-style";
-    let (mut found, mut open, mut end) = (HashMap::new(), None, 0);
+    let (mut found, mut open, mut end) = (Map::default(), None, 0);
     for at in memmem::find_iter(common.as_bytes(), TAG) {
         let rest = &common[at + TAG.len()..];
         let before = &common.as_bytes()[end.max(at.saturating_sub(64))..at.max(end)];
@@ -269,6 +268,11 @@ impl<'a> Lists<'a> {
         if let Some(part) = outline {
             self.outline = excerpt(common, part).map(Rc::new);
         }
+    }
+
+    /// Count the lists of the document from the first one again.
+    pub fn restart(&self) {
+        self.counted.take();
     }
 
     fn style(&self, name: &'a str) -> Option<Rc<Style>> {

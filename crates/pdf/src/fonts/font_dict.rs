@@ -5107,6 +5107,23 @@ impl FontInfo {
         sign.map_or(text, String::from)
     }
 
+    /// Added by DocTwill: the sign of a formula that a glyph of a Type 1 font is by its
+    /// name, where the table of the file has a letter, a digit, a control code or a key of
+    /// a keyboard for it. No such glyph is one: the table was written from the number of
+    /// the glyph in its font, "6" for the stroke of "≠" and "P" for a sum.
+    fn sign_by_name(&self, code: u32, text: &str) -> Option<char> {
+        let Encoding::Custom(names) = &self.encoding else {
+            return None;
+        };
+        let sign = *names.get(&u8::try_from(code).ok()?)?;
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return None;
+        };
+        let type1 = matches!(self.subtype.as_str(), "Type1" | "MMType1");
+        (type1 && c != sign && is_formula_sign(sign) && !can_stand_for(c, sign)).then_some(sign)
+    }
+
     /// Uncached decode cascade behind [`Self::char_to_unicode`].
     pub(super) fn char_to_unicode_uncached(&self, code: u32, width: usize) -> Option<String> {
         // ISO 32000-1 §9.10.2 orders the evidence per character. A partial
@@ -5123,6 +5140,9 @@ impl FontInfo {
                 return None;
             }
             if let Some(text) = cmap.get_with_width(code, width) {
+                if let Some(sign) = self.sign_by_name(code, &text) {
+                    return Some(sign.to_string());
+                }
                 if !text.is_empty()
                     && text.chars().all(|c| {
                         matches!(c, '\u{fffd}'..='\u{ffff}') || c.is_control() && !c.is_whitespace()
@@ -5684,6 +5704,279 @@ static TEX_MATH_GLYPH_NAMES: phf::Map<&'static str, char> = phf::phf_map! {
     "natural" => '\u{266E}',          // MUSIC NATURAL SIGN
     "flat" => '\u{266D}',             // MUSIC FLAT SIGN
     "sharp" => '\u{266F}',            // MUSIC SHARP SIGN
+    // Signs, relations and arrows of the same fonts, and of those that keep
+    // their names (stmary, wasy, Fourier, TX and PX), as unicode-math has them.
+    "anticlockwise" => '\u{21BA}', // \circlearrowleft
+    "approxorequal" => '\u{224A}', // \approxeq
+    "archleftdown" => '\u{21B6}', // \curvearrowleft
+    "archrightdown" => '\u{21B7}', // \curvearrowright
+    "arrowbothv" => '\u{2195}', // \updownarrow
+    "arrowdblbothv" => '\u{21D5}', // \Updownarrow
+    "arrowleftbothalf" => '\u{21BD}', // \leftharpoondown
+    "arrowlefttophalf" => '\u{21BC}', // \leftharpoonup
+    "arrownortheast" => '\u{2197}', // \nearrow
+    "arrownorthwest" => '\u{2196}', // \nwarrow
+    "arrowparrleftright" => '\u{21C6}', // \leftrightarrows
+    "arrowparrrightleft" => '\u{21C4}', // \rightleftarrows
+    "arrowrightbothalf" => '\u{21C1}', // \rightharpoondown
+    "arrowrighttophalf" => '\u{21C0}', // \rightharpoonup
+    "arrowsoutheast" => '\u{2198}', // \searrow
+    "arrowsouthwest" => '\u{2199}', // \swarrow
+    "arrowtailleft" => '\u{21A2}', // \leftarrowtail
+    "arrowtailright" => '\u{21A3}', // \rightarrowtail
+    "arrowtripleleft" => '\u{21DA}', // \Lleftarrow
+    "arrowtripleright" => '\u{21DB}', // \Rrightarrow
+    "barshort" => '\u{2223}', // \shortmid
+    "beth" => '\u{2136}', // \beth
+    "between" => '\u{226C}', // \between
+    "bigtriangledown" => '\u{25BD}', // \bigtriangledown
+    "bot" => '\u{22A5}', // \bot
+    "Box" => '\u{25A1}', // \square
+    "boxdot" => '\u{22A1}', // \boxdot
+    "bracketdoubleleft" => '\u{27E6}', // \llbracket
+    "bracketdoubleright" => '\u{27E7}', // \rrbracket
+    "ceilingleft" => '\u{2308}', // \lceil
+    "ceilingright" => '\u{2309}', // \rceil
+    "check" => '\u{2713}', // \checkmark
+    "circleasterisk" => '\u{229B}', // \circledast
+    "circledivide" => '\u{2298}', // \oslash
+    "circledot" => '\u{2299}', // \odot
+    "circledotdisplay" => '\u{2A00}', // \bigodot
+    "circledottext" => '\u{2A00}', // \bigodot
+    "circleequal" => '\u{2257}', // \circeq
+    "circleminus" => '\u{2296}', // \ominus
+    "circleR" => '\u{00AE}', // \circledR
+    "circlering" => '\u{229A}', // \circledcirc
+    "circleS" => '\u{24C8}', // \circledS
+    "clockwise" => '\u{21BB}', // \circlearrowright
+    "colonequal" => '\u{2254}', // \coloneqq
+    "complement" => '\u{2201}', // \complement
+    "coproduct" => '\u{2A3F}', // \amalg
+    "curlyleft" => '\u{21AB}', // \looparrowleft
+    "curlyright" => '\u{21AC}', // \looparrowright
+    "curvearrowleft" => '\u{21B6}', // \curvearrowleft
+    "curvearrowright" => '\u{21B7}', // \curvearrowright
+    "daleth" => '\u{2138}', // \daleth
+    "dblarrowheadleft" => '\u{219E}', // \twoheadleftarrow
+    "dblarrowheadright" => '\u{21A0}', // \twoheadrightarrow
+    "dblbracketleft" => '\u{27E6}', // \llbracket
+    "dblbracketright" => '\u{27E7}', // \rrbracket
+    "defines" => '\u{225C}', // \triangleq
+    "Diamond" => '\u{25C7}', // \Diamond
+    "diamondmath" => '\u{22C4}', // \diamond
+    "diamondsolid" => '\u{29EB}', // \blacklozenge
+    "difference" => '\u{224F}', // \bumpeq
+    "Digamma" => '\u{03DC}', // \Digamma
+    "digamma" => '\u{03DD}', // \digamma
+    "dispiiint" => '\u{222D}', // \iiint
+    "dispiint" => '\u{222C}', // \iint
+    "dividemultiply" => '\u{22C7}', // \divideontimes
+    "doteq" => '\u{2250}', // \doteq
+    "dotplus" => '\u{2214}', // \dotplus
+    "downfall" => '\u{22CE}', // \curlyvee
+    "downslope" => '\u{2572}', // \diagdown
+    "emptysetstress" => '\u{2205}', // \emptyset
+    "epsiloninv" => '\u{03F6}', // \backepsilon
+    "equalcolon" => '\u{2255}', // \eqqcolon
+    "equaldotleftright" => '\u{2252}', // \fallingdotseq
+    "equaldotrightleft" => '\u{2253}', // \risingdotseq
+    "equalorfollows" => '\u{22DF}', // \curlyeqsucc
+    "equalorgreater" => '\u{2A96}', // \eqslantgtr
+    "equalorless" => '\u{2A95}', // \eqslantless
+    "equalorprecedes" => '\u{22DE}', // \curlyeqprec
+    "equalorsimilar" => '\u{2242}', // \eqsim
+    "equalsdots" => '\u{2251}', // \doteqdot
+    "equivasymptotic" => '\u{224D}', // \asymp
+    "Finv" => '\u{2132}', // \Finv
+    "floorleft" => '\u{230A}', // \lfloor
+    "floorright" => '\u{230B}', // \rfloor
+    "follownotdbleqv" => '\u{2ABA}', // \succnapprox
+    "follownotslnteql" => '\u{2AB6}', // \succneqq
+    "followornoteqvlnt" => '\u{22E9}', // \succnsim
+    "follows" => '\u{227B}', // \succ
+    "followsequal" => '\u{2AB0}', // \succeq
+    "followsorcurly" => '\u{227D}', // \succcurlyeq
+    "followsorsimilar" => '\u{227F}', // \succsim
+    "forces" => '\u{22A9}', // \Vdash
+    "forcesbar" => '\u{22AA}', // \Vvdash
+    "fork" => '\u{22D4}', // \pitchfork
+    "frown" => '\u{2322}', // \frown
+    "geomequivalent" => '\u{224E}', // \Bumpeq
+    "geqslant" => '\u{2A7E}', // \geqslant
+    "Gmir" => '\u{2141}', // \Game
+    "greaterdbleqlless" => '\u{2A8C}', // \gtreqqless
+    "greaterdot" => '\u{22D7}', // \gtrdot
+    "greaterlessequal" => '\u{22DB}', // \gtreqless
+    "greatermuch" => '\u{226B}', // \gg
+    "greaternotdblequal" => '\u{2A8A}', // \gnapprox
+    "greaternotequal" => '\u{2A88}', // \gneq
+    "greaterorapproxeql" => '\u{2A86}', // \gtrapprox
+    "greaterornotdbleql" => '\u{2269}', // \gneqq
+    "greaterornotequal" => '\u{2269}', // \gvertneqq
+    "greaterornotsimilar" => '\u{22E7}', // \gnsim
+    "harpoondownleft" => '\u{21C3}', // \downharpoonleft
+    "harpoondownright" => '\u{21C2}', // \downharpoonright
+    "harpoonleftdown" => '\u{21BD}', // \leftharpoondown
+    "harpoonleftup" => '\u{21BC}', // \leftharpoonup
+    "harpoonrightdown" => '\u{21C1}', // \rightharpoondown
+    "harpoonrightup" => '\u{21C0}', // \rightharpoonup
+    "harpoonupleft" => '\u{21BF}', // \upharpoonleft
+    "harpoonupright" => '\u{21BE}', // \upharpoonright
+    "hslash" => '\u{210F}', // \hslash
+    "hugetriangledown" => '\u{25BD}', // \bigtriangledown
+    "iiint" => '\u{222D}', // \iiint
+    "iint" => '\u{222C}', // \iint
+    "integerdivide" => '\u{2216}', // \smallsetminus
+    "integraldisplaydouble" => '\u{222C}', // \iint
+    "integraldisplaytriple" => '\u{222D}', // \iiint
+    "integraltextdouble" => '\u{222C}', // \iint
+    "integraltexttriple" => '\u{222D}', // \iiint
+    "intercal" => '\u{22BA}', // \intercal
+    "intersectiondbl" => '\u{22D2}', // \Cap
+    "intersectionsq" => '\u{2293}', // \sqcap
+    "intersectionsqdisplay" => '\u{2A05}', // \bigsqcap
+    "intersectionsqtext" => '\u{2A05}', // \bigsqcap
+    "kappa1" => '\u{03F0}', // \varkappa
+    "latticetop" => '\u{22A4}', // \top
+    "leadsto" => '\u{21DD}', // \rightsquigarrow
+    "leftleftarrows" => '\u{21C7}', // \leftleftarrows
+    "leqslant" => '\u{2A7D}', // \leqslant
+    "lessdbleqlgreater" => '\u{2A8B}', // \lesseqqgtr
+    "lessdot" => '\u{22D6}', // \lessdot
+    "lessequalgreater" => '\u{22DA}', // \lesseqgtr
+    "lessmuch" => '\u{226A}', // \ll
+    "lessnotdblequal" => '\u{2A89}', // \lnapprox
+    "lessnotequal" => '\u{2A87}', // \lneq
+    "lessorapproxeql" => '\u{2A85}', // \lessapprox
+    "lessornotdbleql" => '\u{2268}', // \lneqq
+    "lessornotequal" => '\u{2268}', // \lvertneqq
+    "lessornotsimilar" => '\u{22E6}', // \lnsim
+    "lhd" => '\u{22B2}', // \vartriangleleft
+    "llbracket" => '\u{27E6}', // \llbracket
+    "lscript" => '\u{2113}', // \ell
+    "maltesecross" => '\u{2720}', // \maltese
+    "measuredangle" => '\u{2221}', // \measuredangle
+    "multicloseleft" => '\u{22C9}', // \ltimes
+    "multicloseright" => '\u{22CA}', // \rtimes
+    "multimap" => '\u{22B8}', // \multimap
+    "multiopenleft" => '\u{22CB}', // \leftthreetimes
+    "multiopenright" => '\u{22CC}', // \rightthreetimes
+    "nand" => '\u{22BC}', // \barwedge
+    "nelement" => '\u{2209}', // \notin
+    "nequal" => '\u{2260}', // \neq
+    "neswline" => '\u{2571}', // \diagup
+    "nexists" => '\u{2204}', // \nexists
+    "notapproxequal" => '\u{2247}', // \ncong
+    "notarrowboth" => '\u{21AE}', // \nleftrightarrow
+    "notarrowleft" => '\u{219A}', // \nleftarrow
+    "notarrowright" => '\u{219B}', // \nrightarrow
+    "notbar" => '\u{2224}', // \nmid
+    "notdblarrowboth" => '\u{21CE}', // \nLeftrightarrow
+    "notdblarrowleft" => '\u{21CD}', // \nLeftarrow
+    "notdblarrowright" => '\u{21CF}', // \nRightarrow
+    "notexists" => '\u{2204}', // \nexists
+    "notfollows" => '\u{2281}', // \nsucc
+    "notfollowsoreql" => '\u{22E1}', // \nsucceq
+    "notforces" => '\u{22AE}', // \nVdash
+    "notforcesextra" => '\u{22AF}', // \nVDash
+    "notgreaterdblequal" => '\u{2271}', // \ngeqq
+    "notgreaterequal" => '\u{2271}', // \ngeq
+    "notgreaterorslnteql" => '\u{2271}', // \ngeqslant
+    "notlessdblequal" => '\u{2270}', // \nleqq
+    "notlessequal" => '\u{2270}', // \nleq
+    "notlessorslnteql" => '\u{2270}', // \nleqslant
+    "notprecedesoreql" => '\u{22E0}', // \npreceq
+    "notsatisfies" => '\u{22AD}', // \nvDash
+    "notshortbar" => '\u{2224}', // \nshortmid
+    "notshortparallel" => '\u{2226}', // \nshortparallel
+    "notsimequal" => '\u{2247}', // \ncong
+    "notsimilar" => '\u{2241}', // \nsim
+    "notsubseteql" => '\u{2288}', // \nsubseteq
+    "notsubsetordbleql" => '\u{2288}', // \nsubseteqq
+    "notsubsetoreql" => '\u{228A}', // \varsubsetneq
+    "notsuperseteql" => '\u{2289}', // \nsupseteq
+    "notsupersetordbleql" => '\u{2289}', // \nsupseteqq
+    "notsupersetoreql" => '\u{228B}', // \varsupsetneq
+    "nottriangeqlleft" => '\u{22EC}', // \ntrianglelefteq
+    "nottriangeqlright" => '\u{22ED}', // \ntrianglerighteq
+    "nottriangleleft" => '\u{22EA}', // \ntriangleleft
+    "nottriangleright" => '\u{22EB}', // \ntriangleright
+    "notturnstile" => '\u{22AC}', // \nvdash
+    "notvDash" => '\u{22AD}', // \nvDash
+    "nsimilar" => '\u{2241}', // \nsim
+    "nwseline" => '\u{2572}', // \diagdown
+    "Omegainv" => '\u{2127}', // \mho
+    "orunderscore" => '\u{22BB}', // \veebar
+    "parallelshort" => '\u{2225}', // \shortparallel
+    "perpcorrespond" => '\u{2A5E}', // \doublebarwedge
+    "planckover2pi" => '\u{210F}', // \hslash
+    "planckover2pi1" => '\u{210F}', // \hbar
+    "precedenotdbleqv" => '\u{2AB9}', // \precnapprox
+    "precedenotslnteql" => '\u{2AB5}', // \precneqq
+    "precedeornoteqvlnt" => '\u{22E8}', // \precnsim
+    "precedesequal" => '\u{2AAF}', // \preceq
+    "precedesorcurly" => '\u{227C}', // \preccurlyeq
+    "precedesorsimilar" => '\u{227E}', // \precsim
+    "primereverse" => '\u{2035}', // \backprime
+    "revasymptequal" => '\u{22CD}', // \backsimeq
+    "revsimilar" => '\u{223D}', // \backsim
+    "rhd" => '\u{22B3}', // \vartriangleright
+    "rightanglene" => '\u{231D}', // \urcorner
+    "rightanglenw" => '\u{231C}', // \ulcorner
+    "rightanglese" => '\u{231F}', // \lrcorner
+    "rightanglesw" => '\u{231E}', // \llcorner
+    "rightrightarrows" => '\u{21C9}', // \rightrightarrows
+    "ringinequal" => '\u{2256}', // \eqcirc
+    "rrbracket" => '\u{27E7}', // \rrbracket
+    "satisfies" => '\u{22A8}', // \vDash
+    "shiftleft" => '\u{21B0}', // \Lsh
+    "shiftright" => '\u{21B1}', // \Rsh
+    "simequal" => '\u{2245}', // \cong
+    "similarequal" => '\u{2243}', // \simeq
+    "smallsetminus" => '\u{2216}', // \smallsetminus
+    "smile" => '\u{2323}', // \smile
+    "sphericalangle" => '\u{2222}', // \sphericalangle
+    "sqsubset" => '\u{228F}', // \sqsubset
+    "sqsupset" => '\u{2290}', // \sqsupset
+    "squareimage" => '\u{228F}', // \sqsubset
+    "squareminus" => '\u{229F}', // \boxminus
+    "squaremultiply" => '\u{22A0}', // \boxtimes
+    "squareoriginal" => '\u{2290}', // \sqsupset
+    "squareplus" => '\u{229E}', // \boxplus
+    "squaresmallsolid" => '\u{25AA}', // \centerdot
+    "squiggleleftright" => '\u{21AD}', // \leftrightsquigarrow
+    "squiggleright" => '\u{21DD}', // \rightsquigarrow
+    "subsetdbl" => '\u{22D0}', // \Subset
+    "subsetdblequal" => '\u{2AC5}', // \subseteqq
+    "subsetneqq" => '\u{2ACB}', // \subsetneqq
+    "subsetnoteql" => '\u{228A}', // \subsetneq
+    "subsetsqequal" => '\u{2291}', // \sqsubseteq
+    "supersetdbl" => '\u{22D1}', // \Supset
+    "supersetdblequal" => '\u{2AC6}', // \supseteqq
+    "supersetnoteql" => '\u{228B}', // \supsetneq
+    "supersetsqequal" => '\u{2292}', // \sqsupseteq
+    "triangledownsld" => '\u{25BE}', // \blacktriangledown
+    "triangleinv" => '\u{25BD}', // \triangledown
+    "triangleleftequal" => '\u{22B4}', // \trianglelefteq
+    "triangleleftsld" => '\u{25C0}', // \blacktriangleleft
+    "trianglerightequal" => '\u{22B5}', // \trianglerighteq
+    "trianglerightsld" => '\u{25B6}', // \blacktriangleright
+    "trianglesolid" => '\u{25B4}', // \blacktriangle
+    "turnstileleft" => '\u{22A2}', // \vdash
+    "turnstileright" => '\u{22A3}', // \dashv
+    "uniondbl" => '\u{22D3}', // \Cup
+    "unionmulti" => '\u{228E}', // \uplus
+    "unionmultidisplay" => '\u{2A04}', // \biguplus
+    "unionmultitext" => '\u{2A04}', // \biguplus
+    "unionsq" => '\u{2294}', // \sqcup
+    "unionsqdisplay" => '\u{2A06}', // \bigsqcup
+    "unionsqtext" => '\u{2A06}', // \bigsqcup
+    "unlhd" => '\u{22B4}', // \trianglelefteq
+    "unrhd" => '\u{22B5}', // \trianglerighteq
+    "uprise" => '\u{22CF}', // \curlywedge
+    "upslope" => '\u{2571}', // \diagup
+    "vDash" => '\u{22A8}', // \vDash
+    "wreathproduct" => '\u{2240}', // \wr
 };
 
 /// Convert a Shift-JIS encoded byte sequence (1 or 2 bytes) to a Unicode character.
@@ -5773,6 +6066,49 @@ pub(super) fn program_name(
     }
 }
 
+/// Whether a character is a sign that only formulas have.
+fn is_formula_sign(c: char) -> bool {
+    matches!(
+        c,
+        '\u{338}' | '×' | '′'..='‴' | '‖' | '←'..='⋿' | '⌈'..='⌋' | '⌢' | '⌣' | '⟂'..='⧿' | '⨀'..='⫿'
+    )
+}
+
+/// Whether a file can mean this sign by the other character: another sign, or
+/// the letter or mark of a keyboard that looks like it.
+fn can_stand_for(c: char, sign: char) -> bool {
+    match c {
+        // The keys of a Mac, which has them at the numbers below 32.
+        '⇠'..='⇪' | '⌃' | '⌘' | '⌤'..='⌦' | '⌫' | '⎋' => false,
+        'Δ' => sign == '∆',
+        'Σ' => sign == '∑',
+        'Π' => sign == '∏',
+        'Ø' | 'ø' => sign == '∅',
+        'x' | 'X' => sign == '×',
+        'o' => sign == '∘',
+        'v' => sign == '∨',
+        '-' => sign == '−',
+        '*' => sign == '∗',
+        '|' => matches!(sign, '∣' | '‖' | '∥'),
+        '~' => sign == '∼',
+        '/' => sign == '∕',
+        '\\' => sign == '∖',
+        '<' => sign == '⟨',
+        '>' => sign == '⟩',
+        '.' => sign == '⋅',
+        '\'' => sign == '′',
+        '"' => sign == '″',
+        _ => {
+            let mark = matches!(c, '\u{300}'..='\u{36f}' | '\u{591}'..='\u{5bd}' | '\u{20d0}'..='\u{20ff}');
+            let unknown =
+                matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fff0}'..='\u{ffff}') || c >= '\u{f0000}';
+            !(c.is_ascii() || c.is_control() || c.is_whitespace() || c.is_alphanumeric())
+                && !mark
+                && !unknown
+        }
+    }
+}
+
 pub(crate) fn glyph_name_to_unicode_string(glyph_name: &str) -> Option<String> {
     // The TeX T1 (Cork) encoding distinguishes the uppercase SS ligature
     // from the lowercase sharp s, whose AGL name starts with a lowercase g.
@@ -5791,7 +6127,8 @@ pub(crate) fn glyph_name_to_unicode_string(glyph_name: &str) -> Option<String> {
             match stem {
                 "parenleft" | "parenright" | "bracketleft" | "bracketright" | "braceleft"
                 | "braceright" | "radical" | "slash" | "backslash" | "floorleft" | "floorright"
-                | "ceilingleft" | "ceilingright" | "angbracketleft" | "angbracketright" => {
+                | "ceilingleft" | "ceilingright" | "angbracketleft" | "angbracketright"
+                | "dblbracketleft" | "dblbracketright" => {
                     super::character_mapper::glyph_name_to_unicode(stem)
                         .or_else(|| TEX_MATH_GLYPH_NAMES.get(stem).map(char::to_string))
                 }
