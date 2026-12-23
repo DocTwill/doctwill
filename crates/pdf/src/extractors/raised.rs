@@ -278,6 +278,24 @@ fn slash(c: char) -> bool {
     matches!(c, '/' | '\u{2044}' | '\u{2215}')
 }
 
+/// Accents that are drawn by themselves, over the letter before or behind them.
+pub fn accent(c: char) -> bool {
+    matches!(
+        c,
+        'ˆ' | '^' | '˜' | '~' | '¯' | '‾' | '˙' | '¨' | 'ˇ' | '˘' | '´' | '`'
+    )
+}
+
+/// Whether `over` is an accent on the `letter`: the two of x̂.
+fn accented(letter: &Run, over: &Run) -> bool {
+    let mut signs = over.text.chars();
+    let one = signs.next().is_some_and(accent) && signs.next().is_none();
+    let middle = (over.left + over.right) * 0.5;
+    let reach = letter.size * BEHIND[1];
+    one && letter.text.ends_with(char::is_alphanumeric)
+        && between(middle, [letter.left, letter.right + reach])
+}
+
 /// A run of glyphs between two spaces, as the file draws it.
 struct Run<'a> {
     text: &'a str,
@@ -502,10 +520,11 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
         let line = &runs[row.clone()];
         let at = line.partition_point(|run| run.left < group.left);
         // The last run that begins before the group, and the first after it.
-        let sides = [
-            at.checked_sub(1).map(|i| (i, false)),
-            (at < line.len()).then_some((at, true)),
-        ];
+        let last = at.checked_sub(1).map(|i| match i.checked_sub(1) {
+            Some(letter) if accented(&line[letter], &line[i]) => (letter, false),
+            _ => (i, false),
+        });
+        let sides = [last, (at < line.len()).then_some((at, true))];
         // The space up to what follows on this line.
         let next = |em: f32| line.get(at).map(|next| (next.left - group.right) / em);
         // A stop has no mark before it.
@@ -934,6 +953,25 @@ mod tests {
         assert_eq!(shown(&down), [(false, "2".into(), "H[2]O".into())]);
         let before = page(&[("1", 7., 3.6, 0.), ("Department", 10., 0., 1.)]);
         assert_eq!(shown(&before), [(true, "1".into(), "[1]Department".into())]);
+    }
+
+    #[test]
+    fn an_index_belongs_to_the_letter_below_the_accent_before_it() {
+        // The accent begins behind its letter and ends beside the index.
+        let page = |over, gap| {
+            page(&[
+                ("as z", 10., 0., 0.),
+                (over, 10., 0., gap),
+                ("0", 7., -1.5, 0.),
+                (" = 1", 10., 0., 1.),
+            ])
+        };
+        let wanted = [(false, "0".to_owned(), "asz[0]1".to_owned())];
+        assert_eq!(shown(&page("˜", -4.5)), wanted);
+        assert_eq!(shown(&page("ˆ", -3.5)), wanted);
+        // A sign behind the letter is no accent, and one apart from it lies on nothing.
+        assert_eq!(shown(&page("(", -3.5)), []);
+        assert_eq!(shown(&page("˜", 4.)), []);
     }
 
     // The rows that have no other one close by are left out.

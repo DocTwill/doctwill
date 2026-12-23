@@ -13,7 +13,7 @@
 //! It takes no mark, but a space before it: 33 1/3 is no 331/3.
 use crate::pdf_stars::Stars;
 use doctwill_core::{Block, Document, Kind, Source, scripts};
-use doctwill_pdf::extractors::raised::{Script, Scripts, letters, plain, unseen};
+use doctwill_pdf::extractors::raised::{Script, Scripts, accent, letters, plain, unseen};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -31,9 +31,10 @@ const TELLING: usize = 5;
 /// Fewer still tell nothing.
 const LEAST: usize = 2;
 /// Bytes to search for the runs of one page, and what each place counts that is
-/// looked at there.
+/// looked at in the text and on the page.
 const MAX_WORK: usize = 1 << 26;
 const PLACE: usize = 1 << 12;
+const TWIN: usize = 1 << 9;
 /// Bytes on each side in which the edge of a paragraph is looked for, to count
 /// the stars of its Markdown.
 const MAX_LINE: usize = 4096;
@@ -308,10 +309,7 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
                                 work += page.text.len() * 2;
                                 one_of_several(content, found, page, all)
                             }
-                            Rule::Count => {
-                                work += page.text.len() * 2;
-                                words(content, found, page, all)
-                            }
+                            Rule::Count => words(content, found, page, all, &mut work),
                         };
                         if counts {
                             here.extend(place(content, found, run, own));
@@ -322,12 +320,17 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
                     }
                     // The page shows these letters only with this run at its height.
                     // A run of signs is seen in the text itself.
+                    let mut alike = 0;
                     let clear = run.at.is_empty()
                         || places(&page.text, wanted).all(|at| {
-                            work += PLACE;
+                            work += TWIN;
                             let counts = *rule != Rule::Cell || page.whole(at..at + wanted.len());
+                            alike += usize::from(counts);
                             !counts || twin(page, run, at + shift)
                         });
+                    // Of lines that are alike one can stand alone in the text and
+                    // the next one beside others.
+                    let some = clear && *rule == Rule::Cell && here.len() < alike;
                     // The end of one line and the beginning of the next can look
                     // alike.
                     let clear = clear
@@ -337,7 +340,7 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
                             marks.entry(mark.text.start).or_insert(mark);
                         }
                     }
-                    Some(clear)
+                    (!some).then_some(clear)
                 })
         };
         for group in windows(page, run) {
@@ -400,8 +403,15 @@ fn one_of_several(content: &str, found: &Letters, page: &Scripts, range: Range<u
 }
 
 /// Whether the words at both ends of these letters are whole. A word can also
-/// go on where a line of the page ends or begins.
-fn words(content: &str, found: &Letters, page: &Scripts, range: Range<usize>) -> bool {
+/// go on where a line of the page ends or begins: `work` counts how much of the
+/// page is read for that.
+fn words(
+    content: &str,
+    found: &Letters,
+    page: &Scripts,
+    range: Range<usize>,
+    work: &mut usize,
+) -> bool {
     const LONGEST: usize = 40;
     let edge = |at: usize| at == page.text.len() || page.parts.binary_search(&at).is_ok();
     let first = found.places[range.start];
@@ -416,8 +426,11 @@ fn words(content: &str, found: &Letters, page: &Scripts, range: Range<usize>) ->
         letters(&tail).collect::<String>(),
     );
     let ends = |at: usize| page.text[at..].starts_with('\n') || edge(at);
-    (head.is_empty() || places(&page.text, &head).any(|at| ends(at + head.len())))
-        && (tail.is_empty() || places(&page.text, &tail).any(edge))
+    let mut parted = |letters: &str, fits: &dyn Fn(usize) -> bool| {
+        *work += page.text.len() * usize::from(!letters.is_empty());
+        letters.is_empty() || places(&page.text, letters).any(fits)
+    };
+    parted(&head, &|at| ends(at + head.len())) && parted(&tail, &edge)
 }
 
 /// Whether a run is the first of its line and only signs stand before it: a
@@ -616,7 +629,11 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
             let next = content[text.end..].chars().filter(|c| !filler(*c));
             !rest.contains(alike) && next.map(same).take(rest.chars().count()).eq(rest.chars())
         };
-        let fits = after.strip_prefix(&between).is_some_and(behind)
+        // The accent on the letter before it can be a part of that letter here: ē.
+        let bare = |signs: &str| signs.trim_start_matches(accent).to_owned();
+        let follows = |before: &str, after: &str| after.strip_prefix(before).is_some_and(behind);
+        let fits = follows(&between, &after)
+            || follows(&bare(&between), &bare(&after))
             || opens(run) && between.ends_with(&after);
         // The line can end before the run, but not the paragraph.
         if !fits || ends > 1 {
@@ -873,6 +890,17 @@ mod tests {
     }
 
     #[test]
+    fn lines_that_are_alike_are_marked_alone_and_beside_others() {
+        let lines = ["x y^2^", "x y^2^|and more"];
+        let blocks = [(Kind::Text, "x y2"), (Kind::Text, "x y2 and more")];
+        let wanted = ["x y<sup>2</sup>", "x y<sup>2</sup> and more"];
+        assert_eq!(marked(&lines, &blocks), wanted);
+        // The page shows one of them on the line: nobody can tell which.
+        let lines = ["x y^2^", "x y2|and more"];
+        assert_eq!(marked(&lines, &blocks), ["x y2", "x y2 and more"]);
+    }
+
+    #[test]
     fn a_run_is_marked_where_its_letters_stand() {
         for (line, plain, wanted) in [
             (
@@ -889,6 +917,17 @@ mod tests {
                 "as in 5 cm^−1^ here",
                 "as in 5 cm-1 here",
                 "as in 5 cm<sup>-1</sup> here",
+            ),
+            // The accent is a sign of its own, or a part of its letter.
+            (
+                "the mean e¯~r~ of",
+                "the mean e¯r of",
+                "the mean e¯<sub>r</sub> of",
+            ),
+            (
+                "the mean e¯~r~ of",
+                "the mean ēr of",
+                "the mean ē<sub>r</sub> of",
             ),
             (
                 "the biomolecules.^147^ Their",
