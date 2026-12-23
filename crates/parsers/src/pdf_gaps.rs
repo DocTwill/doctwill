@@ -2,7 +2,7 @@
 //! page. Their rows look like those of a table, and are lines all the same.
 use super::{clean_key, contents, paint};
 use crate::pdf_sheet::Area;
-use doctwill_pdf::pipeline::converters::{depth, number};
+use doctwill_pdf::pipeline::converters::{brief, depth, number, written};
 use paint::{Bit, Cell, Piece, Row};
 use std::{
     cell::{Cell as Known, OnceCell},
@@ -74,6 +74,12 @@ impl<'a> Page<'a> {
     /// Whether rows were no contents only for want of a name.
     pub fn doubt(&self) -> bool {
         self.doubt.get()
+    }
+
+    /// Whether an upright line is as high as some rows of a table.
+    fn ruled(&self) -> bool {
+        let upright = |b: &Area| b.x1 - b.x0 < 3. && b.y1 - b.y0 > 36.;
+        *(self.ruled).get_or_init(|| self.boxes.iter().any(upright))
     }
 
     /// Whether what the page draws has an edge from top to bottom in half of a place, or was looked
@@ -345,6 +351,107 @@ pub(super) fn entries<'r, 'a>(
     let first = entries.first()?.rows.0.min(own.start);
     let last = entries.last()?.rows.1 + 1;
     Some((first..last.max(own.end), entries))
+}
+
+/// The lines of a table that is written with bars, if it is contents.
+pub(super) fn table(rows: &[Vec<String>], page: &Page) -> Option<Vec<String>> {
+    let slot = |(i, text): (usize, &String)| Slot {
+        text: text.replace('*', ""),
+        x0: i as f32,
+        x1: i as f32 + 0.5,
+        near: 0.25,
+        lines: 1,
+    };
+    let full = |(_, text): &(usize, &String)| !text.is_empty();
+    let slots: Vec<Vec<Slot>> = (rows.iter())
+        .map(|r| r.iter().enumerate().filter(full).map(slot).collect())
+        .filter(|r: &Vec<Slot>| !r.is_empty())
+        .collect();
+    let texts: Vec<Vec<&str>> = (rows.iter())
+        .map(|r| {
+            r.iter()
+                .map(String::as_str)
+                .filter(|t| !t.is_empty())
+                .collect()
+        })
+        .filter(|r: &Vec<&str>| !r.is_empty())
+        .collect();
+    let lists = lists(&slots, page, |_, _| page.ruled())?;
+    // The letters of a printed line without its leaders.
+    let length = |text: &str| {
+        let line = text.trim_end_matches(|c: char| !c.is_alphanumeric());
+        line.chars().count()
+    };
+    let title = |place: &Place| texts[place.row][place.title.clone()].join(" ");
+    let places: Vec<(&Place, String)> = lists.iter().flatten().map(|p| (p, title(p))).collect();
+    let longest = places.iter().map(|(_, title)| length(title)).max()?;
+    let small = |title: &str| {
+        let words = title.trim_start_matches(|c: char| !c.is_alphanumeric());
+        words.starts_with(char::is_lowercase)
+    };
+    // The number stands beside the first line of a title, where the lines below it go on.
+    let first = places.windows(2).any(|pair| {
+        let [(a, above), (b, below)] = pair else {
+            return false;
+        };
+        a.number.is_some() && b.number.is_none() && (small(below) || breaks_off(above, 2))
+    });
+    let value = |(place, _): &(&Place, String)| paged(texts[place.row][place.number?])?.1;
+    // The title and the number of a place. The edge of a column can run through the words before a
+    // number, which then stands between those of the entries around it.
+    let own = |at: usize| -> (String, Option<&str>) {
+        let (place, title) = &places[at];
+        let last = place.number.map(|i| texts[place.row][i]);
+        if place.head || last.is_some_and(|last| paged(last).is_some()) {
+            return (title.clone(), last);
+        }
+        let field = last.unwrap_or(texts[place.row][place.title.end - 1]);
+        let page = field.rsplit(' ').next().unwrap_or(field);
+        let found = paged(page).and_then(|(_, n)| n).is_some_and(|n| {
+            let before = places[..at].iter().rev().take(LOOKS).find_map(value);
+            let after = places[at + 1..].iter().take(LOOKS).find_map(value);
+            before.max(after).is_some()
+                && before.is_none_or(|v| v <= n)
+                && after.is_none_or(|v| n <= v)
+        });
+        let line = [title.as_str(), last.unwrap_or("")].join(" ");
+        match line.trim_end().strip_suffix(page).map(str::trim_end) {
+            Some(words) if found && letters(words) => (words.to_owned(), Some(page)),
+            _ => (title.clone(), last),
+        }
+    };
+    let owned: Vec<(String, Option<&str>)> = (0..places.len()).map(own).collect();
+    let mut out: Vec<(String, Option<&str>)> = Vec::new();
+    // The last line, if the next one can belong to its title.
+    let mut open: Option<&str> = None;
+    for ((place, _), (title, number)) in places.iter().zip(&owned) {
+        let number = *number;
+        let next = title.split_whitespace().next().unwrap_or("");
+        let on = open.is_some_and(|line| {
+            // The next word had no room behind it.
+            let full = !first && length(line) + 1 + length(next) > longest;
+            small(title) || breaks_off(line, if first { 2 } else { 3 }) || full
+        });
+        match out
+            .last_mut()
+            .filter(|(_, page)| on && (page.is_none() || number.is_none()))
+        {
+            Some((before, page)) => {
+                *before = format!("{before} {title}");
+                *page = page.or(number);
+            }
+            None => out.push((title.clone(), number)),
+        }
+        open = (!place.head && number.is_some() == first).then_some(title);
+    }
+    let line = |(title, page): (String, Option<&str>)| match page {
+        // Leaders can stand in the field of the title.
+        Some(page) => brief(&format!("{title} {page}"))
+            .filter(|line| written(line))
+            .unwrap_or_else(|| format!("{title}\t{page}")),
+        None => title,
+    };
+    Some(out.into_iter().map(line).collect())
 }
 
 /// A printed line of a title.
@@ -695,7 +802,7 @@ static PAGES: LazyLock<HashSet<&str>> = LazyLock::new(|| {
 
 #[cfg(test)]
 mod tests {
-    use super::{name, paged};
+    use super::{Page, name, paged, table};
 
     #[test]
     fn contents_have_a_name() {
@@ -725,6 +832,50 @@ mod tests {
         ] {
             assert!(!name(line), "{line}");
         }
+    }
+
+    /// The lines of a table below the name of contents.
+    fn written_out(rows: &[&[&str]]) -> Vec<String> {
+        let rows: Vec<Vec<String>> = (rows.iter())
+            .map(|row| row.iter().map(|&field| field.to_owned()).collect())
+            .collect();
+        table(&rows, &Page::new("Contents", &|| 40, &[])).unwrap()
+    }
+
+    #[test]
+    fn a_number_can_stand_in_the_field_of_a_title() {
+        let lines = written_out(&[
+            &["The Mill by the River", "", "3"],
+            &["The Flood", "of 1348 9", ""],
+            &["Repairs in the Winter", "", "9"],
+            &["The Second Wheel 12", "", ""],
+            &["The Oven", "", "21"],
+            &["The Barn", "", "23"],
+        ]);
+        let want = [
+            "The Mill by the River\t3",
+            "The Flood of 1348\t9",
+            "Repairs in the Winter\t9",
+            "The Second Wheel\t12",
+            "The Oven\t21",
+            "The Barn\t23",
+        ];
+        assert_eq!(lines, want);
+    }
+
+    #[test]
+    fn leaders_can_stand_in_the_field_of_a_title() {
+        let lines = written_out(&[
+            &["I/2 : The Mill by the River ........", "3"],
+            &["I/3 : **The Flood ...........**", "**9**"],
+            &["II/1 : Repairs in the Winter .......", "12"],
+        ]);
+        let want = [
+            "I/2 : The Mill by the River\t3",
+            "I/3 : **The Flood**\t**9**",
+            "II/1 : Repairs in the Winter\t12",
+        ];
+        assert_eq!(lines, want);
     }
 
     #[test]

@@ -4,6 +4,7 @@ import doctwill
 import pytest
 from reportlab.pdfgen.canvas import Canvas
 from test_pdf_contents import tagged
+from test_pdf_table_spans import tagged as tagged_table
 
 FONT, SIZE = "Times-Roman", 11
 LEFT, RIGHT, TOP, STEP = 72, 432, 740, 16
@@ -191,6 +192,23 @@ def test_a_long_title_can_reach_the_longest_number(tmp_path):
 def test_a_word_for_the_page_can_stand_above_the_numbers(tmp_path):
     doc = draw(tmp_path, rows(["Subject", *TITLES[:4]], ["Page", *PAGES]), "Contents")
     assert blocks(doc)[1:] == ["Subject\tPage", *lines(TITLES[:4], PAGES)]
+
+
+def test_a_tagged_table_of_contents_becomes_lines(tmp_path):
+    entries = [[("TD", 0, title, ""), ("TD", 5, str(page), "")] for title, page in zip(TITLES, PAGES)]
+    # The tags put the name behind the table.
+    name = [[(60, 740, "Contents", 16)]]
+    doc = doctwill.load(tagged_table(tmp_path / "a.pdf", [entries], attributes="", after=name))
+    assert not table(doc)
+    assert [b for b in blocks(doc) if "\t" in b] == lines(TITLES, PAGES)
+
+
+def test_a_tagged_table_of_amounts_stays_one(tmp_path):
+    amounts = [310, 85, 1204, 92, 47, 660, 15, 240, 38, 71]
+    entries = [[("TD", 0, title, ""), ("TD", 5, str(sum_), "")] for title, sum_ in zip(TITLES, amounts)]
+    name = [[(60, 740, "Costs of the Mill", 16)]]
+    doc = doctwill.load(tagged_table(tmp_path / "a.pdf", [entries], attributes="", after=name))
+    assert table(doc)
 
 
 def test_the_lines_of_a_title_can_begin_further_left_than_the_first(tmp_path):

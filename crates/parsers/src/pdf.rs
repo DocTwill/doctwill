@@ -456,7 +456,7 @@ fn page_text(
     out: &mut Builder,
     spans: &[TextSpan],
     (md, key): (&str, fn(&str) -> String),
-    (paint_rows, mut merged): (bool, merged::Tables),
+    (paint_rows, mut merged, known): (bool, merged::Tables, gaps::Page),
     (page, height): (usize, f32),
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
@@ -513,7 +513,15 @@ fn page_text(
             Kind::Text
         };
         let first = out.doc.blocks.len();
-        if kind != Kind::Table || !merged.draw(out, paragraph, page)? {
+        let contents = (kind == Kind::Table)
+            .then(|| gaps::table(&merged::fields(paragraph), &known))
+            .flatten();
+        if let Some(lines) = contents {
+            merged.pass(paragraph);
+            for line in lines {
+                out.block(&line, Kind::Text, Source::Page { page }, None)?;
+            }
+        } else if kind != Kind::Table || !merged.draw(out, paragraph, page)? {
             let titled = (kind == Kind::Table)
                 .then(|| titled::split(paragraph))
                 .flatten();
@@ -1775,11 +1783,14 @@ fn write<'p>(
                     let again = bare || tagged || ordered || columns.is_some();
                     let items = again.then(|| listed.mark(view)).flatten();
                     let text = (items.as_deref().unwrap_or(view), key);
+                    let pages = || pages;
+                    let drawn = sheet.as_ref().map_or(&[][..], Sheet::boxes);
+                    let known = gaps::Page::new(view, &pages, drawn);
                     page_text(
                         out,
                         &spans,
                         text,
-                        (ordered, merged),
+                        (ordered, merged, known),
                         (page, height),
                         &mut desk,
                         &mut boxes,

@@ -150,6 +150,13 @@ pub fn entry(text: &str) -> bool {
     page(text).is_some()
 }
 
+/// Whether a text is an entry as it is written out: a tab stands before the number of its page.
+pub fn written(text: &str) -> bool {
+    (text.rsplit_once('\t')).is_some_and(|(title, page)| {
+        title.contains(char::is_alphanumeric) && number(page).is_some()
+    })
+}
+
 /// Whether a text is no heading because of its leaders: it is an entry, or the end of one that has
 /// lost its title. A title can end with a row of points that leads to nothing.
 pub fn led(text: &str) -> bool {
