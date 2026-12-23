@@ -45,6 +45,7 @@ NOTE = f'<w:footnote w:id="2">{paragraph(run("SEEN ") + run("LEAK", WHITE))}</w:
         (paragraph(run("SEEN") + run(" LEAK one", WHITE) + run(" LEAK two", f"<w:b/>{WHITE}")), ""),
         (SEEN + paragraph(run("LEAK", WHITE)), ""),
         (SEEN + paragraph(run("LEAK", '<w:color w:val="FDFDFD"/>')), ""),
+        (SEEN + paragraph(run("LEAK", '<w:color w:val="FFFFFF" w:themeColor="background1"/>')), ""),
         (SEEN + paragraph(run("LEAK", '<w:rStyle w:val="Pale"/>')), ""),
         (SEEN + paragraph("LEAK", '<w:pStyle w:val="White"/>'), ""),
         (SEEN + paragraph(run("LEAK", WHITE), TITLE), ""),
@@ -142,6 +143,11 @@ def test_what_lies_before_or_beside_the_text_shows_no_white_letters(body):
         paragraph(run("SEEN", WHITE + "<w:outline/>"), fill("FFFFFF")),
         paragraph(run("SEEN", '<w:color w:val="F2F2F2"/>')),
         paragraph(run("SEEN", '<w:color w:val="auto"/>')),
+        # The colour of the theme goes before the number.
+        paragraph(run("SEEN", '<w:color w:val="FFFFFF" w:themeColor="text1"/>')),
+        paragraph(run("SEEN", '<w:color w:val="FFFFFF" w:themeColor="background1" w:themeShade="80"/>')),
+        paragraph(run("SEEN", '<w:color w:val="000000" w:themeColor="background1"/>'), fill("000000")),
+        table([cell('FFFFFF" w:themeFill="text1', PALE), paragraph("4")]),
     ],
 )
 def test_pale_letters_that_may_show_are_read(body):

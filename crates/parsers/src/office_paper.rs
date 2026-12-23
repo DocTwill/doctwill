@@ -300,6 +300,14 @@ impl Signs {
                     let kind = of("val=");
                     self.drawn |= run.is_some() && is_on(kind) && kind != Some("none");
                 }
+                "color" if run.is_some() => {
+                    let number = of("val=").filter(|number| number.len() == 6);
+                    let theme = of("themeColor=");
+                    self.drawn |= number
+                        .is_some_and(|number| !agree(number, theme, tag.contains("themeShade=")));
+                }
+                // The names of the theme's colours can stand for others.
+                "clrSchemeMapping" => self.drawn |= of("bg1=") != Some("light1"),
                 "highlight" => {
                     if let Some((lit, _)) = &mut run {
                         *lit = !matches!(of("val="), Some("white" | "none"));
@@ -309,16 +317,14 @@ impl Signs {
                 "shd" => {
                     let name = of("fill=").filter(|fill| *fill != "auto");
                     let fill = name.filter(|fill| fill.len() == 6);
-                    let white = fill.is_none_or(|fill| fill.eq_ignore_ascii_case("FFFFFF"));
                     let pattern = !matches!(of("val="), None | Some("clear" | "nil"));
                     let theme = of("themeFill=");
-                    let paper = matches!(theme, Some("background1" | "light1"))
-                        && !tag.contains("themeFillShade=");
-                    // The tree tells the number of a fill, but the colour of the theme goes before it. It
-                    // tells no pattern under a run.
-                    let unknown = name.is_some() && fill.is_none()
-                        || theme.is_some() && (fill.is_none() || white != paper);
-                    let filled = pattern || unknown || !white;
+                    // The tree tells a fill by its number alone, and no pattern under a run.
+                    let unknown = match fill {
+                        Some(fill) => !agree(fill, theme, tag.contains("themeFillShade=")),
+                        None => name.is_some() || theme.is_some(),
+                    };
+                    let filled = pattern || unknown || !fill.is_none_or(pale);
                     self.filled |= filled;
                     self.drawn |= unknown;
                     if let Some((_, shaded)) = &mut run {
@@ -347,10 +353,23 @@ impl Signs {
     }
 }
 
+/// Whether the number of a colour can be that of its colour of the theme, as far as the names tell. Word shows
+/// the colour of the theme, and the tree tells the number.
+fn agree(number: &str, theme: Option<&str>, shade: bool) -> bool {
+    theme.is_none_or(|name| pale(number) == (matches!(name, "background1" | "light1") && !shade))
+}
+
+/// Whether a number is that of white, or of a colour that looks like it.
+fn pale(number: &str) -> bool {
+    let near = |part: &[u8]| matches!(part, [b'F' | b'f', next] if *next >= b'5');
+    number.as_bytes().chunks(2).all(near)
+}
+
 /// The names of the tags that tell something, those of the older drawings last.
-const TELLING: [&str; 33] = [
+const TELLING: [&str; 35] = [
     "rPr",
     "pPr",
+    "color",
     "spacing",
     "shd",
     "highlight",
@@ -360,6 +379,7 @@ const TELLING: [&str; 33] = [
     "framePr",
     "tblpPr",
     "pgMar",
+    "clrSchemeMapping",
     "textOutline",
     "textFill",
     "glow",
@@ -416,6 +436,10 @@ mod tests {
             r#"<w:shd w:val="clear" w:color="auto" w:fill="FFFFFF" w:themeFill="background1"/>"#,
             r#"<w:shd w:val="pct20" w:color="auto" w:fill="E5E5E5"/><w:shd w:val="nil"/>"#,
             r#"<w:shd w:fill="D9D9D9" w:themeFill="background1" w:themeFillShade="D9"/>"#,
+            r#"<w:rPr><w:color w:val="ffffff" w:themeColor="background1"/></w:rPr>"#,
+            r#"<w:rPr><w:color w:val="BFBFBF" w:themeColor="background1" w:themeShade="BF"/></w:rPr>"#,
+            r#"<w:rPr><w:color w:val="1F3864" w:themeColor="text2"/><w:color w:val="auto"/></w:rPr>"#,
+            r#"<w:top w:val="single" w:color="FFFFFF" w:themeColor="text1"/><w:clrSchemeMapping w:bg1="light1"/>"#,
             r#"<w:rPr><w:outline w:val="false"/><w:shadow w:val="0"/></w:rPr>"#,
             r#"<w:rPr><w:highlight w:val="yellow"/></w:rPr><w:rPr><w:shd w:fill="E5E5E5"/></w:rPr>"#,
             r#"<w14:textOutline w14:w="0"> <w14:noFill/><w14:round/></w14:textOutline>"#,
@@ -456,6 +480,10 @@ mod tests {
             r#"<w:rPr><w:effect w:val="lights"/></w:rPr>"#,
             r#"<w:rPr><w:shd w:fill="black"/></w:rPr>"#,
             r#"<w:tcPr><w:shd w:val="clear" w:fill="FFFFFF" w:themeFill="text1"/></w:tcPr>"#,
+            r#"<w:rPr><w:color w:val="FFFFFF" w:themeColor="text1"/></w:rPr>"#,
+            r#"<w:rPr><w:color w:val="FDFDFD" w:themeColor="light1" w:themeShade="80"/></w:rPr>"#,
+            r#"<w:rPr><w:color w:themeColor="background1" w:val="000000"/></w:rPr>"#,
+            r#"<w:clrSchemeMapping w:bg1="dark1" w:t1="light1"/>"#,
             &format!("{frame}{fill}"),
             &format!("{low}{fill}"),
             &format!(r#"{fill}<w:spacing w:line="120" w:lineRule="auto"/>"#),
