@@ -611,7 +611,7 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &Texts) -> Vec<Edge> {
                 .count()
                 == 2
         {
-            let side = behind(texts, (inner * sign, outer), sign, (low, top));
+            let side = behind(texts.all(), (inner * sign, outer), sign, (low, top));
             sides.push(Edge {
                 axis: side * sign,
                 lo: low,
