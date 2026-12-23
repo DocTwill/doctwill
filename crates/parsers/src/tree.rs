@@ -24,9 +24,14 @@
 //! more than 1,000 times, so a part that it would refuse is never read here,
 //! nor passed on in a copy that stores it plainly.
 use doctwill_core::{Builder, Error, Result, invalid};
-use roxmltree::{Document, ParsingOptions};
 use std::io::{Read, Seek};
 use zip::{ZipArchive, read::ZipFile};
+
+mod nodes;
+mod read;
+
+pub(crate) use nodes::{Document, Node, NodeId, TextPos};
+pub(crate) use read::{Error as Fault, ParsingOptions};
 
 /// The nodes of one tree: ten times the largest of the development files.
 pub(crate) const MAX_NODES: u32 = 4_000_000;
@@ -77,7 +82,7 @@ pub(crate) fn parse(xml: &str) -> Result<Document<'_>> {
         ..ParsingOptions::default()
     };
     Document::parse_with_options(xml, options).map_err(|error| match error {
-        roxmltree::Error::NodesLimitReached => Error::Limit("xml_nodes", MAX_NODES as usize),
+        Fault::NodesLimitReached => Error::Limit("xml_nodes", MAX_NODES as usize),
         error => invalid(error),
     })
 }

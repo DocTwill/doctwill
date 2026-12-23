@@ -6,9 +6,9 @@
 //! it, so that nothing reads, extracts or describes them. Deleted and
 //! moved-away runs are left to the shared reader, which never reads them, and
 //! are not hidden content.
+use crate::tree::Node;
 use crate::{media_files::MEDIA, office::xml::Tags};
 use quick_xml::events::{BytesStart, Event};
-use roxmltree::Node;
 use std::{
     cell::OnceCell,
     collections::HashMap,
