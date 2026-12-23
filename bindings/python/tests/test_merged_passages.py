@@ -171,12 +171,29 @@ def test_a_label_that_begins_further_right_stays_there(tmp_path):
     path = html(tmp_path / "a.html", "!2*Item | !2025", *rows)
     (packet,) = passages(path)
     assert shown(packet["text"])[1] == [
-        "| Money in the bank | Money in the bank | 90 |",
+        "| Money in the bank | ← | 90 |",
         "|  | In euro | 60 |",
         "|  | In dollars | 30 |",
-        "| Goods | Goods | 40 |",
+        "| Goods | ← | 40 |",
         "|  | Rods | 40 |",
     ]
+
+
+def test_a_value_as_wide_as_its_name_stands_once(tmp_path):
+    """Two rows of a timetable have other borders, so that a name and the values below it cover two columns each. Only a
+    column with a name of its own says a value again."""
+    rows = ["2*North | 2*8:05 | 2*9:05", "2*Mill | 2*8:20 | 2*9:20", "Runs on | 3*weekdays | 2*Saturday"]
+    rows += ["Fare | 5*3 crowns"]
+    (packet,) = passages(html(tmp_path / "a.html", "!2*Quay | !2*Boat 1 | !2*Boat 2", *rows))
+    assert shown(packet["text"]) == (
+        "| Quay | Quay | Boat 1 | Boat 2 |",
+        [
+            "| North | ← | 8:05 | 9:05 |",
+            "| Mill | ← | 8:20 | 9:20 |",
+            "| Runs on | weekdays | weekdays | Saturday |",
+            "| Fare | 3 crowns | 3 crowns | 3 crowns |",
+        ],
+    )
 
 
 def test_a_form_on_a_fine_grid_says_each_text_once(tmp_path):
@@ -268,7 +285,7 @@ def test_the_columns_of_a_worksheet_are_its_own(tmp_path):
         f"<Table>{rows}</Table></Worksheet></Workbook>"
     )
     (packet,) = passages(path)
-    assert "| 4 | none | none | none | 6 |\n| open | open | open | 8 | 9 |" in packet["text"]
+    assert "| 4 | none | none | none | 6 |\n| open | ← | open | 8 | 9 |" in packet["text"]
 
 
 def test_a_long_text_over_several_columns_stands_once(tmp_path):
@@ -413,8 +430,7 @@ LONG += "the yard was closed for the holidays"
 
 @pytest.mark.parametrize("wide", [3, 6])
 def test_an_empty_cell_beside_a_merged_one_is_empty(tmp_path, wide):
-    """Two labels over three columns each stand in all of them. Over six they would take more room than the table, and
-    a sign says how far they reach."""
+    """Two labels below two names stand once, however many columns these have, and a sign says how far they reach."""
     rest, count = [""] * (wide - 1), 2 * wide
     lines = [
         ["Depot north", *rest, "Depot south", *rest],
@@ -427,9 +443,7 @@ def test_an_empty_cell_beside_a_merged_one_is_empty(tmp_path, wide):
     (packet,) = passages(word(tmp_path / "a.docx", lines, halves))
     names, body = shown(packet["text"])
     assert names == f"| {' | '.join(['Depot north'] * wide + ['Depot south'] * wide)} |"
-    berg, lund = (
-        [name] + ([name] if wide == 3 else ["←"]) * len(rest) for name in (lines[2][0], lines[2][wide])
-    )
+    berg, lund = ([name] + ["←"] * len(rest) for name in (lines[2][0], lines[2][wide]))
     assert body == [
         f"| {' | '.join(lines[1])} |",
         f"| {' | '.join(berg + lund)} |",
@@ -647,7 +661,7 @@ def test_borders_at_other_places_are_no_merged_cells(tmp_path):
     assert shown(packet["text"])[1] == [
         "| Slab | 1 | 2 | ←2 |",
         "| Rod | Rod | 3 | 4 |",
-        "| Pipe | 5 | ←5 | 6 |",
+        "| Pipe | 5 | ← | 6 |",
         "| Checked by Berg | ← | ← |",
         f"| Nail | {LONG} | ← | ← |",
         "| Bolt |  | 7 | 8 |",

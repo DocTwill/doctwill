@@ -656,6 +656,9 @@ struct Grid {
     spread: bool,
     /// In a table without names only headings do so.
     headings: Headings,
+    /// For each place whether it has another name than the one before. A text stands once in places with
+    /// the same name.
+    fresh: Vec<bool>,
     /// Whether a text that reaches down stands only in the first row of its cell and of a passage. So it
     /// is where the rows below would get more of such texts than the table has text.
     once: bool,
@@ -669,9 +672,15 @@ struct Grid {
 }
 
 impl Grid {
-    /// `head` is the number of rows up to the names, and `named` is true if anything names the columns.
-    /// `sheet` is true for a table of a worksheet.
-    fn read(table: &Table, texts: &[&str], head: usize, named: bool, sheet: bool) -> Self {
+    /// `head` is the number of rows up to the names, and `names` has one for each column, if anything
+    /// names them. `sheet` is true for a table of a worksheet.
+    fn read(
+        table: &Table,
+        texts: &[&str],
+        head: usize,
+        names: Option<&[String]>,
+        sheet: bool,
+    ) -> Self {
         let mut places: Vec<_> = (0..table.columns).collect();
         let once = Self::repeats(table, texts, head);
         if places.len() < 2 || !table.merges.iter().any(|merge| merge.colspan > 1) {
@@ -680,14 +689,15 @@ impl Grid {
                 places,
                 spread: false,
                 headings: Headings::default(),
+                fresh: Vec::new(),
                 once,
                 signs: !table.merges.is_empty(),
                 blank: "",
             };
         }
-        let headings = match named {
-            true => Headings::default(),
-            false => Headings::read(table, texts),
+        let headings = match names {
+            Some(_) => Headings::default(),
+            None => Headings::read(table, texts),
         };
         // Where texts begin, where values do, and where texts end.
         let mut begins = vec![[false; 2]; table.columns];
@@ -743,6 +753,10 @@ impl Grid {
                 named[c - 1] = named[c];
             }
         }
+        let name = |c: usize| names.and_then(|names| names.get(named[c]));
+        let begin = |&c: &usize| c == 0 || places[c] > places[c - 1];
+        let another = |c: usize| c == 0 || names.is_none() || name(c) != name(c - 1);
+        let fresh = (0..table.columns).filter(begin).map(another).collect();
         let at = |column: usize| places[column.clamp(1, table.columns) - 1];
         let whole = |merge: &Merge| {
             at(merge.column) == 0 && at(merge.column + merge.colspan.max(1) - 1) == place
@@ -753,6 +767,7 @@ impl Grid {
             named,
             spread: all <= own && !even,
             headings,
+            fresh,
             once,
             signs: !even,
             blank: if titled { "  |" } else { "" },
@@ -859,7 +874,8 @@ impl<'a> Filler<'a> {
         // The names can stand in a table further up, or on the page before.
         let other = style.names.filter(|_| head.is_empty());
         let named = !head.is_empty() || other.is_some() || table.header_table.is_some();
-        let grid = Grid::read(table, texts, head.end, named, sheet);
+        let names = named.then(|| other.unwrap_or(&table.headers));
+        let grid = Grid::read(table, texts, head.end, names, sheet);
         let mut sample = Sample {
             columns: vec![Column::default(); table.columns],
             keys: Vec::new(),
@@ -887,7 +903,8 @@ impl<'a> Filler<'a> {
                     false => cell.text.chars().count(),
                 };
                 if grid.spread && !cell.long && grid.headings.has(cell) {
-                    for c in (cell.column + 1..=cell.right).filter(|&c| grid.own(c)) {
+                    let again = |&c: &usize| grid.own(c) && grid.fresh[grid.places[c]];
+                    for c in (cell.column + 1..=cell.right).filter(again) {
                         sample.columns[c].chars += chars;
                     }
                 }
@@ -930,8 +947,7 @@ impl<'a> Filler<'a> {
         };
         let all = 0..table.columns;
         let mut groups = vec![all];
-        if !head.is_empty() || named && room.size >= LEAST {
-            let names = other.unwrap_or(&table.headers);
+        if let Some(names) = names.filter(|_| !head.is_empty() || room.size >= LEAST) {
             let names = (0..names.len()).map(|c| {
                 let of_place = filler.grid.named.get(c).copied();
                 let c = of_place.filter(|&c| c < names.len()).unwrap_or(c);
@@ -1505,6 +1521,10 @@ impl<'a> Filler<'a> {
             true => places[column],
             false => labels + places[column].saturating_sub(places[first]),
         };
+        let fresh = |at: usize| match at < labels {
+            true => self.grid.fresh[at],
+            false => self.grid.fresh[at - labels + places[first]],
+        };
         let mut out = String::new();
         let mut next = 0;
         let alone = cells.len() == 1;
@@ -1530,7 +1550,7 @@ impl<'a> Filler<'a> {
                 out.push_str("| ");
                 match below {
                     true => out.push(ABOVE),
-                    false if at > from && !again => out.push(SAME),
+                    false if at > from && !(again && fresh(at)) => out.push(SAME),
                     false => {
                         if amount && !(begins && at == from) {
                             out.push(SAME);

@@ -387,6 +387,43 @@ def test_a_label_keeps_a_row_of_a_form_with_merged_names(tmp_path):
     assert len(lines) == 7 and all("Font" in line for line in lines)
 
 
+def test_notes_beside_a_table_stay_in_their_rows(tmp_path):
+    """Right behind the last name a column can hold notes to the rows without a name of its own, or with one
+    in another look."""
+    words = ["salary", "pension", "loan", "taxes paid", "other costs"]
+
+    def lines(rows, last=4):
+        path = tmp_path / "a.xlsx"
+        with writer.Workbook(path) as wb:
+            page = wb.add_worksheet("Yard")
+            bold = wb.add_format({"bold": True})
+            for r, row in enumerate(rows):
+                for c, value in enumerate(row):
+                    if value is not None:
+                        page.write(r, c, value, bold if row[0] == "Goods" and c < last else None)
+        return [line for _, *lines in blocks(path) for line in lines]
+
+    names = ["Goods", "Unit", "Price", "Amount"]
+    plain = [[f"Goods {n}", "box", n + 20, n + 100] for n in range(9)]
+    first = "Goods 0 | box | 20 | 100 | salary"
+    rows = [names, *(row + [words[n % 5]] for n, row in enumerate(plain))]
+    assert lines(rows)[:2] == ["Goods | Unit | Price | Amount", first]
+    # Every second row has one.
+    assert lines([names, *(row + [words[n % 5]] * (n % 2 == 0) for n, row in enumerate(plain))])[1] == first
+    # A check number behind one of them changes nothing.
+    assert lines([names, rows[1] + [7], *rows[2:]])[1:3] == [f"{first} | 7", " | ".join(map(str, rows[2]))]
+    # The names go on in another look, over two columns.
+    more = [row + [f"Buyer {n}"] for n, row in enumerate(rows[1:])]
+    assert lines([[*names, "For", "Buyer"], *more])[:2] == [
+        f"{' | '.join(names)} | For | Buyer",
+        f"{first} | Buyer 0",
+    ]
+    # A list with its own heading above that line stands beside the table, and so do two columns without names.
+    apart = "Goods 0 | box | 20 | 100"
+    assert apart in lines([["Yard 1", None, None, None, "Paid in May"], *rows])
+    assert apart in lines([names, *more])
+
+
 def test_words_below_merged_headings_are_names(tmp_path):
     rows = [
         ["Crew", None, "Days off", None, None, None],
