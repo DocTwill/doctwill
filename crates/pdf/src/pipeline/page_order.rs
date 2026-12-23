@@ -341,7 +341,7 @@ pub(crate) fn build_context(
     // a /StructTreeRoot, and /MarkInfo /Suspects is not true. This accepts
     // PDF-1.4 catalog-only tagged files that the old `!marked` early-return
     // wrongly skipped, and rejects suspect trees.
-    let Some(tree) = doc.struct_tree_of_page(page_index, spans) else {
+    let Some(tree) = doc.struct_tree_of_page(page_index, spans, false) else {
         return ctx;
     };
 

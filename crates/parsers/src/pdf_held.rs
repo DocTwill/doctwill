@@ -94,16 +94,24 @@ pub enum Prepared {
 
 /// What the second reader is to do with a file. None when the library cannot
 /// load it, or is not to be given it: the main reader finds no table of
-/// objects in it, the file is encrypted ([retabled]), or the length of an
-/// object stream stands in an object stream, which ISO 32000-1 (7.5.7)
-/// forbids. The library would unpack one to read the length of another, and
-/// of itself without end.
+/// objects in it, the file is encrypted ([retabled]), or an object stream or
+/// the length of one stands in an object stream, which ISO 32000-1 (7.5.7)
+/// forbids. The library would unpack one to read the other, and itself
+/// without end.
 pub fn prepare(bytes: &[u8]) -> Option<Prepared> {
     prepare_within(bytes, MAX_HELD)
 }
 
 fn prepare_within(bytes: &[u8], budget: u64) -> Option<Prepared> {
     let (file, table) = retabled(bytes)?;
+    let container = |entry: &XrefEntry| match entry {
+        XrefEntry::Compressed { container, .. } => Some(*container),
+        _ => None,
+    };
+    let mut containers = table.values().filter_map(container);
+    if containers.any(|number| table.get(&number).and_then(container).is_some()) {
+        return None;
+    }
     if let Some(loaded) = at_once(&file, &table, budget.min(AT_ONCE)) {
         return Some(Prepared::Read(Box::new(loaded.ok()?)));
     }
@@ -975,6 +983,30 @@ mod tests {
         assert!(text(&file).contains("Rainfall by month"));
         // Nor is a file without a table of objects.
         assert_eq!(fits(b"%PDF-1.5\n1 0 obj\n<<>>\nendobj\n"), None);
+    }
+
+    #[test]
+    fn an_object_stream_that_stands_in_one_is_not_given_to_the_library() {
+        let data = packed(b"1000 0 (Rainfall)");
+        let keys = format!(
+            "<</Type/ObjStm/N 1/First 7/Filter/FlateDecode/Length {}>>",
+            data.len()
+        );
+        let own = [keys.as_bytes(), b"\nstream\n", &data, b"\nendstream"].concat();
+        let mut alone = page();
+        alone.push(own);
+        let known = alone.len() as u32;
+        assert_eq!(fits(&modern(&alone, &[(1000, known, 0)])), Some(true));
+        // In itself, or in one that stands in it. The page asks for the object, as the length of a
+        // stream does.
+        alone.push(b"<</Length 1000 0 R>>\nstream\n\nendstream".to_vec());
+        for more in [
+            vec![(known, known, 0)],
+            vec![(known, 1001, 0), (1001, known, 0)],
+        ] {
+            let packed = [vec![(1000, known, 0)], more].concat();
+            assert_eq!(fits(&modern(&alone, &packed)), None);
+        }
     }
 
     #[test]

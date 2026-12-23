@@ -3943,23 +3943,39 @@ impl PdfDocument {
     /// Modified by DocTwill: the same tree, if its tags tell the parts of the page that holds `spans`. One tag around
     /// all the text of a page, as some programs write it, tells neither its order nor where a paragraph ends. Such a
     /// page is read by its layout, unless the tag makes a heading, an item or a cell of it, or the page is drawn row
-    /// by row: what stands beside each other belongs together there, and could be taken for columns.
+    /// by row: what stands beside each other belongs together there, and could be taken for columns. Its rows are also
+    /// better than a layout that goes to and fro on the page. The spans are `ordered` if they already stand as the
+    /// layout reads them.
     pub(crate) fn struct_tree_of_page(
         &self,
         page_index: usize,
         spans: &[crate::layout::TextSpan],
+        ordered: bool,
     ) -> Option<Arc<crate::structure::StructTreeRoot>> {
+        use crate::pipeline::reading_order::{drawn_row_by_row, rows_are_nearer};
         let tree = self.struct_tree_trustworthy()?;
-        let content = self.structure_content(&tree).get(&(page_index as u32));
-        let mut marks = content.into_iter().flatten().filter(|c| c.mcid.is_some());
-        let alone = marks.next().filter(|_| marks.next().is_none());
-        let bare = alone.is_some_and(|only| {
-            only.heading_level.is_none()
-                && only.list_role.is_none()
-                && !only.in_table
-                && !only.preformatted
+        let page = page_index as u32;
+        let content = self.structure_content(&tree).get(&page);
+        let marks = || content.into_iter().flatten().filter(|c| c.mcid.is_some());
+        let is_plain = marks().all(|c| {
+            c.heading_level.is_none() && c.list_role.is_none() && !c.in_table && !c.preformatted
         });
-        (!bare || crate::pipeline::reading_order::drawn_row_by_row(spans)).then_some(tree)
+        let tells = match marks().take(2).count() {
+            _ if !is_plain => true,
+            0 => true,
+            1 => {
+                let (left, bottom, right, top) = self
+                    .get_page_media_box(page_index)
+                    .unwrap_or((0.0, 0.0, 612.0, 792.0));
+                let context = ReadingOrderContext::new()
+                    .with_page(page)
+                    .with_divided(&self.divided)
+                    .with_bbox(crate::geometry::Rect::from_points(left, bottom, right, top));
+                drawn_row_by_row(spans) || rows_are_nearer(spans, ordered, &context)
+            }
+            _ => true,
+        };
+        tells.then_some(tree)
     }
 
     /// The marked content of each page in the order of the structure tree.
@@ -5506,7 +5522,7 @@ impl PdfDocument {
         // hello_structure.pdf predate /MarkInfo but are still tagged, §14.7.1),
         // AND /MarkInfo /Suspects is not true. Suspect documents fall through to
         // the geometric `else` arm below, the spec-correct behaviour.
-        let cached_tree = self.struct_tree_of_page(page_index, &base_spans);
+        let cached_tree = self.struct_tree_of_page(page_index, &base_spans, false);
 
         let tables = if options.extract_tables {
             // text_fallback=false: extract_text preserves the pre-v0.3.47 behaviour
@@ -20377,7 +20393,8 @@ impl PdfDocument {
             // honours /MarkInfo /Suspects so markdown stays consistent with
             // extract_text / to_plain_text. (The /Table-element table path in
             // extract_page_tables intentionally keeps its own gate.)
-            let cached_tree = self.struct_tree_of_page(page_index, &spans);
+            let ordered = prose_reordered || sidebar_reordered;
+            let cached_tree = self.struct_tree_of_page(page_index, &spans, ordered);
 
             if let Some(ref struct_tree) = cached_tree {
                 // Build per-page traversal cache once, then O(1) lookup per page
