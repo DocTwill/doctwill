@@ -1,9 +1,11 @@
 //! Passwords that stand as values in a command in SQL or in a query in M: `WHERE pw='…'`. The value
 //! stays out, and the rest of the command stays.
-use crate::workflows::private;
+use crate::workflows::{mentions, password};
 use std::{borrow::Cow, ops::Range};
 
 const WITHHELD: &str = "[withheld]";
+/// The longest name of a password, in signs.
+const NAME: usize = 96;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -40,12 +42,28 @@ impl Part {
 }
 
 /// Whether the name of a field says that it holds a password. `KW` is a week in German.
-pub(super) fn secret(name: &str) -> bool {
+pub(crate) fn secret(name: &str) -> bool {
     let name = name.trim_start_matches(['@', '#', '$', ':']);
     let known = ["kw", "login"]
         .iter()
         .any(|word| name.eq_ignore_ascii_case(word));
-    !known && private(&name.replace([' ', '-'], "_"))
+    !known && password(&name.replace([' ', '-'], "_"), true)
+}
+
+/// The same for a column, a measure or a description, where `Pass` is how a test went, `Login` a
+/// user and `Clave` any code.
+fn kept(name: &str) -> bool {
+    password(&name.replace([' ', '-'], "_"), false)
+}
+
+/// Whether a text or a number is a password itself, by its name: `Kennwort` with `"x7Kq"`. The value
+/// of a query in M is a setting, that of a measure in DAX can be about a test.
+pub(crate) fn is_one(name: &str, code: &str, lang: &str) -> bool {
+    match code.trim_start().chars().next() {
+        Some('"') if lang == "m" => secret(name),
+        Some(c) => (c == '"' || c.is_ascii_digit()) && kept(name),
+        None => false,
+    }
 }
 
 fn kind(word: &str) -> Kind {
@@ -106,11 +124,45 @@ fn sets(text: &str) -> bool {
     ];
     let first = text.split_whitespace().next().unwrap_or_default();
     let command = VERBS.iter().any(|verb| verb.eq_ignore_ascii_case(first));
-    let password = |at: usize| {
-        let mut words = text[..at].rsplit(|c: char| !c.is_alphanumeric() && c != '_');
-        words.next().is_some_and(secret) && text[at + 1..].starts_with(char::is_alphanumeric)
-    };
-    !command && text.match_indices('=').any(|(at, _)| password(at))
+    let value = |at: usize| text[at + 1..].starts_with(char::is_alphanumeric);
+    let mut signs = text.match_indices('=');
+    !command && signs.any(|(at, _)| value(at) && ends_with(&text[..at], secret))
+}
+
+/// Whether the last word of a text is the name of a password, or its last three are: `mot de passe`.
+fn ends_with(text: &str, name: fn(&str) -> bool) -> bool {
+    let sign = |c: char| !c.is_alphanumeric() && c != '_';
+    // No name is longer, and nobody waits for a text that has a million signs.
+    let long = text.char_indices().rev().nth(NAME).map_or(0, |(at, _)| at);
+    let text = &text[long..];
+    let mut from = text.trim_end_matches(sign).len();
+    let end = from;
+    for word in [1, 2, 3] {
+        let start = text[..from].trim_end_matches(|c| !sign(c)).len();
+        if start == from {
+            return false;
+        }
+        if word != 2 && name(&text[start..end]) {
+            return true;
+        }
+        from = text[..start].trim_end().len();
+    }
+    false
+}
+
+/// Whether a text says what a password is: `Kennwort: x7Kq`. `PIN: postal code` does not.
+pub(crate) fn tells(text: &str) -> bool {
+    let mut signs = text.match_indices([':', '=', '：', '＝']);
+    signs.any(|(at, sign)| {
+        let (name, rest) = (text[..at].trim_end(), text[at + sign.len()..].trim_start());
+        let mut value = rest.chars().take(NAME).take_while(|c| !c.is_whitespace());
+        let last = name.rsplit(|c: char| !c.is_alphanumeric()).next();
+        let told = match last.is_some_and(|word| word.eq_ignore_ascii_case("pin")) {
+            true => value.any(|c| c.is_ascii_digit()),
+            false => value.any(char::is_alphanumeric),
+        };
+        told && ends_with(name, kept)
+    })
 }
 
 /// `code` with `[withheld]` in these places.
@@ -186,6 +238,54 @@ pub(crate) fn command(code: &str) -> Option<Cow<'_, str>> {
     Some(withheld(code, values(code)?))
 }
 
+/// A formula in DAX. Where it names a password, its texts and longer numbers stay out: a variable can
+/// hold what another part of the formula compares.
+pub(crate) fn formula(code: &str) -> Cow<'_, str> {
+    if !mentions(code) {
+        return code.into();
+    }
+    let (mut found, mut values) = (vec![], vec![]);
+    let (mut at, mut named) = (0, false);
+    while at < code.len() {
+        let rest = &code[at..];
+        let long = rest.starts_with("/*");
+        if long || rest.starts_with("//") || rest.starts_with("--") {
+            let end = match long {
+                true => rest[2..].find("*/").map(|n| n + 2),
+                false => rest.find(['\r', '\n']),
+            };
+            let end = at + end.unwrap_or(rest.len());
+            if tells(&code[at + 2..end]) {
+                found.push(at + 2..end);
+            }
+            at = (end + if long { 2 } else { 0 }).min(code.len());
+            continue;
+        }
+        let (end, kind) = token(code, at);
+        let word = &code[at..end];
+        if let Some(text) = word.strip_prefix('"') {
+            let text = text.strip_suffix('"').unwrap_or(text);
+            let place = at + 1..at + 1 + text.len();
+            // A new column has its name in quotes: `DATATABLE("PIN", STRING, {{"x7Kq"}})`
+            named = named || text.len() <= NAME && !text.contains(' ') && kept(text);
+            if tells(text) {
+                found.push(place);
+            } else if text.chars().nth(2).is_some() {
+                values.push(place);
+            }
+        } else if kind == Kind::Number && word.len() > 3 {
+            values.push(at..end);
+        } else if matches!(kind, Kind::Name | Kind::Text) {
+            named = named || kept(word.trim_matches(['\'', '[', ']']));
+        }
+        at = end;
+    }
+    if named {
+        found.append(&mut values);
+    }
+    withheld(code, found)
+}
+
 /// A query in M without the values of its passwords: `[pw = "…"]`, also in the commands in it.
 pub(crate) fn query(code: &str) -> Cow<'_, str> {
     let mut found = vec![];
@@ -239,7 +339,9 @@ pub(crate) fn query(code: &str) -> Cow<'_, str> {
         } else {
             match c {
                 '=' | '<' | '>' if rest.starts_with("=>") => held = false,
-                '=' | '<' | '>' => held = !name.is_empty() && secret(name),
+                '=' | '<' | '>' => {
+                    held = !name.is_empty() && (secret(name) || ends_with(&code[..at], secret));
+                }
                 ',' | ';' => (name, held) = ("", false),
                 // `Clave` is a password in Spanish, and also a key: `Clave = {"Fecha", "Hora"}`.
                 '{' if held => {
@@ -306,16 +408,106 @@ mod tests {
     }
 
     #[test]
+    fn a_formula_that_names_a_password_keeps_its_texts_to_itself() {
+        for (from, to) in [
+            (
+                "IF(SELECTEDVALUE(T[Kennwort]) = \"zebra\", 1, 0)",
+                "IF(SELECTEDVALUE(T[Kennwort]) = \"[withheld]\", 1, 0)",
+            ),
+            (
+                "VAR 비밀번호 = 90210 RETURN 1 // PIN: 4711\n+ 2",
+                "VAR 비밀번호 = [withheld] RETURN 1 //[withheld]\n+ 2",
+            ),
+            (
+                "'my pw'[a] IN {\"zeb\"\"ra\", \"ja\"} /* mot de passe : zebra */ + 1",
+                "'my pw'[a] IN {\"[withheld]\", \"ja\"} /*[withheld]*/ + 1",
+            ),
+            (
+                "\"PIN: \" & \"a\" & \"pw=zebra\"",
+                "\"PIN: \" & \"a\" & \"[withheld]\"",
+            ),
+            ("COUNTROWS(FILTER(T, T[pw", "COUNTROWS(FILTER(T, T[pw"),
+            (
+                "DATATABLE(\"PIN\", STRING, {{\"zebra\"}})",
+                "DATATABLE(\"[withheld]\", STRING, {{\"[withheld]\"}})",
+            ),
+        ] {
+            assert_eq!(formula(from), to);
+        }
+        for same in [
+            "T[Pinned] = \"zebra\" -- KW: 2026",
+            "IF(T[Pass_mark] < 5000, \"Below\", \"Fine\")",
+            "CALCULATE([Below pass], PHCLogin[Status] = \"Working\")",
+            "T[Total Sales Amount for Fiscal Year 2024] = \"zebra\"",
+            "RANKX(T, [a]) // a blank would pass \"<=75\", so test for it first",
+            "\"First Data FD10 PIN Pad\" & \"zebra\"",
+            "ADDCOLUMNS(T, \"@Sales\", [Sales], \"https://a.example/?q=\", [Client ID] = 4711)",
+        ] {
+            assert_eq!(formula(same), same);
+        }
+        for (name, code, lang) in [
+            ("dbPass", "\"x7Kq\"", "m"),
+            ("비밀번호", " 4711 meta [IsParameterQuery=true]", "m"),
+            ("Kennwort", "\"x7Kq\"", "dax"),
+            ("user pin", "4711", "dax"),
+        ] {
+            assert!(is_one(name, code, lang), "{name}");
+        }
+        for (name, code, lang) in [
+            ("Pass_mark", "50", "dax"),
+            ("Pass", "50", "m"),
+            ("Below pass", "\"Yes\"", "dax"),
+            ("Leistung KW", "1500", "dax"),
+            ("Total Sales Amount for Fiscal Year 2024", "12", "dax"),
+            ("Kennwort", "SUM(T[a])", "dax"),
+            ("Kennwort", "", "m"),
+        ] {
+            assert!(!is_one(name, code, lang), "{name}");
+        }
+        for text in [
+            "Kennwort: x7",
+            "数据库密码：x7",
+            "Dein PIN = 12",
+            "mot de passe : ça",
+            "PIN=560001",
+            "userPin: zebra",
+        ] {
+            assert!(tells(text), "{text}");
+        }
+        for text in [
+            "Kennwort:",
+            "Status: x7",
+            "KW: 12",
+            "Login: maria",
+            "PIN: postal code",
+            "Would pass: 1200",
+            "Ein Kennwort",
+            "",
+        ] {
+            assert!(!tells(text), "{text}");
+        }
+    }
+
+    #[test]
     fn many_brackets_take_no_longer_than_their_number() {
-        for start in ["let a = ", "let pw = ", "let pw = {\"zebra\"}, a = "] {
-            let long = start.to_owned() + &"{".repeat(400_000);
+        for (start, more, count) in [
+            ("let a = ", "{", 400_000),
+            ("let pw = ", "{", 400_000),
+            ("let pw = {\"zebra\"}, a = ", "{", 400_000),
+            ("let a = ", "a=", 40_000),
+            ("let a = \"", "={a", 40_000),
+            ("let a = ", "[a]=", 40_000),
+        ] {
+            let long = start.to_owned() + &more.repeat(count);
             // On a busy machine one slow reading says nothing.
             let quick = |_| {
                 let start = std::time::Instant::now();
                 query(&long);
-                start.elapsed().as_millis() < 1000
+                formula(&long);
+                tells(&long);
+                start.elapsed().as_millis() < 5000
             };
-            assert!((0..5).any(quick), "{start}");
+            assert!((0..5).any(quick), "{start}{more}");
         }
     }
 
@@ -325,6 +517,14 @@ mod tests {
             (
                 r#"Table.SelectRows(a, each [pw] = "zebra" and [State] = "open") // pw"#,
                 r#"Table.SelectRows(a, each [pw] = "[withheld]" and [State] = "open") // pw"#,
+            ),
+            (
+                r#"Table.SelectRows(a, each [mot de passe] <> "zebra" and [b] = "c")"#,
+                r#"Table.SelectRows(a, each [mot de passe] <> "[withheld]" and [b] = "c")"#,
+            ),
+            (
+                r#"Odbc.DataSource("dsn=a;mot de passe=zebra")"#,
+                r#"Odbc.DataSource("[withheld]")"#,
             ),
             (
                 r#"f("a", [#"App PIN" = "zebra", b = "c", pin = 1234, pw = {"zebra"}])"#,

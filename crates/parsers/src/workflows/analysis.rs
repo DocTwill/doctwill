@@ -1048,6 +1048,8 @@ struct State {
     /// Orders to sort by, under the name of their sheet or table, and the one that a `With` names.
     sorts: HashMap<String, looks::Ordering>,
     sorts_with: Vec<Option<String>>,
+    /// Variables that grow by one entry after the other. Only the first pass collects them.
+    lists: HashSet<String>,
     /// The words of this statement tell what it reads and calls.
     quiet: bool,
     tally: HashMap<String, Tally>,
@@ -1962,12 +1964,25 @@ impl Line<'_> {
                 // `cfg("gmailPw") = "…"` and `Save "App", "userPin", "…"`
                 let name = word.raw.trim_matches('"');
                 let between = |t: &&lex::Token| {
-                    let field = matches!(&*t.key, "value" | "value2" | "text" | "caption");
-                    field || matches!(&*t.key, ")" | "." | "=" | "<>" | ",")
+                    let fields = ["value", "value2", "text", "caption", "refersto"];
+                    fields.contains(&&*t.key)
+                        || matches!(&*t.key, ")" | "." | "=" | "<>" | "," | ":=")
                 };
                 let at = i + 1 + t[i + 1..].iter().take_while(between).count();
                 if t.key(at) == "string literal" && identifier(name) && values::entry(name) {
                     self.keeps(&t[at..=at]);
+                }
+                // `MsgBox "Your PIN is " & code`. A name such as `i` counts something.
+                let code = &t[(i + 2).min(t.len())..];
+                if matches!(t.key(i + 1), "&" | "+")
+                    && identifier(code.raw(0))
+                    && code.raw(0).len() > 2
+                    && !code.key(0).starts_with("vb")
+                    && !matches!(code.key(1), "." | "(")
+                    && !self.state.lists.contains(code.key(0))
+                    && values::leads(name)
+                {
+                    self.keeps(&code[..1]);
                 }
             }
             if !identifier(word.raw) {
@@ -1975,6 +1990,10 @@ impl Line<'_> {
             }
             let (key, rest) = (word.key.as_ref(), &t[i + 1..]);
             if matches!(rest.key(0), ":=" | "=") {
+                // `failed = failed & ", " & sheet.Name`
+                if rest.key(2) == "&" && rest.key(1) == key {
+                    self.state.lists.insert(key.to_owned());
+                }
                 let value = rest[1..].first_arg();
                 // `password = k` and `If password = k Then`, but not what is counted or cut there.
                 let end = value.position("then").unwrap_or(value.len());
@@ -2003,8 +2022,14 @@ impl Line<'_> {
             }
             let question =
                 |word: &lex::Token| word.key == "string literal" && values::asks(word.raw);
-            if key == "inputbox" && t.key(1) == "=" && args.iter().any(question) {
-                self.state.places.values.secrets.insert(t.key(0).to_owned());
+            if key == "inputbox" && args.iter().any(question) {
+                if t.key(1) == "=" {
+                    self.state.places.values.secrets.insert(t.key(0).to_owned());
+                }
+                let default = args.arg("default", 2);
+                if default.len() == 1 {
+                    self.keeps(default);
+                }
             }
         }
         // `name = Trim(TextBox1.Text)`
