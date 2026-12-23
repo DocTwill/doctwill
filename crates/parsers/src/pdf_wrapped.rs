@@ -55,6 +55,8 @@ const GUTTER: f32 = 0.75;
 const APART: f32 = 0.5;
 /// The next line of a piece stands below it within this many times its size.
 const NEXT: f32 = 3.;
+/// Runs of which one is more than so many times as large as the other are no line.
+const LARGE: f32 = 1.5;
 /// Lines of a page that are looked at. A page with more keeps its hyphens.
 const MAX_ROWS: usize = 5_000;
 /// Pieces after a piece of a line among which the next line below it is
@@ -264,36 +266,59 @@ fn edges(s: &TextSpan) -> (f32, f32) {
     (x0 + width(0..before), x1 - width(all - after..all))
 }
 
+/// The pieces of a row, from the top. A title in the next column draws the lines beside it
+/// into one row, where their runs stand over each other.
 fn pieces(row: &Row) -> Vec<Piece> {
+    let over = |pair: &[&TextSpan]| pair[1].bbox.x < pair[0].bbox.right() - 0.5 * pair[1].font_size;
+    if !row.spans.windows(2).any(over) {
+        return pieces_of(&row.spans, row.y, row.size);
+    }
+    let mut runs = row.spans.clone();
+    runs.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+    let same = |a: &&TextSpan, b: &&TextSpan| {
+        let small = a.font_size.min(b.font_size);
+        a.font_size.max(b.font_size) <= LARGE * small && a.bbox.y - b.bbox.y <= 0.5 * small
+    };
+    let lines = runs.chunk_by_mut(same).flat_map(|line| {
+        line.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        let main = line.iter().max_by_key(|s| s.text.len());
+        let (y, size) = main.map_or((row.y, row.size), |s| (s.bbox.y, s.font_size));
+        pieces_of(line, y, size)
+    });
+    lines.collect()
+}
+
+/// The pieces of a line of this height and size.
+fn pieces_of(line: &[&TextSpan], y: f32, size: f32) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     // The pieces of a stretch all reach from its first run to its last one.
     let (mut stretch, mut end) = (0, f32::NEG_INFINITY);
     let whole = |stretch: &mut [Piece], end| stretch.iter_mut().for_each(|piece| piece.x1 = end);
     let (mut edge, mut ink, mut blank) = (f32::NEG_INFINITY, f32::NEG_INFINITY, false);
-    for s in &row.spans {
+    for s in line {
         let gap = s.bbox.x - edge;
         let (from, to) = edges(s);
         edge = s.bbox.x + s.bbox.width;
-        let far = out.is_empty() || gap > GUTTER * row.size;
+        let far = out.is_empty() || gap > GUTTER * size;
         if far {
             whole(&mut out[stretch..], end);
             (stretch, end) = (out.len(), edge);
         }
         end = end.max(edge);
-        if far || from - ink > APART * row.size {
+        if far || from - ink > APART * size {
             out.push(Piece {
                 text: String::new(),
                 x0: out[stretch..].first().map_or(s.bbox.x, |p| p.x0),
                 x1: edge,
-                y: row.y,
-                size: row.size,
+                y,
+                size,
             });
         }
         ink = to;
         let Some(piece) = out.last_mut() else {
             continue;
         };
-        let spaced = blank || gap > 0.15 * row.size || s.text.starts_with(char::is_whitespace);
+        let spaced = blank || gap > 0.15 * size || s.text.starts_with(char::is_whitespace);
         if !piece.text.is_empty() && spaced {
             piece.text.push(' ');
         }
@@ -610,8 +635,9 @@ impl Wrapped {
         if rows.len() > MAX_ROWS {
             return;
         }
-        // From the top of the page, as the rows stand.
-        let pieces: Vec<Piece> = rows.iter().flat_map(pieces).collect();
+        // From the top of the page. The lower lines of one row can stand below the next one.
+        let mut pieces: Vec<Piece> = rows.iter().flat_map(pieces).collect();
+        pieces.sort_by(|a, b| b.y.total_cmp(&a.y));
         for p in &pieces {
             let words = words(&p.text);
             self.words += words;
@@ -1311,6 +1337,25 @@ mod tests {
         assert_eq!(
             read(&lines, 2, &text),
             text.replace("every school-wide", "every schoolwide")
+        );
+    }
+
+    #[test]
+    fn lines_beside_a_title_in_the_next_column_are_lines() {
+        // The title has more letters than each of them, and they stand in one row with it.
+        let mut title = run(320., 676., "The slow decay of solids in water and in air");
+        (title.font_size, title.bbox.height) = (34., 34.);
+        let lines = [
+            "One vessel and its decompo-",
+            "sition gases and the propor-",
+            "tion of each",
+        ];
+        let mut spans = page(&lines, 1);
+        spans.push(title);
+        let text = "One vessel and its decompo-sition gases and the propor-tion of each";
+        assert_eq!(
+            joined(&spans, text),
+            "One vessel and its decomposition gases and the proportion of each"
         );
     }
 

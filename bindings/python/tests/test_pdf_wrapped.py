@@ -167,6 +167,32 @@ def test_a_hyphen_inside_a_line_stays_where_the_end_of_another_line_divides_the_
     assert "It also pays for the schoolwide survey in May, for a school-wide feast" in text
 
 
+def test_words_divided_beside_a_large_title_are_joined(tmp_path):
+    """The title of the next column is as high as three lines, and longer than each of them."""
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
+        str(tmp_path / "title.pdf"), pagesize=(842, 595), invariant=1
+    )
+    canvas.setFont("Times-Bold", 34)
+    canvas.drawString(260, 466, "Slow decay of all solids in cold water")
+    canvas.setFont("Times-Roman", 10)
+    lines = [
+        "The vessel is filled at noon",
+        "and closed by hand. A lamp",
+        "shows that the solid decompo-",
+        "ses, and that the gases propor-",
+        "tional to its weight leave the",
+        "vessel by the upper pipe.",
+    ]
+    for i, line in enumerate(lines):
+        canvas.drawString(72, 512 - 11 * i, line)
+        canvas.drawString(
+            260, 440 - 11 * i, "Each of the solids stands in a vessel of its own, and a lamp shows the hour."
+        )
+    canvas.save()
+    text = " ".join(doctwill.load(tmp_path / "title.pdf").content.split())
+    assert "the solid decomposes, and that the gases proportional to its weight" in text
+
+
 def test_two_words_that_share_their_end_keep_the_first_hyphen(tmp_path):
     """The pair inside a line proves it, whatever a slip has written elsewhere."""
     doc = page(
