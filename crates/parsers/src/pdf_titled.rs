@@ -86,7 +86,7 @@ fn value(cell: &str) -> bool {
 }
 
 /// A year or a range of years, as it stands above values: 1985, 1985/86, FY2010, 2006Est.
-fn year(cell: &str) -> bool {
+pub(super) fn year(cell: &str) -> bool {
     let cell = plain(cell).trim_start_matches(|c: char| c.is_alphabetic() || c == ' ');
     let digits = cell.bytes().take_while(u8::is_ascii_digit).count();
     digits == 4 && matches!(cell.get(..2), Some("18" | "19" | "20")) && cell.chars().count() <= 12

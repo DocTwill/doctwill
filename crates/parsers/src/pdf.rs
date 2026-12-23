@@ -20,6 +20,7 @@ use doctwill_pdf::{
 };
 use regex::Regex;
 use serde_json::{Map, Value, json};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
@@ -41,6 +42,8 @@ mod compose;
 mod contents;
 #[path = "pdf_covers.rs"]
 mod covers;
+#[path = "pdf_entire.rs"]
+mod entire;
 #[path = "pdf_entries.rs"]
 mod entries;
 #[path = "pdf_figure.rs"]
@@ -1084,6 +1087,8 @@ struct Finish {
     text: Option<String>,
     accented: Option<String>,
     painted: Option<compose::Better>,
+    /// The tables of the second reading that the rows were put in order with.
+    tables: Vec<compose::Part>,
 }
 
 impl Finish {
@@ -1101,7 +1106,7 @@ impl Finish {
         // trustworthy structure tree is the reading order (ISO 32000-1, 14.8.2.3.1), but
         // it can run the entries of contents together.
         let tagged = tagged || pdf.follows_tags(i);
-        let better = |view: &str| {
+        let better = |view: &str, by_rows: bool| {
             if tagged && !contents::shown(view) {
                 return None;
             }
@@ -1109,12 +1114,13 @@ impl Finish {
             let links = notes.links(pdf, i);
             let marks = pdf.heading_marks(i);
             let pages = || pdf.page_count().unwrap_or(0);
-            let view = (view, listed, tagged);
+            let view = (view, listed, tagged, by_rows);
             compose::recover(&spans, view, &marks, &links, values, geometry, &pages)
         };
+        let second = OnceCell::new();
         let whole = || match tagged {
             true => None,
-            false => better(md)?.lines(),
+            false => second.get_or_init(|| better(md, false)).as_ref()?.lines(),
         };
         let ordered = row_order::recover(spans, md, values, whole, || notes.links(pdf, i));
         let view = ordered.as_deref().unwrap_or(md);
@@ -1125,7 +1131,8 @@ impl Finish {
         let accented = super::pdf_accents::attach(pdf, i, view);
         // The runs lack the accents which were put back into the view, but they have its
         // signs.
-        let painted = accented.is_none().then(|| better(view)).flatten();
+        let painted = || better(view, ordered.is_some());
+        let painted = accented.is_none().then(painted).flatten();
         // The runs lack the spaces that were put back into the view too.
         let space = |text: &str| super::pdf_spaces::restore(pdf, i, spans, text);
         let painted = painted.map(|page| match parted {
@@ -1137,6 +1144,10 @@ impl Finish {
             text: parted.or(complete).or(ordered),
             accented,
             painted,
+            tables: second
+                .into_inner()
+                .flatten()
+                .map_or(vec![], compose::Better::tables),
         }
     }
 
@@ -1874,6 +1885,7 @@ fn write<'p>(
                     text,
                     accented,
                     painted,
+                    tables: more,
                 } = match finish {
                     Some((from, finish)) if !tagged && from == md => finish,
                     _ => {
@@ -1886,7 +1898,7 @@ fn write<'p>(
                     row_pages.push(page);
                 }
                 let view = text.as_deref().unwrap_or(&md);
-                let (painted, led, tables) = match painted {
+                let (painted, led, mut tables) = match painted {
                     Some(compose::Better::Page(parts)) => (Some(parts), None, vec![]),
                     Some(compose::Better::View(led, tables)) => (None, led, tables),
                     None => (None, None, vec![]),
@@ -1908,7 +1920,17 @@ fn write<'p>(
                     .flatten();
                 let painted = painted.filter(|_| columns.is_none());
                 let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);
-                let (grown, shapes) = grow::place(view, &tables).unzip();
+                // The reading by rows leaves the names above the columns lines of text.
+                let named = (ordered && painted.is_none())
+                    .then(|| entire::place(view, &md, &mut tables, &more))
+                    .flatten();
+                let (named, mut shapes) = named.unzip();
+                let grown = grow::place(named.as_deref().unwrap_or(view), &tables);
+                let grown = grown.map(|(grown, more)| {
+                    shapes.get_or_insert_default().extend(more);
+                    grown
+                });
+                let grown = grown.or(named);
                 let better = painted.is_some() || led.is_some() || grown.is_some();
                 if better && reflowed.last() != Some(&page) {
                     reflowed.push(page);
@@ -1967,7 +1989,24 @@ fn write<'p>(
                 let first: Vec<String> =
                     around(&spans, &regions).into_iter().map(|t| t.1).collect();
                 let runs = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
-                if let Some(mut parts) = compose::ruled(&runs, &ctx, &first) {
+                // The first view of the text around the tables, if somebody asks for it.
+                let outside = OnceCell::new();
+                let read = || {
+                    outside
+                        .get_or_init(|| outside::read(pdf, i, &spans, &areas, &first, &desk, notes))
+                        .as_ref()
+                };
+                let text = || Some(outside::text(&read()?.1));
+                let painted =
+                    compose::ruled(&runs, &ctx, &first).and_then(|page| page.unless(text));
+                let texts = match painted {
+                    Some(_) => None,
+                    None => {
+                        read();
+                        outside.into_inner().flatten()
+                    }
+                };
+                if let Some(mut parts) = painted {
                     fragments::join(&mut parts, &mut regions, sheet.as_ref(), cell_limit);
                     if reflowed.last() != Some(&page) {
                         reflowed.push(page);
@@ -1981,9 +2020,7 @@ fn write<'p>(
                         &mut desk,
                         &mut boxes,
                     )?;
-                } else if let Some(texts) =
-                    outside::read(pdf, i, &spans, &areas, &first, &desk, notes)
-                {
+                } else if let Some(texts) = texts {
                     converted.push(page);
                     let merged = merged::Tables::of(pdf, i);
                     let place = (page, height);
