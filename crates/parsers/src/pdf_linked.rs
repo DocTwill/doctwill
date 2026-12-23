@@ -75,6 +75,11 @@ impl Page {
             let known = [b.x, b.y, b.width, span.font_size];
             level && !span.is_invisible && known.iter().all(|v| v.is_finite())
         };
+        // Words up the side of a sheet are shown too, each run for itself. An area over some of them says
+        // nothing of its place in the run.
+        for (span, _) in runs.iter().filter(|run| !run.0.is_invisible && !plain(run)) {
+            found.line(&[&(span.clone(), None)]);
+        }
         let mut runs: Vec<&Run> = runs.iter().filter(plain).collect();
         runs.sort_by(|a, b| b.0.bbox.y.total_cmp(&a.0.bbox.y));
         let level = |a: &&Run, b: &&Run| {
@@ -537,6 +542,20 @@ mod tests {
             text.trim(),
             "See [Harbour fees](https://example.org/a) here"
         );
+    }
+
+    #[test]
+    fn words_up_the_side_of_the_sheet_get_no_address_of_the_text() {
+        let to = "https://example.org/a";
+        let mut side = run(590., 300., "Rules of the bay", "");
+        side.0.rotation_degrees = 90.;
+        let runs = [
+            run(10., 100., "Rules", to),
+            run(60., 100., "2013", ""),
+            side,
+        ];
+        let (_, blocks) = linked(&["Rules 2013", "Rules of the bay"], &runs);
+        assert_eq!(blocks[1], "Rules of the bay");
     }
 
     #[test]
