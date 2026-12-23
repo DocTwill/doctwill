@@ -362,3 +362,14 @@ def test_bold_type_inside_a_word_parts_no_word(tmp_path):
     content = text(72, 700, "SENSIS", b"F5", 12) + text(72 + 6 * 6.672, 700, "PLUS Gourmet", b"F4", 12)
     out = doctwill.load(page(tmp_path / "bold.pdf", content, (595, 842))).content
     assert "**SENSIS**PLUS Gourmet" in out, out
+
+
+def test_a_wide_blank_that_the_pen_goes_back_over_parts_no_word(tmp_path):
+    """The blanks of a justified line are 40 pt wide, and the last word is shown back over one of them."""
+    # "Ending: " is 81.03 wide with that blank, "Complete" 51.35, a blank of the font 3.34 and "10" 13.34.
+    number = 81.03 + 51.35 + 3.34
+    content = b"BT /F1 12 Tf 37 Tw 1 0 0 1 72 700 Tm (Ending: Complete ) Tj 0 Tw "
+    content += b"1 0 0 1 %.2f 700 Tm (10) Tj ET " % (72 + number)
+    content += text(72 + number + 13.34, 705, "th", size=8) + text(72 + number + 20.01, 700, " wall", size=12)
+    out = doctwill.load(page(tmp_path / "wide.pdf", content, (595, 842))).content
+    assert "10th wall" in out.replace("<sup>", "").replace("</sup>", ""), out

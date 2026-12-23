@@ -27,9 +27,14 @@
 //! A letter or two beside a digit are part of a number, as in "38b-c000819",
 //! which keeps its hyphen in any case. A soft hyphen always divides a word, if
 //! the file writes the hyphens inside its lines as plain ones.
+//!
+//! The foot of a column or of a page can divide a word too, and then its parts
+//! stand in two texts. [`Wrapped::mend`] gives the first one the whole word
+//! before all this, if the file has it in one piece elsewhere, or if the page
+//! shows both parts together and the second one is no word by itself.
 use super::pdf_furniture::{Row, rows};
 use doctwill_core::letters::Letter;
-use doctwill_core::{Document, Source};
+use doctwill_core::{Document, Kind, Source};
 use doctwill_pdf::layout::TextSpan;
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -65,6 +70,10 @@ const MAX_ROWS: usize = 5_000;
 const AHEAD: usize = 96;
 /// Longer forms of a word with a hyphen that are counted.
 const MAX_FORMS: usize = 20;
+
+/// Blocks that can stand between the two parts of a word: the notes and the caption at the
+/// foot of a column.
+const BETWEEN: usize = 4;
 
 /// So many letters of the words beside a divided one tell its place from others, if
 /// these words are not further away than so many signs.
@@ -196,6 +205,19 @@ fn end(text: &str) -> Option<(&str, bool)> {
     let before = rest.trim_end_matches(letter);
     let left = &rest[before.len()..];
     (!left.is_empty() && fits(left)).then_some((left, before.ends_with(HYPHENS)))
+}
+
+/// A text that ends inside a word, and the one that goes on with it.
+struct Torn {
+    /// The two parts, in lower case.
+    left: String,
+    right: String,
+    /// The hyphen in the document.
+    hyphen: Range<usize>,
+    /// All that belongs to the second part, up to the next blank.
+    rest: Range<usize>,
+    /// The page shows the second part right below the first one, or at the head of the next page.
+    shown: bool,
 }
 
 /// Two words of which the first one ends as another word behind the second one.
@@ -637,6 +659,12 @@ pub(super) struct Wrapped {
     words: u32,
 }
 
+/// What tells that the page shows both parts of a word in two lines of letters of one size, one
+/// below the other.
+fn together(page: usize, left: &str, right: &str) -> u64 {
+    mark(page, left, right, "=", "=")
+}
+
 impl Wrapped {
     /// Remember the words of a page that the end of a line divides, and the
     /// words that have a hyphen inside a line.
@@ -713,6 +741,10 @@ impl Wrapped {
                     let (_, after) = beside(behind, 0..0);
                     let mark = mark(page, &pair.0, &pair.1, &before, &after);
                     self.marks.insert(mark);
+                    // A note below the last line of a column has smaller letters.
+                    if p.size.max(q.size) <= 1.15 * p.size.min(q.size) {
+                        self.marks.insert(together(page, &pair.0, &pair.1));
+                    }
                     self.divided.entry(pair).or_default();
                 }
             }
@@ -1002,12 +1034,118 @@ impl Wrapped {
         self.inside[0] == 0 && self.inside[1] > 0
     }
 
+    /// The words that the end of a text divides, as at the foot of a column or of a page. The
+    /// next text in small letters can hold the second part.
+    fn torn(&self, doc: &Document) -> Vec<Torn> {
+        let page = |source: &Source| match source {
+            Source::Page { page } => *page,
+            _ => 0,
+        };
+        let marks = ['*', '_'];
+        let mut out = Vec::new();
+        for (i, block) in doc.blocks.iter().enumerate() {
+            let Some(text) = doc.content.get(block.start..block.end) else {
+                continue;
+            };
+            let text = text.trim_end();
+            let body = text.trim_end_matches(marks);
+            let Some((left, _)) = end(body).filter(|_| block.kind == Kind::Text) else {
+                continue;
+            };
+            let to = body.trim_end().len();
+            let from = body[..to].trim_end_matches(HYPHENS).len();
+            if !long(left)
+                || !left.ends_with(char::is_lowercase)
+                || in_address(text, from - left.len()..from)
+            {
+                continue;
+            }
+            let after = doc.blocks[i + 1..].iter().take(1 + BETWEEN);
+            let next = after.enumerate().find_map(|(n, next)| {
+                let text = doc.content.get(next.start..next.end)?;
+                let body = text.trim_start().trim_start_matches(marks);
+                let begins = next.kind == Kind::Text && body.starts_with(char::is_lowercase);
+                begins.then_some((n, next, text, body))
+            });
+            let Some((n, next, second, words)) = next else {
+                continue;
+            };
+            // The signs of emphasis around both parts are the same.
+            let open = second.len() - second.trim_start().len()..second.len() - words.len();
+            let rest = words.split(char::is_whitespace).next().unwrap_or(words);
+            let Some((right, _)) = start(words).filter(|_| {
+                second[open] == text[body.len()..]
+                    && rest.len() < words.trim_end().len()
+                    && rest.len() <= MAX_CHAIN
+                    && !rest.contains(['*', '_', '`', '[', ']', '<', '>', '|', '\\'])
+            }) else {
+                continue;
+            };
+            let pair = (left.to_lowercase(), right.to_lowercase());
+            let below = together(page(&block.source), &pair.0, &pair.1);
+            let below = self.marks.contains(&below);
+            let turned = page(&next.source) == page(&block.source) + 1
+                && self.open.contains(&pair.0)
+                && self.starts.contains(&pair.1);
+            let at = next.end - words.len();
+            out.push(Torn {
+                left: pair.0,
+                right: pair.1,
+                hyphen: block.start + from..block.start + to,
+                rest: at..at + rest.len(),
+                shown: n == 0 && (below || turned),
+            });
+        }
+        out
+    }
+
+    /// Give each word that the end of a text divides its second part back, which begins the next
+    /// text. The proof is the word in one piece elsewhere in the file. Else the page must show both
+    /// parts together, and the second one is no word by itself.
+    fn mend(&self, doc: &mut Document) {
+        let torn = self.torn(doc);
+        if torn.is_empty() {
+            return;
+        }
+        let mut alone = Alone::default();
+        for word in &torn {
+            alone.want(format!("{}{}", word.left, word.right));
+            alone.want(word.right.clone());
+        }
+        alone.count(&doc.content);
+        let mut words: Vec<(Torn, String)> = Vec::new();
+        for word in torn {
+            // A note at the foot of the column can end inside a word as well.
+            if (words.last()).is_some_and(|(last, _)| last.rest.start == word.rest.start) {
+                continue;
+            }
+            let whole = alone.of(&format!("{}{}", word.left, word.right));
+            let forms = self.forms(&word.left, &word.right);
+            if whole > 0 || forms > 0 || word.shown && alone.of(&word.right) == 0 {
+                let mut text = doc.content[word.rest.clone()].to_string();
+                if whole <= forms {
+                    text.insert_str(0, &doc.content[word.hyphen.clone()]);
+                }
+                words.push((word, text));
+            }
+        }
+        let mut edits = Vec::new();
+        for (word, text) in &words {
+            edits.push((word.hyphen.clone(), text.as_str()));
+            let blank = doc.content[word.rest.end..].chars().next();
+            let blank = blank.map_or(0, char::len_utf8);
+            edits.push((word.rest.start..word.rest.end + blank, ""));
+        }
+        super::pdf_divided::replace(doc, edits);
+    }
+
     /// Take the hyphen out of each divided word that the document does not
     /// show to have one, and the space behind it out of the others.
     pub fn join(self, doc: &mut Document) {
         if self.ends == 0 && self.divided.is_empty() {
             return;
         }
+        self.mend(doc);
         let mut places = Vec::new();
         let page = |source: &Source| match source {
             Source::Page { page } => *page,
@@ -1075,7 +1213,7 @@ impl Wrapped {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use doctwill_core::{Builder, Format, Kind, Table, TableCell};
+    use doctwill_core::{Builder, Format, Table, TableCell};
     use doctwill_pdf::geometry::Rect;
 
     fn run(x: f32, y: f32, text: &str) -> TextSpan {
