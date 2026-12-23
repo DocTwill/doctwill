@@ -62,8 +62,9 @@ With OCR enabled, inspect `metadata["ocr"]` for counts and `readings` for indivi
 | TIFF with several pages | every page, up to `max_entries` | `page N` of the file |
 | Scanned PDF page (no usable text, garbled text or a page filled by a picture) | yes, rendered at the resolution its smallest text needs | the page |
 | Figures in a PDF page | yes, unless a cheap check finds no text | the page, after its text |
-| Pictures in DOCX and DOC | yes | at the place of the picture; in a table cell, before the table |
-| Pictures in RTF (`\pict`) | yes | after the paragraph that holds them; in a table cell, before the table |
+| Pictures in DOCX | yes | at the place of the picture; in a table cell, before the table |
+| Pictures in DOC, in the lines of the text and beside it | yes | behind the text of the document |
+| Pictures in RTF, in the lines of the text (`\pict`) and beside it (`\shp` with `pib`) | yes | after the paragraph that holds them; in a table cell, before the table |
 | Pictures in PPTX, PPT, PPS, ODP | pictures placed on slides | the slide |
 | Pictures in PPT and PPS that fill a shape or the background, or stand on a master | yes, those of the masters once | the slide, or the document for those of the masters |
 | Pictures in XLSX and XLSM | yes | the sheet and cell of their anchor |
@@ -79,7 +80,7 @@ With OCR enabled, inspect `metadata["ocr"]` for counts and `readings` for indivi
 
 Without OCR, an EMF or WMF picture in a text document or a slide deck still gives the text that it draws itself: its text records, joined into lines in reading order, or, where Office for Mac keeps a PDF of the picture beside them, the text of that PDF. DOCX, DOC, PPTX, PPT, RTF, ODT and ODP files are read this way. A run of text comes out only where the drawing surely shows it: inside the clips in force, on another colour than its own, large enough to be read, and with nothing painted over it later. Of a run that a clip cuts, the words that stand inside come out when the record says how wide each letter is. Other runs stay out, and the document says "Left out 2 runs of text in a picture: they may be hidden.". The crop of a picture in a DOCX, PPTX or PPT file counts like a clip. A picture that the file draws at no size, or crops in another way, gives no text, and neither does one without any run that surely shows; the document then says "The text of a picture is not read: parts of it may be hidden.". A crop, a clip or a hidden run beside a PDF leaves the text records alone to speak. The text stands at the place of the picture, and its reading names the provider `file` and the model `EMF text records`, `WMF text records` or `PDF in EMF`. An identical picture at another place has its text once, at the first place. Runs written as glyph numbers or in a symbol font do not say which characters they draw: they are left out and counted in one warning. White letters with nothing painted below them, letters outside the drawing and letters clipped to nothing stay out too. On a slide of a PPT or PPS file white letters come out where everything below the picture is surely dark: its own fill or, without one, the shapes drawn before it, those of the master and the background of the slide. With OCR, such a picture is read by OCR as before.
 
-Pictures that are not read by rule: pictures on PPTX slide layouts and masters, floating RTF picture shapes (`\shp` with `pib`), the copy for old readers in `\nonshppict` (the same picture as `\shppict`) and XHTML read as XML.
+Pictures that are not read by rule: pictures on PPTX slide layouts and masters, the copy for old readers in `\nonshppict` (the same picture as `\shppict`) and XHTML read as XML.
 
 Drawings use the fonts installed on the machine. The reader targets 42 pixels per line of small text at 100–600 dpi. Without a usable text size it starts at 200 dpi. It can reduce the resolution to fit `max_pixels` and keep the longer side at or below 65,535 pixels. A drawing that fits the canvas can still exceed the rendering work allowance. A dual EMF+ file uses its standard EMF representation once. Missing fonts, unavailable glyphs and unsupported metafile records can leave a partial picture. The document reports these omissions in its warnings.
 
@@ -134,9 +135,11 @@ These are the profiles built into the reader. Providers can impose additional re
 
 Whatever the provider, the answer becomes Markdown blocks of the same block builder as every other reader: headings, paragraphs, list entries, code, formulas and tables (from a Markdown grid or an HTML table with `rowspan` and `colspan`), in reading order. So `to="json"`, `"xml"`, `"html"`, `"text"` and `"chunks"` work for a scan as for a Word file. Tesseract answers plain lines, so its blocks are paragraphs.
 
+The headings of a picture file and of a page read as a picture are headings of the document. A heading in a picture inside a document is the title of that picture. It comes as a line in bold type, so it neither ends the section around the picture nor begins one for the text behind it.
+
 Fixed rules remove differences that only providers make: a code fence around the whole answer, full-width digits and letters (`１，５３０．００` becomes `1,530.00`), spaces that are not plain spaces, marks that belong to no spelling (zero-width space, word joiner, byte-order mark, soft hyphen), and spaces inside dates (`113 年 10 月 30 日` becomes `113年10月30日`, `2026 / 10 / 30` becomes `2026/10/30`). A word is never replaced by a guess, and the zero-width joiner and non-joiner stay: they are part of the spelling of Persian, Arabic, the Indic scripts and emoji.
 
-Each block read from a picture has `reading`: the index of its entry in `readings`. Each reading names the place (`source`), the object (`page`, `file` or `picture`), the provider and the model that answered, the confidence where the provider gives one (0 to 1), the size and digest of the standard picture and the pieces sent (`sent`), and its `status`:
+Each block read from a picture has `reading`: the index of its entry in `readings`. `ingest()` gives the same list as `IngestedDocument.readings`, the index as `reading` in the evidence of a passage, and `ocr` and `token_usage` in `IngestedDocument.metadata`. Each reading names the place (`source`), the object (`page`, `file` or `picture`), the provider and the model that answered, the confidence where the provider gives one (0 to 1), the size and digest of the standard picture and the pieces sent (`sent`), and its `status`:
 
 | Status | Meaning |
 |---|---|

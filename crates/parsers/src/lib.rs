@@ -141,6 +141,7 @@ mod threads;
 mod to_png;
 mod tree;
 mod uncached;
+mod unread_pictures;
 mod unseen;
 mod usual;
 mod usual_cells;
@@ -319,18 +320,24 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
             Err(Error::Invalid(_)) => office::parse(out, bytes, session)?,
             read => read?,
         },
-        f if office::reads(f) => office::parse(out, bytes, session).map_err(|error| {
-            // All Office streams come from the bytes already in memory.
-            // A failed checksum or decompression is a document error.
-            match error {
-                doctwill_core::Error::Io(cause)
-                    if cause.kind() != std::io::ErrorKind::Interrupted =>
-                {
-                    invalid(cause)
+        f if office::reads(f) => {
+            let file = session.ocr().then(|| bytes.clone());
+            office::parse(out, bytes, session).map_err(|error| {
+                // All Office streams come from the bytes already in memory.
+                // A failed checksum or decompression is a document error.
+                match error {
+                    doctwill_core::Error::Io(cause)
+                        if cause.kind() != std::io::ErrorKind::Interrupted =>
+                    {
+                        invalid(cause)
+                    }
+                    other => other,
                 }
-                other => other,
+            })?;
+            if let Some(file) = file {
+                unread_pictures::tell(out, session, &file);
             }
-        })?,
+        }
         Format::Slk | Format::Dif | Format::Gnumeric => foreign(out, &bytes, session)?,
         Format::Eml => markup::mail(out, session, &bytes)?,
         Format::Rtf => markup::rtf(out, session, &bytes)?,
