@@ -79,7 +79,9 @@ fn parts_a_page(spans: &[TextSpan], gutter_x: f32) -> bool {
 
 /// The runs of a page as in a mirror, and the sum of a place and its mirror image.
 fn mirrored(spans: &[TextSpan]) -> (f32, Vec<TextSpan>) {
-    let ends = spans.iter().map(|s| (s.bbox.x, s.bbox.right()));
+    // The runs in which a gutter is looked for. A blank one can stand far outside of them.
+    let counts = |s: &&TextSpan| !s.text.trim().is_empty() && s.bbox.width > 0.0;
+    let ends = (spans.iter().filter(counts)).map(|s| (s.bbox.x, s.bbox.right()));
     let ends = ends.filter(|(from, to)| from.is_finite() && to.is_finite());
     let (from, to) = ends.fold((f32::INFINITY, f32::NEG_INFINITY), |all, end| {
         (all.0.min(end.0), all.1.max(end.1))
