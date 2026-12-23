@@ -11,6 +11,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
+mod framed;
 pub(crate) mod subrows;
 
 #[derive(Clone, Copy)]
@@ -554,6 +555,9 @@ fn build(h: &[Edge], v: &[Edge], texts: &Texts, limit: usize, page: &[Edge]) -> 
         let at = row(p.y) * nc + c.min(nc - 1);
         anchors[at].map_or(at, |(r, c)| r * nc + c)
     });
+    if framed::page(&fields) {
+        return None;
+    }
     let mut order: Vec<usize> = fields.iter().flatten().map(|l| l.painted().0).collect();
     order.sort_unstable();
     merges.retain(|m| {
