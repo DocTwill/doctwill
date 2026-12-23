@@ -9,7 +9,7 @@
 # DocTwill alone; timing1.sh times only the readers that were not adopted. Nothing in REUSE_FROM changes: its parts are
 # copied. OUT/reused.json lists what came from where.
 #
-# COUNT_AGAIN=1 leaves out what rests on the list of marks that are no words (rule 16 of claims/CONDITIONS-033.md): the
+# COUNT_AGAIN=1 leaves out what rests on the list of marks that are no words (rule 16 of claims/CONDITIONS-040.md): the
 # ledgers of the other readers' words (new/full, new-unseen/full) and the search of their windows. They are then
 # counted again from the same texts. The search is also counted again where OLD_OUT has none.
 #

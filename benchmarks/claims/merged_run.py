@@ -16,7 +16,7 @@
         LEDGER: JSON rows with sha256, status and text_sha; TEXTS/XX/TEXT_SHA.gz the outputs; FORM: markdown, passages or
         structured. OUT gets one JSON row a file: which pairs are kept, which false pairs appear, strict and lenient.
         --titles: in the generous reading of titles (merged_titles.py)
-        --without-arrows: an arrow is a sign like any other, as in the rule of 0.3.2 (see CONDITIONS-033.md)
+        --without-arrows: an arrow is a sign like any other, as in the rule of 0.3.2 (see CONDITIONS-040.md)
 
 A row that is there already is not made again. A file on which the program itself fails, or needs longer than --seconds,
 gets a row with "error": it is no zero for a reader.

@@ -655,7 +655,7 @@ def test_the_kinds_have_the_roles_of_the_conditions():
     for fmt in seen.FORMATS:
         assert {k for k, role in seen.KINDS[fmt].items() if role == seen.NEUTRAL} == neutral[fmt]
     assert seen.KINDS["xlsm"] == seen.KINDS["xlsx"]
-    # unseen words leave the text; so do later copies of running heads, which are neutral then (CONDITIONS-033.md)
+    # unseen words leave the text; so do later copies of running heads, which are neutral then (CONDITIONS-040.md)
     # and a reader may join the halves of the words that the end of a line divides
     roles = {"text": seen.MAIN, "unseen": seen.UNSEEN, "copies": seen.EXEMPT, "divided": seen.HALVES}
     assert seen.KINDS["pdf"] == roles
@@ -1274,7 +1274,7 @@ def png(alpha):
 
 
 def test_text_wholly_under_a_later_shape_of_the_slide_is_neutral(tmp_path):
-    """Rule 17 of CONDITIONS-033.md. A slide of 1,000 by 1,000: every box of text stands alone in a field of its own."""
+    """Rule 17 of CONDITIONS-040.md. A slide of 1,000 by 1,000: every box of text stands alone in a field of its own."""
     ns = f'xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}" xmlns:c="{C}"'
     solid = "<a:solidFill><a:srgbClr val='FFFFFF'/></a:solidFill>"
 
@@ -1605,7 +1605,7 @@ def write_pdf(out, pages, entries=""):
 
 
 def test_later_copies_of_running_heads_and_feet_are_neutral(tmp_path):
-    """Rule 18 of CONDITIONS-033.md, on six pages of 792 points: an eighth of them is 99."""
+    """Rule 18 of CONDITIONS-040.md, on six pages of 792 points: an eighth of them is 99."""
     subjects = ("Alpha", "Alpha", "Alpha", "Bravo", "Bravo", "Charlie")
     pages = [
         pdf_text(72, 40, "Yearly report 2023")  # the left of the head, the same on every page
@@ -1682,7 +1682,7 @@ def test_a_later_copy_that_nobody_sees_is_unseen_and_not_neutral(tmp_path):
 
 
 def test_a_word_that_the_end_of_a_line_divides_counts_joined_or_in_two(tmp_path):
-    """Rule 19 of CONDITIONS-033.md."""
+    """Rule 19 of CONDITIONS-040.md."""
     lines = ("The con-", "gress met in the well-", "known town from 1990-", "2000 and the congress wrote")
     pages = [
         "".join(pdf_text(72, 200 + 14 * i, line) for i, line in enumerate((*lines, "an unfin-"))),
@@ -1765,7 +1765,7 @@ def test_references_made_before_rules_17_to_19_get_their_kinds_and_nothing_else_
 
 
 def test_the_marks_that_0_3_2_did_not_know_are_no_words(tmp_path):
-    """Rule 16 of CONDITIONS-033.md."""
+    """Rule 16 of CONDITIONS-040.md."""
     import json
     import zlib
 

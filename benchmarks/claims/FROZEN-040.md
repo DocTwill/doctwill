@@ -1,8 +1,8 @@
-# Set F, frozen on 23 December 2026 at 01:44 Taipei, before the code of DocTwill 0.3.3 is final
+# Set F, frozen on 23 December 2026 at 01:44 Taipei, before the code of DocTwill 0.4.0 is final
 
-The measurement of DocTwill 0.3.3 uses a sixth set of questions, set F, that is blind for that version. Its hashes are
-published here, before 0.3.3's code is final: they fix the set, and any later copy of it can be checked against them. It is
-graded only after 0.3.3 is released. The rules stand in [CONDITIONS-033.md](CONDITIONS-033.md).
+The measurement of DocTwill 0.4.0 uses a sixth set of questions, set F, that is blind for that version. Its hashes are
+published here, before 0.4.0's code is final: they fix the set, and any later copy of it can be checked against them. It is
+graded only after 0.4.0 is released. The rules stand in [CONDITIONS-040.md](CONDITIONS-040.md).
 
 Two AI sessions that have not worked on the reader wrote it, each checking the other's part blind. Nobody who changes
 DocTwill's code sees a question, an answer, a file name or a score of it before its first grading, and its files are left

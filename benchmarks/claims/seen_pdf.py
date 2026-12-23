@@ -19,7 +19,7 @@ word boxes overlap by IoU 0.3 or more, the later one is a `second paint`, looked
 the token. Everything else is seen, page numbers, running heads and watermarks included. The seen reference is the
 old reference less the tokens that are not seen, counted as a multiset.
 
-Since 23 December 2026 (rule 18 of CONDITIONS-033.md) it also names the seen words that belong to a later copy of a
+Since 23 December 2026 (rule 18 of CONDITIONS-040.md) it also names the seen words that belong to a later copy of a
 running head or foot, by Poppler's words and their places alone (later_copies()), and the two halves of the words that
 the end of a line divides, by Poppler's lines alone (rule 19, divided()).
 """

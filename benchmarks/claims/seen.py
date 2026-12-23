@@ -13,7 +13,7 @@ LibreOffice wrote no file has no reference (the status MissingSheet).
 A file's reference is a set of kinds. A main kind counts for every text measure. A kind of its own gets rows of its
 own and is never charged. A neutral kind, text shown only on request or whose visibility the file does not settle, is
 neither rewarded nor charged. An exempt kind names words of the main kinds that are neutral as well (rules 17 and 18 of
-CONDITIONS-033.md), and a kind of halves the words of the main kinds that a reader may join (rule 19); `score --as-032`
+CONDITIONS-040.md), and a kind of halves the words of the main kinds that a reader may join (rule 19); `score --as-032`
 counts without both, as 0.3.2 was counted. Text that nobody sees is in no kind, so a reader that writes it is charged.
 
 - DOCX: main `body` (the paragraphs without hidden text, without text moved away or deleted under tracked changes and
@@ -65,7 +65,7 @@ counts without both, as 0.3.2 was counted. Text that nobody sees is in no kind, 
 
 `refs` writes OUT/refs/<file>.json.z ({"format", "kinds": {kind: text}, "left_out": {reason: count}}) and
 OUT/references.csv (file, format, status, the words of each kind, and what was left out by reason; for PDF the
-unseen tokens by reason). `add` takes a folder that `refs` wrote before rules 17 to 19 of CONDITIONS-033.md and writes it
+unseen tokens by reason). `add` takes a folder that `refs` wrote before rules 17 to 19 of CONDITIONS-040.md and writes it
 again with their kinds for its PPTX and PDF files; every other kind and format stays as it is.
 
 `score` measures the recorded output of every reader (benchmark output/) and DocTwill's text (RUN/text, from read.py)
@@ -113,7 +113,7 @@ FORMATS = ("docx", "pptx", "xlsx", "xlsm", "html", "pdf")
 DEV = frozenset("0123")
 MAIN, OWN, NEUTRAL = "main", "own", "neutral"
 UNSEEN = "unseen"  # tokens that leave the main kinds: a reader that prints them is charged
-EXEMPT = "exempt"  # tokens of the main kinds that are neutral (rules 17 and 18 of CONDITIONS-033.md)
+EXEMPT = "exempt"  # tokens of the main kinds that are neutral (rules 17 and 18 of CONDITIONS-040.md)
 HALVES = "halves"  # tokens of the main kinds, two by two, that a reader may write as one word (rule 19)
 _SHEET = {
     "cells": MAIN,
@@ -1998,7 +1998,7 @@ def pdf(path, reference, scratch):
 
 
 def added(path, fmt, kinds, scratch):
-    """The kinds that rules 17 to 19 of CONDITIONS-033.md add to a reference made before them, {kind: text}: nothing else
+    """The kinds that rules 17 to 19 of CONDITIONS-040.md add to a reference made before them, {kind: text}: nothing else
     of the reference changes. Of a PDF, Poppler's words alone say it, unless a word of a later copy is also among the
     unseen ones: then the whole rule of the seen words is run again to tell which copy nobody sees."""
     more = {}
@@ -2174,7 +2174,7 @@ def measure(tokens, fmt, rendered, lines=None, old=False, as_032=False):
 
 def halved(found, tokens, fmt, expected):
     """The words of a text, those that it joins over the end of a line counted as their two halves (rule 19 of
-    CONDITIONS-033.md): as often as the pages divide the word, as far as the text lacks a half, and only where it has
+    CONDITIONS-040.md): as often as the pages divide the word, as far as the text lacks a half, and only where it has
     the joined word more often than the pages show it in one piece. A text with the two halves stays as it is."""
     found = Counter(found)
     for halves in (tokens.get(k, []) for k, role in KINDS[fmt].items() if role == HALVES):
@@ -2355,7 +2355,7 @@ def score(a, data):
         checks={
             "no_reference": dict(missing),
             "empty_reference": len(jobs) - len(files),
-            "rules": "0.3.2" if a.as_032 else "0.3.3",
+            "rules": "0.3.2" if a.as_032 else "0.4.0",
         },
     )
     print(
@@ -2464,7 +2464,7 @@ def main():
     scoring.add_argument(
         "--as-032",
         action="store_true",
-        help="count by the rules of 0.3.2, without rules 16 to 19 of CONDITIONS-033.md",
+        help="count by the rules of 0.3.2, without rules 16 to 19 of CONDITIONS-040.md",
     )
     a = p.parse_args()
     if a.command == "refs" and {"xlsx", "xlsm"} & set(a.formats):

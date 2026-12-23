@@ -1,12 +1,12 @@
-# Conditions of the measurement of the next version (0.3.3)
+# Conditions of the measurement of the next version (0.4.0)
 
 The rules of [CONDITIONS-032.md](CONDITIONS-032.md) hold, with the changes below. Where they say 0.3.2 they now mean
-0.3.3, but for their dated entries and results, which tell what was. Each change says when it was written and what was
+0.4.0, but for their dated entries and results, which tell what was. Each change says when it was written and what was
 known then. Nothing here changes a number of 0.3.2.
 
 **What was known before.** *Rules 1 to 12 and 14 were written on 23 December 2026, between 08:00 and 08:30.* All results
 of 0.3.2 were final. Several unreleased states of the next version had been tried on known files, and this **rehearsal**
-goes on until the state from which 0.3.3 is made. It has two parts. The words of 19,442 of the 104,049 public files are
+goes on until the state from which 0.4.0 is made. It has two parts. The words of 19,442 of the 104,049 public files are
 counted, from the closed half in sums only. And the search, without a model, looks for the answers to the questions of the
 sets A to E in the passages of the new state. The sessions that change the reader learn from it which kinds of faults there
 are, with files made up to show them. They get no question, no answer and no name of a file. So the rehearsal chose part
@@ -15,13 +15,13 @@ the 19,442 and count in the sums of the closed half.
 
 **Which rules closed first.** *Written on 23 December 2026, 09:23.* Rules 14 and 16 to 19 were closed on 23 December at 09:22.
 Only then are the words of the five other readers counted by them on all public files, and those of 0.3.2 beside them,
-from the texts of the measurement of 0.3.2. No text of 0.3.3 exists yet. The other rules close before the tag, and
-nothing of 0.3.3 is scored before that.
+from the texts of the measurement of 0.3.2. No text of 0.4.0 exists yet. The other rules close before the tag, and
+nothing of 0.4.0 is scored before that.
 
-1. **The reader** is DocTwill 0.3.3 as people install it: the wheel on PyPI, tag v0.3.3. The commit is entered here when
+1. **The reader** is DocTwill 0.4.0 as people install it: the wheel on PyPI, tag v0.4.0. The commit is entered here when
    the tag is made, before the first score.
-2. **One version.** As before: every number of the public texts is 0.3.3's, and the way there from 0.3.2 stands only in the
-   changelog and the release notes. Until the texts are made from 0.3.3's numbers they keep those of 0.3.2 and say so in
+2. **One version.** As before: every number of the public texts is 0.4.0's, and the way there from 0.3.2 stands only in the
+   changelog and the release notes. Until the texts are made from 0.4.0's numbers they keep those of 0.3.2 and say so in
    one sentence.
 3. **The other readers** keep their versions and settings, so what they gave for 0.3.2 is used again: their texts, their
    failures, and the model's answer to every request that is still the same, letter for letter. Their words are counted
@@ -30,7 +30,7 @@ nothing of 0.3.3 is scored before that.
 4. **Six question sets, each with one label.** Only set F is called blind.
    - **A, B, C and D** keep the labels of CONDITIONS-032.md.
    - **E, new public files, third draw:** "not blind: its scores were known while later work was done". It was the blind set
-     of 0.3.2. Its answers were graded on 22 December, before the code of 0.3.3 was final.
+     of 0.3.2. Its answers were graded on 22 December, before the code of 0.4.0 was final.
    - **F, new public files, fourth draw:** "blind: written by two AI sessions that have not worked on the reader; frozen
      before the code was final, and graded only after the release". The files are the next ranks in the fixed order of the
      closed half (rule 4 of CONDITIONS-032.md, entry of 22 December, 19:47): 271 to 360 of PDF, DOCX, PPTX, XLSX and XLSM and
@@ -38,7 +38,7 @@ nothing of 0.3.3 is scored before that.
      23 December 2026 at 01:44 (Taipei) as one tarball of 1,218 questions, SHA-256
      74cbe90f333b2d3d931ab51659bf88e40562a85bc217b197c1c711bc31d5ce55; its source list (600 files) has SHA-256
      07fdf6a5c397bba8569a75a9721e70e1e20bc1cf7c4e785d72f01b512e975ac2. The hashes of its files stand in
-     [FROZEN-033.md](FROZEN-033.md).
+     [FROZEN-040.md](FROZEN-040.md).
    - **What set F holds:** 1,000 questions on 400 files, 92 of them without an answer in their file; a block of 120 on the
      program of macro workbooks; and, for the first time, a block of 98 on **merged cells**, where a value can be told from
      the others only through the text of a merged cell. Each block stands on its own and is never in the mean.
@@ -52,22 +52,22 @@ nothing of 0.3.3 is scored before that.
    - **In the texts for readers** the labels are "blind" for F and "not blind" for A to E, with one sentence: "Only set F is
      blind. The other five were known, and partly used, while the reader was being developed."
 5. **The main number** is that of 0.3.2, now for six sets. **What is asked before the release:** the answering model may be
-   asked questions of the sets A to E before the tag v0.3.3 exists, with the passages of the five other readers and, from
-   the afternoon of 23 December on, with those of the state from which 0.3.3 is to be made. An answer counts only if the
+   asked questions of the sets A to E before the tag v0.4.0 exists, with the passages of the five other readers and, from
+   the afternoon of 23 December on, with those of the state from which 0.4.0 is to be made. An answer counts only if the
    wheel on PyPI gives the same request, letter for letter. The model is asked no question of set F, with any reader,
    before the tag exists. No answer of this measurement is graded before the tag.
 6. **The corrected pipeline.**
    - **The grader** knows the refusals of the languages of set F. A program read the names of these 34 languages from the
      questions. A check with 238 made-up sentences showed that the grader knew no refusal in Romansh and missed one or more
      common forms in 30 others. The missing patterns were added, and nothing else in the grader changed. Its
-     hash is now `c52b7b43e4e1d695469cc34560c76c308d188ba49912df7691bfd919d8c33705`.
+     hash is now `ac4dfa6dfc96e8e6086fee0f0e71df305ad303dee1814af48353abefe459ef48`.
      It reads every one of the 71,919 known replies to the sets A to E as before, so not one of their 79,700 verdicts
      changes. The session that wrote the patterns measures and changes nothing in the reader.
    - **Two older programs** took everything between `<` and the next `>` for a mark: `accuracy/formats.py` and
      `engines/merged_score.py`. A mark now ends before the next `<` and begins with a letter. They read only tables that we
      made ourselves, and no number of this measurement rests on them.
    - The repair of the program that counts the words of `ingest()` stands below rule 19.
-7. **Measured with 0.3.3:** what was measured with 0.3.2, with set F and its two blocks, merged cells by rule 15 and times
+7. **Measured with 0.4.0:** what was measured with 0.3.2, with set F and its two blocks, merged cells by rule 15 and times
    by rule 13.
 8. **Rented machines.** As before: they get public files only, and the answering servers the requests, one question with the
    passages found for it. Nothing of set F leaves our own machines before the tag.
@@ -76,21 +76,21 @@ nothing of 0.3.3 is scored before that.
 11. **What the public texts take from the older rules** holds for set F as for the sets C, D and E: the runner with a second
     table of makers, which is proven on set B first, and no question about a generated file. The report gives for set F, in
     place of set E, the share of questions whose answer stands in the three hits that are handed to the model.
-12. **Set F becomes public** with the texts of 0.3.3, whatever its result: its questions, their answers and the list of its
+12. **Set F becomes public** with the texts of 0.4.0, whatever its result: its questions, their answers and the list of its
     files (address, day of the fetch and SHA-256), as those of the first five sets did on 23 December. A question, an answer
     or an address that names a private person or holds a secret is left out, and the list says how many. From then on set F
     cannot be blind for a later version.
 13. **Time and memory on all 104,049 public files.** *Written on 23 December 2026, 10:39.* Not blind: the times of
-    0.3.2 on these files were final, and the sessions that made 0.3.3 quicker knew the totals of each format. The
+    0.3.2 on these files were final, and the sessions that made 0.4.0 quicker knew the totals of each format. The
     samples on which they timed unreleased states, 9,966 PDFs and 14,242 Office files, hold none of these files. The
     trials of this timer are the exception. On 23 December, before the release, they read 400 of these files of each
-    format, all from the open half, with unreleased states of 0.3.3 beside 0.3.2. We passed on which formats had
+    format, all from the open half, with unreleased states of 0.4.0 beside 0.3.2. We passed on which formats had
     become slower, and which of these files most, so that this could be repaired before the release. Rule 13 of
-    [CONDITIONS-032.md](CONDITIONS-032.md) holds for 0.3.3, with the changes below. The files, the 424 blocks, the
+    [CONDITIONS-032.md](CONDITIONS-032.md) holds for 0.4.0, with the changes below. The files, the 424 blocks, the
     warm-up files, the kind of machine, the limits and the versions of the other readers are those of 22 December.
     **Every reader reads every block again, the slow ones too, so that no time of 22 December stands beside a time of
     this run. The result is published whatever it is.**
-    - **0.3.2 beside 0.3.3.** The release before is timed in the same blocks, `load()` and `ingest()`, each in a
+    - **0.3.2 beside 0.4.0.** The release before is timed in the same blocks, `load()` and `ingest()`, each in a
       process of its own, from its wheel on PyPI. It is there for the changelog only. It stands in no table with the
       other readers, and it does not decide which files such a table holds. In every block it runs directly beside the
       new release, behind it in one block and in front of it in the next. The order of the other ways of reading is
@@ -98,18 +98,18 @@ nothing of 0.3.3 is scored before that.
       release quicker by the rule for every other reader: the interval lies above 1, and the ratio holds in each of
       the two halves. Where the interval lies below 1, the changelog says that the new release is slower.
     - **Not tried again.** The other readers and 0.3.2 are not given again what they did not finish in the reading of
-      all files, as on 22 December. 0.3.3 is given every file, because its own reading of all files runs only at the
+      all files, as on 22 December. 0.4.0 is given every file, because its own reading of all files runs only at the
       same time as this run. What it does not finish here, by an error or after 300 seconds, counts as not read here.
       So each of the 104,049 files is given to at least one reader; on 22 December 27 files were given to none. The
-      failures of 0.3.3 change no ratio, because a ratio takes only files from which both readers got text; a slow
-      file that 0.3.2 had not finished and 0.3.3 reads now is in the ratios of 0.3.3. The numbers of files over 300
-      seconds are not comparable, though: those of 0.3.3 are all that it has, those of the others come on top of what
+      failures of 0.4.0 change no ratio, because a ratio takes only files from which both readers got text; a slow
+      file that 0.3.2 had not finished and 0.4.0 reads now is in the ratios of 0.4.0. The numbers of files over 300
+      seconds are not comparable, though: those of 0.4.0 are all that it has, those of the others come on top of what
       they had not finished before. Every text that shows them says so.
     - **The pair decides.** A sentence that one reader is quicker than another rests on the ratio of the two over all
       files that both read. The table of all readers holds fewer files and decides nothing: on 22 December it had Tika
       behind `load()` on PDF (1.03), while the pair showed no clear difference (0.98), because long PDFs that a third
       reader did not finish were missing from the table.
-    - **Threads.** Every reader runs with its own default, as before. 0.3.3 reads a PDF of two pages or more and
+    - **Threads.** Every reader runs with its own default, as before. 0.4.0 reads a PDF of two pages or more and
       larger Office files on up to 4 threads; 0.3.2 did so for a PDF of four pages or more and for nothing else. The
       processor time stands in the rows, beside the time on the clock.
     - **Which block comes next.** First the 12 blocks of the 2,000 files, then the others by the time that each took
@@ -129,7 +129,7 @@ nothing of 0.3.3 is scored before that.
     rules 17 to 19 added for PDF and PPTX files. Before any score, a program writes down for each format how many files have
     no reference, and why. If a format has more of them than in the results of 0.3.2, nothing is scored until the reason
     stands here. The results page gives the number of files that count.
-    *Entered on 23 December 2026, 09:10, before any score of 0.3.3.* Files without a reference, in every format as many as in
+    *Entered on 23 December 2026, 09:10, before any score of 0.4.0.* Files without a reference, in every format as many as in
     the results of 0.3.2: 66 of 30,000 PDF files (`pdftotext` ended with an error 59, the time limit 4, an error of the
     program 3), 67 of 20,000 DOCX files (broken XML 35, a part missing 31, no ZIP file 1), 6 of 9,755 PPTX files (a part
     missing 4, other errors 2), 101 of 15,000 XLSX files (the time limit 73, no sheet written by LibreOffice 16, one of
