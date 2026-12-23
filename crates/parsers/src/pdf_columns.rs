@@ -1802,6 +1802,16 @@ mod tests {
     }
 
     #[test]
+    fn a_short_sentence_right_below_the_last_row_is_a_note() {
+        // It reaches the second column.
+        let note: &[(&str, f32)] = &[(
+            "The sums are those of the whole year and of both shops.",
+            72.,
+        )];
+        assert_eq!(table(&[&SHOP[..], &[note]].concat()), SHOPS);
+    }
+
+    #[test]
     fn a_numbered_title_and_notes_are_no_rows_of_the_table_between_them() {
         let own: [&[(&str, f32)]; 4] = [
             &[("Shop", 72.), ("2017", 300.), ("2016", 400.)],
