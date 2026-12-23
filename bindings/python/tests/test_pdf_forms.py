@@ -959,7 +959,16 @@ def ring(size, thick, *inside, cut=0):
     """The width and the lines of a letter: a square, whose corners can be cut, the hole in it, and what stands there."""
 
     def square(a, b):
-        corners = ((a, a + cut), (a, b - cut), (a + cut, b), (b - cut, b), (b, b - cut), (b, a + cut), (b - cut, a), (a + cut, a))
+        corners = (
+            (a, a + cut),
+            (a, b - cut),
+            (a + cut, b),
+            (b - cut, b),
+            (b, b - cut),
+            (b, a + cut),
+            (b - cut, a),
+            (a + cut, a),
+        )
         return list(dict.fromkeys((x + 60, y) for x, y in corners))
 
     return size + 120, [square(0, size), square(thick, size - thick)[::-1], *inside]
@@ -977,7 +986,18 @@ FRAMES = {1: ring(720, 60), 2: ring(720, 60, CROSSED), 3: ring(720, 60, HOOK)}
 SHADOW = [(60, 80), (60, 740), (720, 740), (720, 660), (800, 660), (800, 0), (140, 0), (140, 80)]
 HOLE = [(120, 140), (660, 140), (660, 680), (120, 680)]
 JOINED = [(60, 0), (60, 720), (760, 720), (800, 770), (850, 740), (780, 660), (780, 0)]
-BITTEN = [(720, 60), (720, 590), (440, 130), (380, 130), (230, 340), (280, 380), (400, 220), (660, 660), (120, 660), (120, 60)]
+BITTEN = [
+    (720, 60),
+    (720, 590),
+    (440, 130),
+    (380, 130),
+    (230, 340),
+    (280, 380),
+    (400, 220),
+    (660, 660),
+    (120, 660),
+    (120, 60),
+]
 OTHERS = {1: (860, [SHADOW, HOLE]), 2: (900, [JOINED, BITTEN]), 3: (900, [JOINED, BITTEN])}
 
 
@@ -1001,19 +1021,29 @@ def compact(glyphs):
     # The names of a cent, a pound and a currency are the numbers 97, 98 and 103 of the list that every program shares.
     charset = b"\0" + pack(">HHH", 97, 98, 103)
     top = index(pack(">BiBBiB", 29, start, 15, 29, start + len(charset), 17))
-    return head + top + b"\0\0\0\0" + charset + index(b"\x0e", *(drawing(lines) for _, lines in glyphs.values()))
+    return (
+        head + top + b"\0\0\0\0" + charset + index(b"\x0e", *(drawing(lines) for _, lines in glyphs.values()))
+    )
 
 
 def lettered(path, glyphs, told, name=b"Orchid", kind="TrueType"):
     """Three answers, each with a letter of a font behind it. `told` is what the file says of these letters."""
     codes = [b"<%0*x>" % (4 if kind == "TrueType" else 2, code) for code in glyphs]
-    words = [b"/Plain 12 Tf (%s ) Tj /Ink 12 Tf %s Tj" % pair for pair in zip((b"Yes", b" No", b" Later"), codes, strict=True)]
+    words = [
+        b"/Plain 12 Tf (%s ) Tj /Ink 12 Tf %s Tj" % pair
+        for pair in zip((b"Yes", b" No", b" Later"), codes, strict=True)
+    ]
     descriptor = b"<</Type/FontDescriptor/FontName/%s/Flags 4/FontFile%s 8 0 R>>"
     if kind == "TrueType":
-        font = composite(extra=b"/ToUnicode 9 0 R" if told else b"", descriptor=b"/FontDescriptor 7 0 R/CIDToGIDMap/Identity")
+        font = composite(
+            extra=b"/ToUnicode 9 0 R" if told else b"",
+            descriptor=b"/FontDescriptor 7 0 R/CIDToGIDMap/Identity",
+        )
         more = {7: descriptor % (name, b"2"), 8: stream(truetype(glyphs))}
         list_of = b"".join(b"<%04x><%04x>" % (code, ord(told or " ")) for code in glyphs)
-        more[9] = stream(b"1 begincodespacerange <0000><ffff> endcodespacerange 3 beginbfchar %s endbfchar" % list_of)
+        more[9] = stream(
+            b"1 begincodespacerange <0000><ffff> endcodespacerange 3 beginbfchar %s endbfchar" % list_of
+        )
         return doctwill.load(printed(path, font.replace(b"Orchid", name), b" ".join(words), more)).content
     font = b"/Subtype/Type1/BaseFont/Orchid/FontDescriptor 7 0 R/FirstChar 1/LastChar 3/Widths[840 840 840]"
     font += b"/Encoding<</Type/Encoding/Differences[1/cent/sterling/currency]>>"
@@ -1022,7 +1052,9 @@ def lettered(path, glyphs, told, name=b"Orchid", kind="TrueType"):
 
 
 @pytest.mark.parametrize("glyphs", [FRAMES, OTHERS], ids=["plain", "joined"])
-@pytest.mark.parametrize("told, kind", [("¢", "TrueType"), ("\uf0a3", "TrueType"), (None, "TrueType"), ("¢£¤", "CFF")])
+@pytest.mark.parametrize(
+    "told, kind", [("¢", "TrueType"), ("\uf0a3", "TrueType"), (None, "TrueType"), ("¢£¤", "CFF")]
+)
 def test_a_box_that_a_font_draws_is_read_as_one(tmp_path, told, kind, glyphs):
     """The file tells the key that a box lies on, or its number, or nothing. The page shows a box, or a ticked one."""
     read = lettered(tmp_path / "form.pdf", glyphs, told, kind=kind)
@@ -1421,14 +1453,30 @@ def test_a_blank_between_a_box_and_its_label_tears_no_line(tmp_path):
 @pytest.mark.parametrize("told", ["", "¢", "□"])
 def test_a_sign_that_nobody_knows_is_a_tick_only_in_the_box(tmp_path, told):
     """One operator paints a box and what stands behind it, a sign for which the file tells no letter."""
-    star = [(460, 700), (560, 460), (800, 460), (610, 300), (690, 60), (460, 200), (230, 60), (310, 300), (120, 460), (360, 460)]
+    star = [
+        (460, 700),
+        (560, 460),
+        (800, 460),
+        (610, 300),
+        (690, 60),
+        (460, 200),
+        (230, 60),
+        (310, 300),
+        (120, 460),
+        (360, 460),
+    ]
     glyphs = {1: ring(720, 60), 2: (920, [star])}
     more = {
         7: b"<</Type/FontDescriptor/FontName/Orchid/Flags 4/FontFile2 8 0 R>>",
         8: stream(truetype(glyphs)),
-        9: stream(b"1 begincodespacerange <0000><ffff> endcodespacerange 1 beginbfchar <0001><%04x> endbfchar" % ord(told or " ")),
+        9: stream(
+            b"1 begincodespacerange <0000><ffff> endcodespacerange 1 beginbfchar <0001><%04x> endbfchar"
+            % ord(told or " ")
+        ),
     }
-    font = composite(extra=b"/ToUnicode 9 0 R" if told else b"", descriptor=b"/FontDescriptor 7 0 R/CIDToGIDMap/Identity")
+    font = composite(
+        extra=b"/ToUnicode 9 0 R" if told else b"", descriptor=b"/FontDescriptor 7 0 R/CIDToGIDMap/Identity"
+    )
     beside = b"/Plain 12 Tf (Yes ) Tj /Ink 12 Tf <00010002> Tj /Plain 12 Tf ( No ) Tj /Ink 12 Tf <0001> Tj"
     read = doctwill.load(printed(tmp_path / "beside.pdf", font, beside, more)).content
     assert " ".join(read.split()) == "Yes □ No □"
@@ -1443,11 +1491,16 @@ def test_a_blank_that_stands_higher_than_its_line_tears_nothing(tmp_path, high):
     the next box began a paragraph of its own."""
     draw = word(60, 720, "The title of the property is held by the society that asks for the exemption.")
     draw += word(60, 700, "Property was acquired by")
-    for x, name, more in ((186, "Deed", ""), (236, "Contract", " on the day that the deed of the county shows")):
+    for x, name, more in (
+        (186, "Deed", ""),
+        (236, "Contract", " on the day that the deed of the county shows"),
+    ):
         draw += square(x, 698, 9) + word(x + 10, 700 + high, " ") + word(x + 14, 700, name + more)
     draw += word(60, 686, "or by an instrument in the office of the recorder of the county.")
     found = doctwill.load(form(tmp_path / "deed.pdf", [], [], more={4: stream(draw.encode())})).content
-    assert "Property was acquired by ☐ Deed ☐ Contract on the day that the deed of the county shows or" in found
+    assert (
+        "Property was acquired by ☐ Deed ☐ Contract on the day that the deed of the county shows or" in found
+    )
 
 
 def test_a_word_printed_inside_a_box_is_its_label(tmp_path):
@@ -1491,7 +1544,9 @@ def test_a_box_is_a_word_of_its_own(tmp_path, ruled):
         draw += "".join(f"72 {y} m 372 {y} l S\n" for y in (640, 620, 600, 580))
         draw += "".join(f"{x} 640 m {x} 580 l S\n" for x in (72, 222, 372))
         for y, cells in ((626, ("Animal", "Weight")), (606, ("Horse", "480")), (586, ("Goat", "60"))):
-            draw += "".join(f"BT /F 10 Tf {x} {y} Td ({cell}) Tj ET\n" for x, cell in zip((78, 228), cells, strict=True))
+            draw += "".join(
+                f"BT /F 10 Tf {x} {y} Td ({cell}) Tj ET\n" for x, cell in zip((78, 228), cells, strict=True)
+            )
         draw += "BT /Z 10 Tf 72 550 Td (o) Tj ET BT /F 10 Tf 79.7 550 Td (Check here if this is a new address.) Tj ET\n"
     own = {
         4: stream(draw.encode()),
