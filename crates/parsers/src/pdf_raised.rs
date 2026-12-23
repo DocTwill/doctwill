@@ -8,6 +8,9 @@
 //! shows these letters with this run raised, and never otherwise, and if
 //! nothing but the run stands there in the text. All other runs stay as they
 //! are: a wrong mark is worse than none.
+//!
+//! The upper number of a fraction behind a whole one is found in the same way.
+//! It takes no mark, but a space before it: 33 1/3 is no 331/3.
 use crate::pdf_stars::Stars;
 use doctwill_core::{Block, Document, Kind, Source, scripts};
 use doctwill_pdf::extractors::raised::{Script, Scripts, letters, plain, unseen};
@@ -55,6 +58,8 @@ struct Mark {
     space: Range<usize>,
     text: Range<usize>,
     raised: bool,
+    /// It gets a space before it and no marks.
+    mixed: bool,
     /// Marks of emphasis that are open before the text and end in it, and that
     /// begin in it and are open behind it.
     cut: (usize, usize),
@@ -280,7 +285,8 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
             let wanted = &page.text[window.clone()];
             let shift = run.at.start - window.start;
             let first = run.at.start == run.line.start;
-            let shown = (&run.shown, &run.after, run.raised, run.before, first);
+            let kind = (run.raised, run.mixed, run.before);
+            let shown = (&run.shown, &run.after, kind, first);
             *known
                 .entry((wanted, shift, *rule, shown))
                 .or_insert_with(|| {
@@ -355,7 +361,8 @@ fn places<'a>(text: &'a str, wanted: &'a str) -> impl Iterator<Item = usize> + '
 fn twin(page: &Scripts, run: &Script, at: usize) -> bool {
     let from = page.runs.partition_point(|other| other.at.start < at);
     let mut here = page.runs[from..].iter().take_while(|r| r.at.start == at);
-    here.any(|other| other.raised == run.raised && other.shown == run.shown)
+    let kind = |run: &Script| (run.raised, run.mixed);
+    here.any(|other| kind(other) == kind(run) && other.shown == run.shown)
 }
 
 /// Whether these letters are all that a cell or a line of the content holds.
@@ -437,9 +444,12 @@ fn place(content: &str, found: &Letters, run: &Script, at: Range<usize>) -> Opti
     let sign = |c: char| !c.is_alphanumeric();
     let lead = &run.shown[..run.shown.find(|c| !sign(c))?];
     let rest = &run.shown[run.shown.trim_end_matches(sign).len()..];
+    // The marks of an emphasis can stand behind the signs before its words: `that[**12]**`.
+    let starry = run.shown.chars().any(|c| same(c) == '*');
+    let passed = |c: char| unseen(c) || c == '*' && !starry;
     let mut start = gap.end;
     for sign in lead.chars().rev() {
-        let before = content[gap.start..start].trim_end_matches(unseen);
+        let before = content[gap.start..start].trim_end_matches(passed);
         let c = before.chars().next_back()?;
         if same(c) != same(sign) {
             return None;
@@ -449,7 +459,8 @@ fn place(content: &str, found: &Letters, run: &Script, at: Range<usize>) -> Opti
     let last = end_of(content, found.places[at.end - 1]);
     let mut end = last;
     for sign in rest.chars() {
-        let after = content[end..].trim_start_matches([' ', '\u{a0}', '\u{ad}']);
+        let passed = |c: char| " \u{a0}\u{ad}".contains(c) || c == '*' && !starry;
+        let after = content[end..].trim_start_matches(passed);
         match after.chars().next() {
             Some(c) if same(c) == same(sign) => end = content.len() - after.len() + c.len_utf8(),
             _ => {
@@ -464,7 +475,7 @@ fn place(content: &str, found: &Letters, run: &Script, at: Range<usize>) -> Opti
         return None;
     }
     let mut cut = (0, 0);
-    if inner.contains('*') && !run.shown.chars().any(|c| same(c) == '*') {
+    if inner.contains('*') && !starry {
         // Slanted or bold signs in it: the marks go around all of an emphasis
         // where they can. One that goes on beside them is cut there.
         let first = gap.start + content[gap.start..start].trim_end_matches('*').len();
@@ -625,6 +636,7 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
         space,
         text,
         raised: run.raised,
+        mixed: run.mixed,
         cut: (0, 0),
     })
 }
@@ -677,6 +689,23 @@ fn title(before: &str, own: &str) -> bool {
     capital && small(own.next()) && small(own.next()) && small(word.next()) && small(word.next())
 }
 
+/// The marks of the emphasis of a run around its signs as well: `[**12]**` as `**[12]**`. Behind a tag
+/// they can stand there, and right behind a letter they could not.
+fn around(text: String) -> String {
+    let edge = |c: char| !c.is_alphanumeric() && !"*\\".contains(c);
+    let words = text.trim_start_matches(edge);
+    let (signs, words) = text.split_at(text.len() - words.len());
+    let (mark, words) = words.split_at(words.len() - words.trim_start_matches('*').len());
+    match words.split_once(mark) {
+        Some((words, end))
+            if !(mark.is_empty() || words.contains('*')) && end.chars().all(edge) =>
+        {
+            format!("{mark}{signs}{words}{end}{mark}")
+        }
+        _ => text,
+    }
+}
+
 /// Write the marks into the content, and move the blocks with it.
 fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
     if marks.is_empty() {
@@ -697,11 +726,22 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
         if first.space.start < at || content.len() + more > limit || beside && before != again {
             continue;
         }
+        let form = |c| if high(c) { same(c) } else { c };
+        if first.mixed {
+            out.push_str(&content[at..first.text.start]);
+            if !out.ends_with(char::is_whitespace) {
+                out.push(' ');
+            }
+            out.extend(content[first.text.clone()].chars().map(form));
+            (at, added, again) = (first.text.end, more, 0);
+            ends.push((at, out.len()));
+            continue;
+        }
         let mut text = content[first.text.clone()].to_owned();
         let mut end = first.text.end;
         // Runs of one height side by side have one pair of marks.
         while let Some(next) = marks.next_if(|next| {
-            next.raised == first.raised
+            (next.raised, next.mixed) == (first.raised, false)
                 && first.cut == (0, 0)
                 && next.cut == (0, 0)
                 && next.space.start == end
@@ -714,8 +754,7 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
             true => scripts::Script::Raised,
             false => scripts::Script::Lowered,
         };
-        let text = text.chars().map(|c| if high(c) { same(c) } else { c });
-        let text: String = text.collect();
+        let text = around(text.chars().map(form).collect());
         // `7th`, `No` and the sign of a trade mark are raised by custom alone.
         let word = word_before(&content, first.space.start);
         let bare = Some(text.trim_matches('*')).filter(|bare| !bare.is_empty());
@@ -782,6 +821,7 @@ mod tests {
                     if i % 2 == 1 {
                         found.runs.push(Script {
                             raised: cell.contains('^'),
+                            mixed: false,
                             shown: piece.replace(' ', ""),
                             at: start..found.text.len(),
                             after: after.clone(),
@@ -904,6 +944,16 @@ mod tests {
                 "one^[12]^ and two",
                 "one[12] and two",
                 "one<sup>[12]</sup> and two",
+            ),
+            (
+                "one^[12]^ and two",
+                "one[**12]** and two",
+                "one<sup>**[12]**</sup> and two",
+            ),
+            (
+                "one^[12],^of two",
+                "one[*12*],of two",
+                "one<sup>*[12],*</sup>of two",
             ),
             (
                 "about 10^3^ cells",

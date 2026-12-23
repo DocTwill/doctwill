@@ -15,10 +15,6 @@ use std::collections::BTreeMap;
 
 type Place = (u32, u32);
 
-fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
-    node.children().find(|n| n.tag_name().name() == name)
-}
-
 /// The lines of one note, with tags around raised and lowered text and without the reading aids that
 /// East Asian text can have.
 fn lines(note: Node<'_, '_>) -> Vec<String> {
@@ -26,7 +22,14 @@ fn lines(note: Node<'_, '_>) -> Vec<String> {
     // Between runs stands only the layout of the XML.
     let runs = body.is_some_and(|body| body.children().any(|n| n.is_element()));
     let mut text = String::new();
+    // The run of the last look, if that raises or lowers it. A look stands before the texts of
+    // its run, which can be too many for each of them to search the run.
+    let mut last = None;
     for node in body.into_iter().flat_map(|body| body.descendants()) {
+        if node.tag_name().name() == "vertAlign" {
+            let run = node.parent().and_then(|look| look.parent());
+            last = run.zip(node.attribute("val").and_then(Script::named));
+        }
         let parent = node.parent().filter(|_| node.is_text());
         let parent = parent.filter(|parent| match parent.tag_name().name() {
             "text" => !runs,
@@ -36,10 +39,8 @@ fn lines(note: Node<'_, '_>) -> Vec<String> {
         if parent.is_some_and(|parent| !parent.ancestors().take(3).any(|n| aid(&n))) {
             let words = node.text().unwrap_or_default();
             let run = parent.and_then(|text| text.parent());
-            let look = run.and_then(|run| child(run, "rPr"));
-            let look = look.and_then(|look| child(look, "vertAlign")?.attribute("val"));
-            match look.and_then(Script::named) {
-                Some(script) => text.push_str(&script.mark(words)),
+            match last.filter(|(of, _)| run == Some(*of)) {
+                Some((_, script)) => text.push_str(&script.mark(words)),
                 None => text.push_str(words),
             }
         }

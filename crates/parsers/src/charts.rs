@@ -224,20 +224,24 @@ fn list<'a>(owner: Option<Node<'a, '_>>) -> Result<List<'a>> {
 /// which `resolve` may replace. Nothing is added once the text is longer than `room`.
 fn typed<'s>(rich: Node<'_, '_>, room: usize, resolve: impl Fn(&str) -> Option<&'s str>) -> String {
     let mut text = String::new();
+    // The run of the last look, if that raises or lowers it. A look stands before the texts of
+    // its run, which can be too many for each of them to search the run.
+    let mut last = None;
     for node in rich.descendants() {
         if text.len() > room {
             break;
         }
         match node.tag_name().name() {
             "p" | "br" => text.push(' '),
+            "rPr" => last = node.parent().zip(raised(node)),
             "t" => {
                 let run = node.parent();
                 let field = run.filter(|p| p.tag_name().name() == "fld");
                 let value = field.and_then(|f| resolve(f.attribute("type")?));
                 let words = value.or(node.text()).unwrap_or("");
-                let look = run.and_then(|run| child(run, "rPr"));
-                match look.and_then(raised).filter(|_| !words.trim().is_empty()) {
-                    Some(script) => text.push_str(&script.mark(words)),
+                let script = last.filter(|(of, _)| run == Some(*of));
+                match script.filter(|_| !words.trim().is_empty()) {
+                    Some((_, script)) => text.push_str(&script.mark(words)),
                     None => text.push_str(words),
                 }
             }
