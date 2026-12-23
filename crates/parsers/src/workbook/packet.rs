@@ -5,17 +5,19 @@ use super::{
     tally::Tally,
     words::spoken,
 };
-use crate::{spreadsheet::address, threads};
+use crate::{
+    spreadsheet::address,
+    threads::{self, Crew},
+};
 use doctwill_core::{scripts, shorter_names};
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
     collections::{HashSet, hash_map::DefaultHasher},
-    convert::Infallible,
     hash::{Hash, Hasher},
+    mem::{replace, take},
     ops::Range,
     rc::Rc,
-    sync::{Mutex, PoisonError},
 };
 
 /// The most that one search unit holds, in the units of the caller's limit. An encoder averages
@@ -312,6 +314,8 @@ pub(super) struct Open {
     text: String,
     /// What stands above its stretch.
     pub names: String,
+    /// What the names above its words take.
+    head: usize,
     /// What its words and its stretch of the passage take.
     used: [usize; 2],
     /// Whether the stretch begins where the passage does, and not at the first line.
@@ -351,6 +355,36 @@ impl Open {
     }
 }
 
+/// Passages that were made apart from the others.
+pub(super) struct Apart {
+    packets: Vec<Packet>,
+    /// The number before that of their first id, and that of the last one.
+    ids: [usize; 2],
+}
+
+/// Gives the evidence of a passage ids that are higher or lower by as much as these two differ.
+fn renumber(packet: &mut Packet, from: usize, to: usize) {
+    for place in &mut packet.evidence {
+        let id = place["id"].as_str().and_then(|id| id.strip_prefix('g'));
+        if let Some(id) = id.and_then(|id| id.parse::<usize>().ok()) {
+            place["id"] = format!("g{}", id + to - from).into();
+        }
+    }
+}
+
+/// Calls `run` with threads that help to make passages, where each of them can measure by itself.
+pub(super) fn crew<'c, 'm, R>(
+    size: usize,
+    measure: Measure<'m>,
+    run: impl FnOnce(&Crew<'_, 'c, Maker<'m>>) -> R,
+) -> R {
+    let maker = match measure {
+        Measure::Own(_) => None,
+        Measure::Each(make) => Some(move || Maker::new(size, Measure::Each(make))),
+    };
+    threads::crew(3, maker, run)
+}
+
 /// Builds the passages of one workbook within the limits of the caller.
 pub(super) struct Maker<'m> {
     pub packets: Vec<Packet>,
@@ -364,7 +398,6 @@ pub(super) struct Maker<'m> {
     pub stretch: usize,
     /// Whether there are tags around raised and lowered text.
     pub tagged: bool,
-    counts: Measure<'m>,
     measure: Rc<Count<'m>>,
     tally: Tally<'m>,
     ids: usize,
@@ -380,7 +413,6 @@ impl<'m> Maker<'m> {
             unit: UNIT.min(size),
             stretch: 2 * UNIT,
             tagged: false,
-            counts,
             tally: Tally::new(measure.clone()),
             measure,
             ids: 0,
@@ -390,6 +422,42 @@ impl<'m> Maker<'m> {
     pub fn id(&mut self) -> String {
         self.ids += 1;
         format!("g{}", self.ids)
+    }
+
+    /// The passages that `work` makes, as if so many ids had been given before. None of them stays here.
+    pub fn apart(&mut self, ids: usize, work: impl FnOnce(&mut Self)) -> Apart {
+        let own = (take(&mut self.packets), replace(&mut self.ids, ids));
+        work(self);
+        let ids = [ids, self.ids];
+        let packets = replace(&mut self.packets, own.0);
+        self.ids = own.1;
+        Apart { packets, ids }
+    }
+
+    /// The number of the id that `ahead` passages will have before the next one, if each of them takes one.
+    pub fn after(&self, ahead: usize) -> usize {
+        self.ids + ahead
+    }
+
+    /// Adds passages that were made apart. If other ids were given meanwhile than they were made
+    /// for, they get the right ones. An id counts as part of the evidence, so nothing is added where
+    /// the right ones are longer or shorter: whoever made them has to do it again.
+    pub fn adopt(&mut self, mut apart: Apart) -> bool {
+        let [before, last] = apart.ids;
+        let end = self.ids + (last - before);
+        if last > before && before != self.ids {
+            let numbers = [before + 1, last, self.ids + 1, end];
+            let digits = numbers.map(usize::ilog10);
+            if digits.iter().any(|&n| n != digits[0]) {
+                return false;
+            }
+            for packet in &mut apart.packets {
+                renumber(packet, before, self.ids);
+            }
+        }
+        self.ids = end;
+        self.packets.append(&mut apart.packets);
+        true
     }
 
     /// Note whether a text that is not that of a cell has tags around raised and lowered text.
@@ -568,7 +636,7 @@ impl<'m> Maker<'m> {
         for (i, line) in lines.iter().enumerate() {
             let cost = self.count(line) + 1;
             if used > 0 && used + cost > room {
-                texts.push((std::mem::take(&mut text), from..i));
+                texts.push((take(&mut text), from..i));
                 used = 0;
             }
             if cost > room {
@@ -677,7 +745,7 @@ impl<'m> Maker<'m> {
             let mut said = say(&open);
             let mut used = cost(&said);
             if open.span.is_some() && !self.takes(&open, used) {
-                units.extend(std::mem::replace(&mut open, self.open(head)).end());
+                units.extend(replace(&mut open, self.open(head)).end());
                 if matches!(said, Cow::Owned(_)) {
                     said = say(&open);
                     used = cost(&said);
@@ -692,7 +760,7 @@ impl<'m> Maker<'m> {
             for piece in self.cut(own, room.max(1)) {
                 let at = place.start + offset(own, piece);
                 open.add(piece, used, at..at + piece.len());
-                units.extend(std::mem::replace(&mut open, self.open(head)).end());
+                units.extend(replace(&mut open, self.open(head)).end());
             }
         }
         units.extend(open.end());
@@ -711,7 +779,7 @@ impl<'m> Maker<'m> {
             ..Default::default()
         };
         if let Some(used) = self.top(head) {
-            (open.text, open.used[0]) = (head.to_owned(), used);
+            (open.text, open.head, open.used[0]) = (head.to_owned(), used, used);
         }
         open
     }
@@ -789,6 +857,14 @@ impl<'m> Maker<'m> {
         open.used[0] + cost[0] <= self.unit && open.used[1] + cost[1] <= self.stretch
     }
 
+    /// Whether a unit ends before rows that go together and take this much: it has no room for all of
+    /// them, the next one has, and at least half of it is full.
+    pub fn stops(&self, open: &Open, cost: [usize; 2]) -> bool {
+        let full = 2 * open.used[0] >= self.unit || 2 * open.used[1] >= self.stretch;
+        let fits = open.head + cost[0] <= self.unit && cost[1] <= self.stretch;
+        full && fits && !self.takes(open, cost)
+    }
+
     /// Joins small passages of data that stand next to each other on one sheet, from this one on.
     pub fn join(&mut self, from: usize) {
         let mut joined: Vec<Packet> = Vec::new();
@@ -812,28 +888,33 @@ impl<'m> Maker<'m> {
     }
 
     /// Completes the passages, on several threads where there is much of them.
-    pub fn finish(&mut self) {
+    pub fn finish(&mut self, crew: &Crew<'_, '_, Self>) {
         /// So many bytes of text take a few milliseconds.
         const MUCH: usize = 1 << 17;
-        let mut packets = std::mem::take(&mut self.packets);
+        let mut packets = take(&mut self.packets);
         let bytes: usize = packets.iter().map(|packet| packet.text.len()).sum();
-        match self.counts {
-            Measure::Each(make) if bytes >= MUCH && threads::free(1) > 0 => {
-                let (size, tagged) = (self.size, self.tagged);
-                let parts: Vec<_> = packets.chunks_mut(16).map(Mutex::new).collect();
-                let maker = || Maker {
-                    tagged,
-                    ..Maker::new(size, Measure::Each(make))
-                };
-                let Ok(_) = threads::each(parts.len(), 3, maker, |maker, at| {
-                    let mut part = parts[at].lock().unwrap_or_else(PoisonError::into_inner);
-                    maker.complete(&mut part);
-                    Ok::<_, Infallible>(())
-                });
-            }
-            _ => self.complete(&mut packets),
+        if bytes < MUCH || !crew.helps() {
+            self.complete(&mut packets);
+            self.packets = packets;
+            return;
         }
-        self.packets = packets;
+        let (count, tagged) = (packets.len(), self.tagged);
+        let mut parts = Vec::with_capacity(count.div_ceil(16));
+        let mut packets = packets.into_iter();
+        while packets.len() > 0 {
+            let mut part: Vec<_> = packets.by_ref().take(16).collect();
+            parts.push(crew.give(move |maker: &mut Self| {
+                maker.tagged = tagged;
+                maker.complete(&mut part);
+                part
+            }));
+        }
+        drop(packets);
+        self.packets.reserve_exact(count);
+        for part in parts {
+            let part = crew.take(self, part);
+            self.packets.extend(part);
+        }
     }
 
     /// Gives every passage its units, and joins those that are short enough together.
@@ -857,7 +938,7 @@ impl<'m> Maker<'m> {
                 packet.units = self.units_of(&packet.text);
             }
             let mut joined: Vec<(Unit, usize)> = Vec::new();
-            for unit in std::mem::take(&mut packet.units) {
+            for unit in take(&mut packet.units) {
                 let mut cost = self.count(&unit.text);
                 let over = joined
                     .last()
@@ -907,7 +988,7 @@ impl<'m> Maker<'m> {
                 // Most units have the names of the one before.
                 if unit.names != known.0 {
                     let names = self.names(&unit.names, &unit.over);
-                    known = (std::mem::take(&mut unit.names), names);
+                    known = (take(&mut unit.names), names);
                 }
                 unit.names.clone_from(&known.1);
                 // Rows without words have the same titles and names, so that only their cells tell
@@ -1002,11 +1083,13 @@ mod tests {
             })
         };
         let finished = |counts: Measure<'_>| {
-            let mut maker = Maker::new(600, counts);
-            maker.tagged = true;
-            maker.packets = packets().collect();
-            maker.finish();
-            format!("{:?}", maker.packets)
+            crew(600, counts, |crew| {
+                let mut maker = Maker::new(600, counts);
+                maker.tagged = true;
+                maker.packets = packets().collect();
+                maker.finish(crew);
+                format!("{:?}", maker.packets)
+            })
         };
         let count = |text: &str| text.len().div_ceil(4);
         let one = finished(Measure::Own(&count));
@@ -1018,5 +1101,42 @@ mod tests {
             assert!(one.contains(part), "{part}");
         }
         assert!(one == finished(Measure::Each(&|| Box::new(count))));
+    }
+
+    #[test]
+    fn passages_that_were_made_apart_get_the_ids_that_are_next() {
+        let count = |text: &str| text.len();
+        let mut maker = Maker::new(600, Measure::Own(&count));
+        let add = |maker: &mut Maker<'_>, ids: usize| {
+            for _ in 0..ids {
+                let evidence = vec![json!({"id": maker.id(), "sheet": "g7"})];
+                maker.packets.push(Packet {
+                    evidence,
+                    ..Default::default()
+                });
+            }
+        };
+        add(&mut maker, 2);
+        // They were made for the ids after so many, and are so many.
+        let mut adopt = |ids: usize, count: usize| {
+            let apart = maker.apart(ids, |maker| add(maker, count));
+            let packets = maker.packets.len();
+            let done = maker.adopt(apart);
+            assert_eq!(maker.packets.len(), packets + if done { count } else { 0 });
+            done
+        };
+        assert!(adopt(2, 1) && adopt(8, 1) && adopt(0, 2) && adopt(5, 0));
+        // The others are as long, or nothing is added.
+        assert!(!adopt(9, 1) && !adopt(8, 2) && !adopt(99, 1) && adopt(5, 3));
+        assert!(!adopt(8, 1) && !adopt(8, 2) && adopt(12, 1) && adopt(9, 1));
+        assert!(!adopt(98, 2) && adopt(98, 1) && !adopt(99, 1));
+        let packets = maker.packets.iter().enumerate();
+        for (n, packet) in packets {
+            assert_eq!(
+                packet.evidence[0],
+                json!({"id": format!("g{}", n + 1), "sheet": "g7"})
+            );
+        }
+        assert_eq!((maker.packets.len(), maker.after(3)), (12, 15));
     }
 }

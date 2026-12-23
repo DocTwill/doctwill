@@ -211,14 +211,18 @@ def units(packet, primary=None, size=UNIT, measure=None):
     borders = ()
     if spot is not None:
         top = next(i for i, (a, _) in enumerate(lines) if a >= spot[0])
-        below = next((i for i, (a, _) in enumerate(lines) if a > spot[1]), below)
+        below = next((i for i, (a, b) in enumerate(lines) if spot[1] < a < b), below)
         borders = top, below
-        named = next((i for i in reversed(range(top)) if owner[i] is None), None)
+        # The heading of the slide before, above an empty line, is not that of the table.
+        named = next(
+            (i for i in reversed(range(top)) if owner[i] is None and (slide or lines[i][0] < lines[i][1])),
+            None,
+        )
         if named is not None:
             over = text[slice(*lines[named])]
         # The line right above the table is its title.
         alone = top == 1 or owner[top - 2] != owner[top - 1]
-        if top and named != top - 1 and alone and tokens(text[slice(*lines[top - 1])]) < FEW:
+        if top and named != top - 1 and alone and 0 < tokens(text[slice(*lines[top - 1])]) < FEW:
             top -= 1
         top -= named is not None and named == top - 1
         # A few words, such as a source, stay with their table.
@@ -256,8 +260,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         table_of[first : last + 1] = [-1] * (last + 1 - first)
         columns[-1] = _shorter(names, size // 2, tokens)
         written[-1] = names
-    titled = getattr(packet, "_titled", False)
-    groups, held, ends = _groups(text, lines, table_of, written, titled, size // _SHARE, tokens)
+    titled, tall = (getattr(packet, name, False) for name in ("_titled", "_tall"))
+    groups, held, ends = _groups(text, lines, table_of, written, titled, tall, size // _SHARE, tokens)
     # Procedure and source blocks start with a header and trigger preamble. Repeat that preamble on
     # later search units so every split stretch keeps the macro name, what starts it, and any active
     # enclosing condition or loop header.
@@ -522,13 +526,14 @@ def units(packet, primary=None, size=UNIT, measure=None):
         return next((slide[s[3]] for s in reversed(current) if s[3] in slide), None)
 
     for i, (a, b) in enumerate(lines):
-        if a == b and slide and owner[i] is None:
-            # The empty line between two slides is part of neither.
+        if a == b and owner[i] is None and (slide or spot is not None):
+            # The empty line between two slides, or between a table and its text, is part of neither.
             continue
         n = tokens(text[a:b])
         if i and i in (top, below):
+            other = owner[i] in slide and showing() not in (None, slide[owner[i]])
             flush()
-            above = over
+            above = "" if other else over
         if current and owner[i] in slide and showing() not in (None, slide[owner[i]]):
             # A new slide starts a new unit; a heading line at the end goes with the slide below it. A
             # slide has its own title: a heading above an earlier slide is not repeated above it.
@@ -815,13 +820,14 @@ def _tables(text, lines, borders=()):
     return table_of, headers
 
 
-def _groups(text, lines, table_of, names, titled, room, tokens):
+def _groups(text, lines, table_of, names, titled, tall, room, tokens):
     """For the rows of the Markdown tables of a passage, the rows that name their group, as a passage repeats them
     where it goes on with a table: the titles above them, the label that stands alone in its row, and what a row with
     an empty first cell goes on with: the label of the last row that has one, or all of that row where this one has a
     value below none of its cells, as an answer below its question. A table without `names` of its columns has no
-    labels that stand alone. Also gives the lines that stay with the next one, which are the titles and the rows that
-    others go on with, and for each of those rows the line behind the last one that does.
+    labels that stand alone. In a `tall` table, whose cells can reach down over several rows, a sign stands for the text
+    above it, and a row that has some goes on with all of these. Also gives the lines that stay with the next one, which
+    are the titles and the rows that others go on with, and for each of those rows the line behind the last one that does.
 
     A title is as wide as its table, which is `titled` then: nothing follows it, neither the empty cell behind a label
     nor the sign of the columns that a merged one covers. Titles that follow each other are the levels of one, unless
@@ -837,6 +843,7 @@ def _groups(text, lines, table_of, names, titled, room, tokens):
         named = table_of[i] in known
         if table_of[i] != table:
             table, titles, run, group, opening, above = table_of[i], [], 0, "", None, None
+            tops = []
         # Rows that begin with an empty cell go on with the label above them.
         alone = "" if not titled and text.startswith("\n|  |", b) else _alone(text, a, b)
         if alone and titled and not _several(text, a, b):
@@ -850,14 +857,16 @@ def _groups(text, lines, table_of, names, titled, room, tokens):
             run, group, opening, above = run + 1, "", None, None
             held.add(i)
             continue
-        run, last = 0, ""
+        run, whole, last = 0, "", ""
         if not named:
             alone = ""
         covered = opening is not None and not alone and text.startswith(_OPEN[1], a, b)
         start = _label(text, *lines[opening]) if covered else ""
-        if covered and not start.endswith("… |"):
-            # The sign stands below a long text. Below a short one it is the text of the file.
-            start = "" if start else _start(text, *lines[opening])
+        if covered and not start:
+            start = _start(text, *lines[opening])
+        elif not tall and not start.endswith("… |"):
+            # Below a short text the sign is the text of the file.
+            start = ""
         if alone:
             group, opening, above = "", None, None
         elif not start and not text.startswith(_OPEN[0], a, b):
@@ -877,12 +886,31 @@ def _groups(text, lines, table_of, names, titled, room, tokens):
             cells = _row_cells(text[a:b]) if whole else ()
             if any(cells[k] != "↑" and k not in own for k in _begun(cells)):
                 last = whole
+        if tall:
+            tops, labels = _below(_row_cells(text[a:b]), tops)
+            while len(labels) > 1 and tokens(_row(labels)) > room:
+                labels = labels[: max((k for k, label in enumerate(labels[:-1]) if label), default=0) + 1]
+            # The first label alone has the form that it has above rows that leave it out.
+            if len(labels) > 1 and not (last and last == whole):
+                last = _row(labels)
         if over := [line for line in (*titles, group, last) if line]:
             found[i] = "\n".join(over)
         if alone:
             # One sign says that it is merged over several columns.
             group = alone + (" ← |" if text.endswith("| ← |", a, b) else blank)
     return found, held, ends
+
+
+def _below(cells, tops):
+    """The texts that stand in a table row or above its signs, given those of the row before, and the ones above the signs,
+    each in its place."""
+    texts = [tops[k] if cell == "↑" and k < len(tops) else cell for k, cell in enumerate(cells)]
+    texts = ["" if cell in ("←", "↑") else cell for cell in texts]
+    labels = [texts[k] if cell == "↑" else "" for k, cell in enumerate(cells)]
+    labels = [label if len(label) <= _LABEL else _brief(label[: _LABEL - 2]) for label in labels]
+    while labels and not labels[-1]:
+        labels.pop()
+    return texts, labels
 
 
 def _begun(cells):
@@ -968,9 +996,12 @@ def _label(text, a, b):
 
 def _start(text, a, b):
     """The start of the first cell of a table row, which is too long to be repeated, as a row of its own."""
-    cell = text[a + 1 : min(b, a + _LABEL)].strip()
-    # No tag and no escape is cut in two.
-    return f"| {_CUT.sub('', cell.rpartition(' ')[0] or cell)}… |"
+    return f"| {_brief(text[a + 1 : min(b, a + _LABEL)].strip())} |"
+
+
+def _brief(cell):
+    """The start of a cell, which is too long to be repeated. No tag and no escape is cut in two."""
+    return f"{_CUT.sub('', cell.rpartition(' ')[0] or cell)}…"
 
 
 def _row(cells):
@@ -1068,7 +1099,7 @@ def _pieces(text, a, b, budget, measure):
         at += len(part)
 
 
-def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
+def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=False):
     """The stretch that an excerpt gives for the unit [start, end) of `text`, and the names to put above it.
 
     A passage that fits in an excerpt is given whole. In a longer one, whole lines around the unit join it, one below
@@ -1076,8 +1107,9 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
     of the room that the unit and its names leave; then a piece of the next line below fills what is left, cut at a
     sentence end, else between words. A title joins only with text below it. Rows above join only from the unit's own
     table, whose column names the names repeat: a row is never given without them, and a table above is not entered
-    from below. A line of the names that the lines above the unit show already is not repeated. Returns
-    (start, end, names)."""
+    from below. In a `tall` table, whose cells can reach down over several rows, a row above does not join where its
+    signs stand for other labels. A line of the names that the lines above the unit show already is not repeated.
+    Returns (start, end, names)."""
     if start == 0 and end == len(text):
         return start, end, names
     if len(text) <= _WIDEST * size and measure(text) <= size:
@@ -1102,6 +1134,15 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
     group = [line.partition("| ← |")[0] for line in names.split("\n") if line.startswith("|")]
     if len(group) != 1 or not _unruled(text, group[0], start):
         group = group[1:]
+
+    def signed(at):
+        """The columns in which the row there has nothing but the sign of a cell from above."""
+        return {k for k, cell in enumerate(_row_cells(text[at : _line_end(text, at)])) if cell == "↑"}
+
+    # Of the columns of the first row those whose signs stand for the labels among the names.
+    signs = signed(text.rfind("\n", 0, start) + 1) if tall and in_rows and group else set()
+    if signs:
+        signs &= {k for k, label in enumerate(_row_cells(group[-1])) if label}
     if in_rows and _alone(first, 0, len(first)):
         in_rows = False
 
@@ -1130,6 +1171,9 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
         if line.startswith("|") and (not in_rows or _ruled(line)):
             return None
         if group and text.startswith(group[-1], top):
+            return None
+        # The last one to join is the row that has the text of such a label, and one with a sign for another label none.
+        if tall and in_rows and not signs | signed(a) <= signed(top):
             return None
         # Rows without a label go on with one further up.
         if in_rows and line.startswith(_OPEN) and not text.startswith(_OPEN, top):
@@ -1187,6 +1231,8 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
     kept = [part for part in names.split("\n") if part.strip() not in shown] if names else []
     if group and text.startswith(group[-1], top) and top < start:
         kept = [part for part in kept if part.partition("| ← |")[0] != group[-1]]
+    elif signs and top < start and not signs & signed(top):
+        kept = [part for part in kept if part != group[-1]]
     return top, bottom, "\n".join(kept)
 
 

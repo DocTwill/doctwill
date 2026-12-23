@@ -14,7 +14,7 @@ use super::{
 use crate::folders;
 use calamine::Dimensions;
 use doctwill_core::{Merge, Shown, scripts};
-use doctwill_renderers::{Beside, Header, names_beside};
+use doctwill_renderers::{Beside, Header, counts_item, names_beside};
 use std::{borrow::Cow, ops::Range};
 
 /// Rows to look at when the first ones and the typical ones are compared.
@@ -663,6 +663,26 @@ impl<'a> Reader<'a, '_> {
                 })
             })
         };
+        // Whether the columns below a name over several ones go on under the label, without one text over
+        // all of them again and again.
+        let goes_on = |at: usize, to: usize| {
+            lines[at].cells.iter().all(|name| {
+                let Some(right) = across(name.row, name.column) else {
+                    return true;
+                };
+                let (mut whole, mut parts) = (0, 0);
+                for line in lines[to..].iter().take(SAMPLE) {
+                    let from = line.cells.partition_point(|cell| cell.column < name.column);
+                    let below = line.cells[from..]
+                        .first()
+                        .filter(|cell| cell.column <= right);
+                    let same = across(line.row, name.column).is_some_and(|other| other >= right);
+                    whole += usize::from(same && line.cells.len() > 1);
+                    parts += usize::from(below.is_some());
+                }
+                whole * 2 <= parts
+            })
+        };
         for at in (first..end).filter(|&at| label(&lines[at], past)) {
             let last = bottom(&lines[at].cells[0]);
             let to = lines.partition_point(|line| line.row <= last);
@@ -675,10 +695,23 @@ impl<'a> Reader<'a, '_> {
                         Kind::Number if !is_year(cell) => Shown::Number,
                         _ => Shown::of(self.sheet.plain(cell)),
                     },
+                    item: counts_item(self.sheet.plain(cell)),
                 };
                 let texts = |line: &Line<'_>| line.cells.iter().map(text).collect();
                 let texts: Vec<Vec<_>> = lines[at..to].iter().map(texts).collect();
-                return end.max(at + names_beside(&texts));
+                let (names, data) = names_beside(&texts);
+                let last = at + names - 1;
+                let cells = lines[last].cells;
+                let beside = &cells[cells.partition_point(|cell| cell.column <= left)..];
+                let named = match data {
+                    Some(Shown::Number) => true,
+                    // Above words the look tells names from the fields of a form.
+                    Some(_) => self.names_columns_beside(table, last, beside, |c| question(at, c)),
+                    None => goes_on(at, to),
+                };
+                if named {
+                    return end.max(last + 1);
+                }
             }
         }
         let opens = |at: usize| {
@@ -739,13 +772,9 @@ impl<'a> Reader<'a, '_> {
             || cells.iter().all(marked) && below().flat_map(|line| line.cells).all(named)
     }
 
-    /// The lines that name columns of values by the rules of `load()`, which know no looks.
-    fn names_by_words(&self, table: &Table<'_>, first: usize) -> Option<Range<usize>> {
+    /// The lines from this one on and their merged cells as the rules of `load()` see them.
+    fn as_loaded(&self, table: &Table<'_>, first: usize) -> (Header, Vec<Merge>) {
         let lines = &table.lines[first..];
-        // Pairs of a label and its value look like a table with two columns.
-        if table.columns.len() < 3 || lines.len() < 3 {
-            return None;
-        }
         let mut header = Header::default();
         for line in lines.iter().take(Header::ROWS) {
             let cell = |&column| cell_at(line, column).map_or("", |cell| self.sheet.plain(cell));
@@ -765,7 +794,17 @@ impl<'a> Reader<'a, '_> {
                 colspan: columns,
             })
         });
-        let merges: Vec<_> = merges.collect();
+        (header, merges.collect())
+    }
+
+    /// The lines that name columns of values by the rules of `load()`, which know no looks.
+    fn names_by_words(&self, table: &Table<'_>, first: usize) -> Option<Range<usize>> {
+        let lines = &table.lines[first..];
+        // Pairs of a label and its value look like a table with two columns.
+        if table.columns.len() < 3 || lines.len() < 3 {
+            return None;
+        }
+        let (header, merges) = self.as_loaded(table, first);
         let (_, rows) = header.read(&merges, 0, None);
         let names = first + rows.first()? - 1..first + rows.last()?;
         let mut own = table.lines[names.clone()].iter();
@@ -852,7 +891,20 @@ impl<'a> Reader<'a, '_> {
     fn continues(&self, table: &Table<'_>, first: usize, at: usize) -> bool {
         let lines = &table.lines;
         let line = &lines[at];
-        if !header_like(line) || parted(table, at) {
+        // Many programs store what they count as texts. A single number can be a part of the names, and so
+        // can those that go up one by one, as `202101 | 202102` do.
+        let texts = line.cells.iter().filter(|c| c.kind == Kind::Text);
+        let numbers = texts.map(|c| self.sheet.plain(c).trim());
+        let numbers = numbers.filter(|text| Shown::of(text) == Shown::Number);
+        let numbers: Vec<_> = numbers.collect();
+        let next = |pair: &&[&str]| match (pair[0].parse::<u32>(), pair[1].parse::<u32>()) {
+            (Ok(one), Ok(other)) => one.checked_add(1) == Some(other),
+            _ => false,
+        };
+        let steps = numbers.windows(2).filter(next).count();
+        let values =
+            numbers.len() > 1 && 2 * numbers.len() >= line.cells.len() && 2 * steps < numbers.len();
+        if !header_like(line) || values || parted(table, at) {
             return false;
         }
         if self.tied(table, first, at - 1, at) {
@@ -996,9 +1048,19 @@ impl<'a> Reader<'a, '_> {
             let mut answers = body.iter().flat_map(|line| line.cells);
             2 * last.cells.iter().filter(asks).count() > columns && !answers.any(|cell| asks(&cell))
         };
+        // A name that is merged down over a few rows says itself that further names stand beside it.
+        let down = |cell: &Cell| {
+            let area = self.sheet.merge(cell);
+            area.is_some_and(|m| (1..NAMES as u32).contains(&(m.end.0 - m.start.0)))
+        };
+        let values = || {
+            let (header, merges) = self.as_loaded(table, first);
+            header.starts_with_values(&merges)
+        };
         named == columns
             && words.windows(2).all(|pair| pair[0] != pair[1])
             && (short || questions())
+            && (last.cells.iter().any(down) || !values())
     }
 
     /// Whether the last one of these lines names the columns, all of them texts above texts: merged

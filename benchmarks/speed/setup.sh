@@ -2,6 +2,8 @@
 # Install the environments of the timing run below target/bench of this worktree, on Linux or macOS (arm64 or x86).
 #
 #   bash benchmarks/speed/setup.sh [ENGINE...]      engines: controller doctwill tika xberg markitdown pymupdf4llm docling
+#                                                   and, only when named, doctwill-before: the DocTwill release before,
+#                                                   from the wheel DOCTWILL_BEFORE_WHEEL
 #
 # One CPython 3.12.12 environment per engine. The competitors come from the pins in benchmarks/engines/versions/,
 # DocTwill from a wheel built here from this worktree, Tika from its pinned jar on a complete Temurin runtime, and
@@ -38,6 +40,10 @@ install() {  # install ENGINE PINFILE
   echo "ok $1: $(wc -l < "$PINS/$1.frozen" | tr -d ' ') packages"
 }
 
+# beside every DocTwill wheel: the optional utilities that ingest() uses for workbooks and slides
+UTILITIES=(chardet==7.7.0 et-xmlfile==2.0.0 lxml==6.2.1 openpyxl==3.1.5 pillow==13.0.0 psutil==7.2.2
+  python-pptx==1.0.2 typing-extensions==4.16.0 xlsxwriter==3.3.6)
+
 controller() {
   venv controller
   printf 'psutil==7.2.2\n' > "$PINS/controller.txt"
@@ -56,11 +62,7 @@ doctwill() {
     (cd "$W" && maturin build --release --locked -q -o "$B/wheels")
   fi
   ls "$B"/wheels/doctwill-*.whl > /dev/null
-  {
-    ls "$B"/wheels/doctwill-*.whl
-    printf '%s\n' chardet==7.7.0 et-xmlfile==2.0.0 lxml==6.2.1 openpyxl==3.1.5 pillow==13.0.0 psutil==7.2.2 \
-      python-pptx==1.0.2 typing-extensions==4.16.0 xlsxwriter==3.3.6
-  } > "$PINS/doctwill.txt"
+  { ls "$B"/wheels/doctwill-*.whl; printf '%s\n' "${UTILITIES[@]}"; } > "$PINS/doctwill.txt"
   uv pip install -q --python "$ENVS/doctwill/bin/python" --reinstall-package doctwill -r "$PINS/doctwill.txt"
   uv pip freeze -q --python "$ENVS/doctwill/bin/python" > "$PINS/doctwill.frozen"
   # The commit of the build, beside the wheel: a copy without .git (made by rsync) must be given DOCTWILL_COMMIT.
@@ -77,6 +79,22 @@ doctwill() {
   printf '{"commit": "%s", "modified": %s, "wheel": "%s", "sha256": "%s"}\n' "$commit" "$modified" \
     "$(basename "$B"/wheels/doctwill-*.whl)" "$(sha256 "$B"/wheels/doctwill-*.whl)" > "$B/wheels/doctwill.json"
   echo "ok doctwill: $(ls "$B"/wheels/doctwill-*.whl)"
+}
+
+doctwill_before() {
+  # The release before the one that is measured, as published, in an environment of its own beside it: the run on all
+  # public files times both, so that the changelog compares them on the same machines and files.
+  local wheel=${DOCTWILL_BEFORE_WHEEL:?the published wheel of the release before}
+  mkdir -p "$B/wheels/before"
+  rm -f "$B"/wheels/before/doctwill-*.whl
+  cp "$wheel" "$B/wheels/before/"
+  venv doctwill-before
+  { ls "$B"/wheels/before/doctwill-*.whl; printf '%s\n' "${UTILITIES[@]}"; } > "$PINS/doctwill-before.txt"
+  uv pip install -q --python "$ENVS/doctwill-before/bin/python" --reinstall-package doctwill -r "$PINS/doctwill-before.txt"
+  uv pip freeze -q --python "$ENVS/doctwill-before/bin/python" > "$PINS/doctwill-before.frozen"
+  printf '{"commit": "%s", "modified": false, "wheel": "%s", "sha256": "%s"}\n' "${DOCTWILL_BEFORE_COMMIT:-}" \
+    "$(basename "$wheel")" "$(sha256 "$wheel")" > "$B/wheels/doctwill-before.json"
+  echo "ok doctwill-before: $(ls "$B"/wheels/before/doctwill-*.whl)"
 }
 
 tika() {
@@ -166,6 +184,7 @@ engines=("$@")
 for engine in "${engines[@]}"; do
   case $engine in
     controller | doctwill | tika | docling | markitdown) "$engine" ;;
+    doctwill-before) doctwill_before ;;
     xberg | pymupdf4llm) competitor "$engine" ;;
     *) echo "unknown engine $engine" >&2; exit 2 ;;
   esac
