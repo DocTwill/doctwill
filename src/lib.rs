@@ -19,7 +19,7 @@ pub use doctwill_core::{
     ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,
 };
 #[doc(hidden)]
-pub use doctwill_core::{plain::described, quietly, reading, shorter_names};
+pub use doctwill_core::{plain::described, quietly, reading, shorter_names, silent::cleared};
 #[doc(hidden)]
 pub use doctwill_parsers::route::input as route_input;
 pub use doctwill_parsers::route::{archive, describe, guess_encoding, label, route};

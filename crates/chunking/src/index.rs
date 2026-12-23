@@ -5,7 +5,7 @@
 //! The amounts in the cells of a table do the same. Only marks whose role is proved by their own
 //! syntax are dropped, and amounts only where they fill a cell. Code, JSON, logs, formulas and
 //! everything unrecognized come back unchanged.
-use doctwill_core::{is_amount, is_covered, scripts};
+use doctwill_core::{is_amount, is_covered, scripts, silent::without_forms};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -24,6 +24,7 @@ pub(super) const GAP: &str = "  ";
 /// - Paired `**strong**` marks are dropped where no formula or path could use them.
 /// - Raised and lowered text stands as people type it: `m2`, `CO2`, but `10^3` and `1,234^2`, as a
 ///   number must not run into its exponent or the mark of a note.
+/// - The sign that chooses one form of an ideograph is dropped. It does not show, and nobody types it.
 ///
 /// A passage can start or end inside a row. Fenced code is never edited, and neither is a
 /// passage whose fences do not show where the code is. Apart from the escapes, tags and amounts
@@ -42,6 +43,10 @@ pub fn plain_index_text(text: &str) -> Cow<'_, str> {
 }
 
 pub(super) fn prose(text: &str, written: Written) -> Cow<'_, str> {
+    let text = match without_forms(text) {
+        Cow::Borrowed(text) => text,
+        Cow::Owned(text) => return prose(&text, written).into_owned().into(),
+    };
     if !["|", "**", "<t", "</t", "<su"]
         .iter()
         .any(|s| text.contains(s))
@@ -117,6 +122,7 @@ pub(super) fn plain_rows(text: &str) -> String {
 }
 
 fn rows(text: &str, written: Written) -> String {
+    let text = &without_forms(text);
     let lines: Vec<&str> = text.split('\n').collect();
     let last = lines.iter().rposition(|line| !line.trim().is_empty());
     let pipes: Vec<_> = lines.iter().map(|line| Pipes::new(line, written)).collect();

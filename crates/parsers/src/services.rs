@@ -8,7 +8,7 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use doctwill_core::{
-    Builder, Document, Error, Options, Picture, Result, Source, callback, invalid,
+    Builder, Document, Error, Options, Picture, Result, Source, callback, invalid, silent::clear_in,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -414,6 +414,7 @@ impl Services {
             let mut out = Builder::new(path, doctwill_core::Format::Pbix, bytes, options.limits)?;
             super::powerbi::parse(&mut out, bytes, options.location_markers, true)?;
             super::without_text::file(&mut out);
+            clear(&mut out, &mut []);
             Ok(out.doc)
         })
     }
@@ -541,6 +542,8 @@ impl Services {
         session.notes = notes.then(Vec::new);
         super::parse(&mut out, bytes, &mut session)?;
         session.report(&mut out);
+        let mut notes = session.notes.take().unwrap_or_default();
+        clear(&mut out, &mut notes);
         let unescaped = std::mem::take(&mut out.doc.unescaped);
         let pictures = std::mem::take(&mut out.doc.pictures);
         let doc = &out.doc;
@@ -554,7 +557,6 @@ impl Services {
         if failed {
             out.warn("Document cache write failed".into());
         }
-        let notes = session.notes.take().unwrap_or_default();
         Ok(Read {
             doc: out.doc,
             package: session.recovered.map(Into::into),
@@ -630,6 +632,22 @@ impl Services {
         let mut book = crate::workbook::describe(out.doc, book, &package, size, measure)?;
         settle(&mut book.document, digest);
         Ok(book)
+    }
+}
+
+/// The last step of every reader: leaves out the signs that no viewer shows.
+fn clear(out: &mut Builder, notes: &mut [(Beside, String)]) {
+    let mut count = out.doc.clear();
+    for (beside, text) in notes {
+        count += clear_in(text);
+        if let Beside::Cell(sheet, _) = beside {
+            clear_in(sheet);
+        }
+    }
+    if count > 0 {
+        super::visibility::left_out(out, "characters", count);
+        // They can have been all that the file has.
+        super::without_text::file(out);
     }
 }
 

@@ -32,8 +32,8 @@ pub(crate) use model::Book;
 pub use packet::{CellView, Packet, Unit};
 pub(crate) use words::plain;
 
-use crate::spreadsheet::address;
-use doctwill_core::{Document, Result, callback};
+use crate::{spreadsheet::address, visibility::withheld};
+use doctwill_core::{Document, Result, callback, silent::clear_in};
 use packet::{Maker, node};
 use serde_json::json;
 use std::{borrow::Cow, collections::HashMap, rc::Rc};
@@ -255,6 +255,14 @@ pub(crate) fn describe(
         &queries,
     );
     maker.finish();
+    let silent =
+        document.clear() + book.silent + maker.packets.iter_mut().map(Packet::clear).sum::<usize>();
+    if silent > 0 {
+        maker
+            .packets
+            .retain(|packet| !packet.text.trim().is_empty());
+        withheld(&mut document, "characters", silent);
+    }
     let fields = &document.metadata.fields;
     if ["package_recovered", "incomplete"]
         .iter()
@@ -280,6 +288,9 @@ pub(crate) fn describe(
         lost.push(format!(
             "{untold} formula groups lack descriptions because this workbook reached the limit of {reason}. See the source rows."
         ));
+    }
+    for message in &mut lost {
+        clear_in(message);
     }
     Ok(Workbook {
         packets: maker.packets,

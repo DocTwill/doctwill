@@ -6,7 +6,10 @@ use super::{
     words::spoken,
 };
 use crate::{spreadsheet::address, threads};
-use doctwill_core::{scripts, shorter_names};
+use doctwill_core::{
+    scripts, shorter_names,
+    silent::{clear_around, clear_in, clear_json, without_forms},
+};
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
@@ -118,6 +121,39 @@ pub struct Packet {
 }
 
 impl Packet {
+    /// Leaves out the signs that no viewer shows, and says how many the passage had. The cells have
+    /// lost theirs before.
+    pub(super) fn clear(&mut self) -> usize {
+        let units = self.units.iter_mut().map(|unit| &mut unit.span);
+        let places = units.flat_map(|span| [&mut span.start, &mut span.end]);
+        let count = clear_around(&mut self.text, places);
+        let mut again = 0;
+        for unit in &mut self.units {
+            again += clear_in(&mut unit.text) + clear_in(&mut unit.names);
+            if let Cow::Owned(words) = without_forms(&unit.text) {
+                unit.text = words;
+            }
+        }
+        let lists = self.context.iter_mut().chain(&mut self.names);
+        let single = [&mut self.index, &mut self.sheet, &mut self.part]
+            .into_iter()
+            .flatten();
+        again += lists.chain(single).map(clear_in).sum::<usize>();
+        let values = self.evidence.iter_mut().chain(&mut self.nodes);
+        let values = values
+            .chain(self.data.values_mut())
+            .chain(&mut self.program);
+        again += values.map(clear_json).sum::<usize>();
+        let words = self.index.as_deref().unwrap_or(&self.text);
+        if let Cow::Owned(words) = without_forms(words) {
+            self.index = Some(words);
+        }
+        match count {
+            0 => again,
+            _ => count,
+        }
+    }
+
     /// A text of this packet without the name of its sheet, below another one of that sheet.
     fn rest<'t>(&self, text: &'t str) -> &'t str {
         let Some(rest) = text.strip_prefix(self.lead.as_str()) else {

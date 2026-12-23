@@ -12,7 +12,7 @@ from pathlib import Path
 from ._index import LITERAL
 from ._line_budget import LineBudget
 from ._merged import chunk_html, pack
-from ._native import UnsupportedFormatError
+from ._native import UnsupportedFormatError, _cleared
 from .layers import EmbeddingLayer, embedding_layers
 
 # A Markdown or HTML table without any text: the second line of the first is a rule, not a row.
@@ -122,6 +122,9 @@ class DocumentGraph:
         return self._tables[index] if self._native is not None and index < len(self._tables) else None
 
     def add(self, kind, text, source, parent=None, **attrs):
+        if text and not text.isascii():
+            # A second look at the file has the signs that no viewer shows. The native document has lost them.
+            text = _cleared(text)
         node = Block(f"{self.digest}:b{len(self.blocks) + 1}", kind, text, source, parent, attrs)
         self.blocks.append(node)
         return node.id

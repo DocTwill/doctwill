@@ -5,6 +5,7 @@
 //! escapes the text, so it puts [marks](Script::mark) around such text. The writer makes tags of
 //! them. Text that is plain by contract, such as the value of a cell, gets the form of [`plain`],
 //! and the text for a search that of [`typed`].
+use crate::silent::without_forms;
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -619,8 +620,12 @@ pub fn plain_of(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// The [`typed`] form of a text with tags.
+/// The [`typed`] form of a text with tags, without the signs that choose the form of an ideograph.
 pub fn typed_of(text: &str) -> Cow<'_, str> {
+    let text = match without_forms(text) {
+        Cow::Borrowed(text) => text,
+        Cow::Owned(text) => return typed_of(&text).into_owned().into(),
+    };
     match untagged(text) {
         Cow::Borrowed(text) => text.into(),
         Cow::Owned(marks) => typed(&marks).into_owned().into(),
@@ -631,6 +636,10 @@ pub fn typed_of(text: &str) -> Cow<'_, str> {
 /// `brackets` also of `x^(a)`: to compare a title with a text that may show it, where the same is
 /// done to both.
 pub fn typed_title(text: &str, brackets: bool) -> Cow<'_, str> {
+    let text = match without_forms(text) {
+        Cow::Borrowed(text) => text,
+        Cow::Owned(text) => return typed_title(&text, brackets).into_owned().into(),
+    };
     let marks = untagged(text);
     match (&marks, lifted(&marks, brackets)) {
         (Cow::Borrowed(_), Cow::Borrowed(_)) => text.into(),

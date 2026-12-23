@@ -17,6 +17,8 @@ mod shown;
 #[doc(hidden)]
 pub mod signs;
 #[doc(hidden)]
+pub mod silent;
+#[doc(hidden)]
 pub mod titles;
 pub use agent::AgentView;
 #[doc(hidden)]
