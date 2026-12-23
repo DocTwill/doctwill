@@ -1858,7 +1858,7 @@ pub(crate) struct Joints {
     windows: Vec<(usize, usize, bool)>,
 }
 
-const WINDOW: usize = 8;
+pub(crate) const WINDOW: usize = 8;
 
 impl Joints {
     pub fn piece(&mut self, p: &Piece, linked: bool) {
@@ -1974,6 +1974,45 @@ impl Joints {
         }
         left
     }
+}
+
+/// Where some texts begin in a view of the page, by their first letters, if no other text begins with
+/// these and the view has them once.
+pub(crate) fn beginnings(texts: &[String], view: &str) -> Vec<Option<usize>> {
+    const { assert!(WINDOW == 8) };
+    let next = |key: u64, c: char| key << 8 ^ u64::from(c).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let letters = |text: &str| -> Vec<char> {
+        let letters = text.chars().filter(|c| c.is_letter_or_digit());
+        letters.take(WINDOW).collect()
+    };
+    let first = |text: &String| {
+        let letters = letters(text);
+        (letters.len() == WINDOW).then(|| letters.into_iter().fold(0, next))
+    };
+    let firsts: Vec<Option<u64>> = texts.iter().map(first).collect();
+    // How often the view has each of them, and where. A second text with the same ones counts as well.
+    let mut found: HashMap<u64, (usize, usize)> = HashMap::new();
+    let mut keys = vec![false; 1 << 16];
+    for key in firsts.iter().flatten() {
+        keys[(key >> 48) as usize] = true;
+        let same = found.entry(*key);
+        same.and_modify(|(count, _)| *count = 2).or_default();
+    }
+    let mut key = 0;
+    let letters = view.chars().filter(|c| c.is_letter_or_digit());
+    for (at, c) in letters.enumerate() {
+        key = next(key, c);
+        if keys[(key >> 48) as usize]
+            && let Some((count, place)) = found.get_mut(&key)
+        {
+            (*count, *place) = (*count + 1, at);
+        }
+    }
+    let once = |key: &Option<u64>| {
+        let (count, place) = found.get(&(*key)?)?;
+        (*count == 1).then_some(*place)
+    };
+    firsts.iter().map(once).collect()
 }
 
 pub(crate) fn bounds<'a>(bits: impl Iterator<Item = &'a Bit<'a>>) -> Option<Rect> {
@@ -2132,6 +2171,23 @@ pub(crate) mod tests {
         assert_eq!(joints.broken(whole, false), (1, 4));
         assert_eq!(joints.absent(whole), 0);
         assert_eq!(joints.absent("| Group | 54 |\nTown | 57 | 60 | 66 |"), 3);
+    }
+
+    #[test]
+    fn the_beginning_of_a_text_is_found_where_it_is_the_only_one() {
+        let texts = [
+            "The river rises",
+            "In spring, the town",
+            "In spring, they said",
+            "Short",
+            "Not there at all",
+        ];
+        let view = "In spring the town. Short! **The river** rises, THE river falls.";
+        let found = beginnings(&texts.map(String::from), view);
+        // Two texts begin with the same letters, one is too short to be known, and one is not there.
+        assert_eq!(found, [Some(27), None, None, None, None]);
+        assert_eq!(beginnings(&["The river".into()], &view.repeat(2)), [None]);
+        assert_eq!(beginnings(&["In spring".into()], view), [Some(7)]);
     }
 
     /// The places that another reading separates, counted one after the other.

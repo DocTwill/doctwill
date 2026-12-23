@@ -4,7 +4,7 @@ use super::{
     heads::{self, Rules},
     labels, level,
     listed::{Listed, Shown},
-    paint, several, weave,
+    paint, several, turned, weave,
 };
 use crate::pdf_evidence::right_to_left;
 use crate::pdf_lines::Index;
@@ -1127,6 +1127,8 @@ pub(super) struct Evidence {
     behind: usize,
     lines: Vec<crate::pdf_lines::Line>,
     beside: usize,
+    /// The size of its text.
+    body: f32,
     /// Whether the text was painted in layers, which says little about its order.
     layered: bool,
     /// Whether fields that cover rows of two blocks have joined them.
@@ -2533,6 +2535,7 @@ fn compose<'a>(
     composer.evidence.covers |= lines.iter().any(|p| p.beside);
     composer.evidence.lines = printed(lines, &units, ctx.height);
     composer.evidence.beside = arrange::beside(&units);
+    composer.evidence.body = composer.body;
     for at in arrange::order(&units) {
         match std::mem::take(&mut slots[at]) {
             (Some(i), _) => composer.parts.push(Part {
@@ -2976,7 +2979,7 @@ pub(super) fn recover(
         tables.clone().count() >= tables_of(view)
             && tables.flatten().filter(filled).count() * 2 >= table_rows_of(view)
             && (items_of(&text_of(&parts)) + behind) * 10 >= items_of(view) * 9
-            && in_order(&parts)
+            && turned::in_order(&turned::places_of(&parts))
     };
     let torn = kept.mended + evidence.text.absent(&before);
     let worse = !tagged && (torn > 0 || evidence.unlisted(view) || evidence.glued(view));
@@ -3002,8 +3005,23 @@ pub(super) fn recover(
             return None;
         }
     } else if places == 0 && !(worse && whole()) && !entries(0) {
-        let titled = titles_first(view, &parts);
-        return tables(parts, titled);
+        let page = turned::Page {
+            body: evidence.body,
+            height,
+            sides: &|| sheet.map_or_else(Vec::new, |s| s.columns(2.)),
+        };
+        let better = turned::better(&parts, &before, &page);
+        let text = (better.as_ref())
+            .and_then(|order| turned::reordered(view, &parts, &order.places, evidence.body));
+        if let Some(text) = text.filter(|text| text != view) {
+            return tables(parts, Some(text));
+        }
+        // The view cannot be brought into that order: the page as it was painted has it, if nothing else is worse.
+        let painted = better.is_some_and(|order| order.painted);
+        if !painted || turned::shattered(&parts, &before) || !whole() {
+            let titled = titles_first(view, &parts);
+            return tables(parts, titled);
+        }
     }
     // A column of names that is painted by itself is a paragraph here, and the rows have only values.
     let rows = view
@@ -3124,7 +3142,8 @@ pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Opti
         .cloned()
         .collect();
     let shown = rows_of(&parts).join("\n");
-    let doubt = evidence.layered && !in_order(&parts) || level::mispaired(&around, &shown);
+    let doubt = evidence.layered && !turned::in_order(&turned::places_of(&parts))
+        || level::mispaired(&around, &shown);
     Some(Ruled {
         parts,
         torn,
@@ -3235,45 +3254,6 @@ pub(super) fn text_of(parts: &[Part]) -> String {
         text.push('\n');
     }
     text
-}
-
-/// Whether the blocks go down the page in each of its columns, and the columns from the left to the
-/// right, but for one block or a tenth of them. A producer can paint an article before the one above
-/// it, or the right page of two before the left one, and only a view that looks at the places puts
-/// them right.
-fn in_order(parts: &[Part]) -> bool {
-    const STRIPS: usize = 64;
-    // The strips of the page that each block covers from one of its ends to the other.
-    let strips = |ends: fn(&Rect) -> (f32, f32)| {
-        let all = parts.iter().map(move |p| ends(&p.rect));
-        let (from, to) =
-            (all.clone()).fold((f32::MAX, f32::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
-        let strip = move |v: f32| ((v - from) / (to - from) * STRIPS as f32) as usize;
-        all.map(move |(from, to)| {
-            let first = strip(from).min(STRIPS - 1);
-            first..strip(to).clamp(first, STRIPS - 1) + 1
-        })
-    };
-    // The lowest top of the blocks so far in each column, and the left end of the last column.
-    let (mut low, mut last) = ([f32::MAX; STRIPS], [f32::MIN; STRIPS]);
-    let across = strips(|r| (r.x, r.x + r.width));
-    let above = parts.iter().zip(across).filter(|(p, strips)| {
-        let low = &mut low[strips.clone()];
-        let above = low.iter().any(|top| *top <= p.rect.y);
-        let top = p.rect.y + p.rect.height;
-        low.iter_mut().for_each(|low| *low = low.min(top));
-        above
-    });
-    let down = strips(|r| (r.y, r.y + r.height));
-    let before = parts.iter().zip(down).filter(|(p, strips)| {
-        let last = &mut last[strips.clone()];
-        let right = p.rect.x + p.rect.width;
-        let beside = last.iter().filter(|left| **left >= right).count();
-        last.iter_mut().for_each(|left| *left = left.max(p.rect.x));
-        beside * 2 >= last.len()
-    });
-    let most = (parts.len() / 10).max(1);
-    above.count() <= most && before.count() <= most
 }
 
 /// The items of lists in a view and the headings with a number.
@@ -4717,32 +4697,6 @@ pub(super) mod tests {
         assert!(torn(30., 440.));
         // Outside a head the reading tears the line.
         assert!(torn(f32::MAX, 480.));
-    }
-
-    #[test]
-    fn the_blocks_of_a_page_go_down_each_column() {
-        // The left edge and the bottom of blocks that are 200 points wide and 20 high.
-        let page = |blocks: &[(f32, f32)]| {
-            let part = |&(x, y): &(f32, f32)| Part {
-                rect: Rect::new(x, y, 200., 20.),
-                body: Body::Text(String::new()),
-            };
-            in_order(&blocks.iter().map(part).collect::<Vec<_>>())
-        };
-        let columns = [
-            (72., 700.),
-            (72., 600.),
-            (72., 500.),
-            (320., 700.),
-            (320., 600.),
-        ];
-        assert!(page(&columns));
-        // A running head can be painted last, but not the first article after the second.
-        assert!(page(&[&columns[..], &[(72., 740.)]].concat()));
-        assert!(!page(&[(72., 500.), (72., 400.), (72., 700.), (72., 600.)]));
-        // The right one of two columns is not read first.
-        assert!(!page(&[&columns[3..], &columns[..3]].concat()));
-        assert!(page(&[]));
     }
 
     #[test]
