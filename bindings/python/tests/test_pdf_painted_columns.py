@@ -242,7 +242,10 @@ def halves(table, top, columns=([0], [1, 2, 3], [4, 5, 6])):
     """A table whose keys are painted first, then its left half by rows and then its right half."""
     places = [80, 180, 240, 300, 380, 440, 500]
     return b"".join(
-        right(places[c], top + 14 * r, row[c]) for part in columns for r, row in enumerate(table) for c in part
+        right(places[c], top + 14 * r, row[c])
+        for part in columns
+        for r, row in enumerate(table)
+        for c in part
     )
 
 
@@ -252,7 +255,9 @@ def test_numbers_name_the_rows_of_a_table_in_two_halves(tmp_path, count):
     second = [[*row[:1], *(cell[::-1] if cell[0].isdigit() else cell for cell in row[1:])] for row in RUNS]
     first, content, top = RUNS[:count], prose(5, 12, 480), 280
     for number, table in enumerate([first, second[:count]], 1):
-        content += t(44, top, f"Table {number}. Results of the trial and of the model for the sizes of a record")
+        content += t(
+            44, top, f"Table {number}. Results of the trial and of the model for the sizes of a record"
+        )
         content += halves(table, top + 24)
         top += 120
     text = load(tmp_path, content)

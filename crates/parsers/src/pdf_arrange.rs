@@ -378,7 +378,9 @@ fn plausible(units: &[Unit]) -> bool {
         .windows(2)
         .filter(|w| w[1].top() > w[0].top() + 2. && w[1].rect.x <= w[0].right() - 2.)
         .count();
-    let few = back <= 3 || back * 4 <= units.len();
+    // A table that is read line by line has many blocks of its own.
+    let blocks = units.iter().filter(|u| !u.table).count();
+    let few = back <= 3 || back * 4 <= blocks;
     back == 0 || few && parallel(units, |u| !u.table)
 }
 
@@ -532,5 +534,39 @@ mod tests {
         };
         assert_eq!(page(true), [0, 1, 2, 3, 4, 5]);
         assert_ne!(page(false), [0, 1, 2, 3, 4, 5]);
+    }
+
+    /// A page that is painted from its foot to its head, with a table of which each row is a block and that
+    /// is painted before the text above it. The rows do not make the steps up few.
+    #[test]
+    fn the_rows_of_a_table_do_not_speak_for_the_order_of_the_paint() {
+        let page = |table| {
+            let unit = |x: f32, right: f32, low: f32, top: f32, lines, chars, table| Unit {
+                rect: Rect::new(x, low, right - x, top - low),
+                lines,
+                chars,
+                item: false,
+                table,
+            };
+            let mut units = vec![
+                unit(40., 120., 24., 32., 1, 12, false),
+                unit(50., 290., 100., 700., 30, 1200, false),
+                unit(50., 200., 710., 722., 1, 20, false),
+                unit(50., 300., 740., 760., 1, 20, false),
+            ];
+            units.extend((0..16).map(|n| {
+                let low = 300. - 12. * n as f32;
+                unit(320., 560., low, low + 8., 1, 30, table)
+            }));
+            units.push(unit(320., 560., 400., 600., 10, 500, false));
+            units.push(unit(320., 560., 610., 622., 1, 20, false));
+            order(&units)
+        };
+        let text_first = |order: Vec<usize>| {
+            let place = |unit| order.iter().position(|n| *n == unit);
+            place(20) < place(4)
+        };
+        assert!(text_first(page(true)));
+        assert!(!text_first(page(false)));
     }
 }
