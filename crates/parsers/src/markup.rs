@@ -566,6 +566,7 @@ impl<'a> Node<'a> {
                 child.text(words, depth + 1)?;
                 if begun && words.marked() {
                     words.text.truncate(words.mark.0);
+                    words.mark = (0, 0);
                 }
                 continue;
             }
