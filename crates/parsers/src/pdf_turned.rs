@@ -59,10 +59,16 @@ pub(super) fn better(parts: &[Part], view: &str, page: &Page) -> Option<Better> 
     if !in_order(&level) {
         return None;
     }
+    let texts: Vec<String> = parts.iter().map(text).collect();
+    let begins = places_in(view, &texts, End::First);
+    let edges = edges(parts, body);
+    if goes_down(parts, &begins, &edges, page) {
+        return None;
+    }
     let heads = view.lines().filter(|line| line.starts_with('#'));
     let heads: HashSet<String> = heads.map(letters).collect();
     let mut blocks: Vec<Block> = parts.iter().map(|p| Block::of(p, &heads)).collect();
-    let seen = seen(parts, &mut blocks, view, body);
+    let seen = seen(&texts, begins, &edges, &mut blocks, view);
     let floors = floors(&blocks, page);
     let these: Vec<(Rect, usize)> = (parts.iter().map(|p| p.rect))
         .zip(floors.iter().copied())
@@ -91,7 +97,6 @@ pub(super) fn better(parts: &[Part], view: &str, page: &Page) -> Option<Better> 
         (seen.windows(2)).any(|two| two[1].goes_on && floors[two[0].part] > floors[two[1].part]);
     let no_border = one_text || (across[1].0 - up[1].0) * 2 >= across[0].0;
     // How often the page was painted back to the left without a border: once for each row across the columns.
-    let edges = edges(parts, body);
     let inner = these.iter().zip(edges).filter(|(_, edge)| !edge);
     let inner: Vec<&(Rect, usize)> = inner.map(|(place, _)| place).collect();
     let rows = inner.windows(2).filter(|two| {
@@ -417,9 +422,9 @@ fn middle(blocks: &[Block], page: &Page) -> Option<f32> {
 fn borders(blocks: &[&Block], page: &Page) -> Vec<usize> {
     let body = page.body;
     let (top, foot) = (|i: &usize| blocks[*i].top(), |i: &usize| blocks[*i].rect.y);
-    // A line that is written upwards at the side of the page stands beside its floors.
-    let upright = |b: &Block| b.rect.height > 2. * b.rect.width && b.rect.width <= 2. * body;
-    let mut tops: Vec<usize> = (0..blocks.len()).filter(|i| !upright(blocks[*i])).collect();
+    let mut tops: Vec<usize> = (0..blocks.len())
+        .filter(|i| !upright(&blocks[*i].rect, body))
+        .collect();
     let mut feet = tops.clone();
     tops.sort_by(|a, b| top(b).total_cmp(&top(a)));
     feet.sort_by(|a, b| foot(b).total_cmp(&foot(a)));
@@ -548,24 +553,60 @@ fn edges(parts: &[Part], body: f32) -> Vec<bool> {
     parts.iter().map(|p| line(&p.rect)).collect()
 }
 
-/// The blocks in the order in which a view of the page has them, as far as they are found there in one
-/// piece, which each of them is told. A single line at the head or the foot of the page does not count: a
-/// running line can stand between two columns, and it is taken out later.
-fn seen(parts: &[Part], blocks: &mut [Block], view: &str, body: f32) -> Vec<Seen> {
-    /// Letters of a short text, and of what a view can have between the ends of any text.
-    const LETTERS: usize = 100;
-    let text = |part: &Part| match &part.body {
+/// A line that is written upwards at the side of a page: it stands beside the floors of the page.
+fn upright(rect: &Rect, body: f32) -> bool {
+    rect.height > 2. * rect.width && rect.width <= 2. * body
+}
+
+/// The letters and digits of a part.
+fn text(part: &Part) -> String {
+    match &part.body {
         Body::Text(text) | Body::Heading(text, _) => letters(text),
         Body::Table(rows, _) => {
             let texts = rows.iter().flatten().flat_map(|v| v.chars());
             texts.filter(|c| c.is_letter_or_digit()).collect()
         }
         Body::Region(_) => String::new(),
-    };
-    let texts: Vec<String> = parts.iter().map(text).collect();
-    let places = places_in(view, &texts, End::First);
+    }
+}
+
+/// Whether a view of the page goes down it from block to block, but for one: a page of one column. Nothing
+/// can be said against its order then, wherever columns and borders are. Not so for a sheet of two pages.
+fn goes_down(parts: &[Part], begins: &[Option<usize>], edges: &[bool], page: &Page) -> bool {
+    let all = parts.iter().map(|p| p.rect).reduce(|a, b| a.union(&b));
+    if all.is_none_or(|all| all.width > page.height) {
+        return false;
+    }
+    let mut found: Vec<(usize, usize)> = (begins.iter().enumerate())
+        .filter(|(i, _)| !edges[*i])
+        .filter_map(|(i, at)| Some(((*at)?, i)))
+        .collect();
+    found.sort_unstable();
+    let mut low = f32::MAX;
+    let above = found.iter().filter(|(_, i)| {
+        let r = &parts[*i].rect;
+        let top = r.y + r.height;
+        let above = low <= if upright(r, page.body) { top } else { r.y };
+        low = low.min(top);
+        above
+    });
+    above.count() <= 1
+}
+
+/// The blocks in the order in which a view of the page has them, as far as they are found there in one
+/// piece, which each of them is told. A single line at the head or the foot of the page does not count: a
+/// running line can stand between two columns, and it is taken out later.
+fn seen(
+    texts: &[String],
+    places: Vec<Option<usize>>,
+    edges: &[bool],
+    blocks: &mut [Block],
+    view: &str,
+) -> Vec<Seen> {
+    /// Letters of a short text, and of what a view can have between the ends of any text.
+    const LETTERS: usize = 100;
     // The last letters of a text stand where they belong, or in another block of the view.
-    let ends = places_in(view, &texts, End::Last);
+    let ends = places_in(view, texts, End::Last);
     let mut end = 0;
     let paragraphs = view.split("\n\n").map(|paragraph| {
         end += letters(paragraph).chars().count();
@@ -587,7 +628,6 @@ fn seen(parts: &[Part], blocks: &mut [Block], view: &str, body: f32) -> Vec<Seen
         let lost = places[i].is_none() && short && !lines.contains(&texts[i]);
         block.known = !block.torn && !lost;
     }
-    let edges = edges(parts, body);
     let mut found: Vec<(usize, usize)> = (places.iter().enumerate())
         .filter(|(i, _)| !edges[*i] && !blocks[*i].torn)
         .filter_map(|(i, at)| Some(((*at)?, i)))
@@ -879,7 +919,9 @@ mod tests {
         let look = |view: &str| {
             let heads = HashSet::new();
             let mut blocks: Vec<Block> = parts.iter().map(|p| Block::of(p, &heads)).collect();
-            let seen = seen(&parts, &mut blocks, view, 10.);
+            let texts: Vec<String> = parts.iter().map(text).collect();
+            let begins = places_in(view, &texts, End::First);
+            let seen = seen(&texts, begins, &edges(&parts, 10.), &mut blocks, view);
             let known: Vec<bool> = blocks.iter().map(|b| b.known).collect();
             (seen, known)
         };
