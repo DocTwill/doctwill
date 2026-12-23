@@ -621,7 +621,7 @@ fn thin(samples: &[u8], bits: usize, size: [u32; 2], few: [u32; 2]) -> Vec<u8> {
         .zip(kept.chunks_exact_mut(row(few[0])))
     {
         let line = &samples[y * wide..][..wide];
-        if bits % 8 == 0 {
+        if bits.is_multiple_of(8) {
             let pixels = out.chunks_exact_mut(bits / 8);
             for (x, out) in columns.iter().zip(pixels) {
                 out.copy_from_slice(&line[x * bits / 8..][..bits / 8]);
