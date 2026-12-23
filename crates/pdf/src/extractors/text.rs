@@ -2900,6 +2900,32 @@ fn is_collapsed_tw_space(
         && net_space_adv < (0.08 * font_size_scaled).min(space_glyph_adv * 0.35)
 }
 
+/// Letters with an outline of so much of their size, or more, are bold.
+const OUTLINE: f32 = 0.02;
+
+/// The weight of the letters that are painted now: that of their font, or bold if they have an outline in
+/// their own colour. So programs make letters bold for which there is no bold font, as for most Chinese,
+/// Japanese and Thai ones. Office takes 1/35 of the size for the outline, LibreOffice 1/30.
+fn weight_of(state: &crate::content::graphics_state::GraphicsState, size: f32) -> FontWeight {
+    let outlined = || {
+        let (fill, line) = (state.fill_color_rgb, state.stroke_color_rgb);
+        let alike = |a: f32, b: f32| (a - b).abs() < 0.02;
+        let ctm = &state.ctm;
+        let scale = (ctm.a * ctm.d - ctm.b * ctm.c).abs().sqrt();
+        matches!(state.render_mode, 2 | 6)
+            && state.stroke_alpha != 0.0
+            && alike(fill.0, line.0)
+            && alike(fill.1, line.1)
+            && alike(fill.2, line.2)
+            && state.line_width * scale > OUTLINE * size
+    };
+    if state.font.as_ref().is_some_and(|font| font.is_bold()) || outlined() {
+        FontWeight::Bold
+    } else {
+        FontWeight::Normal
+    }
+}
+
 impl TjBuffer {
     /// The run's width in text space, up to the end of its last glyph. A `Tm`
     /// inside the run leaves `accumulated_width` in the units its matrix maps
@@ -3016,10 +3042,7 @@ impl TjBuffer {
         // (`c`) with horizontal advance, inflating widths by ~3% per character.
         let rm = state.text_matrix.multiply(&state.ctm);
         let user_h_scale = rm.a.hypot(rm.b);
-        let font_weight = match &cached_font {
-            Some(f) if f.is_bold() => FontWeight::Bold,
-            _ => FontWeight::Normal,
-        };
+        let font_weight = weight_of(state, effective_font_size);
         let is_italic = cached_font.as_ref().map(|f| f.is_italic()).unwrap_or(false);
         // Invisible text (Tr 3, ISO 32000-1 §9.3.6) is never real visible
         // monospace content — it's an OCR text-sandwich layer sitting under
@@ -9355,6 +9378,13 @@ impl<'doc> TextExtractor<'doc> {
                 }
                 self.state_stack.current_mut().render_mode = render;
             }
+            Operator::SetLineWidth { width } => {
+                let state = self.state_stack.current();
+                if matches!(state.render_mode, 2 | 6) && state.line_width != width {
+                    self.flush_tj_span_buffer()?;
+                }
+                self.state_stack.current_mut().line_width = width;
+            }
             Operator::SetExtGState { dict_name } => {
                 if let Some((fill, stroke, font)) = self.look(&dict_name) {
                     let previous = self.state_stack.current();
@@ -11653,11 +11683,7 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         // Step 4: Determine font weight
-        let font_weight = if state.font.as_ref().is_some_and(|f| f.is_bold()) {
-            FontWeight::Bold
-        } else {
-            FontWeight::Normal
-        };
+        let font_weight = weight_of(state, cluster[0].font_size);
 
         // Determine if italic
         let is_italic = state
