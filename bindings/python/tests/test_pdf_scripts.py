@@ -329,7 +329,7 @@ def test_a_fraction_with_a_slash_keeps_its_order(tmp_path):
             (x + 17, 700, 12, b"inches off the board."),
         ),
     )
-    assert "Cut 25/16 inches off the board." in text, text
+    assert "Cut 2 5/16 inches off the board." in text, text
 
 
 def test_two_numbers_above_each_other_make_no_new_number(tmp_path):

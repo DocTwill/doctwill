@@ -785,7 +785,7 @@ fn deep_html_keeps_text_and_shallow_structure_on_pages_and_in_mail() {
 fn deep_tables_keep_their_text_in_the_last_safe_cell() {
     let html = format!(
         "{}deepest{}",
-        "<table border=1><tr><td>no<td>label ".repeat(45),
+        "<table border=1><tr><th>no<th>label<tr><td>1<td>".repeat(45),
         "</td></tr></table>".repeat(45)
     );
     let doc = read("a.html", &html);
@@ -1044,10 +1044,13 @@ fn rtf_paragraphs_keep_headings_lists_and_marks() {
 }");
     assert_eq!(
         doc.content,
-        "Plain title\n\n# Intro\n\nBody **bold** and *it*<sup>2</sup> ~~gone~~ xy\n\n\
+        "# Plain title\n\n# Intro\n\nBody **bold** and *it*<sup>2</sup> ~~gone~~ xy\n\n\
          - bullet one\n    - nested\n1. num one\n2. num two\n\n## Second part\n\n\\# not a heading"
     );
-    assert_eq!(kinds(&doc, Kind::Heading), ["# Intro", "## Second part"]);
+    assert_eq!(
+        kinds(&doc, Kind::Heading),
+        ["# Plain title", "# Intro", "## Second part"]
+    );
     assert_eq!(doc.metadata.fields["title"], "Doc T");
 }
 
@@ -1059,6 +1062,7 @@ fn rtf_tables_keep_merges_headers_and_nested_tables() {
 \trowd\clvmgf\cellx1000\cellx2000\cellx3000\pard\intbl Tall\cell X\cell Y\par Y2\cell\row
 \trowd\clvmrg\cellx1000\cellx2000\cellx3000\pard\intbl\cell Z\cell
 \pard\intbl\itap2 I1\nestcell I2\nestcell{\*\nesttableprops\trowd\cellx500\cellx900\nestrow}{\nonesttables\par}
+\pard\intbl\itap2 3\nestcell 4\nestcell{\*\nesttableprops\trowd\cellx500\cellx900\nestrow}{\nonesttables\par}
 \pard\intbl\itap1 W\cell\row
 \pard after\par}");
     assert_eq!(doc.tables.len(), 2, "{}", doc.content);
@@ -1074,31 +1078,20 @@ fn rtf_tables_keep_merges_headers_and_nested_tables() {
     let inner = &doc.tables[1];
     let parent = inner.parent_cell.as_ref().unwrap();
     assert_eq!((parent.table_index, parent.row, parent.column), (0, 4, 3));
-    assert_eq!((inner.rows, inner.columns), (1, 2));
+    assert_eq!((inner.rows, inner.columns), (2, 2));
     assert!(doc.content.contains("Y<br> Y2"), "{}", doc.content);
     assert!(doc.content.ends_with("after"), "{}", doc.content);
 }
 
 #[test]
-fn rtf_nested_table_preserves_preceding_outer_cell_text() {
+fn a_line_of_an_rtf_table_in_a_cell_stands_below_the_text_before_it() {
     let doc = rtf(r"{\rtf1\ansi
 \trowd\cellx2000\cellx4000
 \intbl OuterLeft\cell OuterRight{\*\nesttableprops\trowd\cellx1000}\intbl\itap2 InnerCell\nestcell\nestrow\cell\row
 }");
-    assert_eq!(doc.tables.len(), 2, "{}", doc.content);
-    assert!(
-        doc.content.contains("| OuterLeft | OuterRight |"),
-        "{}",
-        doc.content
-    );
-    assert!(doc.content.contains("| InnerCell |"), "{}", doc.content);
-    assert!(
-        !doc.content.contains("OuterRightInnerCell"),
-        "{}",
-        doc.content
-    );
-    let parent = doc.tables[1].parent_cell.as_ref().unwrap();
-    assert_eq!((parent.table_index, parent.row, parent.column), (0, 1, 2));
+    assert_eq!(doc.tables.len(), 1, "{}", doc.content);
+    let row = "| OuterLeft | OuterRight<br>InnerCell |";
+    assert!(doc.content.contains(row), "{}", doc.content);
 }
 
 #[test]
