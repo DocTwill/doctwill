@@ -359,6 +359,19 @@ CROWDS = {
 }
 
 
+@pytest.mark.parametrize("many", [1, 2000])
+def test_very_many_names_for_long_patterns_are_judged_quickly(tmp_path, many):
+    # The text is seen, whatever the patterns paint.
+    long = {20 + i: _tile("0 0 9 9 re " * 90000 + "f") for i in range(min(many, 60))}
+    names = "".join(f"/P{i} {20 + i % len(long)} 0 R" for i in range(MANY))
+    cover = "/Pattern cs " + "".join(f"/P{i} scn {i % 600} {i % 700} 9 9 re f\n" for i in range(MANY))
+    path = _page(tmp_path / "page.pdf", *_case(cover + "0 g " + WORDS + "ET\n", f"/Pattern<<{names}>>", long))
+    start = time.perf_counter()
+    content = doctwill.load(path).content
+    assert time.perf_counter() - start < 20
+    assert content.count("word") == WORDS.count("word")
+
+
 @pytest.mark.parametrize("name", CROWDS)
 def test_a_text_under_very_many_covers_is_judged_quickly(tmp_path, name):
     cover, seen = CROWDS[name]

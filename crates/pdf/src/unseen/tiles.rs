@@ -1,8 +1,12 @@
 //! What a pattern of tiles paints (ISO 32000-1, 8.7.3).
 use super::scan::Scan;
-use super::{cmyk, form_content, gray, near, rgb, Ink, BLACK, PAINTS};
+use super::{cmyk, form_content, gray, near, rgb, Ink, Walk, BLACK, PAINTS};
 use crate::document::PdfDocument;
 use crate::object::ObjectRef;
+
+/// How many bytes of the contents of patterns are read for a page. What any more of
+/// them paint is unknown. A tile that is drawn by hand has some thousands.
+pub(super) const MOST: usize = 16 << 20;
 
 /// The ink of a pattern.
 #[derive(Clone, Copy)]
@@ -17,7 +21,7 @@ impl Tile {
     pub const UNKNOWN: Self = Self::Own(Ink::Unknown);
 
     /// None if it is no pattern of tiles, or if it cannot be read.
-    pub fn of(doc: &PdfDocument, id: ObjectRef, may: impl Fn(usize) -> bool) -> Option<Self> {
+    fn of(doc: &PdfDocument, id: ObjectRef, may: impl Fn(usize) -> bool) -> Option<Self> {
         let pattern = doc.shared_object(id).ok()?;
         let entry = |key: &str| {
             let value = pattern.as_dict()?.get(key)?;
@@ -33,6 +37,24 @@ impl Tile {
             Some(2) if own != Ink::Nothing => Self::Given,
             _ => Self::Own(own),
         })
+    }
+}
+
+impl Walk<'_> {
+    /// What a pattern paints. Many names can stand for one.
+    pub(super) fn tile(&self, id: ObjectRef) -> Tile {
+        if let Some(known) = self.tiles.borrow().get(&id) {
+            return *known;
+        }
+        let may = |count: usize| {
+            self.tiled.set(self.tiled.get().saturating_sub(count));
+            self.tiled.get() > 0
+        };
+        let read = || Tile::of(self.doc, id, may);
+        let found = (self.tiled.get() > 0).then(read).flatten();
+        let found = found.unwrap_or(Tile::UNKNOWN);
+        self.tiles.borrow_mut().insert(id, found);
+        found
     }
 }
 
