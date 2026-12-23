@@ -26,6 +26,7 @@ mod glyph_forms;
 mod glyph_likeness;
 mod glyph_order;
 pub(crate) mod known_texts;
+mod letter_size;
 mod outline_edges;
 mod page_font;
 /// Adobe predefined CIDFont base-name registry for substitution when the PDF

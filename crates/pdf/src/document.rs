@@ -855,6 +855,8 @@ pub struct PdfDocument {
     pub(crate) without_fields: Mutex<HashSet<usize>>,
     /// Modified by DocTwill: how many filled fields a viewer hides, by page.
     pub(crate) hidden_fields: Mutex<HashMap<usize, usize>>,
+    /// How many typed notes of each page say something that nobody sees there.
+    pub(crate) hidden_notes: Mutex<HashMap<usize, usize>>,
     /// Modified by DocTwill: whether the file says that it has a form.
     pub(crate) has_form: std::sync::OnceLock<bool>,
     /// The first rows of tagged tables that go on over the page, by the number
@@ -1648,6 +1650,7 @@ impl PdfDocument {
             tag_ordered: Mutex::default(),
             without_fields: Mutex::default(),
             hidden_fields: Mutex::default(),
+            hidden_notes: Mutex::default(),
             has_form: std::sync::OnceLock::new(),
             table_heads: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),
@@ -2837,31 +2840,11 @@ impl PdfDocument {
         self.load_uncompressed_object_impl(obj_ref, offset, false)
     }
 
-    /// Promote labels in rowspan-sparse columns so they sort at the top
-    /// of their data-row block instead of landing mid-group.
-    ///
-    /// A "label" here is a span in an X-cluster that contains far fewer
-    /// spans than the most populous X-cluster (i.e., it spans multiple
-    /// rows of the adjacent data column). Labels are typically vertically
-    /// centred in their block, so a strict Y sort places them between
-    /// the rows they describe. This post-processor detects the pattern
-    /// and rewrites each label's effective sort Y to sit just above the
-    /// topmost data row it visually covers.
-    ///
-    /// Data rows are partitioned between adjacent labels at the midpoint
-    /// of their Y coordinates (nearest-label assignment). The topmost
-    /// data row in a label's partition becomes the anchor for promotion.
-    ///
-    /// Nothing is mutated if there are no sparse columns or not enough
-    /// data rows to confidently infer row-grouping (min 6 rows in the
-    /// dense reference column).
     /// Identify span indices that look like multi-row-spanning labels —
     /// sparse-X-column spans whose Y values sit inside the data Y range
-    /// of the dense columns on the page. These are the same spans that
-    /// `reorder_rowspan_labels` would promote to the top of their row
-    /// block, except this function returns them **before** the spatial
-    /// table detector's retain filter has a chance to drop them from
-    /// the flow span list.
+    /// of the dense columns on the page. This function returns them
+    /// **before** the spatial table detector's retain filter has a chance
+    /// to drop them from the flow span list.
     ///
     /// The retain filter in `extract_text_with_options` removes every
     /// span whose bbox is contained in a detected table's bbox. On CJK
@@ -2869,10 +2852,12 @@ impl PdfDocument {
     /// narrow and vertically centred within each multi-row data block,
     /// so its spans are inside the table bbox and would be dropped
     /// without replacement — the spatial table extractor does not emit
-    /// these labels as `TableCell`s either. Preserving the identified
-    /// labels through the retain filter lets `reorder_rowspan_labels`
-    /// promote them to their proper reading-order position alongside
-    /// the surviving flow spans.
+    /// these labels as `TableCell`s either.
+    ///
+    /// Modified by DocTwill: the labels stay between the rows that they
+    /// stand between. They went to the first of these rows, and with them
+    /// went lines of paragraphs, the words behind raised endings and the
+    /// headings of groups in the first column.
     ///
     /// Returns a `HashSet` of indices into the provided `spans` slice.
     /// Callers must use the returned indices **before** any reordering
@@ -2887,8 +2872,7 @@ impl PdfDocument {
             return out;
         }
 
-        // Cluster by X proximity (15pt gap threshold) — same heuristic
-        // as `reorder_rowspan_labels`.
+        // Cluster by X proximity (15pt gap threshold).
         let mut by_x: Vec<usize> = (0..spans.len()).collect();
         by_x.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[a].bbox.x, spans[b].bbox.x));
         const X_GAP: f32 = 15.0;
@@ -3003,335 +2987,6 @@ impl PdfDocument {
         let reordered: Vec<crate::layout::TextSpan> =
             order.into_iter().map(|i| spans[i].clone()).collect();
         spans.clone_from_slice(&reordered);
-    }
-
-    /// Modified by DocTwill: the lines of `column` that go on below a line of a
-    /// row. The second line of a title that hangs beside its number stands
-    /// between the numbers, as the label of several rows does, but the line
-    /// right above it, at the same left edge, has a number beside it.
-    fn hanging_lines(
-        spans: &[crate::layout::TextSpan],
-        column: &[usize],
-        in_row: impl Fn(f32) -> bool,
-    ) -> std::collections::HashSet<usize> {
-        // Runs of one line between a line and the one above it, at most.
-        const BETWEEN: usize = 8;
-        let mut lines = column.to_vec();
-        lines.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y));
-        let mut hanging = std::collections::HashSet::new();
-        for (at, &i) in lines.iter().enumerate() {
-            let (line, em) = (&spans[i].bbox, spans[i].font_size);
-            let above = lines[..at].iter().rev().take(BETWEEN).find(|&&j| {
-                let (edge, step) = (spans[j].bbox.x - line.x, spans[j].bbox.y - line.y);
-                edge.abs() <= 0.1 * em && step > 0.5 * em && step <= 1.5 * em
-            });
-            if above.is_some_and(|j| in_row(spans[*j].bbox.y) || hanging.contains(j)) {
-                hanging.insert(i);
-            }
-        }
-        hanging
-    }
-
-    pub(crate) fn reorder_rowspan_labels(spans: &mut Vec<crate::layout::TextSpan>) {
-        use std::collections::HashMap;
-
-        if spans.len() < 10 {
-            return;
-        }
-
-        // Cluster by X proximity (15pt gap threshold). Walk spans ordered
-        // by left edge; start a new cluster whenever the gap exceeds the
-        // threshold.
-        let mut by_x: Vec<usize> = (0..spans.len()).collect();
-        by_x.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[a].bbox.x, spans[b].bbox.x));
-        const X_GAP: f32 = 15.0;
-        let mut columns: Vec<Vec<usize>> = Vec::new();
-        let mut cur: Vec<usize> = Vec::new();
-        let mut last_x = f32::NEG_INFINITY;
-        for &idx in &by_x {
-            let x = spans[idx].bbox.x;
-            if !cur.is_empty() && x - last_x > X_GAP {
-                columns.push(std::mem::take(&mut cur));
-            }
-            cur.push(idx);
-            last_x = x;
-        }
-        if !cur.is_empty() {
-            columns.push(cur);
-        }
-        if columns.len() < 2 {
-            return;
-        }
-
-        // Max column size is our reference for "dense".
-        let max_count = columns.iter().map(|c| c.len()).max().unwrap_or(0);
-        if max_count < 6 {
-            return;
-        }
-
-        // Sort columns by span count descending so we can pick the top
-        // dense cluster for anchor detection.
-        let mut col_order: Vec<usize> = (0..columns.len()).collect();
-        col_order.sort_by(|&a, &b| columns[b].len().cmp(&columns[a].len()));
-
-        // A column is "dense" when it holds a strict majority of the
-        // most populous column's spans. Pages with multiple dense data
-        // columns (three or more) let us derive the data-row range by
-        // intersecting their Y bands — headers and sub-headers populate
-        // only a subset of columns at their Y and fall out.
-        let dense_cols_count = columns.iter().filter(|c| c.len() * 2 > max_count).count();
-
-        // Most populous column, used for anchor Y lookups regardless.
-        let dense_col = &columns[col_order[0]];
-        let mut dense_ys: Vec<f32> = dense_col.iter().map(|&i| spans[i].bbox.y).collect();
-        dense_ys.sort_by(|a, b| crate::utils::safe_float_cmp(*b, *a));
-
-        // Compute the set of Y bands that count as "data". When several
-        // dense columns are available, require a band to have support in
-        // the top three; otherwise fall back to the single dense column's
-        // own Y values.
-        let band_of = |y: f32| (y / crate::utils::ROW_BAND_TOLERANCE_PT).round() as i32;
-        use std::collections::{BTreeSet, HashMap as StdHashMap, HashSet};
-
-        let data_bands: BTreeSet<i32> = if dense_cols_count >= 3 {
-            let top: Vec<&Vec<usize>> = col_order.iter().take(3).map(|&i| &columns[i]).collect();
-            let mut support: StdHashMap<i32, usize> = StdHashMap::new();
-            for col in &top {
-                let bands: HashSet<i32> = col.iter().map(|&i| band_of(spans[i].bbox.y)).collect();
-                for b in bands {
-                    *support.entry(b).or_insert(0) += 1;
-                }
-            }
-            support
-                .into_iter()
-                .filter(|(_, c)| *c >= 3)
-                .map(|(b, _)| b)
-                .collect()
-        } else if dense_cols_count == 2 {
-            let a: HashSet<i32> = columns[col_order[0]]
-                .iter()
-                .map(|&i| band_of(spans[i].bbox.y))
-                .collect();
-            let b: HashSet<i32> = columns[col_order[1]]
-                .iter()
-                .map(|&i| band_of(spans[i].bbox.y))
-                .collect();
-            a.intersection(&b).copied().collect()
-        } else {
-            dense_col
-                .iter()
-                .map(|&i| band_of(spans[i].bbox.y))
-                .collect()
-        };
-
-        if data_bands.len() < 4 {
-            return;
-        }
-        let band_pt = crate::utils::ROW_BAND_TOLERANCE_PT;
-        let data_top = (*data_bands.iter().next_back().unwrap() as f32) * band_pt + band_pt / 2.0;
-        let data_bot = (*data_bands.iter().next().unwrap() as f32) * band_pt - band_pt / 2.0;
-
-        // Y-bands occupied by the dense column. Genuine rowspan labels are
-        // vertically centred *between* data rows, so their Y-band must NOT
-        // appear in this set. Spans whose Y aligns with the dense column are
-        // line-continuation text on the same logical line, not labels.
-        let dense_bands: HashSet<i32> = dense_col
-            .iter()
-            .map(|&i| band_of(spans[i].bbox.y))
-            .collect();
-
-        // Numbered reference/bibliography lists render the leading marker
-        // ("1.", "2.", "3.") in a narrow column to the left of the body
-        // text. That marker column is sparse (one per entry) and its markers
-        // sit between body rows, so they look exactly like rowspan labels to
-        // the heuristic below — but they are NOT: each number belongs to its
-        // own entry and promoting them scrambles the reference order. Detect
-        // the pattern (>=3 numbered markers sharing a tight left-edge cluster
-        // and spread down >=3 distinct rows = a vertical numbered list) and
-        // exclude those markers from label promotion.
-        let is_numbered_marker = |i: usize| -> bool {
-            let t = spans[i].text.trim_start();
-            let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
-            (1..=3).contains(&digits) && t[digits..].starts_with(['.', ')'])
-        };
-        let numbered_excluded: HashSet<usize> = {
-            let markers: Vec<usize> = (0..spans.len())
-                .filter(|&i| is_numbered_marker(i))
-                .collect();
-            if markers.len() >= 3 {
-                let mut xs: Vec<f32> = markers.iter().map(|&i| spans[i].bbox.x).collect();
-                xs.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
-                let median_x = xs[xs.len() / 2];
-                let cluster: Vec<usize> = markers
-                    .iter()
-                    .copied()
-                    .filter(|&i| (spans[i].bbox.x - median_x).abs() <= 6.0)
-                    .collect();
-                let rows: HashSet<i32> =
-                    cluster.iter().map(|&i| band_of(spans[i].bbox.y)).collect();
-                if cluster.len() >= 3 && rows.len() >= 3 {
-                    cluster.into_iter().collect()
-                } else {
-                    HashSet::new()
-                }
-            } else {
-                HashSet::new()
-            }
-        };
-
-        // Collect "label" candidates: spans that sit in a "sparse"
-        // column — one that holds meaningfully fewer spans than the
-        // most populous column. A candidate only qualifies when it
-        // sits strictly inside the data Y range AND the sparse column
-        // it belongs to has at least two entries inside that range —
-        // single-span sparse cells are almost always stray annotations,
-        // not labels.
-        let mut labels: Vec<usize> = Vec::new();
-        for col in &columns {
-            if col.len() < 2 || col.len() * 2 >= max_count {
-                continue;
-            }
-            let in_data: Vec<usize> = col
-                .iter()
-                .copied()
-                .filter(|&i| {
-                    let y = spans[i].bbox.y;
-                    // Exclude spans on the same Y-band as the dense column:
-                    // those are line-continuation text, not rowspan labels.
-                    // Also exclude numbered-list markers (reference numbers),
-                    // which would otherwise be hoisted out of reading order.
-                    y > data_bot
-                        && y < data_top
-                        && !dense_bands.contains(&band_of(y))
-                        && !numbered_excluded.contains(&i)
-                })
-                .collect();
-            if in_data.len() < 2 {
-                continue;
-            }
-            let hanging = Self::hanging_lines(spans, col, |y| dense_bands.contains(&band_of(y)));
-            let labelled = in_data.iter().filter(|i| !hanging.contains(i));
-            if labelled.clone().count() >= 2 {
-                labels.extend(labelled);
-            }
-        }
-        if labels.is_empty() {
-            return;
-        }
-
-        // A stub label is a word. The clustering reasons in table terms — a
-        // sparse column against a dense one — and on prose it finds that shape
-        // anyway: a mathematics page whose lines are cut into many runs by
-        // inline symbols offered three single glyphs of a display equation as
-        // its sparse column, and promoting them to the head of their block
-        // reordered the paragraph around them, so a trailing line came out
-        // ahead of the line it continues (`criterionThe ridge regression ...`).
-        //
-        // ISO 32000-1:2008 §14.8.4.3.4 makes a table's row (TR) the element
-        // that holds its cells (TD), and a stub cell carries the row's name —
-        // text, not a lone glyph. Requiring most candidates to be more than one
-        // character keeps the promotion on the shape it was written for.
-        let multi_char = labels
-            .iter()
-            .filter(|&&i| spans[i].text.trim().chars().count() > 1)
-            .count();
-        if multi_char * 2 <= labels.len() {
-            return;
-        }
-        labels.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y));
-
-        // Labels that sit at near-identical Y values almost always
-        // annotate the same logical row block (e.g. a test-name in the
-        // "name" column alongside a unit "×10⁹/L" in the "unit" column,
-        // both vertically centred in the same 6-row group). Cluster
-        // labels by Y proximity so each logical block is promoted as a
-        // unit.
-        const CLUSTER_GAP: f32 = 10.0;
-        let mut clusters: Vec<Vec<usize>> = Vec::new();
-        let mut cur: Vec<usize> = Vec::new();
-        let mut last_y = f32::NAN;
-        for &idx in &labels {
-            let y = spans[idx].bbox.y;
-            if !cur.is_empty() && (last_y - y).abs() > CLUSTER_GAP {
-                clusters.push(std::mem::take(&mut cur));
-            }
-            cur.push(idx);
-            last_y = y;
-        }
-        if !cur.is_empty() {
-            clusters.push(cur);
-        }
-        let cluster_ys: Vec<f32> = clusters
-            .iter()
-            .map(|c| c.iter().map(|&i| spans[i].bbox.y).sum::<f32>() / c.len() as f32)
-            .collect();
-
-        // For each cluster, compute the midpoint partition boundaries
-        // against its immediate neighbour clusters and find the topmost
-        // dense-column Y that falls inside the partition. Promote every
-        // member of the cluster to the same anchor so they sort together
-        // at the top of their row block.
-        let mut promoted: HashMap<usize, f32> = HashMap::new();
-        for (k, cluster) in clusters.iter().enumerate() {
-            let c_y = cluster_ys[k];
-            let upper = if k > 0 {
-                (cluster_ys[k - 1] + c_y) / 2.0
-            } else {
-                f32::INFINITY
-            };
-            let lower = if k + 1 < clusters.len() {
-                (c_y + cluster_ys[k + 1]) / 2.0
-            } else {
-                f32::NEG_INFINITY
-            };
-            let upper_clamped = upper.min(data_top);
-            let lower_clamped = lower.max(data_bot - 1.0);
-            let mut anchor = f32::NEG_INFINITY;
-            for &y in &dense_ys {
-                if y <= upper_clamped && y > lower_clamped && y > anchor {
-                    anchor = y;
-                }
-            }
-            if anchor.is_finite() {
-                for &i in cluster {
-                    promoted.insert(i, anchor + 1.0);
-                }
-            }
-        }
-        if promoted.is_empty() {
-            return;
-        }
-
-        // Re-sort spans using the promoted Ys for labels and, for everything
-        // else, the baseline of the row the span is printed on. Keep the
-        // row-aware comparator so the ordering stays consistent with the rest
-        // of the pipeline.
-        //
-        // The unpromoted spans take their key from `snap_baselines_to_rows`
-        // rather than `bbox.y`: this re-sort covers the whole page, so reading
-        // the raw baseline here would undo the row grouping the caller just
-        // established and split a mixed-size row apart again.
-        let all: Vec<usize> = (0..spans.len()).collect();
-        let row_baseline = crate::utils::snap_baselines_to_rows(spans, &all);
-        let mut order: Vec<usize> = all;
-        order.sort_by(|&a, &b| {
-            let ya = promoted.get(&a).copied().unwrap_or(row_baseline[a]);
-            let yb = promoted.get(&b).copied().unwrap_or(row_baseline[b]);
-            // Band and x come from the promoted key — that is what lifts a
-            // label to the head of its row block. The final baseline tiebreak
-            // must come from the baseline the page actually draws: a promoted
-            // key is `anchor + 1.0`, an offset chosen to land inside the
-            // anchor's band, and it is bookkeeping rather than a position. Let
-            // it break the tie and it outranks a real baseline — a wrapped
-            // table cell's continuation line, promoted to `anchor + 1.0` and
-            // sharing its column's x exactly, sorted ahead of the line it
-            // continues and split that row apart.
-            crate::utils::row_band_then_x(ya, spans[a].bbox.x, yb, spans[b].bbox.x)
-                .then_with(|| crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y))
-        });
-        let reordered: Vec<crate::layout::TextSpan> =
-            order.into_iter().map(|i| spans[i].clone()).collect();
-        *spans = reordered;
     }
 
     /// Recursively decrypt every `Object::String` inside `obj` using the
@@ -5649,10 +5304,8 @@ impl PdfDocument {
             // them because their bbox is inside the table,
             // `table.render_text()` would not re-emit them because the
             // extractor never captured them as cells. Before running
-            // the retain filter we identify these rowspan labels (same
-            // heuristic `reorder_rowspan_labels` uses) and keep them in
-            // the span list so `reorder_rowspan_labels` below can
-            // promote them to the top of their row block.
+            // the retain filter we identify these rowspan labels and
+            // keep them in the span list.
             if !tables.is_empty() {
                 // Absorb floating-point accumulation error in the
                 // difference between a span's directly-computed
@@ -5927,9 +5580,7 @@ impl PdfDocument {
                             // column is a genuine multi-row-spanning
                             // column that the extractor did NOT
                             // capture, the set is empty and every
-                            // identified label stays in flow where
-                            // `reorder_rowspan_labels` below can
-                            // promote it.
+                            // identified label stays in flow.
                             let t = spans[idx].text.trim();
                             !t.is_empty() && !table_cell_texts.contains(t)
                         })
@@ -6235,22 +5886,6 @@ impl PdfDocument {
                     }
                     a.sequence.cmp(&b.sequence)
                 });
-
-                // Promote multi-row-spanning labels (sparse-column spans
-                // vertically centred across several dense-column data rows)
-                // to sort at the top of their row block.
-                //
-                // Only where the page actually has a table. The promotion
-                // reasons in table terms — a sparse stub column against dense
-                // data columns — and clusters spans by their left edge to find
-                // them. On prose it finds clusters anyway: a mathematics page
-                // whose lines are cut into many runs by inline symbols gave a
-                // densest cluster starting mid-measure, and three glyphs of a
-                // display equation were promoted to the head of their block.
-                // That reordered the paragraph around them, and a trailing
-                // line came out ahead of the line it continues —
-                // `criterionThe ridge regression ...`.
-                Self::reorder_rowspan_labels(&mut spans);
 
                 // Restore intra-line reading order after the row-aware band sort.
                 // Off-baseline glyphs (e.g. superscripts/subscripts) can land in
@@ -8851,7 +8486,7 @@ impl PdfDocument {
         };
 
         let mut spans: Vec<TextSpan> = Vec::new();
-        let mut looks = crate::extractors::forms::MAX_LOOKS;
+        let (mut looks, mut hidden) = (crate::extractors::forms::MAX_LOOKS, 0);
         let base_sequence = 2_000_000usize; // sort after widget spans
 
         for (idx, annot_obj) in annots_arr.iter().enumerate() {
@@ -8902,7 +8537,9 @@ impl PdfDocument {
                 } else {
                     None
                 };
-                match self.text_of_note(page_index, &dict, from_contents, &mut looks) {
+                let said =
+                    self.text_of_note(page_index, &dict, from_contents, &mut looks, &mut hidden);
+                match said {
                     Some(said) => said,
                     None => continue,
                 }
@@ -8992,6 +8629,10 @@ impl PdfDocument {
                 page_rotation_applied: 0,
                 is_invisible: false,
             });
+        }
+        if hidden > 0 {
+            let mut pages = self.hidden_notes.lock_or_recover();
+            pages.insert(page_index, hidden);
         }
 
         spans
@@ -9257,21 +8898,7 @@ impl PdfDocument {
         if *most == 0 {
             return None;
         }
-        // Get /AP dictionary
-        let ap_obj = annot_dict.get("AP")?;
-        let ap = if let Some(r) = ap_obj.as_reference() {
-            self.load_object(r).ok()?
-        } else {
-            ap_obj.clone()
-        };
-        let ap_dict = ap.as_dict()?;
-
-        // Get /N (Normal appearance) — can be a stream ref or a dictionary of states
-        let n_obj = ap_dict.get("N")?;
-        let (n_stream, n_ref) = match n_obj {
-            Object::Reference(r) => (self.load_object(*r).ok()?, *r),
-            _ => return None, // N must be a reference to a stream
-        };
+        let (n_ref, n_stream) = self.look_of(annot_dict)?;
 
         // Verify it's a stream (has a dict with stream data)
         let n_dict = n_stream.as_dict()?;
@@ -9281,9 +8908,10 @@ impl PdfDocument {
             Ok(data) => data,
             Err(_) => return None,
         };
-        let left = most.checked_sub(stream_data.len());
-        *most = left.unwrap_or(0);
-        left?;
+        // One that is too long takes the time to unpack it. Shorter ones behind it are read.
+        let whole = most.checked_sub(stream_data.len());
+        *most = whole.unwrap_or(most.saturating_sub(stream_data.len() / 16));
+        whole?;
 
         // Quick check: does the stream contain text operators?
         if !Self::may_contain_text(&stream_data) {
@@ -9294,20 +8922,32 @@ impl PdfDocument {
         let mut extractor = TextExtractor::new();
         extractor.set_appearance(page_index, n_ref);
 
-        // Load fonts from the AP/N stream's own /Resources. No resources on
-        // the AP stream — try the annotation's /DR or parent page resources
-        // — means we can't decode fonts, so bail.
+        // Load fonts from the AP/N stream's own /Resources.
         {
-            let resources = n_dict.get("Resources")?;
-            let res_obj = if let Some(r) = resources.as_reference() {
-                self.load_object(r)
-                    .ok()
-                    .unwrap_or_else(|| resources.clone())
-            } else {
-                resources.clone()
+            let res_obj = match n_dict.get("Resources") {
+                Some(resources) => self
+                    .resolve_object(resources)
+                    .unwrap_or_else(|_| resources.clone()),
+                None => self.get_page_resources(page_index).ok()?,
             };
             extractor.set_resources(res_obj.clone());
             extractor.set_document(self);
+            // Modified by DocTwill: a form keeps the fonts that its looks share (12.7.2).
+            let fonts = |resources: &Object| resources.as_dict()?.get("Font").map(|_| ());
+            if n_dict
+                .get("Resources")
+                .and_then(|_| fonts(&res_obj))
+                .is_none()
+            {
+                let form = self.catalog().ok().and_then(|root| {
+                    let form = root.as_dict()?.get("AcroForm")?;
+                    self.resolve_object(form).ok()
+                });
+                let shared = form.as_ref().and_then(|form| form.as_dict()?.get("DR"));
+                if let Some(shared) = shared {
+                    let _ = self.load_fonts(shared, &mut extractor);
+                }
+            }
             let _ = self.load_fonts(&res_obj, &mut extractor);
         }
 
@@ -14928,7 +14568,6 @@ impl PdfDocument {
                          falling back to row-aware sort"
                     );
                     Self::sort_spans_by_snapped_rows(&mut spans);
-                    Self::reorder_rowspan_labels(&mut spans);
                 }
             }
         } else {
@@ -14942,9 +14581,12 @@ impl PdfDocument {
             // 5 pt label beside an 8 pt name is 3.3 pt — further than the row
             // spacing itself, so the name banded with the row below the one it
             // is printed on.
+            //
+            // Modified by DocTwill: every run stays where it stands. A run
+            // between two rows was taken for a label of several rows here and
+            // went to the first of them. Most of them were lines of a paragraph,
+            // raised endings and the first column of a table without rules.
             Self::sort_spans_by_snapped_rows(&mut spans);
-            // Lift multi-row-spanning labels to the top of their block.
-            Self::reorder_rowspan_labels(&mut spans);
         }
         spans
     }
@@ -19604,6 +19246,22 @@ impl PdfDocument {
             rules,
             false,
         )
+    }
+
+    /// The same for the runs of a page that `keep` takes, without looking for tables among them.
+    pub fn part_markdown(
+        &self,
+        page_index: usize,
+        keep: impl FnMut(&TextSpan) -> bool,
+    ) -> Result<String> {
+        let _sink = self.sink_scope();
+        let options = crate::converters::ConversionOptions {
+            extract_tables: false,
+            ..Default::default()
+        };
+        let mut spans = self.page_layout(page_index)?.0;
+        spans.retain(keep);
+        self.to_markdown_inner(page_index, &options, spans, Some(Vec::new()), false)
     }
 
     /// The same for a page whose `spans` stand in three or more columns, read
