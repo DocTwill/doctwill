@@ -822,6 +822,8 @@ struct Placed {
     unit: usize,
     row: usize,
     cell: usize,
+    /// Its field has several lines.
+    tall: bool,
     /// Where the field begins and ends that holds the piece, and in the head of a table the
     /// narrowest gap between two fields of its row.
     field: (f32, f32),
@@ -868,6 +870,13 @@ fn printed(
     units: &[arrange::Unit],
     height: f32,
 ) -> Vec<crate::pdf_lines::Line> {
+    // A field alone can hold several lines, as the caption of a picture does.
+    let mut ends = vec![(f32::MAX, f32::MIN); units.len()];
+    for p in &pieces {
+        let (low, high) = &mut ends[p.unit];
+        (*low, *high) = (low.min(p.y + 0.5 * p.em), high.max(p.y));
+    }
+    let several = |unit: usize| units[unit].lines >= 2 || ends[unit].0 < ends[unit].1;
     pieces.sort_by(|a, b| b.y.total_cmp(&a.y));
     let mut out = Vec::new();
     let mut from = 0;
@@ -903,12 +912,12 @@ fn printed(
             // Blocks beside each other, of which one at least has more lines.
             let (ua, ub) = (&units[a.unit], &units[b.unit]);
             let column = a.unit != b.unit
-                && (ua.lines >= 2 || ub.lines >= 2)
+                && (several(a.unit) || several(b.unit))
                 && ua.rect.x + ua.rect.width <= ub.rect.x + 0.3 * em;
             // Fields of one row of a table, or a name in the head of a table and a text painted on
             // its own beside it: the page sets them apart by the same gap.
             let fields = if a.unit == b.unit {
-                ua.lines >= 2 && a.row == b.row && a.cell != b.cell
+                (ua.lines >= 2 || a.tall && b.tall) && a.row == b.row && a.cell != b.cell
             } else {
                 ua.lines >= 2 && a.apart(b) || ub.lines >= 2 && b.apart(a)
             };
@@ -1710,6 +1719,7 @@ fn compose<'a>(
                         unit: units.len(),
                         row: r,
                         cell: c,
+                        tall: cell.lines.len() > 1,
                         text: displayed(&p.text()),
                     });
                 }
@@ -3563,6 +3573,7 @@ pub(super) mod tests {
                     unit,
                     row: 0,
                     cell: 0,
+                    tall: false,
                     field: (x0, x1),
                     gap,
                     text: text.into(),
@@ -3993,6 +4004,20 @@ pub(super) mod tests {
             text[1],
             "(c) keep a list of the boats that stay for the winter."
         );
+    }
+
+    #[test]
+    fn captions_beside_each_other_are_no_printed_lines() {
+        // Two captions of two lines each, one painted behind the other, which the view reads across.
+        let captions = [
+            ("The first boats of the town at the", 72., 700.),
+            ("old pier (photograph 27)", 72., 690.),
+            ("The pilots of the northern lakes at", 300., 700.),
+            ("their summer meeting (photograph 28)", 300., 690.),
+        ];
+        let view = "The first boats of the town at the The pilots of the northern lakes at old pier \
+                    (photograph 27) their summer meeting (photograph 28)";
+        assert_eq!(reading(&painted(&captions, 5.), view), Some(2));
     }
 
     #[test]
