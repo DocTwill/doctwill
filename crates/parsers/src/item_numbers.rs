@@ -296,7 +296,8 @@ struct Line<'d> {
     words: &'d str,
     /// A blank line stands above it.
     apart: bool,
-    /// The line above ends with the mark that breaks a line of a paragraph.
+    /// The line above goes on in this one: it ends with a hyphen, or with the mark that breaks a line
+    /// of a paragraph.
     broken: bool,
     /// A heading, a table, a picture or a comment.
     other: bool,
@@ -356,7 +357,7 @@ impl<'d> Lines<'d> {
             apart: std::mem::take(&mut self.apart),
             broken: std::mem::replace(
                 &mut self.broken,
-                text.ends_with("  ") || text.ends_with('\\'),
+                text.ends_with("  ") || text.trim_ascii_end().ends_with(['\\', '-', '–']),
             ),
             other,
         }
@@ -504,6 +505,7 @@ mod tests {
                 "1. In part  \n   5. of the book  \n   7. and later",
                 "2. two",
             ],
+            &["1. J Biol Chem 275(6):4199-\n   204. PMID: 5\n2. two"],
             &["```\n1. one\n5. five\n```", "2. two"],
             // Below it stands what would be code.
             &["1.  one\n5.  five\n    - a\n    - b"],
@@ -551,7 +553,15 @@ mod tests {
 
     #[test]
     fn a_file_cannot_make_it_slow() {
-        let start = std::time::Instant::now();
+        let time = |of: &dyn Fn(usize) -> Document| {
+            let docs = [2_500, 10_000].map(|count| (count, of(count)));
+            let growth = crate::effort::growth(2_500, |count| {
+                let doc = &docs.iter().find(|(of, _)| *of == count).unwrap().1;
+                possible(&doc.content);
+                edits(doc);
+            });
+            assert!(growth < 10.0, "{growth} {:?}", &docs[0].1.content[..40]);
+        };
         for line in [
             "1. a\n",
             "9. a\n   more\n",
@@ -561,17 +571,15 @@ mod tests {
             "1. - 1. - 1. - 7. a\n",
             "1. ",
         ] {
-            let text = line.repeat(100_000);
-            markdown(&[text.trim_end()]);
-            let blocks: Vec<_> = std::iter::repeat_n(line.trim_end(), 100_000).collect();
-            markdown(&blocks);
+            time(&|count| document(&[line.repeat(count).trim_end()], Format::Docx));
+            time(&|count| document(&vec![line.trim_end(); count], Format::Docx));
         }
         // Each item holds all that come behind it.
-        let deep = (0..1_000).map(|n| {
-            let front = "   ".repeat(n);
-            format!("{front}1. a\n{front}5. a\n")
-        });
-        markdown(&[deep.collect::<String>().trim_end()]);
-        assert!(start.elapsed().as_secs() < 20);
+        let deep = |count: usize| {
+            let front = |n| "   ".repeat(n % 200);
+            let lines = (0..count / 5).map(|n| format!("{0}1. a\n{0}5. a\n", front(n)));
+            document(&[lines.collect::<String>().trim_end()], Format::Docx)
+        };
+        time(&deep);
     }
 }

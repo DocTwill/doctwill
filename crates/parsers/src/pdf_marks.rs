@@ -1779,15 +1779,12 @@ mod tests {
             "- 5\n",
             "*\n",
         ] {
-            let text = piece.repeat(8_000);
-            let runs: Vec<&str> = text.split_inclusive(' ').collect();
-            let start = std::time::Instant::now();
-            page(&runs, &[text.trim(), "End"], false);
-            assert!(
-                start.elapsed().as_secs() < 5,
-                "{piece}: {:?}",
-                start.elapsed()
-            );
+            let growth = crate::effort::growth(2_000, |count| {
+                let text = piece.repeat(count);
+                let runs: Vec<&str> = text.split_inclusive(' ').collect();
+                page(&runs, &[text.trim(), "End"], false);
+            });
+            assert!(growth < 10.0, "{piece}: {growth}");
         }
     }
 }

@@ -169,7 +169,11 @@ type Sides = [Option<usize>; 2];
 
 /// The pictures of a PDF that have a title, each with its title, as blocks of the document.
 pub fn picture_titles(doc: &Document) -> Vec<(usize, usize)> {
-    let mut left = PAIRS;
+    within(doc, PAIRS)
+}
+
+/// The same with no more comparisons than are `left`.
+fn within(doc: &Document, mut left: usize) -> Vec<(usize, usize)> {
     let mut pages = pages(doc);
     // What stands at the same place of many pages has a title on most of them, or on none.
     let mut places: HashMap<[i64; 4], BTreeSet<usize>> = HashMap::new();
@@ -539,6 +543,10 @@ mod tests {
 
     /// Pages of blocks, each a text or `None` for a picture, with its place.
     fn read(pages: &[&[(Option<&str>, [i32; 4])]]) -> Vec<(usize, usize)> {
+        picture_titles(&document(pages))
+    }
+
+    fn document(pages: &[&[(Option<&str>, [i32; 4])]]) -> Document {
         let path = std::path::Path::new("a.pdf");
         let mut out = Builder::new(path, Format::Pdf, &[], Limits::default()).unwrap();
         let mut boxes = Map::new();
@@ -556,7 +564,7 @@ mod tests {
             }
         }
         out.field("block_boxes", Value::Object(boxes));
-        picture_titles(&out.doc)
+        out.doc
     }
 
     #[test]
@@ -708,18 +716,33 @@ mod tests {
     #[test]
     fn a_file_cannot_make_it_slow() {
         let title = (Some("Figure 1. Growth"), [50, 700, 300, 712]);
-        let start = std::time::Instant::now();
-        for (titles, pictures) in [(40, 6_000), (3, 100_000), (100_000, 3)] {
-            let dots = (0..pictures).map(|n| (None, [50 + n % 7, 100 + n % 5, 300, 690]));
-            let page: Vec<_> = std::iter::repeat_n(title, titles).chain(dots).collect();
-            read(&[&page]);
-            // One below the other, and each on a page of its own.
-            let rows = (0..pictures).map(|n| (None, [50, 20 * n, 300, 20 * n + 13]));
-            let page: Vec<_> = std::iter::repeat_n(title, titles).chain(rows).collect();
-            read(&[&page]);
-            let pages: Vec<_> = page.chunks(2).collect();
-            read(&pages);
-        }
-        assert!(start.elapsed().as_secs() < 20);
+        // With few comparisons, so that the bound counts for both sizes.
+        let time = |of: &dyn Fn(i32) -> (usize, i32)| {
+            let docs = |count: i32| {
+                let (titles, pictures) = of(count);
+                let dots = (0..pictures).map(|n| (None, [50 + n % 7, 100 + n % 5, 300, 690]));
+                let dots: Vec<_> = std::iter::repeat_n(title, titles).chain(dots).collect();
+                // One below the other, and each on a page of its own.
+                let rows = (0..pictures).map(|n| (None, [50, 20 * n, 300, 20 * n + 13]));
+                let rows: Vec<_> = std::iter::repeat_n(title, titles).chain(rows).collect();
+                let pages: Vec<_> = rows.chunks(2).collect();
+                [document(&[&dots]), document(&[&rows]), document(&pages)]
+            };
+            let sizes = [(2_500, docs(2_500)), (10_000, docs(10_000))];
+            for kind in 0..3 {
+                let growth = crate::effort::growth(2_500, |count| {
+                    let docs = &sizes
+                        .iter()
+                        .find(|(of, _)| *of as usize == count)
+                        .unwrap()
+                        .1;
+                    within(&docs[kind], 1 << 16);
+                });
+                assert!(growth < 10.0, "{growth} {kind} {:?}", of(1));
+            }
+        };
+        time(&|count| (40, count));
+        time(&|count| (3, 4 * count));
+        time(&|count| (4 * count as usize, 3));
     }
 }
