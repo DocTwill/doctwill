@@ -214,7 +214,7 @@ pub(super) fn passages(
         table_id: maker.id(),
         range: range((first, left), (last, right)),
         costs: (0..table.columns.len())
-            .map(|i| maker.count(&table.name(i, NAME)) + 1)
+            .map(|i| maker.count(&book.untagged(table.name(i, NAME))) + 1)
             .collect(),
         cost: maker.count(name),
         paired: !table.headers().is_empty() && table.columns.len() > BY_PLACE,
@@ -511,7 +511,7 @@ impl<'a> Frame<'a> {
             }
             let start = text.len();
             if sparse && !table.names[i].is_empty() {
-                text.push_str(&table.name(i, 120));
+                text.push_str(&self.book.untagged(table.name(i, 120)));
                 text.push_str(": ");
             }
             let from = text.len();
@@ -1038,8 +1038,11 @@ impl<'a> Frame<'a> {
         let (above, cut): (Vec<_>, Vec<_>) =
             titles.iter().copied().chain(headers).partition(|cell| {
                 let shown = table.sheet.shown(cell);
+                let says = |shown: &str| {
+                    text.contains(&flat(shown)) || text.contains(&clip(shown, usize::MAX))
+                };
                 maker.quoted(shown) <= maker.budget / 3
-                    && (text.contains(&flat(shown)) || text.contains(&clip(shown, usize::MAX)))
+                    && (says(shown) || self.book.tagged && says(table.sheet.plain(cell)))
             });
         self.notes(maker, &cut);
         for cell in &above {
@@ -1145,22 +1148,27 @@ impl<'a> Frame<'a> {
             (head, taken) = (String::new(), 0);
         }
         let room = maker.size - taken;
-        // Text, the cells it comes from, and the part of a cell that is too long for one passage.
+        // The text and its words to search for, the cells it comes from, and the part of a cell that is
+        // too long for one passage.
         type Ready<'a> = (
-            String,
+            [String; 2],
             Vec<(usize, &'a Cell)>,
             Option<(String, usize, usize)>,
         );
         let mut ready: Vec<Ready<'a>> = Vec::new();
-        let (mut text, mut cells, mut used) = (String::new(), Vec::new(), 0);
+        let both = |i| {
+            let name = table.name(i, NAME);
+            [self.book.untagged(name.clone()), self.book.typed(name)]
+        };
+        let (mut texts, mut cells, mut used) = (<[String; 2]>::default(), Vec::new(), 0);
         let mut metadata = 0;
         for &(i, cell) in &row.cells {
-            let mut name = table.name(i, NAME);
-            let mut named = maker.count(&name) + 2;
-            if name.is_empty() || named * 2 > room || row.loose {
-                (name, named) = (String::new(), 0);
+            let mut names = both(i);
+            let mut named = maker.count(&names[0]) + 2;
+            if names[0].is_empty() || named * 2 > room || row.loose {
+                (names, named) = (Default::default(), 0);
             } else {
-                name.push_str(": ");
+                names.iter_mut().for_each(|name| name.push_str(": "));
             }
             let value = sheet.shown(cell).trim();
             let cost = named + maker.count(value) + 1;
@@ -1169,7 +1177,7 @@ impl<'a> Frame<'a> {
                 && (used + cost > room
                     || 3 * (used + cost) + 2 * taken + metadata + fields > maker.budget)
             {
-                ready.push((std::mem::take(&mut text), std::mem::take(&mut cells), None));
+                ready.push((std::mem::take(&mut texts), std::mem::take(&mut cells), None));
                 used = 0;
                 metadata = 0;
             }
@@ -1178,23 +1186,26 @@ impl<'a> Frame<'a> {
                 let count = pieces.len();
                 ready.extend(pieces.into_iter().enumerate().map(|(n, piece)| {
                     let part = Some((piece.to_owned(), n + 1, count));
-                    (format!("{name}{piece}"), vec![(i, cell)], part)
+                    let texts = names.each_ref().map(|name| format!("{name}{piece}"));
+                    (texts, vec![(i, cell)], part)
                 }));
                 continue;
             }
-            if !text.is_empty() {
-                text.push('\n');
+            for (text, name) in texts.iter_mut().zip(&names) {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(name);
+                text.push_str(value);
             }
-            text.push_str(&name);
-            text.push_str(value);
             cells.push((i, cell));
             used += cost;
             metadata += fields;
         }
-        if !text.is_empty() {
-            ready.push((text, cells, None));
+        if !texts[0].is_empty() {
+            ready.push((texts, cells, None));
         }
-        for (body, cells, part) in ready {
+        for ([body, words], cells, part) in ready {
             let columns: Vec<_> = cells.iter().map(|&(i, _)| i).collect();
             let one = Row {
                 at: row.at,
@@ -1239,15 +1250,35 @@ impl<'a> Frame<'a> {
             }
             packet.text = text;
             let mut at = packet.text.len() - body.len();
+            if words != body {
+                packet.index = Some(format!("{}{words}", &packet.text[..at]));
+            }
             let lines: Vec<_> = body
                 .split('\n')
-                .map(|line| {
+                .zip(words.split('\n'))
+                .map(|(line, words)| {
                     let start = at;
                     at += line.len() + 1;
-                    (line.to_owned(), start..start + line.len())
+                    (words.to_owned(), start..start + line.len())
                 })
                 .collect();
             packet.units = maker.units(&packet.text, &head, &lines);
+            if packet.index.is_some() {
+                // A line that is longer than a unit was cut as it stands in the passage.
+                let names = columns.iter().map(|&i| both(i));
+                for [name, words] in names.filter(|[name, words]| name != words) {
+                    let line = format!("\n{name}: ");
+                    for unit in &mut packet.units {
+                        let at = match unit.text.starts_with(&line[1..]) {
+                            true => Some(0),
+                            false => unit.text.find(&line).map(|at| at + 1),
+                        };
+                        if let Some(at) = at {
+                            unit.text.replace_range(at..at + name.len(), &words);
+                        }
+                    }
+                }
+            }
             packet.lead = packet.text[..self.lead(&packet.text)].to_owned();
             let cost = maker.count(&packet.text);
             packet.cost = (cost, maker.budget);

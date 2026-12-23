@@ -63,7 +63,7 @@ const MAX_OVER: usize = 50;
 /// own.
 const MAX_TYPED: usize = 3;
 /// Bytes of the appearances that are read on a page, at most. The values stand for the others.
-const MAX_LOOKS: usize = 1 << 24;
+pub(crate) const MAX_LOOKS: usize = 1 << 24;
 
 /// Whether this is a square that a page prints for someone to tick, ticked or not. It tells a reader
 /// something without any word.
@@ -180,6 +180,29 @@ fn join_typed(fields: &mut Vec<Field>, has_word: impl Fn(&Rect) -> bool) {
         );
         true
     });
+}
+
+/// Each line of a note goes into the line of the form beside it. Where two of them would meet in one,
+/// all of its lines stay where they are painted.
+fn part_lines(marks: &mut [Mark], line_of: impl Fn(&Mark) -> Option<f32>) {
+    let notes = marks.chunk_by_mut(|a, b| a.note == b.note);
+    for own in notes.filter(|own| own[0].note.is_some()) {
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+        let mut lines: Vec<(f32, f32)> = Vec::new();
+        let meets = own.iter().any(|mark| {
+            let (Some(line), painted) = (line_of(mark), mark.words.middle) else {
+                return false;
+            };
+            let met = lines.iter().any(|l| near(l.0, line) && !near(l.1, painted));
+            if lines.last() != Some(&(line, painted)) {
+                lines.push((line, painted));
+            }
+            met
+        });
+        if meets {
+            own.iter_mut().for_each(|mark| mark.side = Side::Alone);
+        }
+    }
 }
 
 /// Whether a run is what a field shows.
@@ -325,7 +348,7 @@ impl PdfDocument {
                 words,
                 content,
                 side,
-                typed: note.is_some(),
+                note,
                 room: None,
             });
         }
@@ -334,6 +357,10 @@ impl PdfDocument {
             renumber(spans, order);
             beside = Beside::of(spans);
         }
+        part_lines(&mut marks, |mark| {
+            let anchor = beside.anchor(spans, mark)?;
+            Some(spans[anchor].bbox.y)
+        });
         let on_page = self.on_page(page);
         let (buttons, marks): (Vec<_>, Vec<_>) =
             marks.into_iter().partition(|mark| mark.side == Side::Label);
@@ -394,7 +421,8 @@ impl PdfDocument {
         let text = text.and_then(|text| Self::name_or_text(&text.ok()?));
         let text = text.filter(|text| !text.trim().is_empty());
         let same = text.as_ref().map(|text| take_value(&mut lines, text));
-        let own = same.is_none_or(|same| same == Match::Same);
+        // Whoever looks at the page reads the letters of the look, whatever the note says besides.
+        let own = same.is_none_or(|same| same != Match::Unread);
         // Each line at its own place, like the printed ones around it.
         let words: Vec<_> = if own {
             let words = look::whole_words(lines).into_iter();
@@ -413,6 +441,45 @@ impl PdfDocument {
             Some((Rect::from_points(left, low, right, high), words))
         };
         words.into_iter().filter_map(placed).collect()
+    }
+
+    /// What somebody who looks at the page reads of a note or a stamp with the given text, and whether
+    /// the letters are those of that text. A note without a look of its own gets one from the viewer.
+    pub(crate) fn text_of_note(
+        &self,
+        page: usize,
+        note: &Dict,
+        text: Option<String>,
+        looks: &mut usize,
+    ) -> Option<(String, bool)> {
+        let look = note.get("AP").and_then(|looks| {
+            let looks = self.resolve_object(looks).ok()?;
+            looks.as_dict()?.get("N").cloned()
+        });
+        if look.is_none() {
+            return text.map(|text| (text, true));
+        }
+        let place = self.numbers(note.get("Rect")?)?;
+        let &[x0, y0, x1, y1] = &place[..] else {
+            return None;
+        };
+        let place = Rect::from_points(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+        let mut lines = self.painted_lines(page, note, &place, looks);
+        let painted = look::in_one_piece(lines.clone())?.text;
+        let Some(text) = text else {
+            return Some((painted, false));
+        };
+        let letters = painted.chars().filter(|c| !c.is_whitespace()).count();
+        Some(match take_value(&mut lines, &text) {
+            Match::Unread => (text, true),
+            Match::Other => (painted, false),
+            // The rest of the text did not fit.
+            Match::Same => {
+                let mut ends = text.char_indices().filter(|(_, c)| !c.is_whitespace());
+                let end = ends.nth(letters).map_or(text.len(), |(next, _)| next);
+                (text[..end].trim_end().to_owned(), true)
+            }
+        })
     }
 
     /// What the fields in the margins of a page show, for the search for its running lines.
