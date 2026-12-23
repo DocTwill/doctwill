@@ -238,10 +238,6 @@ OTHERS = {
         *(text(place, bold(f"- {name}"), number=10 + n) for n, (place, name) in enumerate(zip(TOPS, NAMES))),
         *TEXTS,
     ],
-    "conclusions": lambda: [
-        *(text(place, bold(f"⇒ {name}"), number=10 + n) for n, (place, name) in enumerate(zip(TOPS, NAMES))),
-        *TEXTS,
-    ],
     "names above numbers": lambda: [
         *HEADS,
         *(
