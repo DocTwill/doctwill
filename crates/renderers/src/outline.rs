@@ -567,6 +567,8 @@ impl<'a> Walker<'a> {
         let doc = self.doc;
         let content = &doc.content;
         let joined = self.last != usize::MAX && content.get(self.last..start) == Some("\n");
+        // Two blanks before the end of a line: only the line ends there.
+        let broken = joined && content[..self.last].ends_with("  ");
         self.last = end;
         let text = &content[start..end];
         let trimmed = text.trim_start();
@@ -591,12 +593,24 @@ impl<'a> Walker<'a> {
             return;
         }
         self.close_pipes();
+        // A number that is held back goes on with a list, or it begins a paragraph.
+        let begins = !joined || (!broken && !self.lists.is_empty());
         if object.is_none()
-            && let Some((number, offset)) =
-                list_marker(trimmed, markdown).or_else(|| self.held_number(trimmed))
+            && let Some((number, offset)) = list_marker(trimmed, markdown)
+                .or_else(|| self.held_number(trimmed).filter(|_| begins))
         {
             self.close_paragraph();
-            self.entry(indent, number, start + indent + offset, end);
+            let (mut number, mut from) = (number, indent + offset);
+            let mut at = indent;
+            // An item can begin with the first item of another list: `- - one`.
+            while markdown
+                && self.lists.len() < 16
+                && let Some((next, offset)) = list_marker(&text[from..], markdown)
+            {
+                self.entry(at, number, start + from, start + from);
+                (at, number, from) = (from, next, from + offset);
+            }
+            self.entry(at, number, start + from, end);
             return;
         }
         if markdown && object.is_none() {
@@ -616,10 +630,23 @@ impl<'a> Walker<'a> {
                 self.close_lists();
                 return;
             }
+            // Below the first line of an item a heading is no block of its own. Further in it is code.
+            let inside = self.lists.last().map_or(0, |list| list.indent + 2);
+            if indent < inside + 4
+                && let Some((level, title)) = titled(trimmed)
+            {
+                self.close_paragraph();
+                self.close_lists();
+                self.items.push(Item::Heading {
+                    level,
+                    spans: self.spans(title),
+                });
+                return;
+            }
         }
-        // An indented line right below a list entry continues it.
+        // An indented line right below a list entry continues it, and so does one behind a line break.
         if joined
-            && indent > 0
+            && (indent > 0 || broken)
             && object.is_none()
             && let Some(level) = self.lists.last_mut()
             && let Some(open) = &mut level.open
@@ -642,7 +669,8 @@ impl<'a> Walker<'a> {
     }
 
     /// The number of an item behind which our Markdown has a backslash, `5\\. five`, because a viewer
-    /// would count it otherwise. A year and a date have one too, and are no items.
+    /// would count it otherwise. A year, a date and a number behind a line break inside a paragraph have
+    /// one too, and are no items.
     fn held_number(&self, line: &'a str) -> Option<(Option<Number<'a>>, usize)> {
         // In every other text the backslash is one of the file.
         let ours = matches!(
@@ -957,12 +985,36 @@ fn close_entry<'a>(
     definitions: Option<&Definitions<'a>>,
 ) {
     if let Some((number, start, end)) = level.open.take() {
+        let text = &doc.content[start..end];
+        let line = text.split('\n').next().unwrap_or(text);
+        // An item can begin with a heading.
+        let title = titled(line).filter(|_| marks.markdown());
+        let mut words = Vec::new();
+        let rest = match title {
+            Some((_, title)) => {
+                words.push(Span::Strong(spans(title, marks, definitions)));
+                text[line.len()..].trim_start()
+            }
+            None => text,
+        };
+        if title.is_some() && !rest.is_empty() {
+            words.push(Span::Break);
+        }
+        words.extend(spans(rest, marks, definitions));
         level.entries.push(Entry {
             number,
-            spans: spans(&doc.content[start..end], marks, definitions),
+            spans: words,
             lists: Vec::new(),
         });
     }
+}
+
+/// The level and the title of a line that is a heading.
+fn titled(line: &str) -> Option<(u8, &str)> {
+    let depth = line.bytes().take_while(|b| *b == b'#').count();
+    let words = &line[depth..];
+    let title = (1..=6).contains(&depth) && words.starts_with([' ', '\t']);
+    (title && !words.trim().is_empty()).then(|| (depth as u8, heading_text(line)))
 }
 
 fn row_number(source: &Source) -> Option<usize> {

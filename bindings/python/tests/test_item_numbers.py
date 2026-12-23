@@ -1,10 +1,13 @@
 """A viewer of Markdown counts the items of a list by itself, from the number of the first one. Where a file has another number
 than it would show, that number stands in the Markdown so that it is shown."""
 
+import re
+
 import doctwill
 import pytest
 from test_ocr_objects import opendocument
 from test_office_text import paragraph, run, word
+from test_pdf_markdown_signs import body, make
 from test_plain_passages import named, passages
 
 # Lines as a person types them, and the Markdown of those that a viewer would count otherwise.
@@ -71,3 +74,40 @@ def test_a_backslash_that_a_text_file_holds_stays():
 def test_a_number_behind_a_line_break_begins_no_item(name, data):
     text = doctwill.load_bytes(name, data).content
     assert " ".join(text.split()) == "**The first line 1\\. is the second**"
+
+
+def test_a_number_in_a_paragraph_is_no_item_of_the_page():
+    data = rb"{\rtf1\ansi {\b The first line\line 1. is the second}\par}"
+    assert "<li" not in doctwill.convert(named("lines.rtf", data), to="html")
+
+
+def test_a_line_break_ends_no_item_of_the_page():
+    lists = (
+        "<text:list>"
+        + "".join(
+            f"<text:list-item><text:p>{item}</text:p></text:list-item>"
+            for item in ("One<text:line-break/>and more", "Two")
+        )
+        + "</text:list>"
+    )
+    page = doctwill.convert(named("breaks.odt", opendocument("odt", lists)), to="html")
+    assert re.search(r"<ul>\s*<li>One\s+and more</li>\s*<li>Two</li>\s*</ul>", page)
+
+
+def test_an_item_begins_with_a_heading_or_with_another_item():
+    body = b"<ul><li><h4>Four</h4></li><li><ul><li>Five</li><li>Six</li></ul></li></ul>"
+    page = doctwill.convert(named("items.html", body), to="html").split("<body>")[1]
+    assert "<li><strong>Four</strong></li>" in page
+    assert re.search(r"<li>\s*<ul>\s*<li>Five</li>\s*<li>Six</li>\s*</ul>\s*</li>", page)
+    assert "#" not in page and "*" not in page
+    assert doctwill.convert(named("items.html", body), to="text").strip() == "- Four\n- - Five\n  - Six"
+
+
+def test_the_items_of_a_pdf_below_each_other_keep_their_numbers(tmp_path):
+    lines = [
+        [(f"{n}. {name}", "", "")] for n, name in ((3, "Three pumps"), (4, "Four valves"), (9, "Nine hoses"))
+    ]
+    path = make(tmp_path / "items.pdf", body(), lines, body())
+    assert "4. Four valves" in doctwill.load(path).content
+    page = doctwill.convert(path, to="html")
+    assert [int(part.split('"')[0]) for part in page.split('<li value="')[1:]] == [3, 4, 9]

@@ -804,7 +804,9 @@ fn text_item(w: &mut Writer, item: &Item<'_>, depth: usize) {
         }
         Item::List { entries, .. } => {
             for entry in entries {
-                w.raw(&"  ".repeat(depth));
+                if !w.buf.ends_with(' ') {
+                    w.raw(&"  ".repeat(depth));
+                }
                 let (digits, sign) = entry
                     .number
                     .map_or(("-", ""), |(_, digits, sign)| (digits, sign));
@@ -814,7 +816,10 @@ fn text_item(w: &mut Writer, item: &Item<'_>, depth: usize) {
                 let body = plain(&entry.spans);
                 let indent = format!("\n{}", "  ".repeat(depth + 1));
                 w.raw(&body.trim_end().replace('\n', &indent));
-                w.raw("\n");
+                // The list that an item begins with stands on its line: `- - one`.
+                if !body.trim_end().is_empty() || entry.lists.is_empty() {
+                    w.raw("\n");
+                }
                 for list in &entry.lists {
                     text_item(w, list, depth + 1);
                     // A nested list ends with a blank line of its own.
