@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use super::paragraphs::{self, Place, Turn};
-use super::tagged::has_item_role;
+use super::tagged::{has_item_role, in_one_item};
 use super::{lists, marks, sections, OutputConverter};
 
 static RE_URL: LazyLock<Regex> =
@@ -1952,9 +1952,7 @@ impl MarkdownOutputConverter {
             let same_item = is_list_item_role
                 && !is_bullet
                 && !span_is_ordered
-                && prev_span.is_some_and(|prev| {
-                    has_item_role(prev) && span.block_id.is_some() && prev.block_id == span.block_id
-                });
+                && prev_span.is_some_and(|prev| in_one_item(prev, span));
             // A line of blanks is no item, also where a tag calls it one.
             let unsigned = is_list_item_role
                 && !same_item

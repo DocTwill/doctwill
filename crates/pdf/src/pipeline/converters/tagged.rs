@@ -122,6 +122,11 @@ pub(super) fn has_item_role(run: &OrderedTextSpan) -> bool {
     )
 }
 
+/// Whether the tags of a document make one item of a list of two runs.
+pub(super) fn in_one_item(a: &OrderedTextSpan, b: &OrderedTextSpan) -> bool {
+    has_item_role(a) && has_item_role(b) && a.block_id.is_some() && a.block_id == b.block_id
+}
+
 pub(super) fn keep_line_ends(spans: &mut [&OrderedTextSpan]) {
     // A cut must have displaced something within a single mark.
     if !spans.windows(2).any(|w| {
@@ -262,7 +267,7 @@ pub(super) fn keep_line_ends(spans: &mut [&OrderedTextSpan]) {
 mod tests {
     use super::*;
     use crate::geometry::Rect;
-    use crate::layout::TextSpan;
+    use crate::layout::{FontWeight, TextSpan};
     use crate::pipeline::converters::{MarkdownOutputConverter, OutputConverter};
     use crate::pipeline::ReadingOrderInfo;
     use crate::structure::McidScope;
@@ -283,19 +288,22 @@ mod tests {
         )
     }
 
-    /// The Markdown of runs: a place, words and the marked item that holds them.
+    /// The Markdown of runs: a place, words and the marked item that holds them. Two stars begin bold words.
     fn listed(runs: &[(f32, f32, &str, Option<u32>)]) -> String {
         let runs: Vec<_> = (runs.iter().enumerate())
             .map(|(n, &(x, y, words, item))| {
                 let mut run = run(n, x, y);
-                run.span.text = words.into();
-                run.span.bbox.width = 5.0 * words.len() as f32;
+                let bold = words.strip_prefix("**");
+                run.span.font_weight = bold.map_or(FontWeight::Normal, |_| FontWeight::Bold);
+                run.span.text = bold.unwrap_or(words).into();
+                run.span.bbox.width = 5.0 * run.span.text.len() as f32;
                 run.block_id = item;
                 run.struct_role = item.map(|_| StructRole::ListItemBody);
                 run
             })
             .collect();
-        let config = crate::pipeline::TextPipelineConfig::default();
+        let mut config = crate::pipeline::TextPipelineConfig::default();
+        config.output.detect_headings = true;
         let converter = MarkdownOutputConverter::new();
         converter.convert(&runs, &config).unwrap()
     }
@@ -356,6 +364,21 @@ mod tests {
             let text = listed(&runs).replace("\n\n", "\n");
             assert_eq!(text.trim(), expected);
         }
+    }
+
+    #[test]
+    fn a_bold_line_is_in_the_item_that_the_tags_make_of_it_and_the_line_above() {
+        // The entries of a bibliography end with the name of a catalogue.
+        let runs = [
+            (10., 100., "1.", Some(1)),
+            (25., 100., "Flour from the mill. Rye 2018;12(9).", Some(1)),
+            (25., 86., "**Search the shop", Some(1)),
+            (10., 72., "2.", Some(2)),
+            (25., 72., "Butter and honey of the farm beside it.", Some(2)),
+        ];
+        let expected = "1. Flour from the mill. Rye 2018;12(9). **Search the shop**\n\
+                        2. Butter and honey of the farm beside it.";
+        assert_eq!(listed(&runs).replace("\n\n", "\n").trim(), expected);
     }
 
     #[test]
