@@ -76,6 +76,13 @@ impl Area {
         (x1 - x0).max(0.0) * (y1 - y0).max(0.0)
     }
 
+    /// The same a part of a way along.
+    pub fn moved(&self, [x, y]: Point, part: f32) -> Self {
+        let [x0, y0, x1, y1] = self.0;
+        let (x, y) = (x * part, y * part);
+        Self([x0 + x, y0 + y, x1 + x, y1 + y])
+    }
+
     /// Whether it is at least so wide and high.
     pub fn spans(&self, size: f32) -> bool {
         let [x0, y0, x1, y1] = self.0;
@@ -209,6 +216,16 @@ pub(super) struct Shape {
 }
 
 impl Shape {
+    pub fn plain(area: Area) -> Self {
+        Self {
+            area,
+            plain: true,
+            lines: Vec::new(),
+            points: 0,
+            even_odd: false,
+        }
+    }
+
     pub fn new(mut lines: Vec<Vec<Point>>, even_odd: bool) -> Self {
         lines.retain(|line| line.len() > 2);
         let area = Area::around(lines.iter().flatten().copied());
@@ -307,13 +324,8 @@ impl Shape {
             return None;
         }
         let [x, y, w, h] = numbers(&path[operands])?;
-        Some(Self {
-            area: Area::around([on(matrix, [x, y]), on(matrix, [x + w, y + h])]),
-            plain: true,
-            lines: Vec::new(),
-            points: 0,
-            even_odd: false,
-        })
+        let ends = [on(matrix, [x, y]), on(matrix, [x + w, y + h])];
+        Some(Self::plain(Area::around(ends)))
     }
 
     /// Whether an area lies inside, as far as that is easy to tell.
@@ -573,6 +585,14 @@ pub(super) fn straight(path: &[u8], matrix: &Matrix) -> Option<[Point; 2]> {
     let sound = |ends: &[Point; 2]| ends.iter().flatten().all(|v| v.is_finite());
     let ends = found.filter(sound)?;
     Some(ends.map(|point| on(matrix, point)))
+}
+
+/// Whether a path begins with some lines that do not touch each other, as a hatch
+/// in one piece does.
+pub(super) fn has_lines(path: &[u8]) -> bool {
+    let mut scan = Scan::new(path);
+    let wanted = [&b"m"[..], b"l"].into_iter().cycle().take(6);
+    wanted.eq(std::iter::from_fn(|| scan.next()).map(|(op, _)| op).take(6))
 }
 
 /// The areas that lines of a width cover.
