@@ -13437,6 +13437,19 @@ impl PdfDocument {
         (gutter.left.is_some() || gutter.right.is_some()).then_some(gutter)
     }
 
+    /// Gutters beside each other, each with the number of lines that cross it, as one that
+    /// parts the page, with those that part its halves. The one with the fewest is first.
+    fn gutter_tree(gutters: &[(f32, usize)]) -> Option<Box<Gutter>> {
+        let middle = gutters.len() / 2;
+        let first = |&at: &usize| (gutters[at].1, at.abs_diff(middle));
+        let at = (0..gutters.len()).min_by_key(first)?;
+        Some(Box::new(Gutter {
+            x: gutters[at].0,
+            left: Self::gutter_tree(&gutters[..at]),
+            right: Self::gutter_tree(&gutters[at + 1..]),
+        }))
+    }
+
     /// The gutter that parts a half of a page into more columns, found and
     /// proved like the one beside the half.
     fn gutter_within(
@@ -13982,7 +13995,7 @@ impl PdfDocument {
                 return;
             }
             // Added by DocTwill: a table or verses between the columns.
-            if from_right && !rtl_columns::in_columns(buf, gutter_x) {
+            if from_right && gutter.is_none() && !rtl_columns::in_columns(buf, gutter_x) {
                 out.append(buf);
                 return;
             }
@@ -19848,6 +19861,10 @@ impl PdfDocument {
         } else if let Some(gutter) = gutter.flatten() {
             from_right = rtl_columns::starts_right_of(&spans, gutter.x);
             Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter), from_right);
+            true
+        } else if let Some(gutter) = Self::gutter_tree(&rtl_columns::gutters(&spans)) {
+            from_right = true;
+            Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter), true);
             true
         } else if let Some(gutter_x) = rtl_columns::gutter(&spans, Self::gutter_of_two_columns)
             .or_else(|| rtl_columns::hidden_gutter(&spans))
