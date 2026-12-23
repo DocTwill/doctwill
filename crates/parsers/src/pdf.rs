@@ -1657,6 +1657,7 @@ fn write<'p>(
     let mut boxes = Map::new();
     let mut routes = Vec::new();
     let mut unread = Vec::new();
+    let mut coded = Vec::new();
     let mut silent = WithoutText::default();
     let mut tracker = continuation::Tracker::default();
     let mut parts = super::pdf_parts::Parts::default();
@@ -2345,6 +2346,13 @@ fn write<'p>(
         if let Some(sheet) = sheet.filter(|_| !read) {
             parts.add(pdf, sheet);
         }
+        if !read {
+            for font in pdf.coded_fonts(i) {
+                if coded.len() < 16 && !coded.contains(&font) {
+                    coded.push(font);
+                }
+            }
+        }
         routes.push(if read {
             "ocr"
         } else if blank {
@@ -2365,6 +2373,12 @@ fn write<'p>(
         out.warn(format!(
             "Page {} has more text commands than the limit allows. Any text behind the limit was left out.",
             page + 1
+        ));
+    }
+    if !coded.is_empty() {
+        out.warn(format!(
+            "The text in font(s) {} is given in the codes of the font, not in Unicode letters. OCR may be required.",
+            coded.join(", ")
         ));
     }
     if pdf.flattened_tags() {

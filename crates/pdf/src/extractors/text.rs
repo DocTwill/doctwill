@@ -5397,7 +5397,12 @@ impl<'doc> TextExtractor<'doc> {
 
         // The words are whole now, and each run still knows its font.
         let runs = self.spans.iter_mut().chain(drawings.iter_mut().flatten());
-        old_fonts::read(runs, &self.span_fonts);
+        let coded = old_fonts::read(runs, &self.span_fonts);
+        if let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
+            (self.document, self.mcid_scope_stack.first())
+        {
+            doc.note_coded(*page as usize, &coded);
+        }
 
         // Resolve metadata from the same font that decoded these bytes.
         for span in self.spans.iter_mut().chain(drawings.iter_mut().flatten()) {

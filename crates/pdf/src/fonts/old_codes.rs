@@ -52,6 +52,64 @@ const ARMENIAN: &str =
 /// In Walkman Chanakya the right half of "क", "फ", "ऊ" and "रू": what stands before it changes with it.
 pub(crate) const TAIL: char = '\u{e001}';
 
+/// How the names of other such fonts begin, without signs and blanks. Their codes are not known here.
+const OTHERS: [&str; 48] = [
+    // Hindi, Marathi, Nepali
+    "krutidev",
+    "devlys",
+    "shreedev",
+    "akrutidev",
+    "apsdv",
+    "brhdevanagari",
+    "chanakya",
+    "walkmanchanakya",
+    "dvtt",
+    "dvbtt",
+    "dvbwtt",
+    "shusha",
+    "preeti",
+    "kantipur",
+    // Gujarati, Punjabi
+    "shreeguj",
+    "gjtt",
+    "lmgarun",
+    "harikrishna",
+    "shreepun",
+    "pntt",
+    "anmollipi",
+    "gurbanilipi",
+    "satluj",
+    "asees",
+    // Bengali, Assamese, Oriya
+    "shreeban",
+    "bntt",
+    "astt",
+    "shreeori",
+    "ortt",
+    // Tamil, Telugu, Kannada, Malayalam
+    "shreetam",
+    "tmtt",
+    "bamini",
+    "vanavil",
+    "shreetel",
+    "tltt",
+    "shreekan",
+    "kntt",
+    "brhkannada",
+    "nudi",
+    "shreemal",
+    "mltt",
+    "mlbtt",
+    // Vietnamese
+    "vntime",
+    "vnarial",
+    "vnitimes",
+    "vnihelve",
+    // Greek and Hebrew
+    "spionic",
+    "sptiberian",
+];
+
 type Table = HashMap<char, &'static str>;
 
 fn table(text: &'static str) -> Table {
@@ -94,16 +152,27 @@ pub(crate) enum Code {
     Armenian,
 }
 
+/// The name of a font in a PDF without the mark of a subset.
+pub(crate) fn family(name: &str) -> &str {
+    match name.split_once('+') {
+        Some((subset, rest)) if subset.len() == 6 => rest,
+        _ => name,
+    }
+}
+
+/// Whether a name is one of a font that is older than Unicode and whose codes are not known here.
+pub(crate) fn is_other(name: &str) -> bool {
+    let mut plain = family(name).to_ascii_lowercase();
+    plain.retain(|c| c.is_ascii_alphanumeric());
+    OTHERS.iter().any(|begin| plain.starts_with(begin)) && Code::in_pdf(name).is_none()
+}
+
 impl Code {
     pub(crate) const COUNT: usize = Self::Armenian as usize + 1;
 
     /// The code that the name of a font in a PDF stands for.
     pub(crate) fn in_pdf(name: &str) -> Option<Self> {
-        let family = match name.split_once('+') {
-            Some((subset, rest)) if subset.len() == 6 => rest,
-            _ => name,
-        };
-        let family = family.split([',', '-']).next()?;
+        let family = family(name).split([',', '-']).next()?;
         let mut plain: String = family.chars().filter(char::is_ascii_alphanumeric).collect();
         for style in ["Italic", "Bold", "Regular"] {
             plain.truncate(plain.strip_suffix(style).map_or(plain.len(), str::len));
@@ -217,6 +286,21 @@ mod tests {
             ("", None),
         ] {
             assert_eq!(Code::in_pdf(name), code, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_font_without_a_table_is_known_by_its_name() {
+        for name in [
+            "ABCDEF+SHREE-DEV-0714-Bold",
+            "Kruti Dev 714",
+            ".VnTimeH",
+            "ML-TTKarthika",
+        ] {
+            assert!(is_other(name), "{name}");
+        }
+        for name in ["ABCDEF+KrutiDev010", "Verdana", "Shree", ""] {
+            assert!(!is_other(name), "{name}");
         }
     }
 }

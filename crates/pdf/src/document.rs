@@ -883,6 +883,8 @@ pub struct PdfDocument {
     unmapped_fonts: Mutex<HashMap<usize, UnmappedRuns>>,
     default_off: std::sync::OnceLock<HashSet<String>>,
     substitute_fonts: Mutex<HashMap<usize, Vec<String>>>,
+    /// Fonts of a page whose text is given in the codes of the font.
+    coded_fonts: Mutex<HashMap<usize, Vec<String>>>,
     /// Borrow tables from the structure tree using a single index.
     table_elements_cache: std::sync::OnceLock<crate::structure::table_extractor::TableIndex>,
     /// Tagged tables with merged cells by page, from top to bottom.
@@ -1700,6 +1702,7 @@ impl PdfDocument {
             unmapped_fonts: Mutex::default(),
             default_off: std::sync::OnceLock::new(),
             substitute_fonts: Mutex::default(),
+            coded_fonts: Mutex::default(),
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
             tag_ordered: Mutex::default(),
@@ -11432,6 +11435,27 @@ impl PdfDocument {
             .get(&page)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Modified by DocTwill: the fonts of a page that are older than Unicode and whose text is
+    /// given in the codes of the font.
+    pub fn coded_fonts(&self, page: usize) -> Vec<String> {
+        let pages = self.coded_fonts.lock_or_recover();
+        pages.get(&page).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn note_coded(&self, page: usize, fonts: &[String]) {
+        if fonts.is_empty() {
+            return;
+        }
+        let mut pages = self.coded_fonts.lock_or_recover();
+        let names = pages.entry(page).or_default();
+        for font in fonts {
+            let name: String = font.chars().filter(|c| !c.is_control()).take(127).collect();
+            if names.len() < 16 && !names.contains(&name) {
+                names.push(name);
+            }
+        }
     }
 
     pub(crate) fn note_substitute(&self, page: usize, font: &str, encoding: &str) {

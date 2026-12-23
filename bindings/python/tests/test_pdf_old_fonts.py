@@ -241,3 +241,42 @@ def test_two_letters_of_an_old_font_are_no_sign_in_utf8(tmp_path):
     # The bytes of "Ù³Ý³" are two Arabic letters in UTF-8. The middle of the word is a text of its own.
     word = [("O", part) for part in ("å³Û", "Ù³Ý³", "·ñÇ")]
     assert read(tmp_path, [word, ("O", "Ñ³Ù³ñ")], {"O": "Arial#20Armenian"}) == "պայմանագրի համար"
+
+
+def warnings(tmp_path, lines, fonts, more=None):
+    found = doctwill.load(file(tmp_path, lines, fonts, more)).warnings
+    return [text for text in found if "codes of the font" in text]
+
+
+MARATHI = "Am{U H$m¶©H«$‘ _mÝ` Ho$br hmoVr Va n«ñVmd _§Oya"
+
+
+@pytest.mark.parametrize("name", ["ABCDEF+SHREE-DEV-0714", "Kruti#20Dev#20714", ".VnTime", "ML-TTKarthika"])
+def test_a_font_whose_codes_are_not_known_is_told_once(tmp_path, name):
+    lines = [("P", ENGLISH), ("O", MARATHI), ("B", MARATHI)]
+    plain = name.replace("#20", " ").removeprefix("ABCDEF+")
+    told = f"The text in font(s) {plain} is given in the codes of the font, not in Unicode letters. OCR may be required."
+    assert warnings(tmp_path, lines, {"P": "Garamond", "O": name, "B": name + ",Bold"}) == [told]
+
+
+def test_a_page_with_many_such_fonts_names_a_few_of_them(tmp_path):
+    names = [f"SHREE-DEV-{n:04}" for n in range(1, 41)]
+    lines = [(f"O{n}", MARATHI) for n in range(len(names))]
+    (told,) = warnings(tmp_path, lines, {f"O{n}": name for n, name in enumerate(names)})
+    assert told.count("SHREE-DEV-") == 16
+
+
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        # The words are those of a language.
+        ("SHREE-DEV-0714", ENGLISH),
+        (".VnTime", "iPhone 6 with 25 kHz and a note* costs $5 in the shop that sells it to them all"),
+        # The name is that of any font.
+        ("Garamond", MARATHI),
+        # The letters are known, and given.
+        ("KrutiDev010", " ".join(code for code, _ in HINDI)),
+    ],
+)
+def test_other_fonts_get_no_word_about_codes(tmp_path, name, text):
+    assert warnings(tmp_path, [("O", text)] * 2, {"O": name}) == []

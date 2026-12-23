@@ -26,6 +26,8 @@ pub(crate) struct NamedGlyphs {
     pub(crate) signs: Option<super::symbol_fonts::Font>,
     /// They may be the letters of this code, which is older than Unicode.
     pub(crate) old: Option<super::old_codes::Code>,
+    /// They may be the letters of such a code that is not known here.
+    pub(crate) other: bool,
 }
 
 const MONOSPACE_NAMES: [&str; 17] = [
@@ -5545,6 +5547,7 @@ impl FontInfo {
                 monospace: MONOSPACE_NAMES.iter().any(has),
                 signs: super::symbol_fonts::Font::in_pdf(&self.base_font),
                 old: super::old_codes::Code::in_pdf(&self.base_font),
+                other: super::old_codes::is_other(&self.base_font),
             }
         })
     }
