@@ -452,7 +452,19 @@ fn visit_paths(data: &[u8], mut visit: impl FnMut(Operator) -> bool) {
 
                 // Skip BT/ET text blocks
                 if op == b"BT" {
-                    match scan_to_et(&data[i..]) {
+                    // Modified by DocTwill: a colour that is set in one goes on to be that of
+                    // the paths behind it.
+                    let (most, mut goes_on) = (effective_max_operators(), true);
+                    let rest = scan_text(&data[i..], |name, operands| {
+                        if let Some(op) = lasting_operator(name, operands) {
+                            goes_on = goes_on && emitted < most && visit(op);
+                            emitted += 1;
+                        }
+                    });
+                    if !goes_on {
+                        return;
+                    }
+                    match rest {
                         Some(rest) => {
                             i = len - rest.len();
                             operand_start = i;
@@ -2111,48 +2123,86 @@ pub fn parse_content_stream_images_only(data: &[u8]) -> Result<Vec<Operator>> {
 /// Skip forward until we find the ET operator (end text).
 /// Returns the remaining input after ET, or None if not found.
 fn scan_to_et(data: &[u8]) -> Option<&[u8]> {
-    let mut i = 0;
+    scan_text(data, |_, _| ())
+}
+
+/// Modified by DocTwill: the same. `see` gets the name of each operator on the way, and what stands
+/// between it and the operator or the string before it.
+fn scan_text<'a>(data: &'a [u8], mut see: impl FnMut(&'a [u8], &'a [u8])) -> Option<&'a [u8]> {
+    let (mut i, mut operands) = (0, 0);
     while i + 1 < data.len() {
-        if data[i] == b'E' && data[i + 1] == b'T' {
-            // Verify it's a real ET operator (not part of a string)
-            let before_ok = i == 0
-                || data[i - 1].is_ascii_whitespace()
-                || data[i - 1] == b')'
-                || data[i - 1] == b'>';
-            let after_ok =
-                i + 2 >= data.len() || data[i + 2].is_ascii_whitespace() || data[i + 2] == b'%';
-            if before_ok && after_ok {
-                return Some(&data[i + 2..]);
-            }
-        }
-        // Skip strings to avoid false matches inside text
-        if data[i] == b'(' {
-            i += 1;
-            let mut depth = 1;
-            while i < data.len() && depth > 0 {
-                match data[i] {
-                    b'(' => depth += 1,
-                    b')' => depth -= 1,
-                    b'\\' => i += 1, // skip escaped char
-                    _ => {}
+        match data[i] {
+            // Skip strings to avoid false matches inside text
+            b'(' => {
+                i += 1;
+                let mut depth = 1;
+                while i < data.len() && depth > 0 {
+                    match data[i] {
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        b'\\' => i += 1, // skip escaped char
+                        _ => {}
+                    }
+                    i += 1;
                 }
-                i += 1;
+                operands = i;
             }
-            continue;
+            b'<' if data[i + 1] != b'<' => {
+                let close = memchr::memchr(b'>', &data[i..]);
+                i = close.map_or(data.len(), |close| i + close + 1);
+                operands = i;
+            }
+            b'/' => i = skip_name_raw(data, i),
+            first if first.is_ascii_alphabetic() => {
+                let name = data[i..]
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_alphabetic());
+                let end = i + name.count();
+                // Verify it's a real ET operator (not part of a string)
+                let before_ok = i == 0
+                    || data[i - 1].is_ascii_whitespace()
+                    || data[i - 1] == b')'
+                    || data[i - 1] == b'>';
+                let after_ok =
+                    end >= data.len() || data[end].is_ascii_whitespace() || data[end] == b'%';
+                if &data[i..end] == b"ET" && before_ok && after_ok {
+                    return Some(&data[end..]);
+                }
+                see(&data[i..end], data.get(operands..i).unwrap_or_default());
+                (i, operands) = (end, end);
+            }
+            _ => i += 1,
         }
-        if data[i] == b'<' && (i + 1 >= data.len() || data[i + 1] != b'<') {
-            i += 1;
-            while i < data.len() && data[i] != b'>' {
-                i += 1;
-            }
-            if i < data.len() {
-                i += 1;
-            }
-            continue;
-        }
-        i += 1;
     }
     None
+}
+
+/// Modified by DocTwill: an operator of a text object that holds behind it as well, for it says with
+/// what paths are drawn, or where.
+fn lasting_operator(name: &[u8], operands: &[u8]) -> Option<Operator> {
+    match name {
+        b"q" => Some(Operator::SaveState),
+        b"Q" => Some(Operator::RestoreState),
+        b"cm" => {
+            parse_six_floats(operands).map(|(a, b, c, d, e, f)| Operator::Cm { a, b, c, d, e, f })
+        }
+        b"w" => parse_floats(operands).map(|[width]| Operator::SetLineWidth { width }),
+        b"g" => parse_floats(operands).map(|[gray]| Operator::SetFillGray { gray }),
+        b"G" => parse_floats(operands).map(|[gray]| Operator::SetStrokeGray { gray }),
+        b"rg" => parse_floats(operands).map(|[r, g, b]| Operator::SetFillRgb { r, g, b }),
+        b"RG" => parse_floats(operands).map(|[r, g, b]| Operator::SetStrokeRgb { r, g, b }),
+        b"k" => parse_floats(operands).map(|[c, m, y, k]| Operator::SetFillCmyk { c, m, y, k }),
+        b"K" => parse_floats(operands).map(|[c, m, y, k]| Operator::SetStrokeCmyk { c, m, y, k }),
+        b"cs" => last_name(operands).map(|name| Operator::SetFillColorSpace { name }),
+        b"CS" => last_name(operands).map(|name| Operator::SetStrokeColorSpace { name }),
+        b"sc" | b"scn" => Some(Operator::SetFillColor {
+            components: all_floats(operands),
+        }),
+        b"SC" | b"SCN" => Some(Operator::SetStrokeColor {
+            components: all_floats(operands),
+        }),
+        _ => None,
+    }
 }
 
 /// Parse a single operator with its operands.
