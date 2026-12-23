@@ -128,6 +128,14 @@ def test_the_names_of_parts_in_lists_and_sentences_are_no_headings(tmp_path):
     assert headings(page_of(tmp_path / "lists.pdf", parts, center=False)) == []
 
 
+def test_the_list_below_the_name_of_the_annexes_is_no_heading(tmp_path):
+    items = ["A. RULES OF THE HARBOUR", "B. LETTERS OF THE CAPTAINS", "C. DUES OF THE BOATS"]
+    parts = [TEXT, [("ANNEXES", "")], *([(item, "")] for item in items), TEXT]
+    assert headings(page_of(tmp_path / "list.pdf", parts, center=False)) == ["ANNEXES"]
+    parts = [TEXT, [("ANNEXES", "")], [(items[0], "")], TEXT]
+    assert headings(page_of(tmp_path / "one.pdf", parts, center=False)) == ["ANNEXES", items[0]]
+
+
 def test_a_part_above_every_page_is_its_running_head(tmp_path):
     path = page_of(tmp_path / "running.pdf", [TEXT] * 60, footer="Chapter 4")
     assert "# Chapter 4" not in doctwill.load(path).content

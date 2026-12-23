@@ -73,6 +73,10 @@ const LARGER: f32 = 0.4;
 const TIGHT: f32 = 1.5;
 /// How many times as large as the text below them the letters of a title in the same font are.
 const STEP: f32 = 1.1;
+/// Words of a heading that stand further apart than so many times their size do not belong together.
+const FAR: f32 = 4.;
+/// The width of a blank within a run, in times its size.
+const SPACE: f32 = 0.25;
 /// A line to write on.
 const BLANK: &str = "____";
 /// The most parts of a title below its first line, and the letters of that line.
@@ -179,6 +183,8 @@ pub struct Titles {
     heads: HashMap<usize, Look>,
     /// Those that are the first copy of a running line.
     running: HashSet<usize>,
+    /// Those that are no headings by the place of their words on the page.
+    strays: HashSet<usize>,
     /// Lines of the page that is read next that are no titles.
     left: HashSet<usize>,
     /// The lines with the name and the number of a part that have another line right below them.
@@ -230,6 +236,7 @@ impl Titles {
         ];
         let ends = ends.map(|line| line.map_or(f32::MAX, |line| line.y));
         let mut text = None;
+        let mut last: Option<(usize, Place)> = None;
         for block in blocks.clone() {
             let words = heading(doc, block).filter(|_| self.heads.len() < MAX_TITLES);
             let place = words.and_then(|_| Place::of(boxes, block));
@@ -242,6 +249,21 @@ impl Titles {
             }
             if desk.first_copy(&place.rect(height)) {
                 self.running.insert(block);
+            }
+            let above = last.replace((block, place));
+            let line = (words, place, height);
+            let mut size = || *text.get_or_insert_with(|| text_size(&frame.lines));
+            if aslant(sheet, line, &mut size) {
+                self.strays.insert(block);
+            } else if let Some(pieces) = scattered(&frame.lines, line, ends) {
+                self.strays.insert(block);
+                // The name of a column can have two lines.
+                let size = look.map_or(0., |look| look.size.0 as f32 / 2.);
+                let above = above.filter(|(at, above)| {
+                    let over = above.x0 < place.x1 && above.x1 > place.x0;
+                    pieces > 2 && at + 1 == block && over && near(*above, place, size)
+                });
+                self.strays.extend(above.map(|(at, _)| at));
             }
             if let Some(look) = look.filter(|_| ends.iter().any(|y| place.holds(height, *y))) {
                 let text = *text.get_or_insert_with(|| text_size(&frame.lines));
@@ -521,8 +543,9 @@ impl Titles {
     }
 
     /// Make headings of the titles, and give all headings their levels. Where the tags of the author name
-    /// headings, only the titles get one.
-    pub fn settle(mut self, doc: &mut Document, tagged: bool) {
+    /// headings, only the titles get one. `named` are the pages (0-based) on which they do.
+    pub fn settle(mut self, doc: &mut Document, named: &HashSet<u32>) {
+        let tagged = !named.is_empty();
         self.found.sort_by_key(|title| title.block);
         let mut looks: HashMap<(Look, usize, u32), usize> = HashMap::new();
         let mut places: HashMap<(&str, i32), HashSet<usize>> = HashMap::new();
@@ -589,11 +612,16 @@ impl Titles {
         let tied: HashSet<_> = (heads.titles.values().chain(heads.numbers.values()))
             .copied()
             .collect();
-        let running = if tagged {
-            HashSet::new()
-        } else {
-            running_heads(&self.edges, self.pages)
+        let mut running = HashSet::new();
+        if !tagged {
+            running = running_heads(&self.edges, self.pages);
+        }
+        // A heading of the author can have words that stand apart.
+        let author = |block: &usize| match doc.blocks[*block].source {
+            Source::Page { page } => named.contains(&(page.saturating_sub(1) as u32)),
+            _ => false,
         };
+        running.extend(self.strays.into_iter().filter(|block| !author(block)));
         // On how many pages the same words are a heading, and the last of them.
         let mut again: HashMap<String, (usize, usize)> = HashMap::new();
         for (i, block) in doc.blocks.iter().enumerate() {
@@ -749,6 +777,11 @@ impl Parts<'_> {
             return None;
         }
         let print = self.print(place, PLAIN)?;
+        // The list of the annexes: "A. Scope", "B. Terms".
+        let below = line_below(&self.drawn.frame.lines, place, &print);
+        if below.is_some_and(|below| follows(&words, &below)) {
+            return None;
+        }
         let capitals = !words.contains(char::is_lowercase) && words.contains(char::is_uppercase);
         // A font of its own over running text: a line of a sentence can have another one below it as well.
         let own = || {
@@ -776,7 +809,7 @@ impl Parts<'_> {
             return None;
         }
         let count = numbers(words);
-        let next = |line: &str| count.is_some() && numbers(line) == count;
+        let next = |line: &str| count.is_some() && numbers(line) == count || follows(words, line);
         if let Some((step, above, words)) = line_above(lines, place, print) {
             // A line of a list or a table of contents has the next one above it.
             let alike = above.face == print.face && (above.size - print.size).abs() < 0.5;
@@ -977,6 +1010,117 @@ fn printed(lines: &[Line], place: Place, height: f32, words: &str) -> Option<Loo
         light,
         small: look(words).0,
     })
+}
+
+/// Whether some words of a heading are not level on a page of level text. A running head at the side of a wide
+/// table is set so, and so are the tab at the edge of a page and the labels of a drawing. The title of a page
+/// can be, in letters much larger than its text.
+fn aslant(
+    sheet: &Sheet,
+    (words, place, height): (&str, Place, f32),
+    text: &mut dyn FnMut() -> f32,
+) -> bool {
+    let place = Area {
+        x0: place.x0,
+        y0: height - place.y1,
+        x1: place.x1,
+        y1: height - place.y0,
+    };
+    let mut runs = sheet.aslant(place).peekable();
+    runs.peek().is_some() && {
+        let (words, most) = (signs(words), HEAD * text());
+        let runs = runs.filter(|run| run.size < most);
+        let mut runs = runs.map(|run| signs(&run.words));
+        runs.any(|run| run.len() > 1 && words.contains(&run))
+    }
+}
+
+/// How many pieces the words of a heading are that stand too far apart to belong together, as the names of
+/// columns, the fields of a form, the words of a running foot and the labels of a drawing do.
+fn scattered(
+    lines: &[Line],
+    (words, place, height): (&str, Place, f32),
+    ends: [f32; 2],
+) -> Option<usize> {
+    let (top, bottom) = (height - place.y0, height - place.y1);
+    let from = lines.partition_point(|line| line.y > top);
+    let inside =
+        |cell: &&Cell| (place.x0 - 1.5..=place.x1 + 1.5).contains(&((cell.x0 + cell.x1) / 2.));
+    let rows = lines[from..].iter().take(AROUND);
+    let rows = rows.take_while(|line| line.y >= bottom - 1.);
+    let rows = rows.map(|line| (line.y, line.cells.iter().filter(inside).take(CELLS)));
+    let rows = rows.map(|(y, row)| (y, row.collect::<Vec<_>>()));
+    let rows = rows.filter(|(_, row)| !row.is_empty()).take(LINES);
+    let rows: Vec<_> = rows.collect();
+    // The box of a heading can hold other lines.
+    let own = || {
+        let printed = rows.iter().flat_map(|(_, row)| row);
+        printed.map(|cell| signs(&cell.text)).collect::<String>() == signs(words)
+    };
+    // A number and the name of a part can stand apart from the words behind them.
+    let number = |text: &str| {
+        let part = || parts::part(text).is_some_and(|part| part.title.is_empty());
+        letters(text) < 2 || roman(text) || part()
+    };
+    match &rows[..] {
+        [(y, row)] => {
+            let all = pieces(row);
+            let from = all.iter().take_while(|(_, text)| number(text)).count();
+            let (_, more) = all[from..].split_first()?;
+            let gaps = || more.iter().map(|(gap, _)| *gap);
+            let widest = gaps().fold(0., f32::max);
+            // A title can have something in smaller letters beside it.
+            let others = row[1..].iter().map(|cell| cell.size).reduce(f32::max);
+            let title = others.is_some_and(|size| row[0].size > STEP * size);
+            if widest <= FAR || title || !own() {
+                return None;
+            }
+            let apart = match more {
+                [(_, value)] => {
+                    let edge = ends.iter().any(|end| (end - y).abs() < 1.);
+                    edge || letters(value) < 2 && !year(value)
+                }
+                // The words of a title drawn out to the width of its column have the same gaps.
+                _ => widest - gaps().fold(f32::MAX, f32::min) > 0.1,
+            };
+            apart.then_some(more.len() + 1)
+        }
+        // Two lines of a title stand below each other.
+        [(_, above), (_, below)] => {
+            let edges = |row: &[&Cell]| (row[0].x0, row[row.len() - 1].x1);
+            let ((a0, a1), (b0, b1)) = (edges(above), edges(below));
+            let (first, second) = (above[0].size, below[0].size);
+            let apart = (b0 - a1).max(a0 - b1) > FAR * first.max(second);
+            let title = first > STEP * second || above.iter().all(|cell| number(&cell.text));
+            (apart && !title && own()).then_some(2)
+        }
+        _ => None,
+    }
+}
+
+/// Whether words hold a year of the last century or this one: "2019", "2019/20".
+fn year(words: &str) -> bool {
+    let mut numbers = words.split(|c: char| !c.is_ascii_digit());
+    numbers.any(|n| n.len() == 4 && (n.starts_with("19") || n.starts_with("20")))
+}
+
+/// The pieces of a printed line, with the gap in front of each in times the size of its type.
+fn pieces<'a>(row: &[&'a Cell]) -> Vec<(f32, &'a str)> {
+    let mut out = Vec::new();
+    let mut end = None;
+    for cell in row {
+        let mut gap = end.map_or(0., |end| (cell.x0 - end) / cell.size.max(1.));
+        let mut text = cell.text.trim();
+        while let Some(at) = text.find("  ") {
+            let rest = text[at..].trim_start();
+            out.push((gap, &text[..at]));
+            gap = SPACE * (text.len() - at - rest.len()) as f32;
+            text = rest;
+        }
+        out.push((gap, text));
+        end = Some(cell.x1);
+    }
+    out
 }
 
 /// Whether a title has small letters, and how many numbers its number has.
@@ -1703,6 +1847,19 @@ fn numbers(line: &str) -> Option<usize> {
     let word = line.split_whitespace().next()?.trim_end_matches(['.', ')']);
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     word.split('.').all(digits).then(|| word.split('.').count())
+}
+
+/// Whether two lines begin with two letters that follow each other, as those of a list do: "A. Scope" and
+/// "B. Terms".
+fn follows(words: &str, next: &str) -> bool {
+    let letter = |text: &str| {
+        let text = text.strip_prefix('(').unwrap_or(text).as_bytes();
+        let ends = matches!(text.get(1), Some(b'.' | b')'));
+        text.first()
+            .copied()
+            .filter(|b| ends && b.is_ascii_alphabetic())
+    };
+    letter(words).is_some_and(|b| letter(next) == Some(b + 1))
 }
 
 /// Whether words hold a sign of a formula.
