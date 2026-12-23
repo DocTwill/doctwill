@@ -618,9 +618,9 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
         let ends = between.chars().filter(|c| *c == '\n').count();
         // A star can be a sign of the page and a mark of Markdown, and an accent
         // is part of its letter, wherever the file draws it.
-        let accent = |c: char| is_combining_mark(c) || super::pdf_accents::mark(c).is_some();
+        let mark = |c: char| is_combining_mark(c) || super::pdf_accents::mark(c).is_some();
         let signs = |text: &str| {
-            let signs = text.chars().filter(|c| !filler(*c) && !accent(*c));
+            let signs = text.chars().filter(|c| !filler(*c) && !mark(*c));
             signs.map(same).collect::<String>()
         };
         let (blank, between, after) = (between, signs(&unlinked(between)), signs(&run.after));

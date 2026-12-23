@@ -1119,7 +1119,7 @@ fn unnumbered(rows: &[Row], start: usize, end: usize) -> (usize, usize) {
 /// Whether a row with a letter under an accent of formulas ("K̃") is the first line of a paragraph: the
 /// text of its last field goes on in the line below, which begins with a small letter at the left of the
 /// row and is as wide. The second line of a field stands below that field.
-fn runs_on(row: &Row, line: &Cell) -> bool {
+fn text_goes_on(row: &Row, line: &Cell) -> bool {
     let (Some(first), Some(last), em) = (row.cells.first(), row.cells.last(), row.em()) else {
         return false;
     };
@@ -1169,7 +1169,7 @@ pub(super) fn band(rows: &[Row]) -> Option<(usize, usize)> {
         for (j, row) in rows.iter().enumerate().skip(start + 1) {
             let solid = solid(row);
             // A line below a formula with its number is the text that goes on.
-            let goes_on = || end + 1 == j && runs_on(&rows[end], &row.cells[0]);
+            let goes_on = || end + 1 == j && text_goes_on(&rows[end], &row.cells[0]);
             let text =
                 || row.cells[0].length() > 90 || caption(j) || formula(&rows[end]) || goes_on();
             if j - end > 4 || !solid && text() || apart(j) {
