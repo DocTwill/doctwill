@@ -20,6 +20,12 @@ mod short_rc4;
 /// written gets some of it for itself.
 const MOST: usize = 512 << 20;
 
+/// The first number for new objects. A file has at most 8,388,607 (ISO 32000-1,
+/// Annex C), and one that is damaged names some that it does not have. None of
+/// them may turn up as something else. The key of an encrypted object is made of
+/// the three lowest bytes of its number, and these are no more.
+const FIRST: u32 = 1 << 23;
+
 /// Encrypted files open without a password or not at all.
 struct Cipher {
     reader: EncryptionHandler,
@@ -60,15 +66,13 @@ impl<'a> Update<'a> {
             true => Cipher::of(pdf.update_cipher()?),
             false => None,
         };
-        let trailer = pdf.trailer().as_dict();
-        let size = trailer.and_then(|trailer| trailer.get("Size")?.as_integer());
         Some(Self {
             pdf,
             cipher,
             tail: Vec::new(),
             offsets: BTreeMap::new(),
             streams: Vec::new(),
-            next: size.and_then(|size| size.try_into().ok()).unwrap_or(1),
+            next: FIRST,
             open: BTreeMap::new(),
             apart: HashMap::new(),
             broken: false,
@@ -149,14 +153,12 @@ impl<'a> Update<'a> {
     }
 
     fn reserve(&mut self) -> ObjectRef {
-        loop {
-            let id = ObjectRef::new(self.next, 0);
+        // Those of an earlier update
+        while self.pdf.lists_object(self.next) {
             self.next += 1;
-            // The trailer of a damaged file can state too small a size.
-            if matches!(self.pdf.load_object(id), Ok(Object::Null) | Err(_)) {
-                return id;
-            }
         }
+        self.next += 1;
+        ObjectRef::new(self.next - 1, 0)
     }
 
     /// Make an object of the resources that stand in a page, one for all pages
@@ -596,6 +598,25 @@ mod tests {
             let own = index % 2 == 0;
             assert_eq!(new, [own, !own, own, !own], "{index}");
             assert_eq!((list.len(), list.contains_key("In99")), (102, own));
+        }
+    }
+
+    #[test]
+    fn every_update_has_numbers_of_its_own() {
+        let whole = sharing().source_bytes.clone();
+        let table = memchr::memmem::rfind(&whole, b"xref\n0 ").unwrap();
+        for file in [&whole[..], &whole[..table]] {
+            let mut pdf = PdfDocument::from_bytes(file.to_vec()).unwrap();
+            let added = [1, 2, 3].map(|value| {
+                let mut update = Update::new(&pdf).unwrap();
+                let ids = [value, -value].map(|value| update.add(&Object::Integer(value)));
+                pdf = update.open_pages(4).unwrap();
+                ids
+            });
+            for (ids, value) in added.iter().zip(1..) {
+                let found = ids.map(|id| pdf.load_object(id).unwrap());
+                assert_eq!(found, [value, -value].map(Object::Integer));
+            }
         }
     }
 

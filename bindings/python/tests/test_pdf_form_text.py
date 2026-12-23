@@ -438,3 +438,29 @@ def test_a_long_list_that_pages_share_costs_time_once(place, tmp_path):
 
     few, many = seconds(5), seconds(3000)
     assert many < 4 * few + 1, (few, many)
+
+
+def test_what_a_damaged_file_lost_does_not_turn_up_as_something_else(tmp_path):
+    """A file without its table names forms that are gone. A page that is written again without its hidden word
+    must not take their numbers."""
+    lost = range(9, 60)
+    names = "".join(f"/Lost{n} {n} 0 R" for n in lost)
+    objects = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[4 0 R 6 0 R]/Count 2/MediaBox[0 0 600 800]>>",
+        FONT,
+        "<</Type/Page/Parent 2 0 R/Contents 5 0 R/Resources<</Font<</F 3 0 R>>/XObject<</X 8 0 R>>>>>>",
+        stream(word("SEEN-page-1", 20, 500) + " q 1 0 0 1 20 300 cm /X Do Q"),
+        f"<</Type/Page/Parent 2 0 R/Contents 7 0 R/Resources<</Font<</F 3 0 R>>/XObject<<{names}>>>>>>",
+        stream(word("SEEN-page-2", 20, 500) + " 1 0 0 1 20 300 cm " + " ".join(f"/Lost{n} Do" for n in lost)),
+        stream(
+            word("SEEN-form") + " 1 g " + word("LEAK-form", 0, -20),
+            "/Type/XObject/Subtype/Form/BBox[0 -500 600 800]/Resources<</Font<</F 3 0 R>>>>",
+        ),
+    ]
+    data = pdf(objects)
+    for file in (data, data[: data.rindex(b"xref\n0")]):
+        doc, _, passages = read(file, tmp_path)
+        assert on_page(doc, 1) == ["SEEN-page-1", "SEEN-form"]
+        assert on_page(doc, 2) == ["SEEN-page-2"]
+        assert sorted(passages) == ["SEEN-form", "SEEN-page-1", "SEEN-page-2"]

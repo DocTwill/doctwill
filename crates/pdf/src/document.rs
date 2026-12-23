@@ -2497,6 +2497,11 @@ impl PdfDocument {
         self.shared_object(obj_ref).map(Arc::unwrap_or_clone)
     }
 
+    /// Modified by DocTwill: whether the table of the file lists an object.
+    pub fn lists_object(&self, number: u32) -> bool {
+        self.xref.contains(number)
+    }
+
     /// Modified by DocTwill: an object that is in the cache.
     fn cached_object(&self, id: ObjectRef) -> Option<Arc<Object>> {
         self.object_cache.lock_or_recover().get(&id).cloned()
