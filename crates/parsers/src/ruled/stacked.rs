@@ -50,7 +50,7 @@ fn holds(places: &[f32], x: f32) -> bool {
 }
 
 impl Frame {
-    fn of(order: usize, (level, upright): (Vec<Edge>, Vec<Edge>)) -> Self {
+    pub fn of(order: usize, (level, upright): (Vec<Edge>, Vec<Edge>)) -> Self {
         let min = |values: &mut dyn Iterator<Item = f32>| values.fold(f32::MAX, f32::min);
         let max = |values: &mut dyn Iterator<Item = f32>| values.fold(f32::MIN, f32::max);
         let heights = || level.iter().map(|e| e.axis);

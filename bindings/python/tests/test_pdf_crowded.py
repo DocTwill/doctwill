@@ -381,6 +381,32 @@ def test_a_blank_of_a_japanese_font_parts_no_fields(tmp_path):
     assert {len(row) for row in found} == {3}
 
 
+@pytest.mark.parametrize("room", [0.5, 1.4, 2.0])
+def test_a_japanese_word_set_wide_is_one_field(tmp_path, room):
+    """The letters of a label can stand as far from each other as fields, but no blank is written between them."""
+    pdfmetrics.registerFont(UnicodeCIDFont("HeiseiKakuGo-W5"))
+    labels = ["会社名", "所在地", "代表者", "電話"]
+    texts = ["川の向こう", "港の入口", "町の人たち", "市の窓口"]
+
+    def words(page):
+        for n, (label, text) in enumerate(zip(labels, texts, strict=True)):
+            line = page.beginText(60, 700 - STEP * n - 9)
+            line.setFont("HeiseiKakuGo-W5", 9)
+            line.setCharSpace(9 * room)
+            line.textOut(label)
+            page.drawText(line)
+            page.setFont("HeiseiKakuGo-W5", 9)
+            page.drawString(136, 700 - STEP * n - 9, text)
+            page.drawString(280, 700 - STEP * n - 9, str(n + 1))
+
+    walls = [(x, 0, 4) for x in [*SIDES, 130, 270]]
+    path = draw(tmp_path / "wide.pdf", [], [(n, *SIDES) for n in (0, 1, 4)], walls, before=words)
+    found = rows(doctwill.load(path).content)
+    assert found == [
+        [label, text, str(n + 1)] for n, (label, text) in enumerate(zip(labels, texts, strict=True))
+    ]
+
+
 def test_a_heading_over_two_columns_wraps_in_its_drawn_cell(tmp_path):
     # The name beside it has one line, at the height of its second one.
     values = [["400", "2 l", "4 l", "1 l"], ["100", "2 dl", "4 dl", "1 dl"], ["50", "1 dl", "2 dl", "5 cl"]]
@@ -484,6 +510,26 @@ def paint(texts):
             place(abs(x), 700 - n * STEP - 9, text)
 
     return words
+
+
+def test_two_tables_on_one_frame_keep_the_columns_in_their_drawn_cells(tmp_path):
+    left = [
+        ["Boats", "Old", "New"],
+        ["Nets", "187", "12"],
+        ["Buoys", "64", "8"],
+        ["Ropes", "410", "33"],
+        ["Oars", "76", "5"],
+    ]
+    right = [["Weather", "Days"], ["Storms", "7"], ["Calm", "118"]]
+    lines = [[(-62, "State of the harbour in March")]]
+    for n, row in enumerate(left):
+        beside = [(-256, right[n][0]), (360, right[n][1])] if n < len(right) else []
+        lines.append([*line(row, [160, 205]), *beside])
+    level = [(0, 56, 400), (1, 56, 400), (2, 56, 230), (6, 56, 230), (2, 250, 400), (4, 250, 400)]
+    upright = [(56, 0, 6), (130, 1, 6), (230, 1, 6), (250, 1, 4), (320, 1, 4), (400, 0, 4)]
+    doc = load(draw(tmp_path / "harbour.pdf", lines, level, upright))
+    texts = [[c["text"] for c in table["cells"]] for table in doc.tables]
+    assert texts == [[v for row in table for v in row] for table in (left, right)], doc.content
 
 
 @pytest.mark.parametrize("sign", ["\u2014", "\u2022"])

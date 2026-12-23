@@ -86,9 +86,10 @@ fn listed(lines: &[Piece]) -> bool {
     lines.iter().filter(|l| l.x1 < start).all(dash)
 }
 
-/// Whether a line goes on with another one beside it: as the words of an item behind its sign, or
-/// behind one blank of a Chinese or Japanese font, which is as wide as a letter. A dash is a sign
-/// only where the cell has `dashes` before its items, and close to the words.
+/// Whether a line goes on with another one beside it: as the words of an item behind its sign, as a
+/// Chinese or Japanese word whose letters are set far apart, or behind one blank of such a font,
+/// which is as wide as a letter. A dash is a sign only where the cell has `dashes` before its items,
+/// and close to the words.
 fn goes_on(a: &Piece, b: &Piece, dashes: bool) -> bool {
     let (left, right) = (a.text(), b.text());
     let (left, right) = (left.trim(), right.trim());
@@ -97,6 +98,7 @@ fn goes_on(a: &Piece, b: &Piece, dashes: bool) -> bool {
     let sign = bullets || dashes && gap < 3. && dash(a);
     sign && right.contains(char::is_alphabetic)
         || gap < 1.3 && left.ends_with(cjk) && right.starts_with(cjk)
+        || (a.bits.last().zip(b.bits.first())).and_then(|(a, b)| paint::goes_on(a, b)) == Some(true)
 }
 
 /// Puts texts into a row from left to right.

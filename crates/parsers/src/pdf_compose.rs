@@ -562,6 +562,12 @@ fn heads(text: &str) -> bool {
     !ends_sentence(text) && !text.ends_with(['-', ',']) && crate::pdf_caption::label(text).is_none()
 }
 
+/// Whether a paragraph ends with a comma, also with a quotation mark behind it.
+fn pauses(text: &str) -> bool {
+    text.trim_end_matches(['*', '"', '\'', '”', '’', '»', ')', '」', '』', '）'])
+        .ends_with([',', '،', '，', '、'])
+}
+
 fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
     let ratio = line.em / body;
     let mut bits = line.pieces.iter().flat_map(|p| &p.bits);
@@ -930,8 +936,25 @@ impl Composer<'_> {
         // An item of a list is no title, however large its letters are, and no entry of contents.
         let sign = plain.strip_prefix(|c| bullet(c) || dash(c) || "*·".contains(c));
         let signed = item || sign.is_some_and(|rest| rest.starts_with(char::is_whitespace));
+        // What stands right below a comma in letters of that size goes on with the sentence.
+        let amid = || {
+            let look = place.checked_sub(1).and_then(|at| self.looks.get(&at));
+            self.parts
+                .last()
+                .zip(look)
+                .is_some_and(|(last, (look, _))| {
+                    let (last, text) = (&last.rect, last.text().filter(|_| look.plain));
+                    let em = lines[0].em;
+                    let below = (last.y - rect.y - rect.height) / em;
+                    let beside = rect.x < last.x + last.width && last.x < rect.x + rect.width;
+                    text.is_some_and(pauses)
+                        && (0.8..1.25).contains(&(look.size / em))
+                        && beside
+                        && (-0.5..1.).contains(&below)
+                })
+        };
         let level = known
-            .or_else(|| level(&lines[0], &plain, self.body))
+            .or_else(|| level(&lines[0], &plain, self.body).filter(|_| !amid()))
             .filter(|_| !signed && !lines.iter().any(|l| l.entry));
         let look = Look {
             size: lines[0].em,
