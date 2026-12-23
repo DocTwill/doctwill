@@ -1549,7 +1549,12 @@ def test_the_time_for_a_page_grows_with_its_rules_and_not_with_their_square():
     """A page can have as many rules for a class as elements of it, and each of these asks for its rules."""
 
     def seconds(many):
-        page = b"<style>" + b".a{vertical-align:super}" * many + b"</style><p>" + b"<span class=a>x</span> " * many
+        page = (
+            b"<style>"
+            + b".a{vertical-align:super}" * many
+            + b"</style><p>"
+            + b"<span class=a>x</span> " * many
+        )
         start = time.process_time()
         doctwill.load_bytes("a.html", page)
         return time.process_time() - start

@@ -14,7 +14,9 @@ use super::{
 use crate::folders;
 use calamine::Dimensions;
 use doctwill_core::{Merge, Shown, scripts};
-use doctwill_renderers::{Beside, Header, counts_item, fields_beside, names_beside, numbers_above};
+use doctwill_renderers::{
+    Beside, Header, are_digits, counts_item, fields_beside, names_beside, numbers_above,
+};
 use std::{borrow::Cow, collections::HashSet, ops::Range};
 
 /// Rows to look at when the first ones and the typical ones are compared.
@@ -231,6 +233,13 @@ fn is_year(cell: &Cell) -> bool {
 /// Text, a year or a date, which is what headers are made of.
 pub(super) fn is_label(cell: &Cell) -> bool {
     matches!(cell.kind, Kind::Text | Kind::Date) || is_year(cell)
+}
+
+/// The cells of a line in these columns, and so many of those before them.
+fn cells_in<'a>(line: &Line<'a>, left: u32, right: u32, before: usize) -> &'a [Cell] {
+    let from = line.cells.partition_point(|cell| cell.column < left);
+    let to = line.cells.partition_point(|cell| cell.column <= right);
+    &line.cells[from.saturating_sub(before)..to]
 }
 
 /// Words, years and dates, as names of columns are.
@@ -868,6 +877,28 @@ impl<'a> Reader<'a, '_> {
                 whole * 2 <= parts
             })
         };
+        let shown = |cell: &Cell| match cell.kind {
+            Kind::Number if !is_year(cell) => Shown::Number,
+            _ => Shown::of(self.sheet.plain(cell)),
+        };
+        // Whether the cells below a name that is divided beside the label are the digits of a number.
+        let digits = |at: usize, to: usize| {
+            let ends = |cell: &Cell| {
+                let right = across(cell.row, cell.column).unwrap_or(cell.column);
+                (cell.column as usize, right as usize)
+            };
+            lines[at].cells.iter().any(|name| {
+                let Some(right) = across(name.row, name.column) else {
+                    return false;
+                };
+                let cells = |line, before| cells_in(line, name.column, right, before).iter();
+                let below = lines[at + 1..to].iter().flat_map(|line| cells(line, 0));
+                // The cell before these columns can reach into them.
+                let rows = lines[to..].iter().take(SAMPLE);
+                let rows = rows.map(|line| cells(line, 1).map(ends));
+                are_digits(ends(name), below.map(shown), rows)
+            })
+        };
         for at in (first..end).filter(|&at| label(&lines[at], past)) {
             let last = bottom(&lines[at].cells[0]);
             let to = lines.partition_point(|line| line.row <= last);
@@ -876,10 +907,7 @@ impl<'a> Reader<'a, '_> {
                 let text = |cell: &Cell| Beside {
                     column: cell.column as usize,
                     spans: across(cell.row, cell.column).is_some(),
-                    kind: match cell.kind {
-                        Kind::Number if !is_year(cell) => Shown::Number,
-                        _ => Shown::of(self.sheet.plain(cell)),
-                    },
+                    kind: shown(cell),
                     item: counts_item(self.sheet.plain(cell)),
                 };
                 let texts = |line: &Line<'_>| line.cells.iter().map(text).collect();
@@ -894,7 +922,7 @@ impl<'a> Reader<'a, '_> {
                     Some(_) => self.names_columns_beside(table, last, beside, |c| question(at, c)),
                     None => goes_on(at, to),
                 };
-                if named {
+                if named && !digits(at, to) {
                     return end.max(last + 1);
                 }
             }

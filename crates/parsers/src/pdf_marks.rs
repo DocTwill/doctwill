@@ -27,13 +27,15 @@ const AHEAD: usize = 64;
 /// Raised and lowered text, and what the marks of links, notes and code and of the end of a line in a
 /// cell begin with.
 const TAGS: [&str; 4] = ["<sup>", "</sup>", "<sub>", "</sub>"];
-const MARKS: [&str; 8] = [
-    TAGS[0], TAGS[1], TAGS[2], TAGS[3], "<br>", "](", "[^", "```",
+const MARKS: [&str; 10] = [
+    TAGS[0], TAGS[1], TAGS[2], TAGS[3], "<br>", "](", "[^", "```", "\\|", "\\#",
 ];
 const END: usize = 4;
 const LINK: usize = 5;
 const NOTE: usize = 6;
 const TICKS: usize = 7;
+/// Where the signs begin that a reader of pages sets a backslash before.
+const GUARDS: usize = 8;
 /// The signs that these marks and the others of ours have, but for those of a line's beginning.
 const SIGNS: [bool; 256] = {
     let mut table = [false; 256];
@@ -386,11 +388,10 @@ impl<'p> Page<'p> {
             // The words behind the sign are often a run of their own.
             begun.push(words);
         }
-        let has = ['<', ']', '[', '`'].map(|sign| text.contains(sign));
+        let signs = ['<', ']', '[', '`', '\\'];
+        let has = signs.map(|sign| text.contains(sign));
         let typed = MARKS.map(|mark| {
-            let sign = ["<", "]", "[", "`"]
-                .iter()
-                .position(|sign| mark.starts_with(sign));
+            let sign = signs.iter().position(|sign| mark.starts_with(*sign));
             sign.is_some_and(|sign| has[sign]) && text.contains(mark)
         });
         Self {
@@ -553,10 +554,8 @@ impl<'p> Page<'p> {
     /// Whether a line begins with a backslash of the reader of the page, before a bar or a number sign. Some
     /// lines of that reader stand on pages that another one put together.
     fn guards(&self, line: &str) -> bool {
-        let mark = ["\\|", "\\#"]
-            .into_iter()
-            .find(|mark| line.starts_with(mark));
-        mark.is_some_and(|mark| self.guarded || !self.text.contains(mark))
+        let mark = (GUARDS..MARKS.len()).find(|mark| line.starts_with(MARKS[*mark]));
+        mark.is_some_and(|mark| self.guarded || !self.typed[mark])
     }
 
     /// The length of a sign of a note of ours at the start of a text.

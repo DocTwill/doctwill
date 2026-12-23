@@ -152,6 +152,27 @@ def test_the_text_of_a_metafile_in_a_word_file_is_read_without_ocr():
     assert len(reader.seen) == 1 and "Gruppe" not in doc.content and "OCR answer" in doc.content
 
 
+def test_an_exponent_in_a_drawing_stays_with_its_number(tmp_path):
+    # Office draws it in smaller letters right behind the number, two fifths of a letter higher.
+    large, small = font(1, 20), font(2, 13)
+    drawing = emf(
+        emr(22, pack("I", 24)),  # The places of the texts are those of their baselines.
+        *(large, run(10, 40, "Load 10"), small, run(80, 32, "-6", 7), large, run(94, 40, " kg CO")),
+        *(small, run(154, 43, "2", 7), large, run(161, 40, ", 1"), small, run(191, 32, "st", 7)),
+        *(large, run(10, 90, "Costs 1,234"), small, run(120, 82, "2", 7)),
+        *(large, run(10, 140, "10"), small, run(30, 127, "3", 7)),  # As on the axis of a chart
+    )
+    path = tmp_path / "plan.docx"
+    path.write_bytes(word(("emf", drawing)))
+    doc = doctwill.load(path)
+    text = "Load 10<sup>-6</sup> kg CO<sub>2</sub>, 1st\nCosts 1,234<sup>2</sup>\n10<sup>3</sup>"
+    (block,) = [b for b in doc.to_dict()["blocks"] if b.get("reading") == 0]
+    assert doc.content[block["start"] : block["end"]] == text
+    assert "Load 10⁻⁶ kg CO₂, 1st\nCosts 1,234²\n10³" in doctwill.convert(path, to="text")
+    (item,) = doctwill.ingest(path)
+    assert any("Load 10^-6 kg CO2, 1st" in packet["index_text"] for packet in item.chunks)
+
+
 def test_a_picture_without_text_records_stays_a_picture():
     doc = doctwill.load_bytes("plan.docx", word(("emf", emf(box(10, 10, 100, 100)))))
     assert doc.content == "Before the drawing\n\nAfter the drawing"

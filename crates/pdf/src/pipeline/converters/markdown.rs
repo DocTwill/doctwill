@@ -1542,6 +1542,8 @@ impl MarkdownOutputConverter {
         // or a page number, by a tag of the file or by the guess of the
         // header pass.
         let mut current_line_aside = true;
+        // Modified by DocTwill: whether it is a note behind its number.
+        let mut current_line_note = false;
 
         // Strip markdown emphasis markers (**bold**, *italic*) from a line.
         // Used when emitting heading lines, where the `#` prefix already
@@ -1978,7 +1980,7 @@ impl MarkdownOutputConverter {
                                 &mut result,
                                 current_line.trim(),
                                 current_line_all_mono,
-                                current_line_aside,
+                                standing(current_line_aside, current_line_note),
                             );
                             current_line.clear();
                         }
@@ -2361,7 +2363,7 @@ impl MarkdownOutputConverter {
                                 &mut result,
                                 current_line.trim(),
                                 current_line_all_mono,
-                                current_line_aside,
+                                standing(current_line_aside, current_line_note),
                             );
                         }
                         current_line.clear();
@@ -2757,6 +2759,16 @@ impl MarkdownOutputConverter {
             {
                 current_line_all_mono = true;
                 current_line_aside = true;
+                current_line_note = false;
+            }
+            // Modified by DocTwill: a short note is no value of the text that ends above it.
+            let number = lists::bare(&current_line).trim().trim_matches('*');
+            if !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()) {
+                // Before a text that stands apart from its number is a blank of its own.
+                let mut before = sorted[..idx].iter().rev().take(4);
+                let number = before.find(|run| !run.span.text.trim().is_empty());
+                current_line_note |=
+                    number.is_some_and(|number| super::numbers_a_note(&number.span, &span.span));
             }
             if span.span.text.chars().any(|c| !c.is_whitespace()) {
                 // Modified by DocTwill: a text can be set in typewriter letters, too.
@@ -2842,7 +2854,7 @@ impl MarkdownOutputConverter {
                             &mut result,
                             current_line.trim(),
                             current_line_all_mono,
-                            current_line_aside,
+                            standing(current_line_aside, current_line_note),
                         );
                     }
                     current_line.clear();
@@ -2864,7 +2876,8 @@ impl MarkdownOutputConverter {
                 result.push(MONO_SENTINEL);
                 result.push('\n');
             } else {
-                push_aside_sign(&mut result, current_line.trim(), current_line_aside);
+                let sign = standing(current_line_aside, current_line_note);
+                push_line_sign(&mut result, current_line.trim(), sign);
                 result.push_str(&super::no_title(current_line.trim()));
                 result.push('\n');
             }
@@ -2891,8 +2904,10 @@ impl MarkdownOutputConverter {
         // Merge key-value pairs that were split across lines due to column-based
         // reading order (e.g. "Grand Total\n$750.00" → "Grand Total $750.00").
         final_result = super::merge_key_value_pairs(&final_result);
-        if final_result.contains(super::ASIDE_SENTINEL) {
-            final_result = final_result.replace(super::ASIDE_SENTINEL, "");
+        for sign in [super::ASIDE_SENTINEL, super::NOTE_SENTINEL] {
+            if final_result.contains(sign) {
+                final_result = final_result.replace(sign, "");
+            }
         }
         if final_result.contains(super::BESIDE_SENTINEL) {
             final_result = final_result.replace(super::BESIDE_SENTINEL, "");
@@ -3996,25 +4011,31 @@ fn words(
 /// Emit a plain (non-heading, non-list) paragraph, wrapping it in
 /// [`MONO_SENTINEL`] markers when it is entirely monospace so the fence pass
 /// can fuse a run of them into one code block.
-fn push_plain_paragraph(result: &mut String, line: &str, mono: bool, aside: bool) {
+fn push_plain_paragraph(result: &mut String, line: &str, mono: bool, sign: Option<char>) {
     if mono && !line.is_empty() {
         result.push(MONO_SENTINEL);
         result.push_str(line);
         result.push(MONO_SENTINEL);
     } else {
-        push_aside_sign(result, line, aside);
+        push_line_sign(result, line, sign);
         result.push_str(&super::no_title(line));
     }
     result.push_str("\n\n");
 }
 
-/// Modified by DocTwill: mark a running line of the page for
-/// [`super::merge_key_value_pairs`]. A page number is no value of the text
-/// that ends above it.
-fn push_aside_sign(result: &mut String, line: &str, aside: bool) {
-    if aside && !line.is_empty() {
-        result.push(super::ASIDE_SENTINEL);
+/// Modified by DocTwill: the sign of a running line of the page, or of a note,
+/// for [`super::merge_key_value_pairs`]. Neither a page number nor a note is a
+/// value of the text that ends above it.
+fn standing(aside: bool, note: bool) -> Option<char> {
+    match (aside, note) {
+        (true, _) => Some(super::ASIDE_SENTINEL),
+        (_, true) => Some(super::NOTE_SENTINEL),
+        _ => None,
     }
+}
+
+fn push_line_sign(result: &mut String, line: &str, sign: Option<char>) {
+    result.extend(sign.filter(|_| !line.is_empty()));
 }
 
 /// Fuse consecutive monospace paragraphs (each flagged with [`MONO_SENTINEL`])
