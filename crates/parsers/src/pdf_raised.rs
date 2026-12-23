@@ -13,7 +13,7 @@
 //! It takes no mark, but a space before it: 33 1/3 is no 331/3.
 use crate::pdf_stars::Stars;
 use doctwill_core::{Block, Document, Kind, Source, scripts};
-use doctwill_pdf::extractors::raised::{Script, Scripts, letters, plain, unseen};
+use doctwill_pdf::extractors::raised::{Script, Scripts, accent, letters, plain, unseen};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -629,7 +629,11 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
             let next = content[text.end..].chars().filter(|c| !filler(*c));
             !rest.contains(alike) && next.map(same).take(rest.chars().count()).eq(rest.chars())
         };
-        let fits = after.strip_prefix(&between).is_some_and(behind)
+        // The accent on the letter before it can be a part of that letter here: ē.
+        let bare = |signs: &str| signs.trim_start_matches(accent).to_owned();
+        let follows = |before: &str, after: &str| after.strip_prefix(before).is_some_and(behind);
+        let fits = follows(&between, &after)
+            || follows(&bare(&between), &bare(&after))
             || opens(run) && between.ends_with(&after);
         // The line can end before the run, but not the paragraph.
         if !fits || ends > 1 {
@@ -913,6 +917,17 @@ mod tests {
                 "as in 5 cm^−1^ here",
                 "as in 5 cm-1 here",
                 "as in 5 cm<sup>-1</sup> here",
+            ),
+            // The accent is a sign of its own, or a part of its letter.
+            (
+                "the mean e¯~r~ of",
+                "the mean e¯r of",
+                "the mean e¯<sub>r</sub> of",
+            ),
+            (
+                "the mean e¯~r~ of",
+                "the mean ēr of",
+                "the mean ē<sub>r</sub> of",
             ),
             (
                 "the biomolecules.^147^ Their",

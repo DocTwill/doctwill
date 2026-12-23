@@ -112,6 +112,15 @@ def test_a_run_off_the_line_is_marked(tmp_path, line, wanted):
     assert wanted in text, text
 
 
+def test_an_index_behind_a_letter_with_an_accent_of_its_own(tmp_path):
+    """TeX draws the accent by itself over its letter. The index belongs to the letter, and what follows in the line
+    is found again only if none before it is left out."""
+    tilde = (b"\x98", BODY, 0, -w(b"z", BODY) + 1)
+    rest = (body(b" = z"), down(b"0"), body(b"/w"), down(b"s"))
+    text = read(tmp_path, runs(72, 700, body(b"defined as z"), tilde, down(b"0"), *rest))
+    assert text.count("<sub>0</sub>") == 2 and text.endswith("= z<sub>0</sub>/w<sub>s</sub>"), text
+
+
 @pytest.mark.parametrize(
     ("short", "wanted"),
     [
