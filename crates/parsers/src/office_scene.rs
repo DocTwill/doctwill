@@ -16,7 +16,7 @@ use crate::{
     sheet_media::links,
     slide_order::{self, Letters, Node, Order, Side, Thing},
     slide_titles::{self, Text},
-    threads::Table,
+    threads::{Table, lock},
 };
 use doctwill_core::{Format, Limits};
 use quick_xml::events::Event;
@@ -24,7 +24,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 /// How much of a text a picture or a box has to hide. Two frames that somebody laid over each other
@@ -39,6 +39,9 @@ const REPLACED: f64 = 0.5;
 const COVERS: usize = 256;
 /// How many times the largest picture that the limits allow is looked through in one deck.
 const PICTURES: u64 = 4;
+/// A picture with more pixels than a full screen, or in more bytes, is large.
+const SCREEN: u64 = 1920 * 1200;
+const BYTES: u64 = 2 << 20;
 /// How a text box says that its lines run down, the first one on the right, as in Chinese and Japanese.
 pub(super) const UPRIGHT: &str = "eaVert";
 
@@ -387,9 +390,10 @@ pub(super) struct Shared {
     seen: Table<String, (bool, u64)>,
     /// The same as far as there were pixels left for it.
     opaque: Table<String, bool>,
-    /// The pixels that may still be looked through. Who looks holds them, so one picture is in memory
-    /// at a time.
+    /// The pixels that may still be looked through.
     pixels: Mutex<u64>,
+    /// Who looks at a large picture holds this, so that one of them is in memory at a time.
+    large: Mutex<()>,
     limits: Limits,
 }
 
@@ -401,6 +405,7 @@ impl Shared {
             seen: Table::default(),
             opaque: Table::default(),
             pixels: Mutex::new(limits.max_pixels.saturating_mul(PICTURES)),
+            large: Mutex::default(),
             limits,
         }
     }
@@ -408,8 +413,8 @@ impl Shared {
     /// The same deck from its first slide on, if there were too few pixels for its pictures. Then it
     /// counts which slide comes first. What was seen of a picture stays known.
     pub fn again(self) -> Option<Self> {
-        let left = self.pixels.into_inner();
-        (left.unwrap_or_else(PoisonError::into_inner) == 0).then(|| Self {
+        let left = *lock(&self.pixels);
+        (left == 0).then(|| Self {
             deck: self.deck,
             holders: self.holders,
             seen: self.seen,
@@ -424,12 +429,12 @@ impl Shared {
     fn hides(&self, package: &mut Package<'_>, file: String) -> bool {
         let key = file.clone();
         self.opaque.get(key, || {
-            let mut left = self.pixels.lock().unwrap_or_else(PoisonError::into_inner);
-            if *left == 0 {
+            if *lock(&self.pixels) == 0 {
                 return false;
             }
             let look = || self.look(package, &file).unwrap_or_default();
             let (answer, pixels) = self.seen.get(file.clone(), look);
+            let mut left = lock(&self.pixels);
             *left = left.saturating_sub(pixels);
             answer
         })
@@ -443,6 +448,7 @@ impl Shared {
         if file.size() > most {
             return None;
         }
+        let mut alone = (file.size() > BYTES).then(|| lock(&self.large));
         let mut bytes = Vec::new();
         file.take(most).read_to_end(&mut bytes).ok()?;
         use Format::*;
@@ -451,6 +457,9 @@ impl Shared {
             Png | Jpeg | Bmp | Dib | Gif | Tiff | Webp
         ) {
             return None;
+        }
+        if pictures::pixels(&bytes).is_none_or(|pixels| pixels > SCREEN) {
+            alone.get_or_insert_with(|| lock(&self.large));
         }
         let page = pictures::decode(&bytes, &self.limits).ok()?.next()?.ok()?;
         let pixels = u64::from(page.image.width()) * u64::from(page.image.height());
