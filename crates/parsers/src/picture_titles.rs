@@ -238,7 +238,13 @@ fn pages(doc: &Document) -> BTreeMap<usize, Page> {
         Source::Page { page } => Some(page),
         _ => None,
     };
-    let images = (0..doc.blocks.len()).filter(|&at| doc.blocks[at].kind == Kind::Image);
+    // A picture that was read stands in the text by its words, each with the place of the picture.
+    let figure = |at: usize| {
+        let reading = doc.readings.get(doc.blocks[at].reading?)?;
+        (reading.object == "picture").then_some(reading.start_block)
+    };
+    let images = (0..doc.blocks.len())
+        .filter(|&at| doc.blocks[at].kind == Kind::Image || figure(at) == Some(at));
     for at in images {
         if let Some((page, area)) = page(at).zip(area(at)) {
             pages.entry(page).or_default().pictures.push((at, area));
@@ -249,7 +255,7 @@ fn pages(doc: &Document) -> BTreeMap<usize, Page> {
     }
     for (at, block) in doc.blocks.iter().enumerate() {
         let words = matches!(block.kind, Kind::Text | Kind::Heading | Kind::Caption);
-        if !words && block.kind != Kind::Table {
+        if !words && block.kind != Kind::Table || figure(at).is_some() {
             continue;
         }
         let Some(page) = page(at).and_then(|page| pages.get_mut(&page)) else {
@@ -592,6 +598,30 @@ mod tests {
             read(&[&[above, picture], &[above, picture]]),
             [(1, 0), (3, 2)]
         );
+    }
+
+    #[test]
+    fn the_words_of_a_picture_that_was_read_stand_for_it() {
+        let place = [50, 100, 300, 300];
+        let mut doc = document(&[&[
+            (Some(PROSE), [50, 20, 300, 60]),
+            (Some("Figure 1. Growth of the plants"), [50, 310, 300, 322]),
+            (Some("**Figure 7: a title in the picture**"), place),
+            (Some(PROSE), place),
+        ]]);
+        assert_eq!(picture_titles(&doc), []);
+        let reading = |object: &str| {
+            json!({"source": {"type": "page", "page": 1}, "object": object, "start_block": 2,
+                "end_block": 4, "status": "read", "provider": "p", "model": "m", "width": 9,
+                "height": 9, "sha256": ""})
+        };
+        doc.blocks[2].reading = Some(0);
+        doc.blocks[3].reading = Some(0);
+        doc.readings = vec![serde_json::from_value(reading("picture")).unwrap()];
+        assert_eq!(picture_titles(&doc), [(2, 1)]);
+        // A page that was read as a whole is no picture on it.
+        doc.readings = vec![serde_json::from_value(reading("page")).unwrap()];
+        assert_eq!(picture_titles(&doc), []);
     }
 
     #[test]

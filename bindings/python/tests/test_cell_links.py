@@ -1,6 +1,9 @@
 """The links in the cells of web pages, mails, OpenDocument, RTF and XML files keep their addresses, as those of a
 paragraph do. The names of columns, the values of cells and the text of a search have the words alone."""
 
+import re
+import time
+
 import doctwill
 import pytest
 from test_opendocument import XLINK, cell, p, row, table
@@ -136,6 +139,10 @@ def test_a_sheet_that_is_a_web_page_names_each_address_once(named):
     assert text.count(SITE) == 3
 
 
+def table_of(first):
+    return table(row("k", "v"), row(first, "1"), row("2", "d"))
+
+
 def linked(text, address):
     return f'<text:a {XLINK} xlink:href="{address}">{text}</text:a>'
 
@@ -183,3 +190,82 @@ def test_a_table_of_an_xml_file(named):
     xml = f"<article><para>See {link}</para><informaltable><tgroup cols='2'><tbody>{rows}</tbody></tgroup></informaltable></article>"
     lines = doctwill.load(named("a.xml", xml)).content.split("\n")
     assert f"See [the list]({SITE}list)" in lines and f"| {LIST} | 12 |" in lines
+
+
+PIECES = {
+    # The pieces of one link, and what stands there with its address
+    "a word": (["Sea", "lamps"], "[Sealamps](U)"),
+    "three pieces": (["S", "EAL", "AMPS"], "[SEALAMPS](U)"),
+}
+
+
+def test_a_link_in_pieces_is_one_link(named):
+    """Editors and programs that mark some letters leave a link as several, side by side. They cut words."""
+    for pieces, whole in PIECES.values():
+        whole = whole.replace("U", SITE + "x")
+        links = "".join(f"<a href='{SITE}x'>{piece}</a>" for piece in pieces)
+        table = f"<table><tr><th>A</th><th>B</th></tr><tr><td>see {links} there</td><td>1</td></tr></table>"
+        page = named("page.html", f"<h2>On {links}</h2><p>see {links} there</p><ul><li>{links}</li></ul>{table}")
+        doc = doctwill.load(page)
+        assert doc.content.count(whole) == 4 and doc.content.count(SITE) == 4, doc.content
+        (item,) = doctwill.ingest([page])
+        units = "\n".join(unit["text"] for chunk in item.chunks for unit in chunk.units)
+        assert units.count(re.sub(r"\[|\].*", "", whole)) >= 4, units
+
+        links = "".join(linked(piece, SITE + "x") for piece in pieces)
+        text = opendocument("odt", p(f"see {links} there") + table_of(f"see {links} there")).content
+        assert text.count(whole) == 2 and text.count(SITE) == 2, text
+
+        links = "".join(rf'{{\field{{\*\fldinst HYPERLINK "{SITE}x"}}{{\fldrslt {piece}}}}}' for piece in pieces)
+        rows = rf"\trowd\cellx3000\cellx6000 \pard\intbl see {links} there\cell 1\cell\row"
+        text = doctwill.load_bytes("a.rtf", rf"{{\rtf1 see {links} there\par {rows}\pard end\par}}".encode()).content
+        assert text.count(whole) == 2 and text.count(SITE) == 2, text
+
+        links = "".join(f"<ulink url='{SITE}x'>{piece}</ulink>" for piece in pieces)
+        rows = f"<row><entry>see {links} there</entry><entry>12</entry></row>" * 2
+        xml = f"<article><para>See {links}</para><informaltable><tgroup cols='2'><tbody>{rows}</tbody></tgroup></informaltable></article>"
+        text = doctwill.load(named("a.xml", xml)).content
+        assert text.count(whole) == 3 and text.count(SITE) == 3, text
+
+
+@pytest.mark.parametrize(
+    ("html", "shown"),
+    [
+        # A title and the line below it, which a style parts
+        (f"<a href='{SITE}'>Lamps</a><a href='{SITE}'>Read more</a>", f"[Lamps]({SITE})[Read more]({SITE})"),
+        # Other addresses, titles or signs between them
+        (f"<a href='{SITE}a'>sea</a><a href='{SITE}b'>lamps</a>", f"[sea]({SITE}a)[lamps]({SITE}b)"),
+        (f"<a href='{SITE}'>sea</a> <a href='{SITE}'>lamps</a>", f"[sea]({SITE}) [lamps]({SITE})"),
+        (f"<a href='{SITE}'>sea </a><a href='{SITE}'>lamps</a>", f"[sea]({SITE}) [lamps]({SITE})"),
+        (f"<a href='{SITE}'>sea</a>-<a href='{SITE}'>lamps</a>", f"[sea]({SITE})-[lamps]({SITE})"),
+        # A word goes on, also where another element or an empty link stands between
+        (f"<b><a href='{SITE}'>sea</a></b><a href='{SITE}'>lamps</a>", f"[sealamps]({SITE})"),
+        (f"<a href='{SITE}'>sea</a><a href='{SITE}'></a><a href='{SITE}'>lamps</a>", f"[sealamps]({SITE})"),
+        # What the page does not show, and a picture
+        (f"<a href='{SITE}'>sea</a><a href='{SITE}' hidden>x</a><a href='{SITE}'>lamps</a>", f"[sealamps]({SITE})"),
+        (f"<a href='{SITE}'>sea</a><a href='{SITE}'><img src='a.png' alt='Lamps'></a>", f"[sea]({SITE})[Lamps]({SITE})"),
+    ],
+)
+def test_links_side_by_side_in_a_cell(named, html, shown):
+    page = f"<table><tr><th>A</th><th>B</th></tr><tr><td>{html}</td><td>x</td></tr></table>"
+    row = doctwill.load(named("page.html", page)).content.split("\n")[2]
+    assert row == f"| {shown} | x |"
+
+
+def test_an_address_in_pieces_is_an_address():
+    """The words of the whole link are its address, which says nothing beside itself."""
+    links = "".join(linked(piece, SITE + "pump/") for piece in ("https://exam", "ple.org/pum", "p", "/"))
+    text = opendocument("odt", p(f"see {links} there") + p(linked("a", SITE) + linked(" b", SITE))).content
+    assert text == f"see {SITE}pump/ there\n\n[a b]({SITE})"
+
+
+def test_many_pieces_of_a_link_take_no_longer_for_each(named):
+    def seconds(count):
+        links = f"<a href='{SITE}x'>ab</a>" * count
+        page = named("page.html", f"<p>{links}</p><table><tr><td>{links}</td><td>1</td></tr></table>")
+        start = time.perf_counter()
+        assert doctwill.load(page).content.count(SITE) == 2
+        return time.perf_counter() - start
+
+    seconds(100)
+    assert seconds(16_000) < 12 * max(seconds(2_000), 0.01)

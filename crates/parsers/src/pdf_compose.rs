@@ -672,6 +672,22 @@ fn one_type(a: &Line, b: &Line) -> bool {
     slanted(a) == slanted(b) && !parted
 }
 
+/// The edges of the first line of the running text that follows the rest of a title, if the title stands
+/// between them and the line is wide enough to show the margins of the column. A title has larger letters
+/// than its text, or bold ones. Names above the columns of a table can be smaller than its rows, and stand
+/// beside the first of them.
+fn column_below(lines: &[Line], body: f32) -> Option<(f32, f32)> {
+    let title = &lines[0];
+    let alike =
+        |line: &&Line| line.bold == title.bold && (line.em - title.em).abs() < 0.05 * title.em;
+    let below = lines.iter().take(TITLE_LINES).find(|line| !alike(line))?;
+    let text = !below.bold && (below.em - body).abs() < 0.05 * body;
+    let shows = title.bold || title.em > below.em;
+    let over = title.x0 > below.x0 - title.em && title.x1 < below.x1 + title.em;
+    let wide = below.x1 - below.x0 >= 14. * body;
+    (text && shows && over && wide).then_some((below.x0, below.x1))
+}
+
 /// Whether a short field ends line `a` or begins line `b`, as in the lines of an address with its
 /// telephone number or of a form. No sentence goes on from such a field, and into one only with a
 /// small letter: the boxes for the answer can stand behind the end of a question.
@@ -1262,6 +1278,8 @@ pub(super) struct Evidence {
     body: f32,
     /// Whether the text was painted in layers, which says little about its order.
     layered: bool,
+    /// Whether the page has the index of a book whose pages stand in fields of their own.
+    index: bool,
     /// Whether columns that are painted by themselves went behind the names of their rows.
     paired: bool,
     /// Whether fields that cover rows of two blocks have joined them.
@@ -1721,8 +1739,8 @@ impl Composer<'_> {
                     || a.last().ends_with('-');
                 // Its next word has no room there. A line in the middle of the column has it on both sides.
                 let title = || {
-                    let edge = self.edge_below(&lines[end..]);
-                    let edge = edge.map(|edge| edge.max(right) + (a.x0 - left).max(0.) + em);
+                    let edge = column_below(&lines[end..], self.body)
+                        .map(|(x0, x1)| x1.max(right) + (a.x0 - x0.min(left)).max(0.) + em);
                     edge.is_some_and(|edge| one_type(a, b) && continues(a, b, edge, pitch, item))
                 };
                 close =
@@ -1759,17 +1777,6 @@ impl Composer<'_> {
         }
         let last = lines.last().and_then(|line| line.pieces.last());
         self.before = last.map(|piece| (text, piece.text(), self.parts.len()));
-    }
-
-    /// Where the first line of the running text ends that follows the rest of a title, if it is wide enough
-    /// to show the margin of the column.
-    fn edge_below(&self, lines: &[Line]) -> Option<f32> {
-        let title = &lines[0];
-        let alike =
-            |line: &&Line| line.bold == title.bold && (line.em - title.em).abs() < 0.05 * title.em;
-        let below = lines.iter().take(TITLE_LINES).find(|line| !alike(line))?;
-        let text = !below.bold && (below.em - self.body).abs() < 0.05 * self.body;
-        (text && below.x1 - below.x0 >= 14. * self.body).then_some(below.x1)
     }
 
     /// Whether a line belongs to a program: all its letters have one width, and the first view does not
@@ -2237,7 +2244,8 @@ impl Composer<'_> {
         for entry in entries {
             let mut lines: Vec<Line> = entry.title.into_iter().map(Line::new).collect();
             if let Some(number) = entry.number {
-                let mut line = Line::new(vec![number]);
+                let numbers = std::iter::once(number).chain(entry.more);
+                let mut line = Line::new(numbers.collect());
                 line.number = true;
                 lines.push(line);
             }
@@ -2373,6 +2381,12 @@ impl Composer<'_> {
     /// Writes rows of several fields as a table, if they are one, and the `text` rows above them. The
     /// first of them are the `head` that is known. `limit` is the baseline of the text above them.
     fn band(&mut self, rows: &[Row], text: usize, head: usize, limit: f32, axis: i8) -> bool {
+        // A caption goes to the text where the rows are a table only without it.
+        let caption = match head {
+            0 => columns::captioned(&rows[text..]),
+            _ => 0,
+        };
+        let text = text + caption;
         let (above, body) = rows.split_at(text);
         if let Some(written) = self.table(above, body, head, axis) {
             return written;
@@ -2541,10 +2555,16 @@ pub(super) fn read(spans: &[TextSpan], ctx: &Context) -> Option<(Vec<Part>, Evid
 
 /// Read the page, with the lines of each band in `plain` read one after the
 /// other from the top, and the rest of their blocks as before.
-fn compose<'a>(
+fn compose(spans: &[TextSpan], ctx: &Context, plain: &Plain) -> Option<(Vec<Part>, Evidence)> {
+    compose_as(spans, ctx, plain, false)
+}
+
+/// The same for a page that is known to have the `index` of a book.
+fn compose_as<'a>(
     spans: &'a [TextSpan],
     ctx: &Context,
     plain: &Plain,
+    index: bool,
 ) -> Option<(Vec<Part>, Evidence)> {
     let pieces = paint::pieces_over(spans, ctx.blanks, plain.ordered)?;
     let mut headings = HashMap::new();
@@ -2572,8 +2592,8 @@ fn compose<'a>(
         boxes: ctx.boxes,
         rules: HashMap::new(),
         page: match ctx.contents {
-            true => page.known(),
-            false => page,
+            true => page.known(index),
+            false => page.with(index),
         },
         parts: Vec::new(),
         before: None,
@@ -2771,10 +2791,15 @@ fn compose<'a>(
     // Where a page has contents, a few titles with numbers above them are the rest of the last page.
     if composer.page.doubt() && !composer.evidence.gaps.is_empty() {
         let contents = true;
-        return compose(spans, &Context { contents, ..*ctx }, plain);
+        return compose_as(spans, &Context { contents, ..*ctx }, plain, index);
+    }
+    // Where one column of a page is an index, the others are as well.
+    if !index && composer.page.index() == Some(false) {
+        return compose_as(spans, ctx, plain, true);
     }
     composer.numbers();
     composer.halves();
+    composer.evidence.index = composer.page.index().is_some();
     Some((composer.parts, composer.evidence))
 }
 
@@ -3284,6 +3309,7 @@ fn weigh(
     let torn = kept.mended + evidence.text.absent(&before);
     let worse = !tagged && (torn > 0 || evidence.unlisted(view) || evidence.glued(view));
     let places = if tagged { 0 } else { evidence.against(view) };
+    let index = evidence.index;
     // Whether contents need this reading, `share` of all its parts at least.
     let mut entries = |share: usize| {
         let known = gaps::Page::new(view, ctx.pages, ctx.boxes).placed(spans);
@@ -3301,7 +3327,7 @@ fn weigh(
         alone.is_some_and(|(alone, entries)| alone >= share && needs(entries))
     };
     if tagged {
-        if !contents::shown(view) || !entries(parts.len().div_ceil(2)) {
+        if !(index || contents::shown(view)) || !entries(parts.len().div_ceil(2)) {
             return tables(parts, None);
         }
     } else if places == 0 && !(worse && whole()) && !entries(0) {
@@ -3313,12 +3339,19 @@ fn weigh(
         let better = turned::better(&parts, &before, &page);
         let text = (better.as_ref())
             .and_then(|order| turned::reordered(view, &parts, &order.places, evidence.body));
-        if let Some(text) = text.filter(|text| text != view) {
+        let text = text.filter(|text| text != view);
+        // Items that count up tell the order better than any place.
+        let against = better.is_some()
+            && match &text {
+                Some(text) => turned::tears_items(view, text),
+                None => turned::tears_items(view, &text_of(&parts)),
+            };
+        if let Some(text) = text.filter(|_| !against) {
             let titled = titles_first(&text, &parts);
             return tables(parts, titled.or(Some(text)));
         }
         // The view cannot be brought into that order: the page as it was painted has it, if nothing else is worse.
-        let painted = better.is_some_and(|order| order.painted);
+        let painted = better.is_some_and(|order| order.painted) && !against;
         if !painted || turned::shattered(&parts, &before) || !whole() {
             let titled = titles_first(view, &parts);
             return tables(parts, titled);
@@ -4371,6 +4404,26 @@ pub(super) mod tests {
             out.len()
         };
         assert_eq!([PIECES, PIECES + 1].map(lines), [1, 2]);
+    }
+
+    #[test]
+    fn a_text_below_a_title_shows_its_column() {
+        // The left edge, the width and the size of a title above a text of 9 points from 72 to 272.
+        let shown = |x: f32, width: f32, size: f32| {
+            let mut title = run("Universities and colleges", x, 700., width / 25., 0);
+            title.font_size = size;
+            let mut text = run("In the year from the autumn on", 72., 680., 200. / 30., 1);
+            text.font_size = 9.;
+            let (title, text) = ([title], [text]);
+            let pieces = [&title, &text].map(|runs| paint::pieces(runs).unwrap());
+            let [title, text] = &pieces;
+            let lines = [title, text].map(|pieces| Line::new(pieces.iter().collect()));
+            column_below(&lines, 9.).is_some()
+        };
+        assert!(shown(72., 150., 11.));
+        // The names above a table are smaller than its rows, or stand beside the first one.
+        assert!(!shown(72., 150., 7.));
+        assert!(!shown(300., 60., 11.));
     }
 
     #[test]

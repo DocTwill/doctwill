@@ -5,7 +5,8 @@
 //! A glyph can call others, and those others again. Two bytes can stand for 256
 //! points, and a thousand fonts can share one program. A few bytes would then keep
 //! us busy without end, so the work has a limit for one font and for all of them.
-use super::cff_encoding::{cff_outlines, CffOutlines};
+use super::cff_encoding::{CffOutlines, Index};
+use super::font_dict::FontInfo;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use ttf_parser::{glyf, hmtx, loca, Face, GlyphId, OutlineBuilder, RawFace, Tag};
@@ -384,11 +385,11 @@ struct TrueType<'a> {
 }
 
 impl<'a> Outlines<'a> {
-    pub fn new(program: &'a [u8], allowance: &'a Allowance) -> Option<Self> {
+    pub fn of(font: &'a FontInfo) -> Option<Self> {
         Some(Self {
-            program: Program::new(program)?,
+            program: Program::of(font)?,
             steps: STEPS,
-            allowance,
+            allowance: &font.glyph_steps,
         })
     }
 
@@ -476,8 +477,9 @@ fn draw_cff(
 }
 
 impl<'a> Program<'a> {
-    fn new(program: &'a [u8]) -> Option<Self> {
-        if let Some(outlines) = cff_outlines(program) {
+    fn of(font: &'a FontInfo) -> Option<Self> {
+        let program = font.embedded_font_data.as_deref()?;
+        if let Some(outlines) = CffOutlines::new(program, &font.known_ink.sound) {
             return Some(Self::Cff(outlines));
         }
         let face = Face::parse(program, 0).ok()?;
@@ -513,20 +515,20 @@ impl<'a> Program<'a> {
     }
 }
 
-/// The closed lines that a glyph of a program draws, in the units of its font.
+/// The closed lines that a glyph of an embedded program draws, in the units of its font.
 /// `None` if they cannot be read, or are more than those of a letter.
-pub(super) fn outline(program: &[u8], glyph: u16) -> Option<Outline> {
-    let path = Program::new(program)?.draw(glyph, Drawing::with_path)?.path;
+pub(super) fn outline(font: &FontInfo, glyph: u16) -> Option<Outline> {
+    let path = Program::of(font)?.draw(glyph, Drawing::with_path)?.path;
     let path = path.filter(|path| path.len() < POINTS)?;
     let lines = path.chunk_by(|_, &(_, _, begins)| !begins);
     let points = |line: &[(f32, f32, bool)]| line.iter().map(|&(x, y, _)| [x, y]).collect();
     Some(lines.map(points).collect())
 }
 
-/// The width and the height of what a glyph of a program draws, in the units of
+/// The width and the height of what a glyph of an embedded program draws, in the units of
 /// its font. `None` if it cannot be read.
-pub(super) fn size(program: &[u8], glyph: u16) -> Option<[f32; 2]> {
-    let program = Program::new(program)?;
+pub(super) fn size(font: &FontInfo, glyph: u16) -> Option<[f32; 2]> {
+    let program = Program::of(font)?;
     if let Program::TrueType(font) = &program {
         let glyph = GlyphId(glyph);
         if *font.bytes(glyph)?.first()? >= 0x80 {
@@ -650,7 +652,7 @@ impl TrueType<'_> {
 /// A glyph of a CFF program (Technical Note 5177).
 struct Charstring<'a, 'b> {
     outlines: &'b CffOutlines<'a>,
-    local: &'b [&'a [u8]],
+    local: Option<Index<'a>>,
     steps: &'b mut u32,
     numbers: Vec<f32>,
     stems: usize,
@@ -689,15 +691,15 @@ impl Charstring<'_, '_> {
                         10 | 29 => {
                             let list = match byte {
                                 10 => self.local,
-                                _ => &self.outlines.global,
+                                _ => Some(self.outlines.global),
                             };
-                            let bias = match list.len() {
+                            let bias = match list.map_or(0, |list| list.len()) {
                                 0..1240 => 107,
                                 1240..33900 => 1131,
                                 _ => 32768,
                             };
                             let index = self.numbers.pop()? as i32 + bias;
-                            let inner = list.get(usize::try_from(index).ok()?)?;
+                            let inner = list?.get(usize::try_from(index).ok()?)?;
                             if depth == DEEPEST {
                                 return None;
                             }
