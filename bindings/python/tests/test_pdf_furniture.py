@@ -1952,3 +1952,101 @@ def test_what_small_pages_repeat_in_their_text_stays(tmp_path):
     doc = doctwill.load(path)
     assert doc.content.count("Length in feet") == 8
     assert furniture(doc) == []
+
+
+@pytest.mark.parametrize("top", [60, 720])
+@pytest.mark.parametrize("size", [12, 30])
+@pytest.mark.parametrize(
+    "label", ["Ticket No. {}", "Nr. {}", "Lot-{}", "Anlage {}", "SN{:04}", "#{}", "Inv-2024-{:03}"]
+)
+def test_a_page_that_holds_one_numbered_line_keeps_it(tmp_path, label, size, top):
+    path = tmp_path / "tickets.pdf"
+    page = canvas(path)
+    for n in range(1, 13):
+        page.setFont("Helvetica-Bold", size)
+        page.drawString(80, top, label.format(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    lines = [line.strip("#* ").removeprefix("\\") for line in doc.content.splitlines() if line.strip()]
+    assert lines == [label.format(n).lstrip("#") for n in range(1, 13)]
+    assert furniture(doc) == []
+
+
+def boat(n, i):
+    """Another name for each row of each page: two rows must not differ by their number alone."""
+    names = "Heron Plover Curlew Gannet Osprey Merlin Petrel Dunlin Linnet Siskin Avocet Bittern".split()
+    return f"{names[(5 * n + i) % 12]} {names[(n + 7 * i) % 12]} {names[(3 * n + 5 * i) % 12]}"
+
+
+def printed(words, height, left=80, step=18):
+    return [(line, left, height - step * i) for i, line in enumerate(words)]
+
+
+HALL = "Concert in the Harbour"
+TERMS = [
+    HALL,
+    "Doors open at seven",
+    "Pier 4, Eastport",
+    "No refunds after the first of May",
+    "Please keep this part",
+]
+# What each page says: the text, how far from the left and how high.
+SMALL = {
+    "seats": lambda n: printed([HALL, f"Seat {n + 40}", f"No. {n}"], 720),
+    "stubs": lambda n: [(HALL, 80, 720), (f"Ticket No. {n}", 80, 60)],
+    "signs": lambda n: [(HALL, 80, 720), (f"#{n}", 80, 60)],
+    "terms": lambda n: [*printed(TERMS, 720), (f"Ticket No. {n}", 80, 60)],
+    "terms below": lambda n: [*printed(TERMS, 480), (f"Ticket No. {n}", 80, 750)],
+    "numbers apart": lambda n: [("Ticket No.", 80, 720), (f"{n:04}", 300, 720)],
+    "numbers apart below": lambda n: [(HALL, 80, 720), ("Ticket No.", 80, 60), (f"{n:04}", 300, 60)],
+    "badges": lambda n: [(boat(n, 3), 80, 420), (f"Badge {n:03}", 80, 60)],
+    "parcels": lambda n: [*printed([boat(n, i) for i in range(5)], 740), (f"Parcel {n}", 80, 60)],
+}
+
+
+@pytest.mark.parametrize("kind", SMALL)
+def test_pages_that_say_little_keep_their_numbers(tmp_path, kind):
+    path = tmp_path / "small.pdf"
+    page = canvas(path)
+    for n in range(1, 13):
+        page.setFont("Helvetica", 12)
+        for words, x, y in SMALL[kind](n):
+            page.drawString(x, y, words)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    for n in range(1, 13):
+        own = SMALL[kind](n)[-1][0]
+        assert re.search(rf"(?<!\w){re.escape(own)}(?!\w)", doc.content), (own, furniture(doc))
+    assert furniture(doc) == []
+
+
+@pytest.mark.parametrize("folio", ["{}", "Page {} of 12"])
+def test_a_number_beside_that_of_the_page_stays(tmp_path, folio):
+    path = tmp_path / "tickets.pdf"
+    page = canvas(path)
+    for n in range(1, 13):
+        page.setFont("Helvetica", 12)
+        page.drawString(80, 740, f"Ticket No. {n + 70}")
+        page.drawString(300, 40, folio.format(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert re.findall(r"Ticket No\. (\d+)", doc.content) == [str(n + 70) for n in range(1, 13)]
+    assert furniture(doc) == [(n, "footer", folio.format(n)) for n in range(1, 13)]
+
+
+def test_a_page_with_a_picture_alone_loses_the_head_that_the_pages_of_text_have(tmp_path):
+    path = tmp_path / "plates.pdf"
+    page = canvas(path)
+    for n in range(1, 13):
+        if n not in (5, 9):
+            text(page, n)
+        page.setFont("Helvetica", 9)
+        page.drawString(72, 770, f"Birds of the Quay {n}")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Birds of the Quay") == 1
+    assert [p for p, _, _ in furniture(doc)] == list(range(2, 13))
