@@ -714,7 +714,7 @@ fn read(
         crate::visibility::left_out(out, "notes", notes);
         crate::visibility::left_out(out, "comments", comments);
         if let Some(file) = &session.package {
-            crate::visibility::left_out(out, "text", paper::withhold(&mut ir, file));
+            crate::visibility::left_out(out, "text", paper::withhold(&mut ir, file, even));
         }
     }
     // The shared reader goes on without a part that it cannot read. More of it may be left.

@@ -15,7 +15,11 @@ use super::{
 use bytes::Bytes;
 use memchr::{memchr_iter, memchr2};
 use office_oxide::ir::{DocumentIR, Element, InlineContent, List, TextSpan};
-use std::mem::take;
+use std::{
+    collections::HashSet,
+    hash::{DefaultHasher, Hash, Hasher},
+    mem::take,
+};
 use zip::ZipArchive;
 
 /// Colours that differ no more than this in each part look alike, as on the pages of a PDF.
@@ -37,25 +41,34 @@ impl Under {
     }
 }
 
-/// Leave out what nobody sees on the paper, and tell how many pieces of text that were.
-pub(super) fn withhold(ir: &mut DocumentIR, file: &Joined<Bytes>) -> usize {
+/// Leave out what nobody sees on the paper, and tell how many pieces of text that were. A head or foot that
+/// several sections show counts once, and one for even pages only where these have their own.
+pub(super) fn withhold(ir: &mut DocumentIR, file: &Joined<Bytes>, even: bool) -> usize {
     let mut look = Look {
         file,
         signs: None,
         found: 0,
+        said: DefaultHasher::new(),
     };
+    let mut told = HashSet::new();
     for section in &mut ir.sections {
         look.elements(&mut section.elements, Under::Paper);
         let parts = [
-            &mut section.header,
-            &mut section.footer,
-            &mut section.first_page_header,
-            &mut section.first_page_footer,
-            &mut section.even_page_header,
-            &mut section.even_page_footer,
+            (&mut section.header, true),
+            (&mut section.footer, true),
+            (&mut section.first_page_header, true),
+            (&mut section.first_page_footer, true),
+            (&mut section.even_page_header, even),
+            (&mut section.even_page_footer, even),
         ];
-        for part in parts.into_iter().flatten() {
+        for (place, (part, shown)) in parts.into_iter().enumerate() {
+            let Some(part) = part else { continue };
+            let before = look.found;
+            look.said = DefaultHasher::new();
             look.elements(&mut part.content, Under::Paper);
+            if !shown || !told.insert((place, look.said.finish())) {
+                look.found = before;
+            }
         }
     }
     look.found
@@ -66,6 +79,8 @@ struct Look<'a> {
     /// What the parts of the file tell, once somebody asked.
     signs: Option<Signs>,
     found: usize,
+    /// The words that were left out, to know a head or foot again.
+    said: DefaultHasher,
 }
 
 impl Look<'_> {
@@ -117,6 +132,9 @@ impl Look<'_> {
         let mut gap = false;
         for mut item in take(content) {
             if hides(self, &item) {
+                if let InlineContent::Text(span) = &item {
+                    span.text.hash(&mut self.said);
+                }
                 self.found += usize::from(!gap);
                 gap = true;
                 continue;

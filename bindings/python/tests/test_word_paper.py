@@ -70,17 +70,20 @@ def test_letters_in_the_colour_of_their_ground_stay_out(tmp_path, body, notes):
     assert result.hidden_content == {"text": 1} and "SEEN" in records and "LEAK" not in records
 
 
-def test_white_letters_in_heads_and_feet_stay_out(tmp_path):
+def test_white_letters_in_heads_and_feet_stay_out_and_count_once(tmp_path):
     path = tmp_path / "a.docx"
     parts = {
         name: (kind, paragraph(run(f"SEEN {kind} ") + run("LEAK", WHITE)))
-        for name, kind in (("h1", "header"), ("f1", "footer"))
+        for name, kind in (("h1", "header"), ("f1", "footer"), ("h2", "header"))
     }
-    refs = (("header", "default", "h1"), ("footer", "default", "f1"))
-    docx(path, paragraph("Body") + sect(*refs, last=True), parts)
-    doc = doctwill.load(path)
-    assert doc.content.count("SEEN") == 2 and "LEAK" not in doc.content
-    assert doc.metadata["hidden_content"] == {"text": 2}
+    # Both sections show the same parts, and even pages have no head of their own.
+    refs = (("header", "default", "h1"), ("header", "even", "h2"), ("footer", "default", "f1"))
+    body = paragraph("Yard") + sect(*refs) + paragraph("Hall") + sect(*refs, last=True)
+    for even, times in ((False, 2), (True, 3)):
+        docx(path, body, parts, even=even)
+        doc = doctwill.load(path)
+        assert "SEEN header" in doc.content and "SEEN footer" in doc.content and "LEAK" not in doc.content
+        assert doc.metadata["hidden_content"] == {"text": times}
 
 
 DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
