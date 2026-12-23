@@ -2,14 +2,13 @@
 //! text. The paragraphs of the body are read before they are written: what each of them says, and
 //! how its styles let it look.
 use super::{
-    Element, NESTING, Script, Styles, attr, is_drawing, level_of, lists, object_formula, points,
-    script, tag, vanishes,
+    Element, Map, NESTING, Script, Styles, attr, is_drawing, level_of, lists, object_formula,
+    points, script, tag, vanishes,
 };
 use crate::looks::{self, Kind, Line, Run};
 use lists::Place;
 use memchr::memmem;
 use roxmltree::NodeId;
-use std::collections::HashMap;
 
 /// What a paragraph is, in place of what the file says.
 pub(super) enum Is<'a> {
@@ -106,13 +105,15 @@ impl Look {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 enum Family {
     Paragraph,
     Text,
 }
 
 impl Family {
+    const NAMES: [&str; 2] = ["paragraph", "text"];
+
     fn of(name: &str) -> Option<Self> {
         match name {
             "paragraph" => Some(Self::Paragraph),
@@ -122,69 +123,60 @@ impl Family {
     }
 }
 
-type Name<'a> = (Family, &'a str);
-
 /// What is known of a style with all its parents.
 #[derive(Clone, Copy, Default)]
 struct Known {
     look: Look,
-    /// It is the one for the title of the document.
+    /// One of them is shared by the document. The first of these is the one that the paragraph was
+    /// given.
+    shared: bool,
+    /// That one is for the title of the document.
     title: bool,
-    /// It is one for the title of a table or a picture.
+    /// One of them is for the title of a table or a picture.
     caption: bool,
 }
 
-#[derive(Default)]
-struct Looks<'a> {
-    /// The styles that were read, with their parents, and whether the document shares them.
-    own: HashMap<Name<'a>, (Option<&'a str>, Look, bool)>,
+/// The looks of the styles of paragraphs and of text, of each family by its own.
+struct Looks<'a, 's> {
+    styles: &'s Styles<'a>,
     /// The shared styles as they are written in a file that was not read as a whole.
-    written: HashMap<Name<'a>, &'a str>,
-    known: HashMap<Name<'a>, Known>,
+    written: [Map<&'a str, &'a str>; 2],
+    known: [Map<&'a str, Known>; 2],
     /// What holds where no style says anything.
     base: Look,
 }
 
-impl<'a> Looks<'a> {
-    /// The styles of the document, and the shared ones in another file.
-    fn new(root: Element<'a>, common: Option<&'a str>) -> Self {
-        let mut looks = Self::default();
-        for (group, shared) in [("styles", true), ("automatic-styles", false)] {
-            let groups = root.children().filter(|node| tag(*node) == group);
-            for node in groups.flat_map(|group| group.children()) {
-                let default = tag(node) == "default-style";
-                let Some(family) = attr(node, "family").and_then(Family::of) else {
-                    continue;
-                };
-                let mut look = Look::default();
-                let sets = node.children().filter(|set| says_looks(tag(*set)));
-                for key in sets.flat_map(|set| set.attributes()) {
-                    look.read(key.name(), key.value());
-                }
-                if let Some(name) = attr(node, "name") {
-                    let parent = attr(node, "parent-style-name");
-                    looks.own.insert((family, name), (parent, look, shared));
-                } else if default && family == Family::Paragraph {
-                    looks.base = look;
-                }
+impl<'a, 's> Looks<'a, 's> {
+    fn new(styles: &'s Styles<'a>, shared: Shared<'a>) -> Self {
+        let mut looks = Self {
+            styles,
+            written: Default::default(),
+            known: Default::default(),
+            base: Look::default(),
+        };
+        match shared {
+            Shared::Read(root) => {
+                let groups = root.children().filter(|group| tag(*group) == "styles");
+                let default = groups.flat_map(|group| group.children()).find(|style| {
+                    tag(*style) == "default-style" && attr(*style, "family") == Some("paragraph")
+                });
+                looks.base = default.map(look_of).unwrap_or_default();
             }
-        }
-        if let Some(common) = common {
-            looks.scan(common);
+            Shared::Written(common) => looks.scan(common),
         }
         looks
     }
 
     /// Find the shared styles in the text of their file.
     fn scan(&mut self, common: &'a str) {
-        let find = |text: &str, sign: &str| memmem::find(text.as_bytes(), sign.as_bytes());
+        let [group, style, ends] = [":styles>", "style ", "style>"].map(memmem::Finder::new);
         // The automatic styles beside them belong to the heads and feet of pages.
-        let Some(start) = find(common, ":styles>") else {
+        let Some(start) = group.find(common.as_bytes()) else {
             return;
         };
         let rest = &common[start + 1..];
-        let mut rest = &rest[..find(rest, ":styles>").unwrap_or(rest.len())];
-        while let Some(at) = find(rest, "style ") {
+        let mut rest = &rest[..group.find(rest.as_bytes()).unwrap_or(rest.len())];
+        while let Some(at) = style.find(rest.as_bytes()) {
             let Some(length) = memchr::memchr(b'>', &rest.as_bytes()[at..]) else {
                 break;
             };
@@ -194,7 +186,7 @@ impl<'a> Looks<'a> {
             let tag = &rest[at..end];
             let whole = match tag.ends_with('/') {
                 true => tag,
-                false => &rest[at..end + find(&rest[end..], "style>").unwrap_or(0)],
+                false => &rest[at..end + ends.find(&rest.as_bytes()[end..]).unwrap_or(0)],
             };
             rest = &rest[(at + whole.len()).max(end)..];
             let (mut family, mut own) = (None, None);
@@ -207,7 +199,7 @@ impl<'a> Looks<'a> {
             }
             match (name, family, own) {
                 (Some(""), Some(family), Some(own)) => {
-                    self.written.insert((family, own), whole);
+                    self.written[family as usize].insert(own, whole);
                 }
                 (Some("default-"), Some(Family::Paragraph), _) => self.base = written(whole).1,
                 _ => {}
@@ -215,35 +207,58 @@ impl<'a> Looks<'a> {
         }
     }
 
-    fn known(&mut self, name: Name<'a>) -> Known {
-        if let Some(known) = self.known.get(&name) {
+    /// The parent of a style, what it says itself, and whether the document shares it.
+    fn style(&self, family: Family, name: &'a str) -> Option<(Option<&'a str>, Look, bool)> {
+        if let Some(style) = self.styles.all.get(&(Family::NAMES[family as usize], name)) {
+            let group = style.node.parent();
+            let shared = group.is_some_and(|group| tag(group) == "styles");
+            return Some((style.parent, look_of(style.node), shared));
+        }
+        let (parent, look) = written(self.written[family as usize].get(name)?);
+        Some((parent, look, true))
+    }
+
+    fn known(&mut self, family: Family, name: &'a str) -> Known {
+        if let Some(known) = self.known[family as usize].get(name) {
             return *known;
         }
-        let mut known = Known::default();
-        let (mut next, mut named) = (Some(name.1), false);
-        // A chain of parents can be a circle in a damaged file.
-        for _ in 0..32 {
-            let Some(own) = next else { break };
-            let style = (name.0, own);
-            // Many styles can have one parent, so its text is read once.
-            if let Some(text) = self.written.remove(&style) {
-                let (parent, look) = written(text);
-                self.own.entry(style).or_insert((parent, look, true));
+        // Each style is read once. A chain of parents can be a circle in a damaged file.
+        let (mut chain, mut next, mut known) = (Vec::new(), Some(name), Known::default());
+        while let Some(own) = next.filter(|_| chain.len() < 32) {
+            if let Some(found) = self.known[family as usize].get(own) {
+                known = *found;
+                break;
             }
-            let Some(&(parent, look, shared)) = self.own.get(&style) else {
+            let Some(style) = self.style(family, own) else {
                 break;
             };
-            known.look = known.look.or(look);
-            // The first shared style is the one that the paragraph was given.
-            if shared && !std::mem::replace(&mut named, true) {
-                known.title = own.eq_ignore_ascii_case("title");
-            }
-            known.caption |= own.eq_ignore_ascii_case("caption");
-            next = parent;
+            next = style.0;
+            chain.push((own, style));
         }
-        self.known.insert(name, known);
+        for (own, (_, look, shared)) in chain.into_iter().rev() {
+            known = Known {
+                look: look.or(known.look),
+                shared: shared || known.shared,
+                title: match shared {
+                    true => own.eq_ignore_ascii_case("title"),
+                    false => known.title,
+                },
+                caption: known.caption || own.eq_ignore_ascii_case("caption"),
+            };
+            self.known[family as usize].insert(own, known);
+        }
         known
     }
+}
+
+/// What a style says itself.
+fn look_of(style: Element<'_>) -> Look {
+    let mut look = Look::default();
+    let sets = style.children().filter(|set| says_looks(tag(*set)));
+    for key in sets.flat_map(|set| set.attributes()) {
+        look.read(key.name(), key.value());
+    }
+    look
 }
 
 fn says_looks(tag: &str) -> bool {
@@ -293,7 +308,7 @@ struct Paragraph {
 
 struct Reader<'a, 's> {
     styles: &'s Styles<'a>,
-    looks: Looks<'a>,
+    looks: Looks<'a, 's>,
     lines: Vec<Line<'a>>,
     /// The paragraph of each line, and whether it has the style for the title of the document.
     nodes: Vec<Option<(Element<'a>, bool)>>,
@@ -301,17 +316,21 @@ struct Reader<'a, 's> {
     index: bool,
 }
 
-/// What the paragraphs of a document are that are not what the file says. `common` is the file with
-/// the shared styles, if that is another one.
+/// The shared styles of a document, in a file that was read or only as they are written there.
+pub(super) enum Shared<'a> {
+    Read(Element<'a>),
+    Written(&'a str),
+}
+
+/// What the paragraphs of a document are that are not what the file says.
 pub(super) fn find<'a>(
     body: Element<'a>,
     styles: &Styles<'a>,
-    root: Element<'a>,
-    common: Option<&'a str>,
-) -> HashMap<NodeId, Is<'a>> {
+    shared: Shared<'a>,
+) -> Map<NodeId, Is<'a>> {
     let mut reader = Reader {
         styles,
-        looks: Looks::new(root, common),
+        looks: Looks::new(styles, shared),
         lines: Vec::new(),
         nodes: Vec::new(),
         index: false,
@@ -328,7 +347,7 @@ pub(super) fn find<'a>(
     let mut texts = looks::texts(&lines);
     texts.extend(looks::forms(lines.len(), titled));
     let titles = nodes.iter().flatten().filter(|(_, title)| *title);
-    let mut known: HashMap<_, _> = titles
+    let mut known: Map<_, _> = titles
         .map(|(node, _)| (node.id(), Is::Heading(1, Vec::new())))
         .collect();
     for line in texts {
@@ -421,7 +440,7 @@ impl<'a> Reader<'a, '_> {
         }
         let label = self.styles.label(node, place);
         let style = attr(node, "style-name");
-        let known = style.map(|name| self.looks.known((Family::Paragraph, name)));
+        let known = style.map(|name| self.looks.known(Family::Paragraph, name));
         let known = known.unwrap_or_default();
         let look = known.look.or(self.looks.base);
         let mut line = Line::new(match (tag(node), place) {
@@ -498,7 +517,7 @@ impl<'a> Reader<'a, '_> {
                 "span" if self.styles.hides("text", child) => {}
                 "span" => {
                     let style = attr(child, "style-name");
-                    let own = style.map(|name| self.looks.known((Family::Text, name)).look);
+                    let own = style.map(|name| self.looks.known(Family::Text, name).look);
                     let look = own.unwrap_or_default().or(look);
                     self.inline(child, look, link, line, read, depth + 1);
                 }
