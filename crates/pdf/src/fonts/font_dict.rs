@@ -2223,6 +2223,10 @@ impl FontInfo {
             flags,
             ascent,
             descent,
+            known_ink: Arc::new(super::ink::KnownInk::new(
+                (embedded_font_data.as_ref())
+                    .is_some_and(|program| doc.is_damaged_program(program)),
+            )),
             embedded_font_data,
             truetype_cmap: truetype_cmap_lock,
             program_weight,
@@ -2251,7 +2255,6 @@ impl FontInfo {
             glyphs_memo: std::sync::OnceLock::new(),
             std14_memo: std::sync::OnceLock::new(),
             blank_memo: std::sync::OnceLock::new(),
-            known_ink: Default::default(),
             letter_scale_memo: std::sync::OnceLock::new(),
             letter_codes_memo: std::sync::OnceLock::new(),
             diff_glyph_names,
