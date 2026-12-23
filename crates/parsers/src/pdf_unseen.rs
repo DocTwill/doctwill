@@ -241,3 +241,42 @@ impl<'a> Copies<'a> {
         Some(Object::Array(notes))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pdf_update::sample;
+
+    #[test]
+    fn what_pages_have_in_common_is_written_once() {
+        let page = |more: &str| {
+            let gray = "0.5 g ".repeat(2000);
+            let text = |text: &str| format!("BT /F 9 Tf 20 300 Td ({text}) Tj ET ");
+            let content = gray + &text("shown") + "1 g " + &text("hidden") + "0 g " + more;
+            ("/Resources 5 0 R".to_owned(), content)
+        };
+        let form = page("").1;
+        let objects = [
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_owned(),
+            sample::stream("/Subtype/Form/BBox[0 0 600 800]/Resources 5 0 R", &form),
+            "<</Font<</F 3 0 R>>/XObject<</X 4 0 R>>>>".to_owned(),
+        ];
+        let written = |pages: usize| {
+            let pdf = sample::pages(&vec![page("1 0 0 1 0 -50 cm /X Do"); pages], &objects);
+            let before = pdf.source_bytes.len();
+            let (copy, unseen) = shown(pdf, pages, true);
+            assert_eq!((unseen.withheld, unseen.closed.len()), (2 * pages, 0));
+            for page in 0..pages {
+                let spans = copy.extract_spans(page).unwrap();
+                let texts: Vec<_> = spans.iter().map(|span| &span.text[..]).collect();
+                assert_eq!(texts, ["shown", "shown"], "{page}");
+            }
+            copy.source_bytes.len() - before
+        };
+        // The content of the page and that of the form, and a few entries for
+        // each page.
+        let one = written(1);
+        assert!(one > 24_000, "{one}");
+        assert!(written(30) < one + 30 * 300);
+    }
+}

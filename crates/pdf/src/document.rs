@@ -21197,6 +21197,46 @@ pub(crate) mod tree_tests {
         Arc::clone(fonts.values().next().unwrap())
     }
 
+    /// Modified by DocTwill: a file can have a hundred thousand pages below one
+    /// node.
+    #[test]
+    fn a_node_hands_down_nothing_long() {
+        let many = |text: &str| text.repeat(1000);
+        let boxes = format!("/MediaBox[0 0 6 0 R 800 {}]/CropBox[[{0}]0 9]", many("1 "));
+        let list = format!("/Resources<</Font<<{}>>>>", many("/F 7 0 R"));
+        let doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!(
+                "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/Rotate({}){boxes}{list}>>",
+                many("9")
+            ),
+            "<</Type/Page/Parent 2 0 R>>".to_owned(),
+            "<</Type/Page/Parent 2 0 R/Rotate 90>>".to_owned(),
+            "<</Type/Page/Parent 2 0 R>>".to_owned(),
+            "600".to_owned(),
+        ]);
+        let check = |doc: &PdfDocument| {
+            let pages = [0, 1, 2].map(|page| doc.page(page).unwrap());
+            let entry = |page: usize, key| pages[page].as_dict().unwrap()[key].clone();
+            for page in 0..3 {
+                assert_eq!(entry(page, "MediaBox").as_array().unwrap().len(), 4);
+                let sides = [Object::Null, Object::Integer(0), Object::Integer(9)];
+                assert_eq!(entry(page, "CropBox").as_array().unwrap()[..], sides);
+                assert_eq!(
+                    doc.get_page_media_box(page).unwrap(),
+                    (0.0, 0.0, 600.0, 800.0)
+                );
+                assert_eq!(doc.get_page_rotation(page).unwrap(), [0, 90, 0][page]);
+            }
+            let list = |page| entry(page, "Resources").entries().unwrap().address();
+            assert_eq!([list(0), list(1)], [list(2); 2]);
+        };
+        // One page after the other, and all at once
+        check(&doc);
+        doc.populate_page_cache().unwrap();
+        check(&doc);
+    }
+
     /// Modified by DocTwill: a page still uses a font while others are read,
     /// more than the caches hold. Then somebody asks for an equal one.
     #[test]

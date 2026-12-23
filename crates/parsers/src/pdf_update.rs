@@ -396,6 +396,10 @@ pub(super) mod sample {
         out
     }
 
+    pub fn open(objects: &[String]) -> PdfDocument {
+        PdfDocument::from_bytes(plain(objects)).unwrap()
+    }
+
     /// A file whose pages have these entries and contents. The objects follow
     /// with the number 3.
     pub fn pages(pages: &[(String, String)], objects: &[String]) -> PdfDocument {
@@ -539,5 +543,75 @@ mod tests {
         update.replace(ObjectRef::new(3, 0), &entries);
         let third = update.open_fonts(3).unwrap();
         assert_eq!(read(&third), shown(["one", "new", "three"], "Courier-Bold"));
+    }
+
+    /// Two pages with the forms of an object, and two with those of the node
+    /// above them.
+    fn sharing() -> PdfDocument {
+        let list = |first: &str| {
+            let names = (0..100).map(|i| format!("/{first}{i} 7 0 R"));
+            format!("<</XObject<<{}>>>>", names.collect::<String>())
+        };
+        let page = |more: &str| format!("<</Type/Page/Parent 2 0 R{more}>>");
+        let node = format!("/MediaBox[0 0 600 800]/Resources{}", list("Of"));
+        sample::open(&[
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!("<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R 6 0 R]/Count 4{node}>>"),
+            page("/Resources 8 0 R"),
+            page(""),
+            page("/Resources 8 0 R"),
+            page(""),
+            sample::stream("/Subtype/Form/BBox[0 0 9 9]", "0 0 9 9 re f"),
+            list("In"),
+        ])
+    }
+
+    fn entries(pdf: &PdfDocument, page: usize) -> Dict {
+        pdf.get_page(page).unwrap().entries().unwrap().clone()
+    }
+
+    #[test]
+    fn a_list_that_pages_share_is_written_once() {
+        let pdf = sharing();
+        let form = ObjectRef::new(7, 0);
+        let mut update = Update::new(&pdf).unwrap();
+        for index in 0..4 {
+            let mut page = entries(&pdf, index);
+            update.set_apart(&mut page);
+            let new = vec![(format!("New{index}"), form)];
+            update.let_draw(&mut page, new).unwrap();
+            update.replace(
+                ObjectRef::new(3 + index as u32, 0),
+                &Object::Dictionary(page),
+            );
+        }
+        let copy = update.open_pages(4).unwrap();
+        let added = &copy.source_bytes[pdf.source_bytes.len()..];
+        let count = |name: &[u8]| memchr::memmem::find_iter(added, name).count();
+        assert_eq!([count(b"/In99 "), count(b"/Of99 ")], [1, 1]);
+        for index in 0..4 {
+            let resources = copy.get_page_resources(index).unwrap();
+            let list = resources.as_dict().unwrap()["XObject"].as_dict().unwrap();
+            let new = [0, 1, 2, 3].map(|name| list.contains_key(&format!("New{name}")));
+            let own = index % 2 == 0;
+            assert_eq!(new, [own, !own, own, !own], "{index}");
+            assert_eq!((list.len(), list.contains_key("In99")), (102, own));
+        }
+    }
+
+    #[test]
+    fn no_object_is_written_in_two_ways() {
+        let pdf = sharing();
+        let list = ObjectRef::new(8, 0);
+        let new = || vec![("New".to_owned(), ObjectRef::new(7, 0))];
+        let mut page = entries(&pdf, 0);
+        let mut update = Update::new(&pdf).unwrap();
+        update.replace(list, &Object::Null);
+        assert_eq!(update.let_draw(&mut page, new()), None);
+        assert!(update.open_pages(4).is_some());
+        let mut update = Update::new(&pdf).unwrap();
+        assert_eq!(update.let_draw(&mut page, new()), Some(()));
+        update.replace(list, &Object::Null);
+        assert!(update.open_pages(4).is_none());
     }
 }
