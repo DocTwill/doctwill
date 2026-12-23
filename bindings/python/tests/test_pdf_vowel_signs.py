@@ -163,3 +163,15 @@ def test_a_wider_move_behind_a_sign_is_a_blank(tmp_path, spacing, move):
     codes = b"".join(face.code(c, 0 if c == "ु" else 0.5) for c in "मगु")
     shown = b"%g Tc [<%s> %d <%s>] TJ" % (spacing, codes, move, codes)
     assert read(tmp_path, face, shown) == "मगु मगु"
+
+
+@pytest.mark.parametrize("digit", ["1", "۲"])
+def test_a_sign_over_a_number_in_a_right_to_left_line(tmp_path, digit):
+    """The sign that ends a verse is drawn over its number when the brackets are painted. They keep facing the number."""
+    face = Face()
+    number, sign, word = (
+        b"".join(face.code(c, 0 if c == "\u06da" else 0.5) for c in text)
+        for text in (f"({digit})", "\u06da", " " + "שלום"[::-1])
+    )
+    shown = b"[<%s> 750 <%s> -750 <%s>] TJ" % (number, sign, word)
+    assert read(tmp_path, face, shown) == f"שלום ({digit})\u06da"

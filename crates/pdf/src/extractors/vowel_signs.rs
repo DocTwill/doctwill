@@ -211,7 +211,9 @@ pub(super) fn back_to_letter(
     let (mut signs, mut all) = (0, 0);
     for (code, bytes) in TextCharIter::new(string, Some(font)) {
         let text = font.glyph_text(u32::from(code), bytes);
-        let sign = text.is_some_and(|text| text.chars().all(is_combining_mark))
+        // In a line that is read from the right the letter of a sign is painted behind it.
+        let mark = |c: char| of_these(c) && is_combining_mark(c);
+        let sign = text.is_some_and(|text| text.chars().all(mark))
             && font.width_for_code(code, bytes) < 1000. * NARROW;
         signs = if sign { signs + 1 } else { 0 };
         all += 1;
