@@ -930,7 +930,8 @@ fn tex_text_slots(
     // TeX spaces by displacement. Reject running ordinals and require
     // the text alphabet and both punctuation slots that distinguish a
     // prose font from the extension, symbol and math italic encodings.
-    if slots[32] || !b"aeinorst,.".iter().all(|&c| slots[usize::from(c)]) {
+    let has = |c: &u8| slots[usize::from(*c)];
+    if slots[32] || !b"aeinorst".iter().all(has) {
         return None;
     }
     let advances = slots
@@ -948,6 +949,11 @@ fn tex_text_slots(
     let mut text = HashMap::new();
     if slots[128..].contains(&true) || (slots[11] && slots[12] && slots[13]) {
         super::tex::extend(doc, dict, &slots, &mut text);
+    }
+    // Modified by DocTwill: so does a letter with an accent, told by its width. The name in
+    // the foot of a slide has no full stop.
+    if !b",.".iter().all(has) && !text.keys().any(|slot| *slot > 127) {
+        return None;
     }
     // Two-letter names can also be ordinary glyph names. They only
     // establish text slots in combination with the OT1 advances.
