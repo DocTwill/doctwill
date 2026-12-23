@@ -2476,6 +2476,7 @@ impl Furniture {
                 || !piece(r) && lines(next) && most(r, true)
                 || piece(r)
                     && everywhere(r)
+                    && r.face() != next.face()
                     && !paragraph(r)
                     && text(next)
                     && !margins.labels(next, page)
