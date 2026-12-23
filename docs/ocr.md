@@ -136,7 +136,7 @@ Whatever the provider, the answer becomes Markdown blocks of the same block buil
 
 Fixed rules remove differences that only providers make: a code fence around the whole answer, full-width digits and letters (`１，５３０．００` becomes `1,530.00`), spaces that are not plain spaces, marks that belong to no spelling (zero-width space, word joiner, byte-order mark, soft hyphen), and spaces inside dates (`113 年 10 月 30 日` becomes `113年10月30日`, `2026 / 10 / 30` becomes `2026/10/30`). A word is never replaced by a guess, and the zero-width joiner and non-joiner stay: they are part of the spelling of Persian, Arabic, the Indic scripts and emoji.
 
-Each block read from a picture has `reading`: the index of its entry in `readings`. Each reading names the place (`source`), the object (`page`, `file` or `picture`), the provider and the model that answered, the confidence where the provider gives one (0 to 1), the size and digest of the standard picture and the pieces sent (`sent`), and its `status`:
+Each block read from a picture has `reading`: the index of its entry in `readings`. `ingest()` gives the same list as `IngestedDocument.readings`, the index as `reading` in the evidence of a passage, and `ocr` and `token_usage` in `IngestedDocument.metadata`. Each reading names the place (`source`), the object (`page`, `file` or `picture`), the provider and the model that answered, the confidence where the provider gives one (0 to 1), the size and digest of the standard picture and the pieces sent (`sent`), and its `status`:
 
 | Status | Meaning |
 |---|---|
