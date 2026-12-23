@@ -923,6 +923,9 @@ pub struct PdfDocument {
     /// cache because the sweep is only triggered on free-entry misses that
     /// also failed the file-body scan — the common path never needs it.
     objstm_recovery_done: Mutex<bool>,
+    /// Modified by DocTwill: the object stream of each object, once an object was looked for that a table
+    /// built again from the file does not list.
+    packed_objects: Mutex<Option<Arc<HashMap<u32, u32>>>>,
     /// Cache of XObject refs known to NOT be Form XObjects (i.e., Image or unknown).
     /// Used by text extraction to skip expensive full-object loads for images.
     image_xobject_cache: Mutex<HashSet<ObjectRef>>,
@@ -1055,6 +1058,10 @@ fn object_number(line: &[u8]) -> Option<u32> {
     }
     std::str::from_utf8(number).ok()?.parse().ok()
 }
+
+/// Modified by DocTwill: the most memory that all object streams of a file may take one after the
+/// other, when its table of objects has to be built again.
+const MAX_PACKED_BYTES: usize = 1 << 30;
 
 /// Scan raw file bytes for candidate ObjStm positions.
 ///
@@ -1715,6 +1722,7 @@ impl PdfDocument {
             page_cache_populated: AtomicBool::new(false),
             scanned_object_offsets: Mutex::new(prepopulated_scan),
             objstm_recovery_done: Mutex::new(false),
+            packed_objects: Mutex::new(None),
             image_xobject_cache: Mutex::new(HashSet::new()),
             rendered_images: Mutex::default(),
             xobject_text_free_cache: Mutex::new(HashSet::new()),
@@ -2635,6 +2643,14 @@ impl PdfDocument {
                         return self.load_uncompressed_object(obj_ref, offset);
                     }
                     Err(_) => {
+                        // Modified by DocTwill: a table that was built again from the file
+                        // lists only what stands there between `obj` and `endobj`.
+                        if self.xref_reconstructed {
+                            let _resolving = Resolving::enter(obj_ref);
+                            if let Some(stream) = self.object_stream_of(obj_ref.id) {
+                                return self.load_compressed_object(obj_ref, stream, 0);
+                            }
+                        }
                         // PDF Spec §7.3.10: missing object reference "shall be treated as null"
                         log::warn!("Object {} gen {} not found (xref + file scan failed), treating as Null per §7.3.10", obj_ref.id, obj_ref.gen);
                         self.object_cache
@@ -3305,8 +3321,6 @@ impl PdfDocument {
         stream_obj_num: u32,
         _index_in_stream: u16,
     ) -> Result<Arc<Object>> {
-        use crate::objstm::unpack;
-
         log::debug!(
             "[load_compressed_debug] Loading obj {} from stream {}",
             obj_ref.id,
@@ -3338,8 +3352,7 @@ impl PdfDocument {
         }
 
         // Load the object stream
-        let stream_ref = ObjectRef::new(stream_obj_num, 0);
-        let stream_obj = self.load_uncompressed_object(stream_ref, {
+        let unpacked = self.unpack_stream(stream_obj_num, {
             // Look up the stream's offset in the xref table
             let stream_entry = match self.xref.get(stream_obj_num) {
                 Some(entry) => entry,
@@ -3366,38 +3379,6 @@ impl PdfDocument {
 
             stream_entry.offset
         })?;
-
-        // Parse all objects from the stream.
-        //
-        // Per ISO 32000-2:2020 Section 7.6.3, object streams (/Type /ObjStm)
-        // cross-reference streams (/Type /XRef) shall NOT be individually encrypted.
-        // The stream data is only compressed, not encrypted. Many PDF producers
-        // (including many real-world producers) follow this rule even under
-        // PDF 1.x, so attempting AES decryption on the raw stream bytes fails
-        // because the data length is not a multiple of the AES block size (16).
-        //
-        // We therefore always parse object streams WITHOUT decryption. If a
-        // future PDF is encountered where the producer DID encrypt the ObjStm
-        // (non-standard), the unencrypted parse will fail and we fall back to
-        // trying with decryption.
-        let handler_ref = self.encryption_handler.lock_or_recover();
-        let unpacked = if handler_ref.is_some() {
-            // First try without decryption (spec-compliant path)
-            match unpack(&stream_obj, None, 0, 0) {
-                Ok(unpacked) => unpacked,
-                Err(_no_decrypt_err) => {
-                    // Fallback: try with decryption for non-standard producers
-                    let handler = handler_ref.as_ref().unwrap();
-                    let decrypt_fn = |data: &[u8]| -> Result<Vec<u8>> {
-                        handler.decrypt_stream(data, stream_obj_num, 0)
-                    };
-                    unpack(&stream_obj, Some(&decrypt_fn), stream_obj_num, 0)?
-                }
-            }
-        } else {
-            unpack(&stream_obj, None, 0, 0)?
-        };
-        drop(handler_ref);
 
         // Modified by DocTwill: objects of this stream have left the cache.
         // In a large document that happens again and again. Parse one object
@@ -3430,8 +3411,9 @@ impl PdfDocument {
                 entry.entry_type == crate::xref::XRefEntryType::Compressed
                     && entry.offset == stream_obj_num as u64
             } else {
-                // Object not in xref at all -- safe to cache as it's only in this stream
-                true
+                // Object not in xref at all -- safe to cache as it's only in this stream.
+                // Modified by DocTwill: a table built again from the file lists none.
+                !self.xref_reconstructed
             };
             if should_cache {
                 self.object_cache
@@ -3455,6 +3437,80 @@ impl PdfDocument {
             );
             Arc::new(Object::Null)
         }))
+    }
+
+    /// The object stream with this number that begins at this place.
+    fn unpack_stream(&self, stream_obj_num: u32, offset: u64) -> Result<crate::objstm::Unpacked> {
+        use crate::objstm::unpack;
+
+        let stream_ref = ObjectRef::new(stream_obj_num, 0);
+        let stream_obj = self.load_uncompressed_object(stream_ref, offset)?;
+
+        // Parse all objects from the stream.
+        //
+        // Per ISO 32000-2:2020 Section 7.6.3, object streams (/Type /ObjStm)
+        // cross-reference streams (/Type /XRef) shall NOT be individually encrypted.
+        // The stream data is only compressed, not encrypted. Many PDF producers
+        // (including many real-world producers) follow this rule even under
+        // PDF 1.x, so attempting AES decryption on the raw stream bytes fails
+        // because the data length is not a multiple of the AES block size (16).
+        //
+        // We therefore always parse object streams WITHOUT decryption. If a
+        // future PDF is encountered where the producer DID encrypt the ObjStm
+        // (non-standard), the unencrypted parse will fail and we fall back to
+        // trying with decryption.
+        let handler_ref = self.encryption_handler.lock_or_recover();
+        match (unpack(&stream_obj, None, 0, 0), handler_ref.as_ref()) {
+            // Fallback: try with decryption for non-standard producers
+            (Err(_no_decrypt_err), Some(handler)) => {
+                let decrypt_fn = |data: &[u8]| -> Result<Vec<u8>> {
+                    handler.decrypt_stream(data, stream_obj_num, 0)
+                };
+                unpack(&stream_obj, Some(&decrypt_fn), stream_obj_num, 0)
+            }
+            // The spec-compliant path
+            (unpacked, _) => unpacked,
+        }
+    }
+
+    /// Added by DocTwill: the number of the object stream that has an object.
+    fn object_stream_of(&self, number: u32) -> Option<u32> {
+        let known = || self.packed_objects.lock_or_recover().clone();
+        if known().is_none() {
+            // What the search itself needs, such as the length of a stream, is in none of them.
+            *self.packed_objects.lock_or_recover() = Some(Arc::default());
+            let all = Arc::new(self.find_packed_objects());
+            *self.packed_objects.lock_or_recover() = Some(all);
+        }
+        known()?.get(&number).copied()
+    }
+
+    /// Added by DocTwill: the objects in all object streams, and the stream of each. Of several copies
+    /// the last one in the file is the newest.
+    fn find_packed_objects(&self) -> HashMap<u32, u32> {
+        if let Err(e) = self.ensure_encryption_initialized() {
+            log::debug!("Encryption init skipped for the object streams ({})", e);
+        }
+        let mut objects = HashMap::new();
+        let mut room = MAX_PACKED_BYTES;
+        for (stream, offset) in find_objstm_candidates(&self.source_bytes) {
+            let listed = |entry: &crate::xref::XRefEntry| entry.offset == offset;
+            if !self.xref.get(stream).is_some_and(listed) {
+                continue;
+            }
+            let Ok(unpacked) = self.unpack_stream(stream, offset) else {
+                continue;
+            };
+            let Some(left) = room.checked_sub(unpacked.bytes()) else {
+                break;
+            };
+            room = left;
+            objects.extend(unpacked.numbers().map(|number| (number, stream)));
+            let mut cache = self.object_cache.lock_or_recover();
+            cache.unpacked.insert(stream);
+            cache.keep_packed(stream, &Arc::new(unpacked));
+        }
+        objects
     }
 
     /// Modified by DocTwill: parse one object of a stream that the xref table
@@ -18946,7 +19002,9 @@ impl PdfDocument {
                             extractor.add_font_shared((*name).clone(), cached);
                             continue;
                         }
-                        let font = self.load_object(font_ref)?;
+                        // Modified by DocTwill: a font that cannot be read is
+                        // none, as one that is not there. The others are read.
+                        let font = self.load_object(font_ref).unwrap_or(Object::Null);
 
                         // Compute identity hash. For Type0 fonts this also
                         // resolves the descendant CIDFont and folds its
