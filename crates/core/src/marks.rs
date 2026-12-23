@@ -1230,6 +1230,11 @@ fn last(text: &str) -> Option<(&str, &str)> {
     }
 }
 
+/// The mark of the writer that a text begins with
+pub fn leading(text: &str) -> Option<&str> {
+    first(text).map(|(mark, _)| mark)
+}
+
 /// The mark that a text begins with, and what stands behind it.
 fn first(text: &str) -> Option<(&str, &str)> {
     let [0xef, 0xb7, sign @ 0x92..=0x97, ..] = text.as_bytes() else {

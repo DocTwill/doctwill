@@ -1822,6 +1822,7 @@ pub(super) fn parse(
         margin: None,
         cut_hrefs,
         above: None,
+        alone: None,
         later: Vec::new(),
         note: None,
         known: Map::default(),
@@ -2067,6 +2068,8 @@ struct Reader<'a, 's, 'v, 'p> {
     cut_hrefs: HashSet<String>,
     /// The last entry of a list
     above: Option<Above>,
+    /// The last list that was asked, and whether its only entry stands alone
+    alone: Option<(NodeId, bool)>,
     /// Notes and comments of the entries of a list. They come after it, so that it stays whole.
     later: Vec<Element<'a>>,
     /// The label of a note whose first paragraph comes next
@@ -2522,7 +2525,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 let source = self.source(out);
                 out.prose(&text, Kind::Text, source, None)?;
             }
-            Some(place) if level.is_none() => self.entry(out, place, label.as_deref(), text)?,
+            Some(place) if level.is_none() => {
+                self.entry(out, node, place, label.as_deref(), text)?;
+            }
             _ => {
                 let source = self.source(out);
                 let body = self.margin.is_none();
@@ -2568,6 +2573,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
         out: &mut Builder,
         place: Place<'a>,
         label: Option<&str>,
+        node: Element<'a>,
         text: &str,
     ) -> Result<()> {
         let source = self.source(out);
@@ -2588,7 +2594,16 @@ impl<'a> Reader<'a, '_, '_, '_> {
         }
         let start = out.start_block()?;
         const INDENT: &str = "    ";
-        let lead = label.map_or(INDENT.to_owned(), |label| format!("{label} "));
+        let lead = match label {
+            // Viewers know no other label than a number, and let such lines run together.
+            Some(label)
+                if label != "-" && !crate::office::is_marker(label) && !self.is_alone(node) =>
+            {
+                format!("- {label} ")
+            }
+            Some(label) => format!("{label} "),
+            None => INDENT.to_owned(),
+        };
         let mut entry = marks::own(&(INDENT.repeat(depth) + &lead));
         for (i, line) in text.split('\n').enumerate() {
             if i > 0 {
@@ -2613,6 +2628,21 @@ impl<'a> Reader<'a, '_, '_, '_> {
             return Ok(());
         }
         let (mut lines, mut aside) = (Vec::new(), Vec::new());
+    /// Whether an entry stands alone, like the number of an article, as in Word files.
+    fn is_alone(&mut self, node: Element<'a>) -> bool {
+        let Some(list) = lists::outermost(node) else {
+            return true;
+        };
+        match self.alone {
+            Some((id, alone)) if id == list.id() => alone,
+            _ => {
+                let alone = lists::is_alone(list);
+                self.alone = Some((list.id(), alone));
+                alone
+            }
+        }
+    }
+
         for child in node.children().filter(|n| n.is_element()) {
             self.styles
                 .lines(child, &mut lines, &mut aside, depth + 1, false)?;
