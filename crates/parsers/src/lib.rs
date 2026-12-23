@@ -18,6 +18,7 @@ mod frames;
 mod item_numbers;
 mod legacy_cad;
 mod long_sheets;
+mod mac_pages;
 mod odf;
 mod ods;
 mod office;

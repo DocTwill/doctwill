@@ -1,5 +1,6 @@
 //! Characters and runs of RTF text: code pages, symbol fonts, field
 //! instructions and the marks of a run.
+use crate::mac_pages;
 use doctwill_core::{
     emphasis::{self, Part},
     marks,
@@ -86,7 +87,16 @@ pub(super) fn sign(font: Signs, byte: u8) -> char {
 pub(super) fn charset(value: i32) -> Option<u16> {
     Some(match value {
         0 => 1252,
+        // The Macintosh numbers its own sets.
         77 => 10000,
+        78 => 10001,
+        79 => 10003,
+        80 => 10008,
+        81 => 10002,
+        85 => 10006,
+        86 => 10081,
+        88 => 10029,
+        89 => 10007,
         128 => 932,
         129 => 949,
         130 => 1361,
@@ -114,6 +124,10 @@ pub(super) fn decode(page: u16, raw: &[u8]) -> (String, Option<String>) {
         let (text, bad) = encoding.decode_without_bom_handling(raw);
         let problem = bad.then(|| format!("Some bytes are not valid in code page {page}"));
         return (text.into_owned(), problem);
+    }
+    if let Some((text, bad)) = mac_pages::decode(page, raw) {
+        let problem = bad.then(|| format!("Some bytes are not valid in code page {page}"));
+        return (text, problem);
     }
     if let Some(table) = oem_cp::code_table::DECODING_TABLE_CP_MAP.get(&page) {
         return (table.decode_string_lossy(raw), None);
