@@ -220,6 +220,12 @@ file of these benchmarks.
 - **Only what is new is asked.** In Microsoft's benchmark a request with the same words as one of the first run keeps
   its answer, and the same answer to the same question keeps its verdicts. Before the first new request, 40 requests of
   the first run, drawn by lot, are sent again. The page says how many of their answers are the same to the letter.
+- **Asked ahead.** In the night before the release the model answers DocTwill's requests with the texts of two earlier
+  builds, so that less is left to ask after the release. These two builds read the Office files, and no PDF. Nobody
+  looks at these answers or at their verdicts, and no score is made of them. Such an answer counts only if the wheel
+  of the release gives the same request to the letter. Every other request is asked anew. The page says how many
+  answers came about this way. (Added on 23 December 2026, 17:34 Taipei time, before any build of 0.4.0 had read one
+  of the files.)
 - **The judge is checked again.** After the run 50 verdicts are drawn by lot from DocTwill's new answers and 50 from the
   answers of the other readers, none of them among the 150 of the first run. They are mixed and read as in the first
   run, without the reader's name and without the verdict. If the judge differs in more than 5 of 100, the page says so
