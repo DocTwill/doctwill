@@ -1,5 +1,7 @@
 """Passages of worksheets with merged cells: each value stands below all of its names and beside its labels."""
 
+import re
+
 import doctwill
 import pytest
 
@@ -211,6 +213,35 @@ def test_a_block_without_names_repeats_only_headings_and_keeps_places_below_them
     path = book(tmp_path / "c.xlsx", wide, ["A31:O31", "P31:AD31"])
     text = "\n".join(line for _, *lines in blocks(path) for line in lines)
     assert "Quay | Hall\nRopes | 31 | Buoys | 41\nNets | 42" in text
+
+
+@pytest.mark.parametrize("long", [False, True])
+def test_each_unit_says_the_texts_that_reach_down_to_its_first_row(tmp_path, long):
+    """Its labels, also where long names of the columns leave the titles no room, and what stands behind them."""
+    names = ["Shore", "Yard", "Buoy", "Weight", "Keeper of the yard", "Price"]
+    if long:
+        names = [f"{name}, as the harbour office wrote it down in the book of the year before the flood" for name in names]
+        names += [f"Reading number {n} of the gauge at the old bridge below the weir" for n in range(12)]
+    shores, yards = ["North shore", "South shore"], ["Rope yard", "Weigh yard", "Lantern yard"]
+    rows, merges = [names], []
+    for n in range(360):
+        shore, yard = shores[n // 180], yards[n // 60 % 3]
+        keeper = f"{shore[:5]} {yard.split()[0]} keeper {n // 60}"
+        rows.append([shore, yard, f"Buoy {n}", n + 0.5, keeper, n + 0.25] + [n + k for k in range(12)] * long)
+        if n % 180 == 0:
+            merges.append(f"A{n + 2}:A{n + 181}")
+        if n % 60 == 0:
+            merges += [f"B{n + 2}:B{n + 61}", f"E{n + 2}:E{n + 61}"]
+    (item,) = doctwill.ingest(book(tmp_path / "a.xlsx", rows, merges, heads=1))
+    seen = set()
+    for packet in item.chunks:
+        for unit in packet.units:
+            found = [int(n) for n in re.findall(r"Buoy (\d+)\b", unit["text"])]
+            for n in found[:1]:
+                for text in (rows[n + 1][0], rows[n + 1][1], rows[n + 1][4]):
+                    assert text in unit["text"].partition(f"Buoy {n + 1}")[0], unit["text"][:300]
+            seen.update(found)
+    assert seen == set(range(360))
 
 
 def test_labels_that_reach_down_fill_the_places_of_a_block_without_names(tmp_path):
