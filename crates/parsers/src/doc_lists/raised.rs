@@ -98,11 +98,13 @@ impl Raised {
                 }
                 let look = runs.get(run).filter(|(run, _)| run.start <= at);
                 let kind = parts.peek().map(|(kind, _)| *kind);
-                // As the shared reader takes them. It cuts foot and endnotes at their references.
+                // As the shared reader takes them. It cuts foot and endnotes at their references, and
+                // comments where each begins.
                 match unit? {
                     2 if matches!(kind, Some(Part::Footnote | Part::Endnote)) => {
                         lines.add(&mut line, stand);
                     }
+                    5 if kind == Some(Part::Comment) => lines.add(&mut line, stand),
                     11 | 12 => lines.add(&mut line, stand),
                     13 => {
                         lines.add(&mut line, stand);
