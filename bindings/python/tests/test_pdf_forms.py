@@ -1010,7 +1010,7 @@ def test_a_colon_leads_to_its_box(tmp_path):
     stood on a line of its own."""
     draw = word(72, 700, "First survey :") + square(192, 699) + word(260, 700, "Change :") + square(380, 699)
     draw += TICK.format(x=194, y=701, m=704, m2=196, r2=202, t2=708)
-    assert drawn(tmp_path / "far.pdf", draw) == ["First survey : ☒ Change : ☐"]
+    assert said_of(drawn(tmp_path / "far.pdf", draw)) == "First survey : ☒ Change : ☐"
 
 
 def test_a_sum_of_money_is_the_label_of_its_box(tmp_path):
@@ -1019,6 +1019,21 @@ def test_a_sum_of_money_is_the_label_of_its_box(tmp_path):
     for x, name in ((72, "$100"), (136, "$250"), (200, "\\200 1.000"), (276, "Other")):
         draw += square(x, 699) + word(x + 16, 700, name)
     assert drawn(tmp_path / "gift.pdf", draw)[-1] == "☐ $100 ☐ $250 ☐ € 1.000 ☐ Other"
+
+
+def test_the_body_of_a_figure_is_no_box(tmp_path):
+    """A pictogram below the name of each column, and one beside its meaning. The arm of the figure begins
+    in its body."""
+
+    def figure(x, y):
+        arm = f"{x + 3} {y + 5} m {x + 3} {y + 16} l {x + 6} {y + 16} l {x + 6} {y + 5} l s\n"
+        return f"{x} {y} 9 10 re S\n{arm}"
+
+    draw = figure(300, 689) + word(314, 690, "Rating over front") + word(480, 641, "m (ft)")
+    for n in range(4):
+        draw += word(80 + 90 * n, 665, f"{6 + n}.0 m") + figure(84 + 90 * n, 640)
+        draw += word(80 + 90 * n, 610, f"{7390 - 310 * n}") + word(80 + 90 * n, 590, f"{6230 - 270 * n}")
+    assert not {"☐", "☒"} & set("".join(drawn(tmp_path / "figures.pdf", draw)))
 
 
 def test_the_only_square_of_a_page_is_a_box_if_nothing_else_hangs_on_it(tmp_path):

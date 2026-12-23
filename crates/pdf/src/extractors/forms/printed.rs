@@ -329,6 +329,54 @@ fn touches(path: &PathContent, square: &Rect) -> bool {
     })
 }
 
+/// Whether something small that can be seen is drawn from well within a square to the outside of it. The line
+/// of a table can cross a box.
+fn leaves(path: &PathContent, square: &Rect) -> bool {
+    let b = &path.bbox;
+    let far = Rect::new(
+        square.x - NEAR,
+        square.y - NEAR,
+        square.width + 2.0 * NEAR,
+        square.height + 2.0 * NEAR,
+    );
+    let edge = EDGE * square.width.min(square.height);
+    let well = Rect::new(
+        square.x + edge,
+        square.y + edge,
+        square.width - 2.0 * edge,
+        square.height - 2.0 * edge,
+    );
+    let meets = b.x <= well.right()
+        && b.right() >= well.x
+        && b.y <= well.y + well.height
+        && b.y + b.height >= well.y;
+    let goes_on = !inside(&far, b.x, b.y) || !inside(&far, b.right(), b.y + b.height);
+    let small = b.width.max(b.height) <= 2.0 * MOST;
+    if !meets || !goes_on || !small || !dark(&path.stroke_color, 0.9) && !dark(&fill(path), 0.9) {
+        return false;
+    }
+    // One path can draw several things, and each of them begins with a move.
+    let (mut within, mut out) = (false, false);
+    path.operations.iter().any(|step| {
+        let (x, y) = match *step {
+            PathOperation::MoveTo(x, y) => {
+                (within, out) = (false, false);
+                (x, y)
+            }
+            PathOperation::LineTo(x, y) | PathOperation::CurveTo(.., x, y) => (x, y),
+            PathOperation::Rectangle(x, y, w, h) => {
+                let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+                return corners.iter().any(|&(x, y)| inside(&well, x, y))
+                    && corners.iter().any(|&(x, y)| !inside(&far, x, y));
+            }
+            PathOperation::ClosePath => return false,
+        };
+        within |= inside(&well, x, y);
+        out |= !inside(&far, x, y);
+        within && out
+    })
+}
+
 /// Whether a path is a shape beside a square that shows what the square is: a filled one of its size
 /// in its line, as another key of a legend, or a frame below or above it that is longer or higher.
 fn is_like(path: &PathContent, square: &Rect) -> bool {
@@ -850,6 +898,13 @@ pub(super) fn boxes(
     }
     let mut kept = kept.into_iter();
     squares.retain(|_| kept.next().unwrap_or(false));
+    // So can the body of a figure, whose arms begin in it.
+    let mut left = MAX_LINES;
+    squares.retain(|square| {
+        left = left.saturating_sub(paths.len());
+        let mut seen = paths.iter().filter(|path| !path.unseen);
+        square.marked || left == 0 || !seen.any(|path| leaves(path, &square.place))
+    });
     // So can a picture, the end of a wire, the button of a field or the ornament beside a page number.
     // One square of a page can be anything, and more of the same are there for a reason.
     if matches!(&squares[..], [only] if only.drawing || beside(only)) {
