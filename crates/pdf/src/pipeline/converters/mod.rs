@@ -534,7 +534,12 @@ fn begins_over_last_word(prev: &TextSpan, current: &TextSpan) -> bool {
     let before = words.chars().count() - word.chars().count();
     let all = prev.text.chars().count();
     let start = match prev.char_widths.len() == all {
-        true => prev.char_widths[..before].iter().sum::<f32>(),
+        // From both ends: the pen can go back inside the run, over a blank that fills the line.
+        true => {
+            let (front, word) = prev.char_widths.split_at(before);
+            let end = prev.bbox.width - word.iter().sum::<f32>();
+            front.iter().sum::<f32>().min(end)
+        }
         false => prev.bbox.width * before as f32 / all as f32,
     };
     let em = prev.font_size.max(current.font_size).max(1.0);
