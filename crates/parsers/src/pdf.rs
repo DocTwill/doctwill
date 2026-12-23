@@ -8,6 +8,7 @@ use super::{
     services::{Scope, Session, reading::Place},
     without_text::{Shows, WithoutText},
 };
+use doctwill_core::letters::{Letter, Tally};
 use doctwill_core::{Builder, Error, Kind, Limits, Result, Source, invalid, quietly};
 use doctwill_pdf::{
     PdfDocument,
@@ -52,6 +53,8 @@ mod gaps;
 mod grow;
 #[path = "pdf_heads.rs"]
 mod heads;
+#[path = "pdf_level.rs"]
+mod level;
 #[path = "pdf_links.rs"]
 pub(super) mod links;
 #[path = "pdf_listed.rs"]
@@ -189,14 +192,18 @@ fn page_dpi(
 
 fn clean_key(text: &str) -> String {
     if text.is_ascii() {
-        return text
-            .bytes()
-            .filter(u8::is_ascii_alphanumeric)
-            .map(|c| char::from(c.to_ascii_lowercase()))
-            .collect();
+        // Each letter goes to its place, and the next one over it if it was none.
+        let mut key = vec![0; text.len()];
+        let mut end = 0;
+        for c in text.bytes() {
+            key[end] = c.to_ascii_lowercase();
+            end += usize::from(c.is_ascii_alphanumeric());
+        }
+        key.truncate(end);
+        return String::from_utf8(key).unwrap_or_default();
     }
     let mut key = String::with_capacity(text.len());
-    for c in text.chars().filter(|c| c.is_alphanumeric()) {
+    for c in text.chars().filter(|c| c.is_letter_or_digit()) {
         match c.is_ascii() {
             true => key.push(c.to_ascii_lowercase()),
             false => key.extend(c.to_lowercase()),
@@ -294,7 +301,7 @@ impl<'a> Positions<'a> {
     /// that has them in its case and, for a heading, in the largest size.
     fn own(&self, first: std::ops::Range<usize>, key: &str, text: &str) -> std::ops::Range<usize> {
         fn letters(text: &str) -> impl Iterator<Item = char> {
-            text.chars().filter(|c| c.is_alphanumeric())
+            text.chars().filter(|c| c.is_letter_or_digit())
         }
         let heading = text.starts_with('#');
         let rank = |row: &std::ops::Range<usize>| {
@@ -2631,12 +2638,12 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
     {
         return (span.text.trim().to_owned(), false);
     }
-    let mut expected = HashMap::new();
+    let mut expected = Tally::default();
     let mut total = 0usize;
     // The letter "o" alone is the sign of an item, for which the view has a dash.
     for span in spans.iter().filter(|s| s.text.trim() != "o") {
-        for c in span.text.chars().filter(|c| c.is_alphanumeric()) {
-            *expected.entry(c).or_insert(0usize) += 1;
+        for c in span.text.chars().filter(|c| c.is_letter_or_digit()) {
+            *expected.of(c) += 1;
             total += 1;
         }
     }
@@ -2644,10 +2651,9 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
         let mut left = expected.clone();
         let mut lost = total;
         for c in text.chars() {
-            if let Some(n) = left.get_mut(&c)
-                && *n > 0
-            {
-                *n -= 1;
+            let left = left.of(c);
+            if *left > 0 {
+                *left -= 1;
                 lost -= 1;
             }
         }
@@ -2726,6 +2732,16 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
 mod tests {
     use super::super::pdf_update::sample::pages;
     use super::*;
+
+    #[test]
+    fn a_plain_text_has_the_key_that_it_has_beside_other_letters() {
+        let all: String = (0..128u8).map(char::from).collect();
+        for text in ["", "-", "a", "A-", "-9", "No. 4 (b)", &all] {
+            let key = clean_key(&format!("{text}é"));
+            assert_eq!(format!("{}é", clean_key(text)), key);
+        }
+        assert_eq!(clean_key(&all).len(), 10 + 2 * 26);
+    }
 
     /// A line is read as the pattern reads it.
     #[test]

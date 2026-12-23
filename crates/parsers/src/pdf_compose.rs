@@ -7,7 +7,9 @@ use super::{
 };
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
+use doctwill_core::letters::Letter;
 use doctwill_pdf::{
+    emphasis,
     extractors::forms::{ends_in_box, has_box, is_field, is_labels},
     geometry::Rect,
     layout::{TextSpan, had_room, line_runs_on},
@@ -148,7 +150,7 @@ impl<'a, 'b> Line<'a, 'b> {
     fn new(pieces: Vec<&'b Piece<'a>>) -> Self {
         let mut count = [0, 0];
         for b in pieces.iter().flat_map(|p| &p.bits) {
-            let n = b.text.chars().filter(|c| c.is_alphanumeric()).count();
+            let n = b.text.chars().filter(|c| c.is_letter_or_digit()).count();
             count[usize::from(b.span.font_weight.is_bold())] += n;
         }
         // The sign of an item can be larger than its text.
@@ -326,7 +328,7 @@ fn follows(a: &str, b: &str) -> bool {
 }
 
 fn lower(word: &str) -> bool {
-    let letter = word.chars().find(|c| c.is_alphanumeric());
+    let letter = word.chars().find(|c| c.is_letter_or_digit());
     letter.is_some_and(char::is_lowercase)
 }
 
@@ -337,7 +339,7 @@ fn begins_item(a: &Line, b: &Line, top: &Line, item: Option<&Line>) -> bool {
     let first = b.first();
     // "- one" and "- two"
     let mut signs = first.chars();
-    let sign = signs.next().is_some_and(|c| !c.is_alphanumeric()) && signs.next().is_none();
+    let sign = signs.next().is_some_and(|c| !c.is_letter_or_digit()) && signs.next().is_none();
     let alike = sign && top.first() == first && (top.x0 - b.x0).abs() < em;
     let next = item.is_some_and(|item| {
         (item.x0 - b.x0).abs() < em && marker(item.first()) && follows(item.first(), first)
@@ -399,16 +401,28 @@ struct Writer<'c> {
     emphasis: bool,
 }
 
+/// The marks of bold and of slanted text.
+fn stars(style: (bool, bool)) -> &'static str {
+    match style {
+        (true, true) => "***",
+        (true, false) => "**",
+        (false, true) => "*",
+        _ => "",
+    }
+}
+
 impl Writer<'_> {
-    fn close(&mut self) {
-        match self.style {
-            (true, true) => self.out.push_str("***"),
-            (true, false) => self.out.push_str("**"),
-            (false, true) => self.out.push('*'),
-            _ => (),
+    /// `next` is the sign that follows.
+    fn close(&mut self, next: Option<char>) {
+        let link = self.links.zip(self.link.take());
+        let next = if link.is_some() { Some(']') } else { next };
+        let mark = stars(self.style);
+        if !mark.is_empty() {
+            let at = emphasis::closes(&self.out, next);
+            self.out.insert_str(at, mark);
         }
         self.style = (false, false);
-        if let Some((links, i)) = self.links.zip(self.link.take()) {
+        if let Some((links, i)) = link {
             self.out.push_str("](");
             self.out.push_str(&links.addresses[i]);
             self.out.push(')');
@@ -424,20 +438,24 @@ impl Writer<'_> {
             _ => false,
         };
         let sep = if tight { "" } else { sep };
+        let mut text = text;
         if link != self.link || style != self.style {
-            self.close();
+            let bracket = link.map(|_| '[');
+            self.close(sep.chars().next().or(bracket).or(text.chars().next()));
             self.out.push_str(sep);
-            if link.is_some() {
-                self.out.push('[');
-            }
+            self.out.extend(bracket);
             self.link = link;
-            self.style = style;
-            self.out.push_str(match style {
-                (true, true) => "***",
-                (true, false) => "**",
-                (false, true) => "*",
-                _ => "",
-            });
+            // Signs alone have no weight that anyone could see.
+            if style != (false, false)
+                && text.contains(char::is_alphanumeric)
+                && let Some(at) = emphasis::opens(&self.out, text)
+            {
+                let (signs, words) = text.split_at(at);
+                self.out.push_str(signs);
+                self.out.push_str(stars(style));
+                self.style = style;
+                text = words;
+            }
         } else {
             self.out.push_str(sep);
         }
@@ -445,7 +463,7 @@ impl Writer<'_> {
     }
 
     fn bit(&mut self, p: &Piece, b: &Bit, text: &str, sep: &str) {
-        let plain = !text.chars().any(char::is_alphanumeric);
+        let plain = !text.chars().any(char::is_letter_or_digit);
         let style = if self.links.is_none() || !self.emphasis {
             (false, false)
         } else if plain {
@@ -525,7 +543,7 @@ fn paragraph(lines: &[Line], links: Option<&Links>) -> String {
             }
         }
     }
-    w.close();
+    w.close(None);
     w.out
 }
 
@@ -549,8 +567,8 @@ fn title(text: &str, large: bool) -> bool {
     let n = text.chars().count();
     // Papers can have long titles. They are no sentences.
     let long = large && words <= 40 && n <= 12 * words && !ends_sentence(text);
-    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
-    let first = text.chars().find(|c| c.is_alphabetic());
+    let letters = text.chars().filter(|c| c.is_letter()).count();
+    let first = text.chars().find(|c| c.is_letter());
     (long || words <= 20 && (2..=200).contains(&n))
         && letters >= 2
         && letters * 10 >= n * 3
@@ -1117,7 +1135,7 @@ impl Composer<'_> {
             let start = b.lines[0].bits[0]
                 .text
                 .chars()
-                .find(|c| c.is_alphanumeric());
+                .find(|c| c.is_letter_or_digit());
             end.is_some_and(|b| {
                 let t = b.text.trim_end().trim_end_matches(['"', '”', '’', ')']);
                 t.ends_with(['.', '!', '?', '。', '！', '？'])
@@ -1376,7 +1394,7 @@ fn runs_on(a: &Piece, b: &Piece, right: f32) -> bool {
     let first = b.bits.first().map_or("", |b| b.text.trim_start());
     let lower = first
         .chars()
-        .find(|c| c.is_alphanumeric())
+        .find(|c| c.is_letter_or_digit())
         .is_some_and(char::is_lowercase);
     let text = b.text();
     let word = text.split_whitespace().next().unwrap_or("");
@@ -2270,7 +2288,14 @@ pub(super) fn displayed(text: &str) -> String {
     let mut rest = text;
     // Without an end of a link in the rest, none is searched again.
     let mut links = true;
-    while let Some(c) = rest.chars().next() {
+    // All other letters are taken as they are. The last two bytes begin the raised and lowered digits.
+    let stop = |b: u8| matches!(b, b']' | b'<' | b'*' | 0xc2 | 0xe2);
+    while let Some(at) = rest.bytes().position(stop) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let Some(c) = rest.chars().next() else {
+            break;
+        };
         let tag = |r: &str| r.starts_with(|c: char| c.is_ascii_alphabetic() || "/!".contains(c));
         let skip = if links && rest.starts_with("](") {
             let end = rest.find(')');
@@ -2297,6 +2322,7 @@ pub(super) fn displayed(text: &str) -> String {
         }
         rest = &rest[c.len_utf8()..];
     }
+    out.push_str(rest);
     out
 }
 
@@ -2505,6 +2531,16 @@ pub(super) mod tests {
             displayed("[a](b) <i>c</i> **d** 10\u{2077}"),
             "[a   c  d 107"
         );
+        for (text, shown) in [
+            (
+                "m² ¹³ x₀₉ ⁰⁴⁹ ⁿ ₊ ‰ Âµ é 字 a] <3 (*) end",
+                "m2 13 x09 049 ⁿ ₊ ‰ Âµ é 字 a] <3 () end",
+            ),
+            ("[a](b", "[a](b"),
+            ("", ""),
+        ] {
+            assert_eq!(displayed(text), shown);
+        }
     }
 
     const TABLE: [[&str; 4]; 5] = [
@@ -3217,6 +3253,52 @@ pub(super) mod tests {
         assert_eq!(column(16.)[0], "Gardens of the Northern Lakes");
         // Short entries in the type of the text have no margin to wrap at.
         assert_eq!(column(10.)[..2], ["Gardens of the", "Northern Lakes"]);
+    }
+
+    /// `**Open Access.**dieser` and `**rights (**only` show their stars.
+    #[test]
+    fn a_mark_stands_where_a_reader_takes_it_for_one() {
+        let line = |parts: &[(&str, bool)]| {
+            let mut x = 72.;
+            let mut spans = Vec::new();
+            for (i, (text, bold)) in parts.iter().enumerate() {
+                let mut span = run(text, x, 700., 5., i);
+                if *bold {
+                    span.font_weight = FontWeight::Bold;
+                }
+                x += 5. * text.chars().count() as f32;
+                spans.push(span);
+            }
+            bodies(&spans).1.join("\n")
+        };
+        for (parts, wanted) in [
+            (
+                &[("Open Access.", true), ("dieser Artikel ist frei", false)][..],
+                "**Open Access**.dieser Artikel ist frei",
+            ),
+            (
+                &[("the rights (", true), ("only here) of all", false)],
+                "**the rights** (only here) of all",
+            ),
+            (
+                &[
+                    ("in the book", false),
+                    (", The Sea", true),
+                    (" of May", false),
+                ],
+                "in the book, **The Sea** of May",
+            ),
+            (
+                &[
+                    ("in the book ", false),
+                    ("(The Sea)", true),
+                    (" of May", false),
+                ],
+                "in the book **(The Sea)** of May",
+            ),
+        ] {
+            assert_eq!(line(parts), wanted);
+        }
     }
 
     #[test]
