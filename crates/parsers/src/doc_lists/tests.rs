@@ -1,6 +1,6 @@
 //! Generate a compound Word document, including its piece table and PAPXs.
 //! No installed office suite or binary fixtures required.
-use super::records::long;
+use super::{lighter::lighten, records::long};
 use doctwill_core::{Document, Options};
 use std::{
     io::{Cursor, Write},
@@ -511,6 +511,49 @@ fn a_full_character_page_still_excludes_deletions_and_hidden_words() {
             },
         ));
         assert_eq!(doc.content, "5. 甲乙", "{n} runs");
+    }
+}
+
+/// The runs of one page can cover those of another in a damaged file, and then it counts how many there
+/// are.
+#[test]
+fn runs_become_fewer_only_where_all_pages_follow_each_other() {
+    for (second, fewer) in [(2056, true), (2050, false)] {
+        make_with(
+            &[("Words", 0, 0, false)],
+            vec![lvl(1, 0, "\0.")],
+            &[],
+            |doc, table| {
+                // Two pages, each with a run in English and one in German.
+                for (number, borders) in [(3, [2048, 2052, 2056]), (7, [second, 2058, 2060])] {
+                    let page = &mut doc[512 * number..][..512];
+                    for (i, border) in borders.into_iter().enumerate() {
+                        put(page, 4 * i, border);
+                    }
+                    page[12..14].copy_from_slice(&[250, 247]);
+                    page[500..505].copy_from_slice(&[4, 0x6d, 0x48, 9, 4]);
+                    page[494..499].copy_from_slice(&[4, 0x6d, 0x48, 7, 4]);
+                    page[511] = 2;
+                }
+                let mut index = [0; 20];
+                for (i, value) in [2048, 2056, 2060, 3, 7].into_iter().enumerate() {
+                    put(&mut index, 4 * i, value);
+                }
+                append(doc, table, 0xfa, &index);
+                let mut light = doc.to_vec();
+                let changes = lighten(&mut light, table, false).unwrap_or_default();
+                assert_eq!(!changes.is_empty(), fewer);
+                assert_eq!(light != doc, fewer);
+                if fewer {
+                    assert_eq!([light[2047], light[4095]], [1; 2]);
+                }
+                // A stream that ends within its first page has no pages.
+                assert!(
+                    lighten(&mut doc[..500].to_vec(), table, false)
+                        .is_some_and(|all| all.is_empty())
+                );
+            },
+        );
     }
 }
 

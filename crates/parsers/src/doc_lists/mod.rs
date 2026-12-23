@@ -8,6 +8,7 @@ mod dense;
 mod forms;
 mod guesses;
 mod levels;
+mod lighter;
 mod notes;
 mod old;
 mod pictures;
@@ -36,7 +37,7 @@ pub(super) struct Labels {
     skipped: bool,
     pictures: pictures::Hidden,
     pages: dense::Pages,
-    text: Option<(Vec<u8>, records::Withheld)>,
+    text: Option<Private>,
     conflict: bool,
     even: bool,
     title_pages: Vec<bool>,
@@ -51,6 +52,16 @@ pub(super) struct Labels {
     unread: bool,
     /// Walk the text even if the file needs nothing else from it.
     thorough: bool,
+}
+
+/// The stream with the text as the shared reader gets it.
+struct Private {
+    text: Vec<u8>,
+    withheld: records::Withheld,
+    /// Its changed pages, if they are only lighter. The finished document is the same without them.
+    lighter: Option<Vec<lighter::Change>>,
+    /// The pages with too many runs that are left in it.
+    pages: Option<dense::Pages>,
 }
 
 #[derive(Default)]
@@ -240,7 +251,12 @@ impl Labels {
                 .collect(),
         );
         if language.is_some() || expanded || withheld.any {
-            self.text = Some((doc, withheld));
+            self.text = Some(Private {
+                text: doc,
+                withheld,
+                lighter: None,
+                pages: None,
+            });
         }
     }
 
@@ -254,30 +270,55 @@ impl Labels {
     ) {
         let symbols = symbols::Symbols::mark(&mut doc, table);
         self.raised = raised::Raised::read(&doc, table).unwrap_or_default();
-        if withheld.any || expanded || symbols.is_some() || self.notes.stands() {
-            self.text = Some((doc, withheld));
-        }
+        let needed = withheld.any || expanded || symbols.is_some() || self.notes.stands();
         self.symbols = symbols.unwrap_or_default();
+        let dense = !self.pages.empty();
+        let lighter = lighter::lighten(&mut doc, table, dense).unwrap_or_default();
+        if needed || !lighter.is_empty() {
+            let left = || dense::Pages::read(&doc, table, records::table_name(&doc)?);
+            let pages = dense && !lighter.is_empty();
+            let pages = pages.then(|| left().unwrap_or_default());
+            self.text = Some(Private {
+                text: doc,
+                withheld,
+                lighter: (!needed).then_some(lighter),
+                pages,
+            });
+        }
     }
 
     pub(super) fn conceal(&mut self, bytes: &mut Vec<u8>, out: &mut Builder) {
-        if let Some((text, withheld)) = self.text.take() {
-            let mut copy = bytes.clone();
+        if let Some(private) = self.text.take() {
+            let Private { text, withheld, .. } = private;
             let mut replace = || {
+                let mut copy = bytes.clone();
                 if old::flat(&text) {
-                    return copy.as_mut_slice().write_all(&text);
+                    copy.as_mut_slice().write_all(&text)?;
+                } else {
+                    let mut file = cfb::CompoundFile::open(Cursor::new(&mut copy))?;
+                    let mut stream = file.open_stream("/WordDocument")?;
+                    stream.write_all(&text)?;
+                    stream.flush()?;
                 }
-                let mut file = cfb::CompoundFile::open(Cursor::new(&mut copy))?;
-                let mut stream = file.open_stream("/WordDocument")?;
-                stream.write_all(&text)?;
-                stream.flush()
-            };
-            if replace().is_ok() {
                 *bytes = copy;
-                crate::visibility::left_out(out, "text", withheld.count);
-            } else {
-                self.conflict |= withheld.any;
-                self.boxes.fail_closed();
+                std::io::Result::Ok(())
+            };
+            let replaced = match private.lighter {
+                // Where hardly any of a large file is text, the look for the pages costs more than
+                // they save.
+                Some(pages) => bytes.len() / 16 <= text.len() && lighter::put(bytes, pages),
+                None if replace().is_ok() => {
+                    crate::visibility::left_out(out, "text", withheld.count);
+                    true
+                }
+                None => {
+                    self.conflict |= withheld.any;
+                    self.boxes.fail_closed();
+                    false
+                }
+            };
+            if let Some(left) = private.pages.filter(|_| replaced) {
+                self.pages = left;
             }
         }
         if self.conflict {
