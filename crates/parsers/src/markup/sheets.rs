@@ -790,11 +790,12 @@ impl Lifts {
             return script;
         }
         let mut best: Option<Strength> = None;
-        for rule in self.rules.near(tag, attrs) {
-            if best.is_none_or(|best| best < rule.strength)
-                && self.checks.get() <= CHECKS
-                && fits(&rule.parts, node, &self.checks)
-            {
+        let near = self.rules.near(tag, attrs);
+        for rule in near.take_while(|_| self.checks.get() <= CHECKS) {
+            if best.is_some_and(|best| rule.strength <= best) {
+                // A page can have as many weaker rules for a class as it has elements of it.
+                self.checks.set(self.checks.get() + 1);
+            } else if fits(&rule.parts, node, &self.checks) {
                 best = Some(rule.strength);
             }
         }
