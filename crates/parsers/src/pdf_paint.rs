@@ -157,12 +157,21 @@ fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Rc<[(f32, f32)]>> {
     if miss.abs() > 0.5 * em {
         shift(&mut out[..first], miss);
     }
+    let next = next.filter(|t| (t.bbox.y - span.bbox.y).abs() < 0.2 * em);
     let miss = right - out[n - 1].1;
-    let exact = next.is_some_and(|t| {
-        (t.bbox.y - span.bbox.y).abs() < 0.2 * em && (t.bbox.x - right).abs() < 0.35 * em
-    });
+    let exact = next.is_some_and(|t| (t.bbox.x - right).abs() < 0.35 * em);
     if last < n && (miss < -0.5 * em || miss > 0.5 * em && exact) {
         shift(&mut out[n - last..], miss);
+    }
+    // The pen goes on by the space between letters behind the last letter too, and a letter for which the
+    // font gives no width has that of a whole square. The run that is painted next can stand there, and
+    // the letter ends where it begins.
+    let end = span.text.chars().rev().position(ink).map(|i| n - 1 - i);
+    if let (Some(next), Some(last)) = (next, end)
+        && (span.char_spacing > 0. || out[last].1 - out[last].0 > 0.95 * em)
+        && (out[last].0 + 0.2 * em..out[last].1).contains(&next.bbox.x)
+    {
+        out[last].1 = next.bbox.x;
     }
     // Where the previous character has to end.
     let mut next = f32::MAX;
@@ -200,8 +209,12 @@ pub(crate) fn words(span: &TextSpan) -> Option<Vec<(f32, f32)>> {
     Some(words.map(|w| (w[0].1.0, w[w.len() - 1].1.1)).collect())
 }
 
+/// The size of the letters. A tiny sign can be joined with the large letters behind it, and the box has
+/// the height of the larger ones.
 fn size(span: &TextSpan) -> f32 {
-    span.font_size.abs().clamp(1., 200.)
+    let (size, height) = (span.font_size.abs(), span.bbox.height);
+    let joined = height > 2. * size && span.rotation_degrees == 0.;
+    (if joined { height } else { size }).clamp(1., 200.)
 }
 
 // A run can hold several fields of a monospaced report, or end in blanks that
@@ -860,7 +873,9 @@ impl End {
     /// so far is only a raised mark, e.g. a footnote number, so that `b`
     /// gives it its baseline.
     fn next(&self, b: &Bit) -> Option<bool> {
-        let em = self.em.max(b.em);
+        // The recognised text of a scan gives a dash the size that fits its length.
+        let dash = b.em > 1.3 * self.em && b.text.chars().all(|c| "-–—".contains(c));
+        let em = if dash { self.em } else { self.em.max(b.em) };
         let gap = b.x0 - self.x1;
         let rise = (b.y - self.y) / em;
         if b.axis != self.axis || self.axis == 3 || gap < -0.35 * em || b.x1 < self.x0 {
@@ -957,6 +972,23 @@ impl<'a> Group<'a> {
         let item = drop.abs() < 0.3 * em
             && (-0.1 * em..4. * em).contains(&(p.x0 - last.x1))
             && names_item(&last.text());
+        // The rest of a line that is set to the width of its field, whose blanks can be as wide as the
+        // gap between two fields. Another line of the field ends where it does. A number that stands
+        // apart can be a value. The raised sign of a note stands close to the word before it.
+        let gap = p.x0 - last.x1;
+        let wide = || {
+            if p.text().contains(char::is_alphabetic) {
+                4.
+            } else {
+                1.2
+            }
+        };
+        let rest = cell.lines.len() > 1
+            && p.x1 <= cell.x1 + 0.3 * em
+            && (drop.abs() < 0.2 * em && gap >= 0. && gap < wide() * em
+                || (-0.85 * em..=-0.2 * em).contains(&drop)
+                    && gap.abs() < 0.5 * em
+                    && names_note(&p.text()));
         if p.x0 >= cell.x1 - 0.3 * em && p.y <= top + 3.2 * em && p.y >= low - 0.6 * em {
             // Next field of the row. Centred fields may start higher.
             row.cells.push(Cell::of(vec![p.clone()]));
@@ -966,6 +998,11 @@ impl<'a> Group<'a> {
             line.em = p.em;
             line.bits.extend(p.bits.iter().cloned());
             cell.push(line);
+        } else if rest {
+            let line = cell.lines.last_mut().unwrap();
+            line.x1 = p.x1;
+            line.em = line.em.max(p.em);
+            line.bits.extend(p.bits.iter().cloned());
         } else if p.x0 > left - 0.3 * em
             && drop > 0.45 * em
             && drop < 3.3 * em
@@ -988,6 +1025,11 @@ impl<'a> Group<'a> {
         self.x1 = self.x1.max(p.x1);
         None
     }
+}
+
+/// Whether a text can be the sign of a note: "2", "[27]", "*".
+pub(super) fn names_note(text: &str) -> bool {
+    text.chars().count() <= 5 && !text.contains(char::is_alphabetic)
 }
 
 /// Whether a text is the sign or the number of an item. Digits alone can be a value.
@@ -1252,12 +1294,52 @@ fn join(bits: Vec<Bit>) -> Vec<Piece> {
     pieces
 }
 
+/// Whether a piece is a number or a sign in the margin behind a block, such as the number of a line.
+/// One before it can be the number of an item.
+fn margin(g: &Group, p: &Piece) -> bool {
+    p.x0 > g.x1 + 0.5 * p.em && names_note(&p.text())
+}
+
+/// Whether a piece is the next line of the text that a block ends with, or the text of its last item.
+fn goes_on_below(g: &Group, p: &Piece) -> bool {
+    let row = g.rows.last().filter(|row| row.cells.len() == 1);
+    let Some((cell, last)) = row.and_then(|row| Some((&row.cells[0], row.cells[0].lines.last()?)))
+    else {
+        return false;
+    };
+    let drop = (last.y - p.y) / p.em;
+    let edge = |a: f32, b: f32| (a - b).abs() < 0.5 * p.em;
+    let (above, text) = (last.text(), p.text());
+    let below = (0.45..1.7).contains(&drop) && (edge(cell.x0, p.x0) || edge(cell.x1, p.x1));
+    let beside = drop.abs() < 0.2 && (0. ..4. * p.em).contains(&(p.x0 - last.x1));
+    !names_note(&text) && (below && !names_note(&above) || beside && names_item(&above))
+}
+
 pub(crate) fn groups<'a>(pieces: Vec<Piece<'a>>) -> Vec<Group<'a>> {
     let mut groups: Vec<Group> = Vec::new();
-    for p in pieces {
+    // The groups of signs in the margin that are painted since the last block of text, which goes on
+    // behind them.
+    let mut signs = 0;
+    for mut p in pieces {
+        let text = groups.len().checked_sub(signs + 1);
+        let sign = text.is_some_and(|at| margin(&groups[at], &p));
+        let goes_on = |at: &usize| signs > 0 && !sign && goes_on_below(&groups[*at], &p);
+        if let Some(at) = text.filter(goes_on) {
+            match groups[at].add(p) {
+                Some(rest) => p = rest,
+                None => continue,
+            }
+        }
         let rest = match groups.last_mut() {
             Some(g) => g.add(p),
             None => Some(p),
+        };
+        // Several numbers side by side are the row of a table, which can be painted before its name.
+        let row = groups.last().and_then(|g| g.rows.last());
+        signs = match &rest {
+            Some(_) if sign => signs + 1,
+            None if sign && row.is_some_and(|row| row.cells.len() == 1) => signs,
+            _ => 0,
         };
         if let Some(p) = rest {
             groups.push(Group::new(p));
@@ -2499,5 +2581,78 @@ pub(crate) mod tests {
         assert!(pieces(&[broken]).is_none());
         assert!(pieces(&[run("שלום", 0., 0., 5., 0)]).is_none());
         assert!(pieces(&[run("fine", 0., 0., 5., 0)]).is_some());
+    }
+
+    #[test]
+    fn a_letter_without_a_width_does_not_part_its_word() {
+        // The font gives no width for the first letter, which counts as wide as a square then.
+        let mut mu = run("µ", 50., 0., 10., 0);
+        mu.bbox.width = 10.;
+        let rest = run("έσα", 55.5, 0., 5., 1);
+        assert_eq!(pieces(&[mu.clone(), rest]).unwrap().len(), 1);
+        // The next run stands on the line below: the letter is as wide as it says.
+        let below = run("έσα", 55.5, -12., 5., 1);
+        assert_eq!(pieces(&[mu, below]).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_space_between_letters_is_no_part_of_the_last_one() {
+        // Each letter is followed by four points, also the last one of a run.
+        let mut first = run("lette", 50., 0., 9., 0);
+        first.char_spacing = 4.;
+        let rest = run("rs", 90.5, 0., 5., 1);
+        assert_eq!(pieces(&[first, rest]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_tiny_sign_does_not_make_the_letters_behind_it_small() {
+        let mut span = run(".The harbour", 50., 0., 5., 0);
+        span.font_size = 1.;
+        assert_eq!(size(&span), 10.);
+        // The box of turned type is as high as the text is long.
+        span.rotation_degrees = 90.;
+        assert_eq!(size(&span), 1.);
+    }
+
+    #[test]
+    fn a_dash_as_large_as_it_is_long_does_not_join_two_columns() {
+        // The recognised text of a scan gives a dash the size that fits its length.
+        let mut dash = run("—", 112., 0., 18., 1);
+        (dash.font_size, dash.bbox.height) = (20., 20.);
+        let word = |x| run("with the", x, 0., 5., 0);
+        assert_eq!(pieces(&[word(60.), dash.clone()]).unwrap().len(), 2);
+        // Close behind a word it belongs to it.
+        dash.bbox.x = 104.;
+        dash.char_x_offsets = vec![104.];
+        assert_eq!(pieces(&[word(60.), dash]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn numbers_apart_from_each_other_are_no_rest_of_a_line() {
+        // The days of a calendar below a text that is wider than all of them, beside another field.
+        let lines = |step: f32| {
+            let mut spans = vec![
+                run("March", 0., 0., 5., 0),
+                run("The pilots work on all of these days", 100., 0., 5., 1),
+                run("and on no other one of the month:", 100., -13., 5., 2),
+            ];
+            for i in 0..4 {
+                spans.push(run(
+                    &(12 + i).to_string(),
+                    100. + step * i as f32,
+                    -26.,
+                    5.,
+                    i + 3,
+                ));
+            }
+            let groups = groups(pieces(&spans).unwrap());
+            let cells = groups.iter().flat_map(|g| &g.rows).flat_map(|r| &r.cells);
+            cells
+                .flat_map(|c| &c.lines)
+                .map(Piece::text)
+                .skip(3)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(32.), ["12", "13", "14", "15"]);
     }
 }

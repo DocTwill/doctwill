@@ -1016,7 +1016,7 @@ fn sums(rows: &[Row]) -> bool {
 }
 
 /// Whether every row has a sign of relation and one the number of a formula.
-fn equation(rows: &[Row]) -> bool {
+pub(super) fn equation(rows: &[Row]) -> bool {
     let related = |r: &Row| r.cells.iter().any(|c| cell_text(c).contains(relation));
     let mut lines = rows.iter().filter(|r| r.cells.len() >= 2);
     lines.all(related) && rows.iter().any(formula)

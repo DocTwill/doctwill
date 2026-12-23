@@ -269,7 +269,7 @@ mod tests {
         let written = |pages: usize| {
             let pdf = sample::pages(&vec![page("1 0 0 1 0 -50 cm /X Do"); pages], &objects);
             let before = pdf.source_bytes.len();
-            let (copy, unseen) = shown(pdf, pages, true);
+            let (copy, unseen, _) = shown(pdf, pages, true);
             assert_eq!((unseen.withheld, unseen.closed.len()), (2 * pages, 0));
             for page in 0..pages {
                 let spans = copy.extract_spans(page).unwrap();
