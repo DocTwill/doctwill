@@ -10,7 +10,7 @@ use doctwill_core::{
     Builder, Error, Kind, Limits, Result, Source, invalid, marks, scripts::Script,
 };
 use doctwill_renderers::shows;
-use std::{collections::HashSet, rc::Rc};
+use std::{collections::HashSet, ops::Range, rc::Rc};
 use table::{Edge, MAX_COLUMNS, Shape, Table};
 use text::{Font, Look, Run, charset, decode, prose, sign, target, words, words_of};
 
@@ -1913,19 +1913,23 @@ impl Reader<'_> {
                 let start = self.margins.len();
                 self.margins.append(&mut blocks);
                 let blocks = start..self.margins.len();
-                // Between two sections every table is closed.
-                if let [
-                    Flow {
-                        blocks: body,
-                        tables,
-                        ..
-                    },
-                ] = &self.flows[..]
-                    && above
-                    && tables.is_empty()
+                if !above || self.flows.len() > 1 {
+                    return Ok(());
+                }
+                // The names above a table do not name the rows of a section with another header, which
+                // can begin right behind the last row.
+                let words = |blocks: &Range<usize>| above::words(&self.margins[blocks.clone()]);
+                if let Some(last) = self.heads.last()
+                    && last.below == self.flows[0].blocks.len()
+                    && words(&last.blocks) != words(&blocks)
+                {
+                    self.close_tables(0)?;
+                }
+                let body = &self.flows[0];
+                if body.tables.iter().all(Table::is_loose)
                     && matches!(self.margins[blocks.clone()], [.., Block::Table(_)])
                 {
-                    let below = body.len();
+                    let below = body.blocks.len();
                     self.heads.push(Head { below, blocks });
                 }
             }

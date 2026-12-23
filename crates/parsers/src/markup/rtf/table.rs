@@ -106,8 +106,11 @@ impl Table {
 
     /// The text of a table that never ended a cell, which is no table.
     pub(super) fn loose(&mut self) -> Option<Cell> {
-        let loose = self.rows.is_empty() && self.row.is_empty();
-        loose.then(|| std::mem::take(&mut self.cell))
+        self.is_loose().then(|| std::mem::take(&mut self.cell))
+    }
+
+    pub(super) fn is_loose(&self) -> bool {
+        self.rows.is_empty() && self.row.is_empty()
     }
 
     /// Place all cells on the edges that the rows share. `left` is the number
