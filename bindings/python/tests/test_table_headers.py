@@ -414,6 +414,47 @@ def test_names_are_as_deep_as_the_label_at_their_left(tmp_path, below):
     assert fields["D5"] == "Limit Category 6"
 
 
+@pytest.mark.parametrize(
+    ("beside", "header"),
+    [
+        # Below a name for each column stand rows of data, also where the label at the left goes on beside them.
+        ([["Bidders", 41, 17, 9], ["Winners", 12, 5, 3], ["Visitors", 230, 88, 61]], [1, 2]),
+        ([["Bidders", 41, 17, 9]], [1, 2]),
+        # Some names are missing.
+        ([[None, "Overall", "Small", "New"], ["Bidders", 41, 17, 9], ["Winners", 12, 5, 3]], [1, 2]),
+        # One more row says the units or the years.
+        ([[None, "number", "percent", "percent"]], [1, 2, 3]),
+        ([["name", 2023, 2024, 2025]], [1, 2, 3]),
+    ],
+)
+@pytest.mark.parametrize("kind", ["xlsx", "html"])
+def test_a_label_beside_names_and_data_makes_no_names_of_data(tmp_path, beside, header, kind):
+    path = tmp_path / f"t.{kind}"
+    names = [["Measure", "Overall", "Small firms", "New firms"]] if beside[0][1] != "Overall" else []
+    rows, below = [*names, *beside], [["Spend", 900, 300, 80], ["Loans", 70, 40, 20]]
+    if kind == "xlsx":
+        writer = pytest.importorskip("xlsxwriter")
+        with writer.Workbook(path) as book:
+            sheet = book.add_worksheet()
+            sheet.merge_range(0, 0, len(rows), 0, "Goals 1 and 2")
+            sheet.merge_range("B1:E1", "Who took part in the tenders?")
+            for r, row in enumerate(rows, 1):
+                sheet.write_row(r, 1, row)
+            for r, row in enumerate(below, len(rows) + 1):
+                sheet.write_row(r, 0, ["Goal 3", *row])
+    else:
+        first = f'<td rowspan="{len(rows) + 1}">Goals 1 and 2</td><td colspan="4">Who took part in the tenders?</td>'
+        lines = [first, *("".join(f"<td>{'' if c is None else c}</td>" for c in row) for row in rows)]
+        lines += ["<td>Goal 3</td>" + "".join(f"<td>{c}</td>" for c in row) for row in below]
+        path.write_text("<table>" + "".join(f"<tr>{line}</tr>" for line in lines) + "</table>")
+    (table,) = doctwill.load(path).tables
+    assert table["header_rows"] == header
+    if kind == "xlsx":
+        (doc,) = doctwill.ingest(path)
+        (packet,) = [p for p in doc.chunks if p["evidence"][0].get("header_rows")]
+        assert packet["evidence"][0]["header_rows"] == header
+
+
 def test_notes_merged_over_the_whole_table_hide_no_names(tmp_path):
     writer = pytest.importorskip("xlsxwriter")
     path = tmp_path / "t.xlsx"

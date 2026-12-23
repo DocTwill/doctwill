@@ -3,7 +3,7 @@
 //! A title and notes often stand above the names, and the names can take several rows. What the
 //! cells show has to tell: a name is a text, or a year or date above numbers.
 use doctwill_core::{Merge, Shown};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// Rows to look at. Notes above a header and the first values below it are among them.
@@ -141,6 +141,31 @@ impl Cell {
     fn spans(&self) -> bool {
         self.right > self.column
     }
+}
+
+/// A text beside a name that is merged down.
+pub struct Beside {
+    pub column: usize,
+    /// Whether it covers several columns.
+    pub spans: bool,
+    pub number: bool,
+}
+
+/// How many of these rows hold names, where one name at their left is merged down over all of them.
+/// They do as long as most texts of a row stand in columns without a name of their own. Below them
+/// stand data, or units and years in one last row: the name at the left can be the label of a group.
+pub fn names_beside(rows: &[Vec<Beside>]) -> usize {
+    let mut named = HashSet::new();
+    for (at, row) in rows.iter().enumerate() {
+        let new = row.iter().filter(|text| !named.contains(&text.column));
+        if 2 * new.count() < row.len() {
+            let units = at + 1 == rows.len() && !row.iter().any(|text| text.number);
+            return at + usize::from(units);
+        }
+        let own = row.iter().filter(|text| !text.spans);
+        named.extend(own.map(|text| text.column));
+    }
+    rows.len()
 }
 
 /// The cell that covers a column.
@@ -492,7 +517,8 @@ impl<'a> Lines<'a> {
     /// The last row of a header that begins with this row, where merged cells tell it: the name at
     /// the left reaches down to it, and a group of columns beside it divides on the way. The names
     /// below such a group can be numbers, as in `Loss at a distance of | 2 | 4 | 8`. In a table of
-    /// records the next one is cut in the same way, or has one value for the whole group.
+    /// records the next one is cut in the same way, or has one value for the whole group. Where the
+    /// name at the left stands beside data as well, the names end above them.
     fn tied(&self, row: usize, merges: &[Merge]) -> Option<usize> {
         let line = self.own(row);
         let name = line.first()?;
@@ -538,7 +564,16 @@ impl<'a> Lines<'a> {
             whole += usize::from(covered && self.own(below).len() > 1);
             parts += usize::from(self.under(group, below).next().is_some());
         }
-        (whole * 2 <= parts).then_some(last)
+        let texts = |row: usize| {
+            let texts = self.own(row).into_iter().map(|cell| Beside {
+                column: cell.column,
+                spans: cell.spans(),
+                number: cell.kind == Shown::Number,
+            });
+            texts.collect()
+        };
+        let texts: Vec<Vec<_>> = (row..=last).map(texts).collect();
+        (whole * 2 <= parts).then(|| row + names_beside(&texts) - 1)
     }
 
     /// The rows of a header without those in which the labels of the rows below begin: a merged cell

@@ -415,14 +415,15 @@ def test_a_row_in_which_the_label_of_a_group_begins_names_no_columns(tmp_path, d
     assert not any("field" in cell for cell in packet["data"]["cells"])
 
 
-def test_a_question_above_its_answers_names_no_columns(tmp_path):
+@pytest.mark.parametrize("look", [{}, {"bold": True}])
+def test_a_question_above_its_answers_names_no_columns(tmp_path, look):
     f = tmp_path / "t.xlsx"
     lines = []
     with writer.Workbook(f) as book:
-        sheet = book.add_worksheet("Work")
+        sheet, look = book.add_worksheet("Work"), book.add_format(look)
         for q, what in enumerate(["paint", "sweep", "mend", "count"]):
             sheet.merge_range(4 * q, 0, 4 * q + 3, 0, f"{q + 1}.")
-            sheet.merge_range(4 * q, 1, 4 * q, 2, f"Who can {what} the sheds?")
+            sheet.merge_range(4 * q, 1, 4 * q, 2, f"Who can {what} the sheds?", look)
             lines.append(f"{q + 1}. | Who can {what} the sheds?")
             for k, who in enumerate(["Anna", "Bela", "Carl"]):
                 sheet.write_row(4 * q + k + 1, 1, ["ABC"[k], f"{who} can {what} them"])

@@ -97,7 +97,7 @@ pub fn table_row<'a>(
 }
 
 mod header;
-pub use header::Header;
+pub use header::{Beside, Header, names_beside};
 
 use doctwill_core::{Document, Error, Merge, Table, TableStyle, invalid};
 use std::{borrow::Cow, ops::RangeInclusive};
