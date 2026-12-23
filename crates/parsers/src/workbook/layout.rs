@@ -127,6 +127,17 @@ impl<'a> Table<'a> {
         self.columns.partition_point(|&c| c < column)
     }
 
+    /// The columns, by place, that a merged area covers.
+    pub fn places(&self, merge: &Dimensions) -> Range<usize> {
+        self.position(merge.start.1)..self.position(merge.end.1 + 1)
+    }
+
+    /// Whether a column has a name, and another one than the column before it.
+    pub fn is_apart(&self, i: usize) -> bool {
+        let name = &self.names[i];
+        !name.is_empty() && (i == 0 || *name != self.names[i - 1])
+    }
+
     /// The name of a column in at most so many bytes. A longer one has no end, or no middle where
     /// another column begins with the same words: only what follows them tells the two apart.
     pub fn name(&self, i: usize, most: usize) -> String {
@@ -658,7 +669,7 @@ impl<'a> Reader<'a, '_> {
             })
         });
         let merges: Vec<_> = merges.collect();
-        let (_, rows) = header.read(&merges, 0);
+        let (_, rows) = header.read(&merges, 0, None);
         let names = first + rows.first()? - 1..first + rows.last()?;
         let mut own = table.lines[names.clone()].iter();
         if names.end == table.lines.len() || own.any(|line| self.answers(line)) {

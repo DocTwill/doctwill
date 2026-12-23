@@ -282,7 +282,7 @@ impl Body<'_> {
             && !line
                 .words
                 .first()
-                .is_some_and(|w| continuation::LABEL.is_match(w))
+                .is_some_and(|w| continuation::label(w).is_some())
     }
 
     /// Whether a short rule runs below a heading over several columns, or a rule of its own below

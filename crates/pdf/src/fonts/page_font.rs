@@ -1,7 +1,8 @@
 // Added by DocTwill to pdf_oxide 0.3.78.
 //! The fonts of a page in the hands of the one thread that reads it.
 use super::FontInfo;
-use std::{ops::Deref, sync::Arc};
+use crate::object::{Object, ObjectRef};
+use std::{collections::HashMap, ops::Deref, sync::Arc};
 
 /// A font as the reader of one page holds it.
 ///
@@ -41,10 +42,35 @@ impl Deref for PageFont {
     }
 }
 
+/// The fonts that resources list, by their names. Thousands of forms can share
+/// one list of thousands of fonts (ISO 32000-1, 7.8.3), so it is copied only to
+/// be changed.
+pub type FontSet = Arc<HashMap<String, PageFont>>;
+
+/// The sets of a page, by the object that lists them.
+#[derive(Debug, Default)]
+pub(crate) struct FontSets(HashMap<ObjectRef, FontSet>);
+
+impl FontSets {
+    /// The object in which resources list their fonts, if it is one of its own.
+    pub fn list(resources: &Object) -> Option<ObjectRef> {
+        resources.as_dict()?.get("Font")?.as_reference()
+    }
+
+    pub fn get(&self, list: Option<ObjectRef>) -> Option<FontSet> {
+        self.0.get(&list?).map(Arc::clone)
+    }
+
+    pub fn keep(&mut self, list: Option<ObjectRef>, fonts: &FontSet) {
+        if let Some(list) = list {
+            self.0.insert(list, Arc::clone(fonts));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object::Object;
 
     #[test]
     fn a_page_takes_a_shared_font_once() {

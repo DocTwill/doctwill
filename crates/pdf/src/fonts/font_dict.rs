@@ -511,6 +511,8 @@ pub struct FontInfo {
     /// The order of the glyphs, if they prove one. It is looked for when a code
     /// has no text by any other way.
     pub(super) glyph_order: std::sync::OnceLock<Option<super::glyph_order::GlyphOrder>>,
+    /// The steps that the document has left to look at the forms of glyphs.
+    pub(super) glyph_steps: super::Allowance,
     pub(super) type1_low_slots: u32,
     pub(crate) code_to_cid: Option<Arc<super::cid_encoding::EncodingMap>>,
     /// Font weight from FontDescriptor (400 = normal, 700 = bold)
@@ -2177,6 +2179,7 @@ impl FontInfo {
             blank_procedures,
             drawn_glyphs,
             glyph_order: std::sync::OnceLock::new(),
+            glyph_steps: doc.glyph_steps.clone(),
             tex_slots,
             standard_tt_gids: StandardTrueTypeGids::None,
             substituted,
@@ -5015,6 +5018,7 @@ impl FontInfo {
             .or_else(|| self.blank_for_width(char_code, width))
             .or_else(|| self.text_by_order(char_code, width))
             .map(|s| normalize_cjk_radical_forms(&s))
+            .map(one_hyphen)
             .map(|s| self.sign_drawn(char_code, s));
         if let Ok(mut memo) = self.type0_unicode_memo.lock() {
             memo.insert(key, result.clone());
@@ -5689,6 +5693,19 @@ fn normalize_cjk_radical_forms(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Added by DocTwill: a glyph is one sign, also where the file names it by all kinds
+/// of hyphen: `<41> <002D 00AD 2010 2011>`, as the printing system of a Mac writes it.
+fn one_hyphen(text: String) -> String {
+    let kinds: Vec<char> = text.chars().take(5).collect();
+    let hyphen = |c: &char| matches!(c, '-' | '\u{ad}' | '\u{2010}' | '\u{2011}');
+    let once = (1..kinds.len()).all(|n| !kinds[..n].contains(&kinds[n]));
+    if kinds.len() > 1 && once && kinds.iter().all(hyphen) {
+        "-".into()
+    } else {
+        text
+    }
 }
 
 pub(super) fn program_name(
