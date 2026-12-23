@@ -3,7 +3,7 @@
 //! A title and notes often stand above the names, and the names can take several rows. What the
 //! cells show has to tell: a name is a text, or a year or date above numbers.
 use crate::Looks;
-use doctwill_core::{Merge, Shown};
+use doctwill_core::{Merge, Shown, is_currency};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -23,6 +23,12 @@ const CHANCE: usize = 8;
 const LONG: usize = 40;
 /// A single word above such texts is not longer than this.
 const WORD: usize = 20;
+/// A text that counts on from the one beside it, as a time or a date does, is not longer than this.
+const COUNTS: usize = 32;
+/// The rows below the names that are cut like them, where rows further down are cut in other places.
+const FIT: usize = 4;
+/// The minutes after which a clock shows the same time.
+const HALF_DAY: u64 = 12 * 60;
 
 /// Only mark lower tiers when a named span divides into named children
 /// at every step. A title, a merged body row or an empty group cannot do so.
@@ -321,6 +327,15 @@ fn alike(a: &str, b: &str) -> bool {
     folded(a).eq(folded(b))
 }
 
+/// Whether a text lists several amounts, with dashes for those that are missing and signs of a currency.
+fn lists_amounts(text: &str) -> bool {
+    let mut words = text.split_whitespace().map(|word| (word, Shown::of(word)));
+    let amount = |(word, kind): (&str, Shown)| {
+        matches!(kind, Shown::Number | Shown::Nothing) || is_currency(word)
+    };
+    text.contains(char::is_whitespace) && words.all(amount)
+}
+
 /// Whether a text stands in brackets.
 fn in_brackets(text: &str) -> bool {
     text.starts_with(['(', '（', '[']) && text.ends_with([')', '）', ']'])
@@ -393,6 +408,132 @@ struct Lines<'a> {
     cells: Vec<Vec<Cell>>,
     /// For each row, what most cells of a column hold from there on, if those are values.
     values: Vec<Vec<Option<Shown>>>,
+    /// Whether cells of a row count up, as names such as hours, days or the numbers of weeks do.
+    counts: Vec<bool>,
+}
+
+/// The cells of a row that count up from one column to the next with the same step, five or more, or
+/// three codes such as `01`, which hardly ever do so by chance.
+fn counts_up<'a>(line: &[Cell], text: impl Fn(&Cell) -> &'a str) -> Vec<Range<usize>> {
+    let (mut runs, mut from, mut step) = (Vec::new(), 0, None);
+    for at in 1..=line.len() {
+        let before = &line[at - 1];
+        let beside = line.get(at);
+        let beside = beside.filter(|cell| cell.column == before.right + 1);
+        let next = beside.and_then(|cell| match before.kind {
+            Shown::Number => follows(text(before), text(cell)),
+            _ => counts_on(text(before), text(cell)),
+        });
+        if next.is_none() || at - from > 1 && next != step {
+            let code = matches!(text(&line[from]).as_bytes(), [b'0', _, ..]);
+            let least = if code { 3 } else { 5 };
+            if at - from >= least {
+                runs.push(from..at);
+            }
+            from = at - usize::from(next.is_some());
+        }
+        step = next;
+    }
+    runs
+}
+
+/// Whether the cells of a row that count up are values: in one of three rows below them the cells count
+/// up as well, as in a calendar, or differ from them only in their numbers, as in a timetable. Below
+/// the same label at the left the names come again, and can count on.
+fn counts_again<'a>(
+    row: &[Cell],
+    run: &Range<usize>,
+    below: &[Vec<Cell>],
+    text: impl Fn(&Cell) -> &'a str,
+) -> bool {
+    let run = &row[run.start..run.end.min(run.start + SAMPLE)];
+    let (first, right) = (&run[0], run[run.len() - 1].right);
+    let label = row.first().filter(|cell| cell.right < first.column);
+    let number = whole(text(first)).is_some();
+    let (mut again, mut all) = (0, 0);
+    for line in below {
+        let names = label.zip(line.first());
+        if names.is_some_and(|(a, b)| a.top < b.top && text(a) == text(b)) {
+            continue;
+        }
+        let under = &line[line.partition_point(|cell| cell.column < first.column)..];
+        let under = &under[..under
+            .partition_point(|cell| cell.column <= right)
+            .min(SAMPLE)];
+        if under.first().is_none_or(|next| text(next) == text(first)) {
+            continue;
+        }
+        let same =
+            |cell: &&Cell| over(run, cell.column).is_some_and(|name| alike(text(name), text(cell)));
+        let next = |two: &&[Cell]| follows(text(&two[0]), text(&two[1])).is_some();
+        let same = match number {
+            true => under.windows(2).filter(next).count(),
+            false => under.iter().filter(same).count(),
+        };
+        again += usize::from(2 * same >= under.len() && (under.len() > 2 || !number));
+        all += 1;
+    }
+    again > 0 && again * 3 >= all
+}
+
+/// The value of a whole number.
+fn whole(text: &str) -> Option<u64> {
+    text.parse().ok()
+}
+
+/// One, if the second text is the next whole number after the first.
+fn follows(before: &str, text: &str) -> Option<u64> {
+    let next = whole(before)?.checked_add(1);
+    (whole(text) == next).then_some(1)
+}
+
+/// How far a text counts on from another one: a number or a Roman numeral by one, a time of day by
+/// minutes, and the number in equal words by any step, as `Week 4` and `Week 6` do.
+fn counts_on(before: &str, text: &str) -> Option<u64> {
+    if before.len().max(text.len()) > COUNTS {
+        return None;
+    }
+    let numeral = || Some(roman(text)? == roman(before)? + 1);
+    if follows(before, text).is_some() || numeral() == Some(true) {
+        return Some(1);
+    }
+    let digits = |text: &str| text.contains(|c: char| c.is_ascii_digit());
+    if whole(before).is_some() || !digits(before) || !alike(before, text) {
+        return None;
+    }
+    let mut step = None;
+    let steps = |((a, clock), (b, _)): ((u64, bool), (u64, bool))| match clock {
+        // The halves of a day follow each other.
+        true => (b + HALF_DAY - a % HALF_DAY) % HALF_DAY,
+        false => b.saturating_sub(a),
+    };
+    let same = numbers(before).zip(numbers(text)).all(|(a, b)| {
+        a == b || {
+            let next = steps((a, b));
+            next > 0 && *step.get_or_insert(next) == next
+        }
+    });
+    step.filter(|_| same)
+}
+
+/// The numbers in a text, and the times of day as minutes.
+fn numbers(text: &str) -> impl Iterator<Item = (u64, bool)> + '_ {
+    let mut words = text.split(|c: char| !c.is_ascii_digit() && c != ':');
+    let clock = |word: &str| {
+        let (hour, minute) = word.split_once(':')?;
+        let minutes = |text: &str| text.parse::<u8>().ok().map(u64::from);
+        Some((60 * minutes(hour)? + minutes(minute)?, true))
+    };
+    let number = move |word: &str| clock(word).or_else(|| Some((whole(word)?, false)));
+    std::iter::from_fn(move || words.by_ref().find_map(number))
+}
+
+/// The value of a Roman numeral up to 39.
+fn roman(text: &str) -> Option<usize> {
+    let tens = text.bytes().take_while(|&b| b == b'X').count();
+    let ones = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"];
+    let one = ones.iter().position(|one| *one == &text[tens..])?;
+    (tens < 4 && !text.is_empty()).then_some(10 * tens + one)
 }
 
 impl<'a> Lines<'a> {
@@ -425,20 +566,29 @@ impl<'a> Lines<'a> {
                 });
             }
             line.extend(tall);
-            // Numbers that count up over several columns, such as hours or days, name them.
-            let value = |cell: &Cell| row.get(cell.column)?.trim().parse::<u64>().ok();
-            let next = |a: &Cell, b: &Cell| {
-                b.column == a.right + 1 && value(a).is_some_and(|n| value(b) == n.checked_add(1))
-            };
-            for run in line.chunk_by_mut(next).filter(|run| run.len() > 4) {
-                run.iter_mut().for_each(|cell| cell.kind = Shown::Year);
-            }
             cells.push(line);
+        }
+        let text = |cell: &Cell| rows[cell.top][cell.column].trim();
+        let runs: Vec<_> = cells.iter().map(|line| counts_up(line, text)).collect();
+        let names = |row: usize| {
+            let run = runs[row].first();
+            run.is_some_and(|run| !counts_again(&cells[row], run, &cells[row + 1..], text))
+        };
+        let counts: Vec<_> = (0..rows.len()).map(names).collect();
+        for ((line, runs), &names) in cells.iter_mut().zip(&runs).zip(&counts) {
+            // Numbers such as hours or days name columns of numbers as years do.
+            let kind = if names { Shown::Year } else { Shown::Number };
+            for cell in runs.iter().flat_map(Range::clone) {
+                if line[cell].kind != Shown::Year && whole(text(&line[cell])).is_some() {
+                    line[cell].kind = kind;
+                }
+            }
         }
         Self {
             rows,
             values: values(&cells),
             cells,
+            counts,
         }
     }
 
@@ -572,8 +722,27 @@ impl<'a> Lines<'a> {
         let more = !rows.is_empty() && rows.len() < DEPTH && end < last && self.parts(end);
         let rows = rows.start..end + usize::from(more);
         match self.crossed(&rows, merges) {
-            true => 0..0,
+            true => self.below_a_line(rows.end, merges),
             false => rows,
+        }
+    }
+
+    /// The names in the first row below a line of a form, such as `Course | Title | Hours` below
+    /// `Fee: | Yes`. Values that can stand only below names have to tell.
+    fn below_a_line(&self, row: usize, merges: &[Merge]) -> Range<usize> {
+        if self.cells.get(row).is_none_or(|line| line.len() < 2) {
+            return 0..0;
+        }
+        // The line can look like groups of columns above the names.
+        let rows = row..self.header(row).end;
+        let below = rows.end..self.cells.len();
+        let named = || {
+            let mut names = self.own(row).into_iter();
+            names.any(|name| self.over_values(name, &below)) && !self.holds_values(row, false)
+        };
+        match rows.len() == 1 && named() && !self.crossed(&rows, merges) {
+            true => rows,
+            false => 0..0,
         }
     }
 
@@ -935,6 +1104,7 @@ impl<'a> Lines<'a> {
                 && first.bottom >= end
                 && (deep * 2 <= all || tall)
                 && !named(row, first.right)
+                && !(row == top && self.names_beside_label(row, first))
                 && !self.explains(beside)
                 && !self.ends_with_names(row, merges))
             .then_some(first)
@@ -995,6 +1165,21 @@ impl<'a> Lines<'a> {
         rows
     }
 
+    /// Whether the cells beside a label that is merged down name columns: words stand above values, or
+    /// two of them stand beside an empty place where the rows below have labels of their own.
+    fn names_beside_label(&self, row: usize, label: &Cell) -> bool {
+        let below = row + 1..self.cells.len();
+        let line = self.own(row);
+        let mut names = line.iter().filter(|cell| {
+            cell.column > label.right && self.text(cell).contains(char::is_alphabetic)
+        });
+        let beside = |row: usize| over(&self.cells[row], label.right + 1).is_some();
+        let inside = row + 1..self.cells.len().min(label.bottom + 1);
+        let labels = inside.clone().filter(|&row| beside(row)).count();
+        let corner = !beside(row) && labels > 0 && labels * 4 >= inside.len() * 3;
+        corner && names.clone().nth(1).is_some() || names.any(|name| self.over_values(name, &below))
+    }
+
     /// Whether the table is only a header from this row on, and its values follow in the next one: beside
     /// a group of columns that divides, another name reaches down to the last row or another group divides.
     /// With one of each, it can be the label of a form.
@@ -1042,6 +1227,11 @@ impl<'a> Lines<'a> {
             upto > from + 1
                 && (names[from].column < cell.column || names[upto - 1].right > cell.right)
         };
+        // A value alone in its row below a name over the same columns
+        let alone = |cell: &Cell| {
+            let name = over(names, cell.column).filter(|name| name.spans() && name.column > 0);
+            name.is_some_and(|name| (name.column, name.right) == (cell.column, cell.right))
+        };
         let (mut crossing, mut all) = (0, 0);
         for (row, cells) in (rows.end..self.cells.len()).zip(&drawn[1..]) {
             let line = self.own(row);
@@ -1052,6 +1242,12 @@ impl<'a> Lines<'a> {
                     || *cells == drawn[0];
                 crossing += usize::from(!fits && line.iter().any(crosses));
                 all += 1;
+                // The names of the first rows are not those of another part below them.
+                if crossing == 0 && all >= FIT {
+                    return false;
+                }
+            } else {
+                all += usize::from(line.first().is_some_and(|cell| alone(cell)));
             }
         }
         crossing > 1 && crossing * 2 > all
@@ -1097,10 +1293,13 @@ impl<'a> Lines<'a> {
         let below = from..from + first + part.count();
         let amounts = |name: &Cell| {
             let values = below.clone().flat_map(|row| self.under(name, row));
-            let values = values.filter(|value| value.kind != Shown::Nothing);
+            let empty =
+                |value: &&Cell| value.kind == Shown::Nothing || is_currency(self.text(value));
+            let values = values.filter(|value| !empty(value));
             let (count, all) = values.fold((0, 0), |(count, all), value| {
                 let amount = matches!(value.kind, Shown::Number | Shown::Year);
-                (count + usize::from(amount), all + 1)
+                let amounts = amount || lists_amounts(self.text(value));
+                (count + usize::from(amounts), all + 1)
             });
             count > 0 && count * 4 >= all * 3
         };
@@ -1128,6 +1327,9 @@ impl<'a> Lines<'a> {
     /// A column can also say its name in each row, as a link or a button does. Then most texts of the row stand out from
     /// what is below them, which those of a row of data hardly ever do.
     fn holds_values(&self, row: usize, below_names: bool) -> bool {
+        if self.counts[row] {
+            return false;
+        }
         let own = self.own(row);
         let name = |cell: &Cell| {
             own.binary_search_by_key(&cell.column, |name| name.column)
