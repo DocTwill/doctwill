@@ -591,7 +591,9 @@ pub(crate) mod utils {
         let mut members: Vec<Vec<usize>> = Vec::new();
         // Wide rows of individually placed glyphs usually grow outwards.
         // Outside the row's full horizontal extent no member can overlap,
-        // whichever way the producer paints the line.
+        // whichever way the producer paints the line. Modified by DocTwill:
+        // words touch or overlap slightly, so a run may reach into the extent by
+        // as much as it may into a member.
         let mut bounds: Vec<(f32, f32)> = Vec::new();
         let mut row_of: Vec<Option<usize>> = vec![None; indices.len()];
         // Each pass appends seeds in descending baseline order. Search
@@ -671,8 +673,8 @@ pub(crate) mod utils {
                 match best {
                     Some((d, r, seed))
                         if d <= ROW_BAND_TOLERANCE_PT
-                            && (left >= bounds[r].1
-                                || right <= bounds[r].0
+                            && (bounds[r].1 - left <= MIN_OVERLAP_PT
+                                || right - bounds[r].0 <= MIN_OVERLAP_PT
                                 || !members[r].iter().any(|&m| occupies_the_same_space(i, m))) =>
                     {
                         row_of[pos] = Some(seed);
@@ -754,7 +756,8 @@ pub(crate) mod utils {
 
         #[test]
         fn wide_rows_check_interior_collisions_but_not_disjoint_extensions() {
-            for step in [-10., 10.] {
+            // Words that touch overlap by half a point.
+            for step in [-10., 10., -7.5, 7.5] {
                 let mut spans: Vec<_> = (0..4096)
                     .map(|i| span(i as f32 * step, 100., 12.))
                     .collect();
