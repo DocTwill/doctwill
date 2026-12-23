@@ -2707,19 +2707,27 @@ impl<'d> Walk<'d> {
                 cuts[mark.frame].push((mark.bytes.clone(), text));
             }
         }
+        // A form can have any number of notes, and each of them a frame.
+        let mut ended = vec![false; self.frames.len()];
+        for &(frame, _) in &self.ends {
+            ended[frame] = true;
+        }
         let hidden = |note: &&Note| {
             missing[note.runs.clone()].iter().any(Option::is_some)
-                || self.ends.iter().any(|end| note.frame == Some(end.0))
+                || note.frame.is_some_and(|frame| ended[frame])
         };
         let notes = Vec::from_iter(self.notes.iter().filter(hidden));
+        let mut whole = vec![false; self.frames.len()];
+        for frame in notes.iter().filter_map(|note| note.frame) {
+            whole[frame] = true;
+        }
         let mut looks: HashMap<usize, ShownForm> = HashMap::new();
         let mut forms: Vec<Vec<ShownForm>> = Vec::new();
         forms.resize_with(self.frames.len(), Vec::new);
         // A form comes after the frame that draws it.
         for (index, frame) in self.frames.iter().enumerate().rev() {
             let mut changes = std::mem::take(&mut cuts[index]);
-            let whole = index == 0 || notes.iter().any(|note| note.frame == Some(index));
-            if changes.is_empty() && !whole {
+            if changes.is_empty() && index > 0 && !whole[index] {
                 continue;
             }
             changes.sort_by_key(|(range, _)| range.start);
