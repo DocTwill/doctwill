@@ -1355,7 +1355,11 @@ impl<'a> Filler<'a> {
     /// alone do not make it too long for a passage.
     fn shown<'t>(&self, g: usize, row: &Row<'t>, cells: &[&Cell]) -> (Cow<'t, str>, usize) {
         if !self.anew {
-            let text = self.doc.plain_rows(row.text);
+            // The first row of a table has the line below it that makes it the header of a Markdown
+            // table. Below the names of an earlier part it would stand between two rows.
+            let named = !self.names.is_empty();
+            let first = row.text.split_once("\n| --- |").filter(|_| named);
+            let text = self.doc.plain_rows(first.map_or(row.text, |(row, _)| row));
             let size = self.room.of(&text);
             return (text, size);
         }
