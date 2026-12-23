@@ -13,13 +13,13 @@ use crate::{document::PdfDocument, error::Result, object::Object};
 pub fn numbers<'a>(strings: impl Iterator<Item = &'a [u8]>) -> bool {
     let (mut codes, mut few, mut many) = (0, 0, 0);
     for text in strings {
-        if text.len() % 2 == 1 {
+        let (pairs, []) = text.as_chunks::<2>() else {
             return false;
-        }
-        for code in text.chunks_exact(2) {
+        };
+        for [first, _] in pairs {
             codes += 1;
-            few += usize::from(code[0] <= 8);
-            many += usize::from(matches!(code[0], 0..=8 | 11 | 12 | 14..=31));
+            few += usize::from(*first <= 8);
+            many += usize::from(matches!(first, 0..=8 | 11 | 12 | 14..=31));
         }
     }
     let proof = if codes < 4 { few } else { many };

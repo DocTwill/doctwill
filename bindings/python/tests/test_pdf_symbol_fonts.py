@@ -103,7 +103,8 @@ def by_place(path, font, places, place, told):
         3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
         b"/Resources<</Font<</F 5 0 R/S 6 0 R>>>>>>",
         4: stream(
-            b"BT 72 700 Td /F 11 Tf (the first shelf ) Tj /S 11 Tf <%04x> Tj /F 11 Tf ( the second) Tj ET" % place
+            b"BT 72 700 Td /F 11 Tf (the first shelf ) Tj /S 11 Tf <%04x> Tj /F 11 Tf ( the second) Tj ET"
+            % place
         ),
         5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
         6: b"<</Type/Font" + sign.replace(b"/BaseFont/Orchid", name) + b">>",

@@ -55,7 +55,8 @@ def page(shown, fonts=b"/F 5 0 R"):
     return {
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<<%s>>>>>>" % fonts,
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<<%s>>>>>>"
+        % fonts,
         4: stream(shown),
     }
 
@@ -81,7 +82,11 @@ def test_the_last_copy_of_an_object_is_the_newest(tmp_path: Path):
     path = tmp_path / "a.pdf"
     shown = b"BT /F 11 Tf 72 700 Td <%s> Tj ET" % codes(WORDS, 40)
     objects = page(shown) | {6: table(WORDS.upper().ljust(80, "?"), 40), 7: table(WORDS, 40)}
-    objects |= {20: packed({5: composite(6), 30: b"null"}), 21: packed({5: composite(7)}), 22: packed({31: b"null"})}
+    objects |= {
+        20: packed({5: composite(6), 30: b"null"}),
+        21: packed({5: composite(7)}),
+        22: packed({31: b"null"}),
+    }
     path.write_bytes(without_table(modern(objects, {5: (21, 0), 30: (20, 1), 31: (22, 0)})))
     assert doctwill.load(path).content.strip() == WORDS
 
@@ -103,7 +108,9 @@ def test_many_object_streams_are_looked_through_once(tmp_path: Path):
     assert taken(16_000) < 40 * few + 0.2
 
 
-@pytest.mark.parametrize("broken", [None, b"<</Type/Font/Subtype/Type0/BaseFont(", b"7", b"<</Type/Font/Subtype>>"])
+@pytest.mark.parametrize(
+    "broken", [None, b"<</Type/Font/Subtype/Type0/BaseFont(", b"7", b"<</Type/Font/Subtype>>"]
+)
 def test_the_numbers_of_glyphs_are_no_letters(tmp_path: Path, broken):
     """A font that is missing or damaged took the other fonts of the page with it, and its glyphs became letters."""
     shown = (
@@ -120,7 +127,10 @@ def test_the_numbers_of_glyphs_are_no_letters(tmp_path: Path, broken):
 
 def test_the_text_of_a_missing_font_with_codes_of_one_byte_is_read(tmp_path: Path):
     """TeX has the ligature fi at the code 12."""
-    shown = b"BT /B 11 Tf 72 700 Td (%s) Tj 0 -20 Td [(and\\r\\n) 20 (\\014x)] TJ 0 -20 Td (\\014x) Tj" % WORDS.encode()
+    shown = (
+        b"BT /B 11 Tf 72 700 Td (%s) Tj 0 -20 Td [(and\\r\\n) 20 (\\014x)] TJ 0 -20 Td (\\014x) Tj"
+        % WORDS.encode()
+    )
     shown += b" 0 -20 Td (went home) Tj ET"
     doc = doctwill.load(write(tmp_path / "a.pdf", page(shown, b"/B 9 0 R")))
     assert doc.content.split()[:7] == [*WORDS.split(), "and"]
