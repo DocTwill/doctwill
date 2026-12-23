@@ -110,6 +110,11 @@ impl Cells<'_> {
                 break;
             }
             let format = self.globals.look(look).map(|look| look.format);
+            // The first cell gives the format of the list, as in a new workbook. That in the chart can
+            // be the number of a format that the workbook does not have.
+            if let (true, Some(format)) = (list.points.is_empty(), format) {
+                list.format = format;
+            }
             list.points.push(Point {
                 index,
                 format: format.filter(|&format| format != list.format),
@@ -538,8 +543,8 @@ impl Chart {
             } else {
                 cells.list(&mut found, &areas, visible && kind > 0, room);
             }
-            (source.points, source.levels, source.count) =
-                (found.points, found.levels, found.count);
+            (source.points, source.levels) = (found.points, found.levels);
+            (source.count, source.format) = (found.count, found.format);
         }
     }
 
@@ -579,7 +584,8 @@ impl Chart {
             };
             let id = 10 * (axis.parent + 1) + axis.kind;
             let place = if axis.kind == 1 { "l" } else { "b" };
-            let removed = u8::from(axis.removed);
+            // The title of an axis stays when somebody removes the axis itself.
+            let removed = u8::from(axis.removed && axis.title.is_none());
             parts.write(format_args!(
                 "<c:{kind}><c:axId val=\"{id}\"/><c:delete val=\"{removed}\"/><c:axPos val=\"{place}\"/>"
             ));

@@ -12,7 +12,7 @@ import struct
 
 import doctwill
 import pytest
-from test_old_workbooks import BOF, STOCK, book, cell, drawn, placed, places, rows, series, stands, text
+from test_old_workbooks import BOF, DAY, STOCK, book, cell, drawn, placed, places, rows, series, stands, text
 from test_xls_shapes import box
 
 RULE = "| --- | --- | --- |"
@@ -175,6 +175,42 @@ def test_copies_count_where_the_workbook_has_no_cells():
     assert doc.content.endswith("| North | 7 | 5 |\n| South | 8.5 | 6 |"), doc.content
     assert "Values: Price [prices.xls]List!$B$2:$B$3; Count [prices.xls]List!$C$2:$C$3." in doc.content
     assert not doc.warnings
+
+
+@pytest.mark.parametrize("known", [0, 361])
+def test_the_format_of_the_cells_counts_and_not_that_in_the_chart(known):
+    """A chart names a format for each list. That can be an old one, or none that the workbook has."""
+    days = [cell(r, 0, 45000 + r, DAY) for r in (1, 2)]
+    line = series("Price", (1, lying(0, 1, 2, 1)), (2, lying(0, 1, 2, 0)))
+    line = [
+        (tag, body[:4] + struct.pack("<H", known) + body[6:]) if tag == 0x1051 else (tag, body)
+        for tag, body in line
+    ]
+    # Those of a scatter chart are x values.
+    chart = [
+        (0x101B, struct.pack("<3H", 100, 1, 0)) if tag == 0x1017 else (tag, body) for tag, body in drawn(line)
+    ]
+    lines = [*rows([["Day", "Price"], [None, 2.5], [None, 0.5]]), *days, *placed(chart)]
+    doc = doctwill.load_bytes("lager.xls", book(("Lager", 0, lines), tail=places(0)))
+    drawing = doc.content.split("## ")[1]
+    assert drawing.startswith("Scatter chart")
+    assert drawing.endswith("| X | Price |\n| --- | --- |\n| 2023-03-16 | 2.5 |\n| 2023-03-17 | 0.5 |")
+
+
+def test_the_title_of_an_axis_stays_without_the_axis():
+    """Somebody can remove the line of an axis with its numbers, and leave its title."""
+    title = [(0x1025, bytes(32)), (0x1033, b""), (0x100D, b"\0\0" + text("Euro", "<B"))]
+    title += [(0x1027, struct.pack("<3H", 2, 0, 0)), (0x1034, b"")]
+    chart = []
+    for tag, body in prices():
+        chart.append((tag, body))
+        if tag == 0x101D and body[0] == 1:
+            # An axis without a line, whose record says so
+            chart += [(0x1033, b""), (0x1021, bytes(2)), (0x1007, bytes(12)), (0x1034, b"")]
+    first = next(at for at, (tag, _) in enumerate(chart) if tag == 0x1014)
+    chart[first:first] = title
+    doc = doctwill.load_bytes("lager.xls", book(("Lager", 0, [*rows(STOCK), *placed(chart)]), tail=places(0)))
+    assert "Chart, Lager!G2:J10. Value axis: Euro." in doc.content
 
 
 def hidden_shape(chart):
