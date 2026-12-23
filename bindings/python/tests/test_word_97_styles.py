@@ -1,6 +1,7 @@
 """Bold and italic letters of Word 97 files. A run says how its letters differ from their style, so what it says
 means nothing without the styles of the paragraph and of the letters."""
 
+import re
 import struct
 from itertools import product
 
@@ -166,12 +167,18 @@ def test_letters_that_a_style_makes_bold_read_as_those_that_say_it_themselves():
 
 
 @pytest.mark.parametrize("style", [LEAD, HEAD, (6, "heading 6", 0, bold(ON) + italic(ON))])
-def test_a_row_in_a_bold_style_names_the_columns_also_in_a_style_for_headings(style):
-    rows = ["Quay\x07Piles\x07\x07", "North\x07 12\x07\x07", "South\x07 40\x07\x07"]
-    marks = [mark for i in range(3) for mark in [(int(i == 0), IN_TABLE)] * 2 + [(0, IN_TABLE + ROW)]]
-    text = "It was measured in spring.\r" + "".join(rows) + "So much for it.\r"
+def test_a_row_in_a_bold_style_names_the_columns_also_in_a_style_for_headings(style, tmp_path):
+    # All cells hold words, so that nothing but the look tells which row holds the names.
+    rows = [["Quay", "Keeper"], ["North", "Anna"], ["South", "Otto"], ["West", "Ida"]]
+    marks = [m for i in range(4) for m in [(int(i == 0), IN_TABLE)] * 2 + [(0, IN_TABLE + ROW)]]
+    text = "".join("".join(f"{cell}\x07" for cell in row) + "\x07" for row in rows)
+    text = f"It was measured in spring.\r{text}So much for it.\r"
     file = word_97({BODY: [(text, b"")]}, styles=[USUAL, style], marks=[(0, b""), *marks, (0, b"")])
-    assert lines(file)[1:4] == ["| Quay | Piles |", "| --- | --- |", "| North | 12 |"]
+    (path := tmp_path / "a.doc").write_bytes(file)
+    assert re.findall("<th[ >].*?</th>", doctwill.convert(path, to="html")) == [
+        "<th>Quay</th>",
+        "<th>Keeper</th>",
+    ]
 
 
 @pytest.mark.parametrize("wide", [False, True])
