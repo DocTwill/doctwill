@@ -856,3 +856,17 @@ def test_a_long_text_over_many_names_stands_whole_once_in_each_row(tmp_path):
     assert first.split(" | ") == ["Yard: Yard 1", f"{load} 10 m: 100", *loads, *prices]
     # Where the first column is empty the text stands at the next one.
     assert second.split(" | ")[1:3] == [f"{load} 11 m: 201", "Greatest load that a… 12 m: 202"]
+
+
+def test_two_long_texts_with_the_same_first_words_stay_whole_in_each_row(tmp_path):
+    """Else two values would have the same name, `Last yard of the ship… 3 m`."""
+    texts = [
+        f"Last yard of the ship before this one - {kind} harbours of the coast" for kind in ("old", "new")
+    ]
+    rows = [["Ship", texts[0], *[None] * 12, texts[1], *[None] * 12]]
+    rows += [[None, *(f"{n} m" for n in [*range(1, 14), *range(1, 14)])]]
+    rows += [[f"Ship {r}", *(r * 100 + c for c in range(26))] for r in range(1, 5)]
+    path = book(tmp_path / "a.xlsx", rows, ["A1:A2", "B1:N1", "O1:AA1"])
+    ((_, _, first, *_),) = blocks(path)
+    values = [f"{texts[c // 13]} {c % 13 + 1} m: {100 + c}" for c in range(26)]
+    assert first.split(" | ") == ["Ship: Ship 1", *values]

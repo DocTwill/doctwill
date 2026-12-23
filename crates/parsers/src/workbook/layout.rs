@@ -184,7 +184,7 @@ impl<'a> Table<'a> {
     pub fn brief(&self, i: usize, most: usize) -> String {
         let name = scripts::untagged(&self.names[i]);
         let (outer, own) = name.split_at(self.outer[i].1);
-        let first = clip(&scripts::tagged(outer), FIRST);
+        let first = first_words(outer);
         format!("{first} {}", clip(&scripts::tagged(own), most - FIRST))
     }
 
@@ -226,8 +226,14 @@ fn alike(names: &[String]) -> Vec<usize> {
     alike
 }
 
+/// The first words of a text that several names begin with, for names that do not say all of it.
+fn first_words(outer: &str) -> String {
+    clip(&scripts::tagged(outer), FIRST)
+}
+
 /// The columns side by side whose names begin with the same long text: for each one the first of them and
-/// the bytes of this text. A name keeps at least its last word.
+/// the bytes of this text. A name keeps at least its last word. Two such texts with the same first words
+/// stay whole, for the names below them would not tell which one is meant.
 fn outer(names: &[String]) -> Vec<(usize, usize)> {
     if names.iter().all(|name| name.len() <= OUTER) {
         return Vec::new();
@@ -250,6 +256,18 @@ fn outer(names: &[String]) -> Vec<(usize, usize)> {
             outer[first..i].fill((first, bytes));
         }
         (first, bytes) = (i, usize::MAX);
+    }
+    let first = |&at: &usize| outer[at].1 > 0 && outer[at].0 == at;
+    let words = |at: usize| (at, first_words(&names[at][..outer[at].1]));
+    let words: Vec<_> = (0..names.len()).filter(first).map(words).collect();
+    let mut times = HashMap::new();
+    for (_, words) in &words {
+        *times.entry(words).or_insert(0) += 1;
+    }
+    let again = words.iter().filter(|(_, words)| times[words] > 1);
+    let again: HashSet<_> = again.map(|(first, _)| *first).collect();
+    for group in outer.iter_mut().filter(|group| again.contains(&group.0)) {
+        *group = (0, 0);
     }
     outer
 }
