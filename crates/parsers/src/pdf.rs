@@ -2304,7 +2304,8 @@ fn write<'p>(
             }
         }
         let blocks = first_block..out.doc.blocks.len();
-        titles.leave(entries::settle(&mut out.doc, blocks.clone(), &|| pages));
+        let contents = entries::settle(&mut out.doc, blocks.clone(), &|| pages);
+        titles.leave(contents.lines, contents.entries);
         if let Some(current) = sheet.as_ref().filter(|_| !read) {
             titles.read(&out.doc, &boxes, (current, height, &desk), blocks);
         }
