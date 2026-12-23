@@ -1641,6 +1641,57 @@ fn neighbours<'a>(
     left.zip(right.min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x)))
 }
 
+/// The most pairs of words that [`behind_words`] compares on one page.
+const MAX_LOOKS: usize = 4_000_000;
+
+/// Whether each row of a grid is a piece of a line of text: the line goes on beside its words, or
+/// runs through all its cells, with no more than a blank between. Programs paint boxes behind some
+/// words of a text, such as the names in a citation, and those of two lines touch each other.
+fn behind_words(table: &Table, spans: &[TextSpan], looks: &mut usize) -> bool {
+    let end = |word: &TextSpan| word.bbox.x + word.bbox.width;
+    let beside = |left: &TextSpan, right: &TextSpan| {
+        (right.bbox.x - end(left)).abs() < right.font_size.max(1.) && blank_apart(left, right)
+    };
+    let one = |a: &TextSpan, b: &TextSpan| a.bbox.x == b.bbox.x && a.bbox.y == b.bbox.y;
+    let cells = || table.rows.iter().flat_map(|row| &row.cells);
+    let all: usize = cells().map(|cell| cell.spans.len()).sum();
+    let mut look = |pairs: usize| {
+        *looks = looks.saturating_sub(pairs);
+        *looks > 0
+    };
+    let piece = |row: &TableRow| {
+        let filled = row.cells.iter().map(|cell| &cell.spans);
+        let filled: Vec<_> = filled.filter(|words| !words.is_empty()).collect();
+        let through = |pair: &[&Vec<TextSpan>]| {
+            let left = pair[0].iter().max_by(|a, b| end(a).total_cmp(&end(b)));
+            let right = pair[1].iter().min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+            left.zip(right).is_some_and(|(a, b)| beside(a, b))
+        };
+        if filled.len() != 1 && filled.windows(2).all(through) {
+            return true;
+        }
+        // The words of the page on the lines of this row.
+        let words: Vec<&TextSpan> = filled.into_iter().flatten().collect();
+        let (low, high) = words
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(low, high), word| {
+                let (y, em) = (word.bbox.y, word.font_size);
+                (low.min(y - em), high.max(y + em))
+            });
+        let near = spans.iter().filter(|s| s.bbox.y > low && s.bbox.y < high);
+        let near: Vec<&TextSpan> = near.collect();
+        look(spans.len() + near.len() * words.len())
+            && near.into_iter().any(|other| {
+                let goes_on = |word: &&TextSpan| beside(word, other) || beside(other, word);
+                words.iter().any(goes_on)
+                    && !words.iter().any(|word| one(word, other))
+                    && look(all)
+                    && !cells().any(|cell| cell.spans.iter().any(|word| one(word, other)))
+            })
+    };
+    all > 0 && table.rows.iter().all(piece)
+}
+
 /// How often the words of one text stand in two neighbouring cells.
 fn divided_texts(grid: &GridStructure, spans: &[TextSpan]) -> usize {
     let pairs = grid.cells.iter().flat_map(|row| row.windows(2));
@@ -4161,6 +4212,9 @@ pub fn detect_tables_with_lines(
     // Filter out invalid line-based tables BEFORE overlap checking so that
     // spurious line-based tables don't shadow valid text-based ones.
     final_tables.retain(is_valid_table);
+    // Modified by DocTwill: boxes behind the words of a text draw no table.
+    let mut looks = MAX_LOOKS;
+    final_tables.retain(|table| !behind_words(table, spans, &mut looks));
     // The intersection grid is built from closed cells, so a rule-bounded
     // band whose rows are closed on only some sides never becomes a group.
     // A booktabs table whose row-groups are separated by full-width rules,

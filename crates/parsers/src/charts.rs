@@ -10,8 +10,9 @@ mod extended;
 mod office;
 mod sheets;
 mod tables;
+pub(crate) use concealed::{Everything, Lines};
 pub(crate) use office::{Exchange, StandIns};
-pub(crate) use sheets::Sheets;
+pub(crate) use sheets::{Old, Sheets, old};
 
 use crate::{
     display::{self, Style, decoded},
@@ -19,7 +20,6 @@ use crate::{
     visibility::flagged,
 };
 use calamine::DataRef;
-use concealed::Lines;
 use doctwill_core::{
     Error, Result, invalid,
     scripts::{self, Script},
