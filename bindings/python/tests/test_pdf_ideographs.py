@@ -227,15 +227,29 @@ def test_a_word_that_fills_its_cell(canvas):
         assert all(word in text for word in ("品名", "備考", "空気圧"))
 
 
-@pytest.mark.parametrize("room", [0.5, 0.8, 1.0])
+@pytest.mark.parametrize("room", [0.5, 0.8, 1.0, 1.4, 2.6])
 def test_a_word_that_is_set_wider_in_a_cell(canvas, room):
-    ruled(canvas, (72, 200, 330), (650, 630, 610))
+    ruled(canvas, (72, 290, 420), (650, 630, 610))
     for row, (name, words) in enumerate([("電線の太さ", "二ミリから十九ミリ"), ("外形寸法", "二八〇ミリ")]):
         show(canvas, 78, 635 - 20 * row, name, room=room)
-        show(canvas, 206, 635 - 20 * row, words)
+        show(canvas, 296, 635 - 20 * row, words)
     for text in read(canvas):
         assert "電線の太さ" in text
         assert "外形寸法" in text
+
+
+def test_two_numbers_below_each_other_in_a_cell(canvas):
+    """They fill their lines, as the number does that a text goes on with."""
+    ruled(canvas, (72, 144, 260), (650, 605, 560))
+    for row, (lines, words) in enumerate(
+        [(("１２", "３４"), "週に三回"), (("令和元年１", "２月から"), "月に一回")]
+    ):
+        for line, text in enumerate(lines):
+            show(canvas, 75, 634 - 45 * row - 16 * line, text)
+        show(canvas, 150, 634 - 45 * row, words)
+    for text in read(canvas):
+        assert "１２ ３４" in text
+        assert "令和元年１２月から" in text
 
 
 def tagged(path, rows):
