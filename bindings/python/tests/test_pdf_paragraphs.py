@@ -802,6 +802,28 @@ def test_a_text_painted_behind_the_columns_tears_no_sentence(tmp_path):
     assert columns(tmp_path, left, right, others=[other]) == [WORDS, MORE, THIRD, FOURTH, LAST]
 
 
+@pytest.mark.parametrize("apart", [0, 3], ids=["touching", "apart"])
+def test_a_large_first_letter_makes_no_title_of_its_line(tmp_path, apart):
+    left = [*broken(WORDS), *broken(MORE)[:3]]
+    right = [*broken(MORE)[3:], *broken(THIRD), ""]
+    first, *rest = broken(FOURTH[1:], 210)
+    y = 740 - 12 * len(right)
+    large = [(320, y, [FOURTH[0]], 30), (330 + apart, y, [first], 10), (320, y - 12, rest, 10)]
+    other = (60, 726 - 12 * len(left), broken(LAST), 10)
+    assert columns(tmp_path, left, right, others=[*large, other]) == [WORDS, MORE, THIRD, FOURTH, LAST]
+
+
+@pytest.mark.parametrize("closer", [0, 0.01, 2], ids=["at its edge", "rounded", "closer"])
+def test_a_large_first_letter_begins_its_first_line(tmp_path, closer):
+    """It stands on the second line. The text beside it begins where it ends, or a little before."""
+    width = Canvas("unused.pdf").stringWidth(FOURTH[0], FONT, 28)
+    first = broken(FOURTH[1:], 230 - width)[:2]
+    rest = broken(FOURTH[1:].removeprefix(" ".join(first)).strip())
+    x = 60 + width - closer
+    lines = [(60, 688, [FOURTH[0]], 28), (x, 700, first, 10), (60, 676, rest, 10)]
+    assert columns(tmp_path, [], broken(THIRD), others=lines) == [FOURTH, THIRD]
+
+
 BRACKET = (
     "The brothers paid for the wheel with the wood of the old one, for the iron shaft with the "
     "letters of the county (Mondays are the days on which the clerk shows them) and for the "
