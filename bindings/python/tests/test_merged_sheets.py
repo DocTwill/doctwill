@@ -731,3 +731,73 @@ def test_a_label_over_rows_without_values_makes_no_names_of_them(tmp_path, froze
     path = book(tmp_path / "b.xlsx", rows + below(3), ["A1:A3", "C1:C3"], heads=3, frozen=3 * frozen)
     ((_, names, *_),) = blocks(path)
     assert names == "Yard | Loss at a distance of 10 km | Price"
+
+
+GOODS = ["Code", "Goods", "Brand", "Lot", "Count", "Price"]
+
+
+@pytest.mark.parametrize(
+    ("above", "merges"),
+    [
+        # The lines of a form
+        (
+            [
+                ["Address: 4 Quay Road", None, None, "The paper mill", None, None],
+                ["Carrier: Ada Lund", None, None, "DAY OF DELIVERY:", None, "12 May"],
+            ],
+            ["A1:C1", "D1:F1", "A2:C2", "D2:E2"],
+        ),
+        # Sums of the whole list
+        ([["Goods received", 15, "Goods sold", 7, "Lost", 0]], []),
+        # The name of the list and its day
+        ([["List of goods in the yards of the harbour", None, None, "12 May", None, None]], []),
+    ],
+)
+def test_lines_above_the_names_do_not_join_them(tmp_path, above, merges):
+    """Also where the rows are frozen and look like the names."""
+    rows = [*above, GOODS, *below(6, labels=3)]
+    path = book(tmp_path / "a.xlsx", rows, merges, heads=len(above) + 1, frozen=len(above) + 1)
+    found = blocks(path)
+    assert " | ".join(GOODS) in [line for block in found for line in block]
+    texts = "\n".join(line for block in found for line in block)
+    assert all(str(text) in texts for row in above for text in row if text is not None)
+
+
+def test_a_line_that_tells_equal_names_apart_stays_above_them(tmp_path):
+    """The numbers in this line make it look like one of a form."""
+    above = [None, 1250, "Sum", None, "Boats", None, None, "Ropes", None, None]
+    names = ["Yard", "Sign", "Sort", "Size", *["2022", "2023", "2024"] * 2]
+    rows = [[f"Yard {n}", f"S{n}", f"T{n}", f"U{n}", *(n * 10 + c for c in range(6))] for n in range(1, 8)]
+    path = book(tmp_path / "a.xlsx", [above, names, *rows], [], heads=2, frozen=2)
+    ((_, line, *_),) = blocks(path)
+    assert "Boats 2022" in line and "Ropes 2022" in line
+
+
+def test_a_note_over_groups_of_columns_stays_above_them(tmp_path):
+    note = ["Day", "Set against: Ulm", *[None] * 3, "Set against: Bonn", *[None] * 3]
+    groups = [None, "Boats", None, "Ropes", None, "Nets", None, "Sails", None]
+    names = [
+        None,
+        "Boats low",
+        "Boats high",
+        "Ropes low",
+        "Ropes high",
+        "Nets low",
+        "Nets high",
+        "Sails low",
+        "Sails high",
+    ]
+    merges = ["A1:A3", "B1:E1", "F1:I1", "B2:C2", "D2:E2", "F2:G2", "H2:I2"]
+    rows = [note, groups, names, *([f"May {n}", *(n * 10 + c for c in range(8))] for n in range(1, 6))]
+    ((_, line, *_),) = blocks(book(tmp_path / "a.xlsx", rows, merges, heads=3, frozen=3))
+    found = line.split(" | ")
+    assert "Ulm" in found[1] and "Ulm" in found[4] and "Bonn" in found[5] and "Bonn" in found[8]
+
+
+def test_the_titles_of_lists_beside_each_other_stay_with_their_names(tmp_path):
+    rows = [["Kinds of yards", None, "Kinds of boats", None], ["Code", "Kind", "Code", "Kind"]]
+    rows += [[f"Y{n}", f"yard {n}", f"B{n}", f"boat {n}"] for n in range(5)]
+    path = book(tmp_path / "a.xlsx", rows, ["A1:B1", "C1:D1"], frozen=2)
+    (block,) = blocks(path)
+    names = ("Kinds of yards Code", "Kinds of yards Kind", "Kinds of boats Code", "Kinds of boats Kind")
+    assert block[1] == " | ".join(names)

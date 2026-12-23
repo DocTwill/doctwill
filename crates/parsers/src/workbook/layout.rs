@@ -17,7 +17,11 @@ use doctwill_core::{Merge, Shown, scripts};
 use doctwill_renderers::{
     Behind, Beside, Header, counts_item, fields_beside, names_beside, numbers_above,
 };
-use std::{borrow::Cow, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
 
 /// Rows to look at when the first ones and the typical ones are compared.
 const TOP: usize = 12;
@@ -504,7 +508,7 @@ impl<'a> Reader<'a, '_> {
     /// value is the line with the names, if other lines than titles stand above it.
     fn table(&self, part: Part<'a>, merges: &[Dimensions]) -> (Table<'a>, Option<usize>) {
         let lines = part.lines;
-        let mut filled = std::collections::BTreeSet::new();
+        let mut filled = BTreeSet::new();
         for line in &lines {
             let mut last = None;
             for cell in line.cells {
@@ -685,6 +689,19 @@ impl<'a> Reader<'a, '_> {
                 below = Some(names.start);
             }
         }
+        // Lines of a form and titles above the names can look like these or stand in the frozen rows.
+        let mut first = first;
+        if below.is_none()
+            && let Some(names) = self.names_below(table, first, end)
+        {
+            let alone = |line: &&Line<'_>| line.cells.len() == 1;
+            let titles = lines[first..names].iter().take_while(alone).count();
+            (top, first) = (top + titles, first + titles);
+            if first < names {
+                let titles = lines[first..names].iter().rev().take_while(alone);
+                below = Some(names - titles.count());
+            }
+        }
         table
             .titles
             .extend(lines[..top].iter().flat_map(|line| line.cells));
@@ -863,6 +880,19 @@ impl<'a> Reader<'a, '_> {
         };
         cells.iter().any(over_numbers)
             || cells.iter().all(marked) && below().flat_map(|line| line.cells).all(named)
+    }
+
+    /// The first line of names below others of the header that name no columns, if the rules of `load()` end
+    /// the names at the same line.
+    fn names_below(&self, table: &Table<'_>, first: usize, end: usize) -> Option<usize> {
+        if end < first + 2 {
+            return None;
+        }
+        let (header, merges) = self.as_loaded(table, first);
+        let (names, rows) = header.read(&merges, 0, None);
+        let below = first + rows.first()? - 1;
+        let found = below > first && first + rows.last()? == end;
+        (found && !divides(table, first..below, &names)).then_some(below)
     }
 
     /// The lines from this one on and their merged cells as the rules of `load()` see them.
@@ -1181,7 +1211,7 @@ impl<'a> Reader<'a, '_> {
             .flat_map(|line| line.cells)
             .filter(|c| covered(table, first, end, c.column).is_none())
             .map(|c| c.column)
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
             .len()
             <= 1;
         if over_numbers > 0 && covers {
@@ -1498,6 +1528,38 @@ fn only_named(table: &Table<'_>, at: usize) -> bool {
         (label && !over.any(|cell| cell.is_some())).then_some(only.column)
     };
     name(at).is_some() && name(at) == name(at + 1)
+}
+
+/// Whether these lines group the columns below them: one of their texts begins between two columns with
+/// the same name, or one is merged over some groups of the next line and not over all. A form or a title
+/// does neither.
+fn divides(table: &Table<'_>, above: Range<usize>, names: &[String]) -> bool {
+    let lines = &table.lines[above];
+    let cells = lines.iter().flat_map(|line| line.cells);
+    let begins: BTreeSet<_> = cells.map(|cell| table.position(cell.column)).collect();
+    let mut last = HashMap::new();
+    let mut names = names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| !name.is_empty());
+    let apart = names.any(|(at, name)| {
+        let before = last.insert(name, at);
+        before.is_some_and(|before| begins.range(before + 1..=at).next().is_some())
+    });
+    let wide = |m: &Dimensions| m.end.1 > m.start.1;
+    let below = |row, column| (table.merges).partition_point(|m| m.start < (row, column));
+    let groups = |m: &Dimensions| {
+        let row = m.end.0 + 1;
+        let next = below(row, m.start.1)..below(row, m.end.1 + 1);
+        let all = next == (below(row, 0)..below(row + 1, 0));
+        let next = &table.merges[next];
+        !all && next.iter().filter(|m| wide(m)).nth(1).is_some()
+            && next.first().is_some_and(|first| first.start.1 == m.start.1)
+            && next.last().is_some_and(|last| last.end.1 == m.end.1)
+    };
+    let rows = lines.first().map_or(0, |line| line.row)..=lines.last().map_or(0, |line| line.row);
+    let mut merges = table.merges.iter().filter(|m| rows.contains(&m.start.0));
+    apart || merges.any(|m| wide(m) && groups(m))
 }
 
 /// The header cell of a column, its own or a merged one.
