@@ -803,8 +803,7 @@ def test_a_value_painted_long_after_its_label_stands_behind_it(tmp_path):
 
 
 def test_short_lines_below_a_table_stay_lines(tmp_path):
-    """Each line of a verse is a paragraph of its own and no half of a cell with two lines. One reading has
-    the rows and these lines whole, so nothing is put together from two readings."""
+    """Each line of a verse is a paragraph of its own and no half of a cell with two lines."""
     path = tmp_path / "verse.pdf"
     page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
     page.setFont("Helvetica", 8)
@@ -827,7 +826,6 @@ def test_short_lines_below_a_table_stay_lines(tmp_path):
     whole = [[f"{row[0]} Check clearance", row[1], f"{row[2]} ($2.15)", row[3]] for row in rows]
     assert tables(doc.content) == [whole]
     assert [line for line in doc.content.splitlines() if line in verse] == verse
-    assert doc.metadata["reflowed_pages"] == [1] and not doc.metadata.get("ordered_table_pages")
 
 
 @pytest.mark.parametrize("step", [10, 14, 20])

@@ -1227,32 +1227,12 @@ fn downward(rows: &[Line], table: &[Option<usize>]) -> Option<Vec<usize>> {
     moved.then(|| blocks.into_iter().flat_map(|b| b.rows).collect())
 }
 
-/// Whether a reading has each row of the tables in one row of its own tables, and every other line of
-/// several pieces in one line.
-fn has_all(rows: &[Line], table: &[bool], text: &str, whole: impl Fn(&str) -> bool) -> bool {
-    let grid = text.lines().filter(|line| line.starts_with('|'));
-    let grid: Vec<_> = grid.map(|line| clean_key(&displayed(line))).collect();
-    let grid = grid.join("\n");
-    rows.iter().zip(table).all(|(row, &inside)| {
-        let key = clean_key(&row.string(" "));
-        row.cells.len() < 2
-            || key.len() < 7
-            || if inside {
-                grid.contains(&key)
-            } else {
-                whole(&key)
-            }
-    })
-}
-
-/// `painted` is a second reading of the page, and `enough` tells whether it can stand for the page
-/// without this one.
+/// `painted` is a second reading of the page.
 pub(super) fn recover(
     spans: &[TextSpan],
     current: &str,
     values: &pdf_numbers::Values,
     painted: impl FnOnce() -> Option<String>,
-    enough: impl FnOnce() -> bool,
     links: impl FnOnce() -> Links,
 ) -> Option<String> {
     let view = current;
@@ -1334,15 +1314,6 @@ pub(super) fn recover(
         (rows, table) = left.unzip();
     }
     rows = mended(rows, &mut table, whole);
-    // The second reading takes the place of this one if it has all rows and lines in one piece and
-    // can stand for the page.
-    if painted
-        .as_deref()
-        .is_some_and(|text| has_all(&rows, &table, text, whole))
-        && enough()
-    {
-        return None;
-    }
     rows.iter_mut().for_each(Line::sign_amounts);
     // A producer can paint the caption and column labels last. Move that
     // group only on a single table with at least three aligned columns.
@@ -2057,37 +2028,6 @@ mod tests {
             rows.push(printed(&[(420., 470., "Text")], y - 0.5, 1.));
         }
         assert_eq!(into(&rows, true, false), None);
-    }
-
-    #[test]
-    fn a_reading_with_all_rows_and_lines_whole_is_known() {
-        let row = |y: f32, name: &'static str, value: &'static str| {
-            printed(
-                &[(50., 90., name), (100., 130., value), (160., 190., "4.25")],
-                y,
-                8.,
-            )
-        };
-        let label = printed(&[(50., 90., "Place:"), (100., 130., "Quay 7")], 600., 8.);
-        let rows = [
-            row(700., "Zone 1", "1,200"),
-            row(688., "Zone 2", "1,300"),
-            label,
-        ];
-        let all = |text: &str| {
-            let whole = |key: &str| text.lines().any(|line| clean_key(line).contains(key));
-            has_all(&rows, &[true, true, false], text, whole)
-        };
-        let table = "| Zone 1 | 1,200 | 4.25 |\n| Zone 2 | 1,300 | 4.25 |";
-        assert!(all(&format!("{table}\n\nPlace: Quay 7")));
-        assert!(!all(&format!("{table}\n\nPlace:\n\nQuay 7")));
-        assert!(!all(&format!(
-            "{}\n\nPlace: Quay 7",
-            table.replace("| ", "")
-        )));
-        assert!(!all(
-            "| Zone 1 | 1,200 | 4.25 |\n| Zone 2 | | |\n| 1,300 | 4.25 | |\n\nPlace: Quay 7"
-        ));
     }
 
     #[test]
