@@ -256,7 +256,8 @@ impl Shade {
         }
     }
 
-    fn join(self, other: Self) -> Self {
+    /// All colours of both.
+    pub fn join(self, other: Self) -> Self {
         Self {
             low: [0, 1, 2].map(|i| self.low[i].min(other.low[i])),
             high: [0, 1, 2].map(|i| self.high[i].max(other.high[i])),
@@ -312,20 +313,30 @@ impl Shade {
 
     /// Whether what is painted over it can be told from it.
     pub fn shows(&self, mark: &Mark) -> bool {
-        let differs = |own: Colour, under: Colour| {
-            (0..3).any(|i| (own[i] - under[i]).abs() * mark.alpha > SAME)
+        self.contrast(mark) > SAME
+    }
+
+    /// How far what is painted over it may be from it in red, green or blue.
+    pub fn contrast(&self, mark: &Mark) -> f32 {
+        let far = |own: Colour, under: Colour| {
+            let apart = (0..3).map(|i| (own[i] - under[i]).abs());
+            apart.fold(0.0, f32::max)
         };
-        match (mark.ink, mark.blend) {
-            (Ink::Nothing, _) => false,
-            (Ink::Colour(own), Blend::Normal) => differs(own, self.low) || differs(own, self.high),
+        let alone = |own| far(own, self.low).max(far(own, self.high));
+        let most = match (mark.ink, mark.blend) {
+            (Ink::Nothing, _) => 0.0,
+            (Ink::Colour(own), Blend::Normal) => alone(own),
             (Ink::Colour(own), blend) if self.is_told(blend) => {
-                let mut mixed = self.some().map(|under| (blend.mix(under, own), under));
-                mixed.any(|(new, under)| differs(new, under))
-                    || (self.bare || mark.apart)
-                        && (differs(own, self.low) || differs(own, self.high))
+                let mixed = self.some().map(|under| far(blend.mix(under, own), under));
+                let mixed = mixed.fold(0.0, f32::max);
+                match self.bare || mark.apart {
+                    true => mixed.max(alone(own)),
+                    false => mixed,
+                }
             }
-            _ => mark.alpha > SAME,
-        }
+            _ => 1.0,
+        };
+        most * mark.alpha
     }
 
     /// Whether a colour is farther from it than some step.

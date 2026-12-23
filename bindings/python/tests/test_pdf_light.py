@@ -5,7 +5,9 @@ What is seen there is a matter of more than colours: a box may let nearly all li
 """
 
 import re
+import time
 
+import doctwill
 import pytest
 from test_pdf_empty_glyphs import _boxes, _simple, _truetype
 from test_pdf_hidden_text import BODY, STRIPS, _assert_no_leak, _form, _page, _picture, _stream, _t
@@ -14,6 +16,7 @@ GROUND = "60 590 300 24 re f\n"
 ON_IT = "BT /F1 12 Tf 72 598 Td (%s_text) Tj ET\n"
 STATES = (
     "/ExtGState<</Faint<</ca 0.01/CA 0.01>>/Full<</ca 1/CA 1/BM/Normal>>"
+    + "".join(f"/Part{part:02}<</ca 0.{part:02}/CA 0.{part:02}>>" for part in (2, 60, 80, 99))
     + "".join(
         f"/{mode}<</BM/{mode}>>"
         for mode in (
@@ -35,8 +38,8 @@ LARGE = _simple("TrueType", _truetype(_boxes(c79=FRAME, c77=(0, 0, 1000, 700))),
 
 
 def _large(letter):
-    """A letter over most of the page. The M is a box, and the O a frame that is 60 wide."""
-    return f"BT /F2 600 Tf 0 300 Td ({letter}) Tj ET\n"
+    """A letter over most of the page. The M is a box, and the O a frame that is 56 wide."""
+    return f"BT /F2 560 Tf 0 300 Td ({letter}) Tj ET\n"
 
 
 def _tile(content, paint=1):
@@ -99,6 +102,18 @@ GROUNDS = {
     "white on lines under a white box": _on("0.8 w 0 G " + LINES + "1 g " + GROUND, seen=False),
     # Strips.
     "white on black strips": _on("0 g " + "".join(STRIPS)),
+    # Lines of a form or of music. One in ten points of a letter lies on them.
+    **{
+        f"white on thin lines {gap} apart, moved by {by}": _on(
+            "0 g " + "".join(f"60 {585 + by + i * gap:.2f} 400 0.3 re f\n" for i in range(12)), seen=False
+        )
+        for gap in (2, 2.4, 3, 4.8)
+        for by in (0, 0.6, 1.2)
+    },
+    "white on dark columns": _on("0 g " + "".join(f"{60 + i * 0.5} 590 0.5 24 re f\n" for i in range(600))),
+    "white on thin columns": _on(
+        "0 g " + "".join(f"{60 + i * 2.4:.1f} 590 0.3 24 re f\n" for i in range(130)), seen=False
+    ),
     "white on faint strips": _on("/Faint gs 0 g " + "".join(STRIPS) + "/Full gs ", seen=False),
     "white on strips under a white box": _on("0 g " + "".join(STRIPS) + "1 g " + GROUND, seen=False),
     "white on strips that a clip cuts away": _on(
@@ -136,6 +151,43 @@ GROUNDS = {
 }
 
 
+def _under(cover, colour="0 g\n", seen=True):
+    return _case(colour + ON_IT % ("SEEN" if seen else "LEAK") + cover)
+
+
+COVERS = {
+    "a white box": _under("1 g " + GROUND, seen=False),
+    "a box that lets a little light through": _under("/Part99 gs 1 g " + GROUND, seen=False),
+    "a box that lets more light through": _under("/Part60 gs 1 g " + GROUND),
+    "four such boxes": _under("/Part60 gs 1 g " + GROUND * 4, seen=False),
+    "many faint boxes": _under("/Part02 gs 1 g " + GROUND * 200, seen=False),
+    "a black box that is multiplied": _under("/Multiply gs 0 g " + GROUND, seen=False),
+    "a yellow box that is multiplied": _under("/Multiply gs 1 1 0 rg " + GROUND),
+    "a white box that is screened": _under("/Screen gs 1 g " + GROUND, seen=False),
+    "a box that is mixed by its colour": _under("/Color gs 1 g " + GROUND),
+    "a box over light letters": _under("/Part80 gs 1 g " + GROUND, "0.85 g\n", seen=False),
+    "a box over dark letters": _under("/Part80 gs 1 g " + GROUND),
+    "a faint box over white letters with a black rim": _under(
+        "2 Tr /Faint gs 1 g " + GROUND, "2 Tr 1 g 0 G\n"
+    ),
+    "strips side by side": _under("1 g " + "".join(STRIPS), seen=False),
+    "strips with room between them": _under("1 g " + "".join(STRIPS[::2])),
+    "strips that cover the feet of the letters": _under("1 g " + "".join(STRIPS[:19])),
+    "lines side by side": _under("0.8 w 1 G " + LINES, seen=False),
+    "a hatch in one path": _under("0.8 w 1 G " + LINES.replace(" S\n", "\n") + "S\n", seen=False),
+    "a hatch that lets the light through": _under("/Part60 gs 0.8 w 1 G " + LINES),
+    "strips that were there before": _case("1 g " + "".join(STRIPS) + "0 g\n" + ON_IT % "SEEN"),
+    "a large letter": _under("1 g " + _large("M"), seen=False),
+    "the frame of a large letter": _under("1 g " + _large("O")),
+    "a large letter that lets the light through": _under("/Part60 gs 1 g " + _large("M")),
+    "the outline of a large letter": _under("1 Tr 1 G " + _large("M")),
+    "a large letter that a clip cuts away": _under("0 0 40 40 re W n 1 g " + _large("M")),
+    "a box over a part of the words": _case(
+        "0 g\n" + _t(72, 598, "LEAK_before SEEN_behind") + "/Part99 gs 1 g 60 590 88 24 re f\n"
+    ),
+}
+
+
 def _read(tmp_path, case):
     content, *others = case
     path = _page(tmp_path / "page.pdf", content, *others)
@@ -159,6 +211,11 @@ def test_a_letter_on_the_edge_of_a_box_is_read_once(tmp_path, side, edge):
     content = doctwill.load(path).content
     assert content.count("SEEN_halves") == 1
     assert content.count("SEEN") == BODY.count("SEEN") + 1
+
+
+@pytest.mark.parametrize("name", COVERS)
+def test_a_cover_leaves_as_much_as_it_lets_through(tmp_path, name):
+    _read(tmp_path, COVERS[name])
 
 
 @pytest.mark.parametrize("mode", ["Screen", "Overlay", "Lighten", "ColorDodge", "SoftLight", "Difference"])
@@ -190,3 +247,34 @@ def test_a_group_may_be_mixed_without_the_page_under_it(tmp_path):
     page = _case("1 g " + GROUND + "/X1 Do\n", STATES + "/XObject<</X1 20 0 R>>", {20: group})
     path = _page(tmp_path / "page.pdf", *page)
     _assert_no_leak(path, ["SEEN_text"])
+
+
+WORDS = "BT /F1 8 Tf\n" + "".join(
+    f"1 0 0 1 {20 + 57 * (i % 10)} {780 - i // 10 * 7.5:.1f} Tm (word{i:04}) Tj\n" for i in range(1000)
+)
+MANY = 50_000
+CROWDS = {
+    "clear boxes": ("/Part02 gs 1 g " + "".join(f"0 {i * 13 % 760} 612 30 re f\n" for i in range(MANY)), 0),
+    "one long clear shape": (
+        "/Part60 gs 1 g 0 0 m " + "".join(f"{i * 7 % 600} {i * 13 % 790} l\n" for i in range(MANY)) + "f\n",
+        1000,
+    ),
+    "strips": ("1 g " + "".join(f"20 {20 + i * 0.0152:.3f} 580 0.5 re f\n" for i in range(MANY)), 0),
+    "large letters beside each other": (
+        "1 g BT /F1 60 Tf "
+        + "".join(f"1 0 0 1 {i * 7 % 560} {i * 13 % 760} Tm (M) Tj\n" for i in range(MANY))
+        + "ET\n",
+        1000,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", CROWDS)
+def test_a_text_under_very_many_covers_is_judged_quickly(tmp_path, name):
+    cover, seen = CROWDS[name]
+    path = _page(tmp_path / "page.pdf", WORDS + "ET\n" + cover, STATES)
+    start = time.perf_counter()
+    content = doctwill.load(path).content
+    assert time.perf_counter() - start < 20
+    # Hidden words at the edge of the page may be free of the covers.
+    assert content.count("word") == pytest.approx(seen, abs=50)
