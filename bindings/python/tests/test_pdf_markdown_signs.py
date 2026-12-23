@@ -143,3 +143,6 @@ def test_code_has_no_marks(tmp_path):
     path = make(tmp_path / "a.pdf", body(), lines, body())
     blocks, *_ = told(path)
     assert blocks == ["```\nint *p = a*b;\nsee(https://example.org/a);\n```"]
+    # In a browser a paragraph would lose its lines.
+    page = doctwill.convert(path, to="html")
+    assert "<pre><code>int *p = a*b;\nsee(https://example.org/a);</code></pre>" in page

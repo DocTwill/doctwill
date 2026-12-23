@@ -223,6 +223,8 @@ struct Walker<'a> {
     pipes: Vec<(usize, usize, Option<usize>)>,
     pipes_are_table: bool,
     code: Option<(usize, usize)>,
+    /// A row of backticks in a text began code that has not ended.
+    fenced: bool,
     /// The end of the last line read, to tell a continued paragraph from a new one.
     last: usize,
     /// The comments of a Markdown file, and the addresses that stand apart from their links.
@@ -273,6 +275,7 @@ impl<'a> Walker<'a> {
             pipes: Vec::new(),
             pipes_are_table: false,
             code: None,
+            fenced: false,
             last: usize::MAX,
             comments: file.map(Comments::new),
             definitions: file.and_then(Definitions::of),
@@ -385,6 +388,19 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Whether a text is code. The reader of PDFs gives code as text between two rows of backticks, which
+    /// can stand in two blocks. A row that somebody typed has backslashes.
+    fn coded(&mut self, kind: Kind, text: &str) -> bool {
+        let ends = |least: usize| text.len() >= least && text.ends_with("```");
+        let text_of_ours = kind == Kind::Text && self.marks == Marks::Markdown;
+        let (coded, open) = match self.fenced {
+            true => (text_of_ours, !ends(3)),
+            false => (text_of_ours && text.starts_with("```"), !ends(7)),
+        };
+        self.fenced = coded && open;
+        coded
+    }
+
     fn block(&mut self, index: usize, emit: &mut impl FnMut(Part<'a>) -> Result<()>) -> Result<()> {
         let doc = self.doc;
         let block = &doc.blocks[index];
@@ -402,10 +418,14 @@ impl<'a> Walker<'a> {
             self.close();
             self.marks = marks;
         }
-        if block.kind != Kind::Code {
+        let kind = match self.coded(block.kind, text) {
+            true => Kind::Code,
+            false => block.kind,
+        };
+        if kind != Kind::Code {
             self.close_code();
         }
-        match block.kind {
+        match kind {
             Kind::Heading => {
                 self.close();
                 let title = heading_text(text);
@@ -479,7 +499,9 @@ impl<'a> Walker<'a> {
                 self.close_lists();
                 self.close_pipes();
                 // Words above a listing in the same block.
-                if let Some(text) = doc.unescaped.get(&index) {
+                if block.kind == Kind::Code
+                    && let Some(text) = doc.unescaped.get(&index)
+                {
                     self.close_code();
                     fenced(text, None, "", &mut self.items);
                     self.last = block.end;
