@@ -77,3 +77,18 @@ def amounts(path, gap, title=None):
 def test_each_amount_of_a_crowded_row_stands_in_its_own_column(tmp_path, gap):
     path, lines = amounts(tmp_path / "amounts.pdf", gap)
     assert rows(doctwill.load(path).content) == [list(line) for line in lines]
+
+
+@pytest.mark.parametrize("text", [".......... ..........", "* * *", "\u2022 \u2022"])
+def test_a_table_with_only_dots_to_write_on_is_read(tmp_path, text):
+    page = canvas(tmp_path / "dots.pdf")
+    page.setFont("Helvetica", SIZE)
+    page.drawString(72, 700, "The pilots write the names of their boats on the dots.")
+    for n in range(4):
+        page.line(72, 650 - 20 * n, 372, 650 - 20 * n)
+    for x in (72, 222, 372):
+        page.line(x, 650, x, 590)
+    for n in range(3):
+        page.drawString(80, 636 - 20 * n, text)
+    page.save()
+    assert "names of their boats" in doctwill.load(tmp_path / "dots.pdf").content

@@ -581,6 +581,10 @@ impl<'a> Printed<'a> {
                 cells.filter(|(_, words)| !words.is_empty()).collect()
             })
             .collect();
+        // A form can have cells of dots to write on and nothing else.
+        if cells.iter().all(Vec::is_empty) {
+            return false;
+        }
         let placed = lines.rows(&cells);
         let columns = columns(lines, &placed, rows, merges, &wide);
         // The next row that stands on the page, for each one.
@@ -1579,6 +1583,25 @@ mod tests {
         Printed::of(&page(&[&lines[0], &lines[1], &lines[2], &own]))
             .drawn(&mut table, &mut Vec::new());
         assert_eq!(table[3], ["Ropes", "Tuesday", "9:00"]);
+    }
+
+    #[test]
+    fn a_table_of_dots_stays_as_it_is() {
+        let lines = [
+            [("..........", 72.), ("..........", 150.)],
+            [("* * *", 72.), ("..........", 150.)],
+        ];
+        let spans = page(&[&lines[0], &lines[1]]);
+        for table in [
+            rows(&[&[".......... ..........", ""], &["* * *", ".........."]]),
+            rows(&[&["", ""], &["", ""]]),
+            rows(&[&["", ".......... .........."]]),
+        ] {
+            let mut read = table.clone();
+            assert!(!Printed::of(&spans).part(&mut read, &mut Vec::new()));
+            assert!(!Printed::of(&spans).drawn(&mut read, &mut vec![over(1, 1, 2)]));
+            assert_eq!(read, table);
+        }
     }
 
     #[test]
