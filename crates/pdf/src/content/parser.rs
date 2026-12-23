@@ -2755,12 +2755,14 @@ fn parse_floats<const N: usize>(data: &[u8]) -> Option<[f32; N]> {
     if !data.is_ascii() {
         std::str::from_utf8(data).ok()?;
     }
-    let mut iter = data
-        .split(u8::is_ascii_whitespace)
-        .filter(|token| !token.is_empty());
-    let mut result = [0.0f32; N];
+    let (mut result, mut at) = ([0.0f32; N], 0);
     for val in &mut result {
-        *val = parse_float(iter.next()?)?;
+        while data.get(at)?.is_ascii_whitespace() {
+            at += 1;
+        }
+        let (number, length) = first_float(&data[at..])?;
+        *val = number;
+        at += length;
     }
     Some(result)
 }
@@ -2781,37 +2783,46 @@ fn all_floats(operands: &[u8]) -> Vec<f32> {
     numbers.unwrap_or_default()
 }
 
-/// The number that `str::parse` gives. A drawing has millions of them, nearly
-/// all with few digits. Their digits and the power of ten are exact numbers
-/// then, so that one division gives the nearest number, as `parse` does.
-#[inline]
+/// The number that `str::parse` gives for a token.
 fn parse_float(token: &[u8]) -> Option<f32> {
+    first_float(token).map(|(number, _)| number)
+}
+
+/// The number that `str::parse` gives for the token at the start, and the length of this. A
+/// drawing has millions of them, nearly all with few digits. Their digits and the power of ten are
+/// exact numbers then, so that one division gives the nearest number, as `parse` does.
+#[inline]
+fn first_float(data: &[u8]) -> Option<(f32, usize)> {
     const TENS: [f32; 8] = [1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7];
-    let other = || std::str::from_utf8(token).ok()?.parse().ok();
-    let digits = token.strip_prefix(b"-").unwrap_or(token);
-    if digits.len() > TENS.len() {
-        return other();
-    }
-    let (mut value, mut count, mut places) = (0u32, 0, None);
-    for &byte in digits {
+    let start = usize::from(data.first() == Some(&b'-'));
+    let (mut at, mut point, mut value) = (start, None, 0u32);
+    while let Some(&byte) = data.get(at) {
         match byte {
             b'0'..=b'9' => {
-                value = value * 10 + u32::from(byte - b'0');
-                count += 1;
+                let digit = u32::from(byte - b'0');
+                value = value.wrapping_mul(10).wrapping_add(digit);
             }
-            b'.' if places.is_none() => places = Some(count),
-            _ => return other(),
+            b'.' if point.is_none() => point = Some(at),
+            _ if byte.is_ascii_whitespace() => break,
+            _ => return any_float(data),
         }
+        at += 1;
     }
-    if count == 0 || count == TENS.len() {
-        return other();
+    let digits = at - start - usize::from(point.is_some());
+    // With more signs than that the value is not the one of the digits.
+    if at - start > TENS.len() || digits == 0 || digits == TENS.len() {
+        return any_float(data);
     }
-    let number = value as f32 / TENS[count - places.unwrap_or(count)];
-    Some(if digits.len() < token.len() {
-        -number
-    } else {
-        number
-    })
+    let number = value as f32 / TENS[point.map_or(0, |point| at - point - 1)];
+    Some((if start > 0 { -number } else { number }, at))
+}
+
+#[cold]
+fn any_float(data: &[u8]) -> Option<(f32, usize)> {
+    let end = data.iter().position(u8::is_ascii_whitespace);
+    let token = &data[..end.unwrap_or(data.len())];
+    let number = std::str::from_utf8(token).ok()?.parse().ok()?;
+    Some((number, token.len()))
 }
 
 /// Parse 6 float operands from a raw byte slice (for inline `cm` parsing).
