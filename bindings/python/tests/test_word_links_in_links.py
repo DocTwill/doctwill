@@ -79,7 +79,9 @@ def test_of_many_links_inside_of_each_other_the_innermost_counts(depth):
 
 
 def test_links_side_by_side_and_in_other_fields_stay_links():
-    contents = field(' TOC \\o "1-3" \\h ', link(run("Contents "), f"{INNER}/1") + link(run("Index"), f"{INNER}/2"))
+    contents = field(
+        ' TOC \\o "1-3" \\h ', link(run("Contents "), f"{INNER}/1") + link(run("Index"), f"{INNER}/2")
+    )
     line = link(run("first"), f"{INNER}/3") + run(" and ") + link(run("second"), f"{INNER}/4")
     text = read(word(paragraph(contents) + paragraph(line))).content
     assert [text.count(f"{INNER}/{i})") for i in (1, 2, 3, 4)] == [1] * 4

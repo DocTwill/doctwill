@@ -13,23 +13,29 @@ FONT, SIZE, STEP = "Helvetica", 10, 12
 CLAUSES = [
     (
         "3.5",
-        "The tenant pays the rent in advance on the first working day of each month to the account that"
-        " the landlord names in writing.",
+        (
+            "The tenant pays the rent in advance on the first working day of each month to the account that"
+            " the landlord names in writing."
+        ),
     ),
     ("3.6", "Rent that is paid late bears interest at four per cent above the base rate."),
     ("4", "Repairs"),
     (
         "4.1",
-        "The tenant keeps the inside of the house in good order and tells the landlord at once of any"
-        " damage to the roof, the walls or the pipes.",
+        (
+            "The tenant keeps the inside of the house in good order and tells the landlord at once of any"
+            " damage to the roof, the walls or the pipes."
+        ),
     ),
     ("4.2", "The landlord repairs what the tenant has not damaged."),
     ("4.2.1", "Work that cannot wait is done within two days."),
     ("4.2.2", "All other work is done within one month of the letter in which the tenant asks for it."),
     (
         "4.3",
-        "Neither side may change the doors, the windows or the colour of the house without the consent"
-        " of the other one.",
+        (
+            "Neither side may change the doors, the windows or the colour of the house without the consent"
+            " of the other one."
+        ),
     ),
 ]
 
@@ -109,6 +115,6 @@ def test_a_list_of_papers_with_numbers_of_two_parts_stays_a_table(tmp_path: Path
         ("4.2", "Form of the letter"),
     ]
     found = text(tmp_path, [[(72, number), (144, name)] for number, name in papers])
-    assert [line for line in found.splitlines() if line.startswith("| 3") or line.startswith("| 4")] == [
+    assert [line for line in found.splitlines() if line.startswith(("| 3", "| 4"))] == [
         f"| {number} | {name} |" for number, name in papers
     ]

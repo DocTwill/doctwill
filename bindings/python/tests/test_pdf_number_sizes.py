@@ -34,7 +34,7 @@ def test_the_number_of_a_page_in_large_type_behind_another_number(tmp_path):
 def test_digits_that_are_painted_one_by_one_are_one_number(tmp_path):
     def draw(page):
         x = 72
-        for digit in "20 7382 9026".split()[1]:
+        for digit in "7382":
             page.drawString(x, 640, digit)
             x += page.stringWidth(digit, "Helvetica", 9)
 

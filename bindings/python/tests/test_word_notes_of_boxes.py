@@ -66,7 +66,10 @@ def test_a_note_of_a_hidden_box_stays_out(kind, box, words):
         line = run("before ") + mark(kind, 3) + f"<w:r>{BOXES[box](inner, hidden)}</w:r>" + run("after")
         doc = doctwill.load_bytes("a.docx", spaced(word(paragraph(line), **{PARTS[kind]: notes})))
         text = doc.content
-        assert "SEEN" in text and ("LEAK" in text, "HIDDEN" in text) == (not hidden, not hidden and words != "")
+        assert "SEEN" in text and ("LEAK" in text, "HIDDEN" in text) == (
+            not hidden,
+            not hidden and words != "",
+        )
         withheld = doc.metadata.get("hidden_content") or {}
         assert withheld.get("comments" if kind == "comment" else "notes", 0) == hidden
         assert withheld.get("shapes", 0) == (hidden and words != "")
@@ -75,5 +78,7 @@ def test_a_note_of_a_hidden_box_stays_out(kind, box, words):
 def test_a_note_of_a_hidden_box_in_a_note_stays_out():
     first = run("SEEN") + f"<w:r>{BOXES['both'](mark('footnote', 3), True)}</w:r>"
     notes = f'<w:footnote w:id="2">{paragraph(first)}</w:footnote><w:footnote w:id="3">{paragraph("LEAK")}</w:footnote>'
-    text = doctwill.load_bytes("a.docx", spaced(word(paragraph(run("one ") + mark("footnote", 2)), footnotes=notes)))
+    text = doctwill.load_bytes(
+        "a.docx", spaced(word(paragraph(run("one ") + mark("footnote", 2)), footnotes=notes))
+    )
     assert "SEEN" in text.content and "LEAK" not in text.content

@@ -161,7 +161,9 @@ def test_letters_that_a_style_makes_bold_read_as_those_that_say_it_themselves():
         by_style += [(words, b"")]
         by_hand += [(words, bold(ON) if number else b"")]
     styled = lines(word_97({BODY: by_style}, styles=[USUAL, LEAD], marks=marks))
-    stated = lines(word_97({BODY: by_hand}, styles=[USUAL], marks=[(0, properties) for _, properties in marks]))
+    stated = lines(
+        word_97({BODY: by_hand}, styles=[USUAL], marks=[(0, properties) for _, properties in marks])
+    )
     assert styled == stated
     assert [styled[0], styled[2], styled[-2]] == ["# Harbour works", "| Name | Piles |", "# Costs"]
 
@@ -245,7 +247,9 @@ def test_the_style_of_a_paragraph_is_one_for_paragraphs_and_its_properties_can_n
     text = [f"{number} {REST}" for number in ("One", "Two", "Three", "Four", "Five")]
     file = word_97({BODY: [("".join(f"{line}\r" for line in text), b"")]}, styles=styles, marks=marks)
     bolds = (False, True, False, False, True)
-    assert lines(file) == [f"**{line}**" if marked else line for line, marked in zip(text, bolds, strict=True)]
+    assert lines(file) == [
+        f"**{line}**" if marked else line for line, marked in zip(text, bolds, strict=True)
+    ]
 
 
 def test_styles_that_the_file_does_not_hold_change_nothing():
@@ -261,13 +265,22 @@ def test_styles_that_the_file_does_not_hold_change_nothing():
 @pytest.mark.parametrize("wide", [False, True])
 def test_bold_and_italic_letters_in_notes_and_comments(wide):
     see = [(" ", b""), ("See", italic(ON)), (" First Report at 7, and ", b""), ("not", bold(ON))]
-    area = [(" 5 km", bold(ON)), ("2", bold(ON) + SUPERSCRIPT), (" of ", bold(ON)), ("land", bold(ON) + italic(ON))]
+    area = [
+        (" 5 km", bold(ON)),
+        ("2", bold(ON) + SUPERSCRIPT),
+        (" of ", bold(ON)),
+        ("land", bold(ON) + italic(ON)),
+    ]
     body = [
         ("The mill stands since 1870", b""),
         note("footnote", [*see, (" the last.", b"")]),
         (" and grinds rye", b""),
         # Blanks say nothing.
-        note("comment", [("All", italic(ON)), (" of ", b""), ("it ", italic(ON)), ("is good.", italic(ON))], by=1),
+        note(
+            "comment",
+            [("All", italic(ON)), (" of ", b""), ("it ", italic(ON)), ("is good.", italic(ON))],
+            by=1,
+        ),
         (" with two stones", b""),
         note("endnote", area),
         (".\r", b""),

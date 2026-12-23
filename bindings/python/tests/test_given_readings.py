@@ -108,7 +108,13 @@ def test_a_scanned_page_becomes_text():
 def test_what_a_caller_says_beside_the_text_is_kept():
     data = page_of(("", coded(scan("A"))))
     (image,) = doctwill.load_bytes("a.html", data, extract_images=True).images
-    answer = {"text": "Sales by month", "kind": "chart", "legibility": "clear", "model": "eyes", "confidence": 90}
+    answer = {
+        "text": "Sales by month",
+        "kind": "chart",
+        "legibility": "clear",
+        "model": "eyes",
+        "confidence": 90,
+    }
     doc = doctwill.load_bytes("a.html", data, readings={image["id"]: answer})
     (reading,) = doc.readings
     assert "Sales by month" in doc.content and reading["model"] == "eyes" and reading["confidence"] == 0.9

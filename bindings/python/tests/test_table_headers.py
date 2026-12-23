@@ -936,7 +936,10 @@ def test_the_names_of_one_table_of_a_form_name_no_columns_of_the_next(tmp_path):
 
 
 def test_a_long_text_above_figures_is_their_name(tmp_path):
-    parts = "Density (J), heat of the plate (J), width (nm), roughness of the edge (mm), loss (W), depth (m); " * 3
+    parts = (
+        "Density (J), heat of the plate (J), width (nm), roughness of the edge (mm), loss (W), depth (m); "
+        * 3
+    )
     names = bold("Pressure (GPa)", parts)
     assert of_merged(tmp_path, [names, ["61", "3.54 2.68 85.4 1,898 9.9 10/15 200"]])[1] == [1]
     # Such a text above a few others explains them.
@@ -966,7 +969,10 @@ def test_captions_in_brackets_below_the_places_of_a_form_make_no_names(tmp_path,
     captions = [("", 2, 1), "(signature)", "(full name)"]
     assert of(signed, captions, [("Board of the port", 2, 1), "", ""]) == []
     assert of(captions) == of(captions, [("Agreed:", 4, 1)]) == []
-    codes = [["3.", "0112010", "0731", "Nursing"], ["", "(code of the plan)", "(code (of the kind))", "(name)"]]
+    codes = [
+        ["3.", "0112010", "0731", "Nursing"],
+        ["", "(code of the plan)", "(code (of the kind))", "(name)"],
+    ]
     assert of(*codes, ["4.", "Sum", "813,200", "crowns"]) == []
 
 
@@ -994,7 +1000,11 @@ def test_names_can_be_said_again_in_a_second_row(tmp_path):
     people = [[str(n), name, *[""] * 5] for n, name in enumerate(MEMBERS, 1)]
     assert of_merged(tmp_path, [*(bold(*row) for row in days), *people])[1] == [1, 2]
     # One record without its first field, above a note
-    record = [["Path", "Page", "Level", "Sheet"], ["", "Base", "L", "QR"], ["No other codes are read.", "", "", ""]]
+    record = [
+        ["Path", "Page", "Level", "Sheet"],
+        ["", "Base", "L", "QR"],
+        ["No other codes are read.", "", "", ""],
+    ]
     assert of_merged(tmp_path, [bold(*record[0]), *record[1:]])[1] == [1]
     # Other words stand below: the row can be one of them.
     words = [["Monday", "calm", "rough", "none"], ["Tuesday", "rough", "calm", "some"]]
@@ -1040,7 +1050,10 @@ def test_values_that_reach_down_many_rows_make_no_names_of_these(tmp_path):
     bands = [bold("Band", "Use", "Band abroad", "Use abroad", "Service")]
     bands += [["110-112 kHz", ("110-130 kHz", 1, 6), "112 kHz", ("112-130 kHz", 1, 6), ("Maritime", 1, 7)]]
     bands += [[f"{n}-{n + 3} kHz", f"{n}-{n + 2} kHz"] for n in range(112, 127, 3)]
-    bands += [["129-130 kHz", "5.61", "129 kHz", "5.64"], ["130-148 kHz", "Fixed", "130 kHz", "Fixed", "Radio"]]
+    bands += [
+        ["129-130 kHz", "5.61", "129 kHz", "5.64"],
+        ["130-148 kHz", "Fixed", "130 kHz", "Fixed", "Radio"],
+    ]
     assert of_merged(tmp_path, bands)[1] == [1]
     # Without names of its own such a table has none in its first rows.
     assert len(of_merged(tmp_path, [bold(*bands[1]), *bands[2:]])[1]) < 2

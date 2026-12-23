@@ -115,9 +115,19 @@ def test_stories_below_the_titles(tmp_path):
 @pytest.mark.parametrize("first", ["numbers", "titles", "groups"])
 def test_numbers_in_front_of_the_titles(tmp_path, first, place):
     """On the line of the title, in larger type there, between two lines, on the second one, or as high as both."""
-    titles = [[*title, "by a Neighbour"][:2] for title in TITLES] if place in ("middle", "second", "huge") else TITLES
+    titles = (
+        [[*title, "by a Neighbour"][:2] for title in TITLES]
+        if place in ("middle", "second", "huge")
+        else TITLES
+    )
     page, tops = Page(tmp_path / "a.pdf", "Inhaltsverzeichnis"), places(titles, more=8)
-    size, below = {"line": (SIZE, 0), "large": (22, 4), "middle": (SIZE, 6), "second": (SIZE, 12), "huge": (26, 14)}[place]
+    size, below = {
+        "line": (SIZE, 0),
+        "large": (22, 4),
+        "middle": (SIZE, 6),
+        "second": (SIZE, 12),
+        "huge": (26, 14),
+    }[place]
 
     def numbers(part):
         for top, number in list(zip(tops, PAGES))[part]:
