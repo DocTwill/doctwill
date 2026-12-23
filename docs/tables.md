@@ -86,7 +86,7 @@ Text in objects above the cells of an XLS, XLSX or XLSM worksheet belongs to tha
 - the names of the columns, in one line with ` | ` between them, as in `Region | 2024 / Net`, also where only a table further up on the sheet, or the part of the table on an earlier page of a PDF, has them,
 - the title of the rows, a cell as wide as the table such as `| Northern depots |`, and all titles where up to three follow each other,
 - the last row above that holds nothing but a label, such as `| Europe |`, and the last label at the left for rows that leave it out. In a table that has such titles, an empty cell behind the label tells the two apart: `| Europe |  |`. A row of numbers without a label is a sum and gets none,
-- the whole last row with a label at the left, instead of the label alone, for rows that have a value where this row has none, as answers below their question: `| 2. | Who counts the ropes? |`. It takes at most a quarter of the passage.
+- the whole last row with a label at the left, instead of the label alone, for rows with at least half of their values where this row has none, as answers below their question: `| 2. | Who counts the ropes? |`. A row with amounts stands there only above rows that share no column with it, as the fields of a road below the road. Below a label that is merged down over several questions the last one counts. It takes at most a quarter of the passage.
 
 A passage does not end with a title or a label whose rows come in the next one, and a row goes with the rows below it that leave out its label. Where these have no room left, the next passage begins with it, if what moves there is at most a quarter of a passage. A longer group is cut, and what names its rows is repeated.
 

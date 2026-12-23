@@ -693,13 +693,9 @@ impl<'a> Reader<'a, '_> {
             || cells.iter().all(marked) && below().flat_map(|line| line.cells).all(named)
     }
 
-    /// The lines that name columns of values by the rules of `load()`, which know no looks.
-    fn names_by_words(&self, table: &Table<'_>, first: usize) -> Option<Range<usize>> {
+    /// The lines from this one on and their merged cells as the rules of `load()` see them.
+    fn as_loaded(&self, table: &Table<'_>, first: usize) -> (Header, Vec<Merge>) {
         let lines = &table.lines[first..];
-        // Pairs of a label and its value look like a table with two columns.
-        if table.columns.len() < 3 || lines.len() < 3 {
-            return None;
-        }
         let mut header = Header::default();
         for line in lines.iter().take(Header::ROWS) {
             let cell = |&column| cell_at(line, column).map_or("", |cell| self.sheet.plain(cell));
@@ -719,7 +715,17 @@ impl<'a> Reader<'a, '_> {
                 colspan: columns,
             })
         });
-        let merges: Vec<_> = merges.collect();
+        (header, merges.collect())
+    }
+
+    /// The lines that name columns of values by the rules of `load()`, which know no looks.
+    fn names_by_words(&self, table: &Table<'_>, first: usize) -> Option<Range<usize>> {
+        let lines = &table.lines[first..];
+        // Pairs of a label and its value look like a table with two columns.
+        if table.columns.len() < 3 || lines.len() < 3 {
+            return None;
+        }
+        let (header, merges) = self.as_loaded(table, first);
         let (_, rows) = header.read(&merges, 0, None);
         let names = first + rows.first()? - 1..first + rows.last()?;
         let mut own = table.lines[names.clone()].iter();
@@ -950,9 +956,19 @@ impl<'a> Reader<'a, '_> {
             let mut answers = body.iter().flat_map(|line| line.cells);
             2 * last.cells.iter().filter(asks).count() > columns && !answers.any(|cell| asks(&cell))
         };
+        // A name that is merged down over a few rows says itself that further names stand beside it.
+        let down = |cell: &Cell| {
+            let area = self.sheet.merge(cell);
+            area.is_some_and(|m| (1..NAMES as u32).contains(&(m.end.0 - m.start.0)))
+        };
+        let values = || {
+            let (header, merges) = self.as_loaded(table, first);
+            header.starts_with_values(&merges)
+        };
         named == columns
             && words.windows(2).all(|pair| pair[0] != pair[1])
             && (short || questions())
+            && (last.cells.iter().any(down) || !values())
     }
 
     /// Whether the last one of these lines names the columns, all of them texts above texts: merged

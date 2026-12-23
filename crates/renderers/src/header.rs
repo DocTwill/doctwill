@@ -210,6 +210,11 @@ impl Header {
         }
     }
 
+    /// Whether the first row holds values and no names, as `1. | Which rope?` does above `2. | Which boat?`.
+    pub fn starts_with_values(&self, merges: &[Merge]) -> bool {
+        !self.rows.is_empty() && Lines::new(&self.rows, merges).holds_values(0, false)
+    }
+
     /// The name of each column, and the rows that hold the names, counted from one. Without such
     /// rows the first one with several cells stands in. `declared` is the number of rows that the
     /// file itself calls a header. The merged ranges are in reading order. `looks` is asked only
