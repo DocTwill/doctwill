@@ -80,7 +80,51 @@ nothing of 0.3.3 is scored before that.
     files (address, day of the fetch and SHA-256), as those of the first five sets did on 23 December. A question, an answer
     or an address that names a private person or holds a secret is left out, and the list says how many. From then on set F
     cannot be blind for a later version.
-13. **Time and memory on all public files.** *(To be written on 23 December, before the release.)*
+13. **Time and memory on all 104,049 public files.** *Written on 23 December 2026, 10:01.* Not blind: the times of
+    0.3.2 on these files were final, and the sessions that made 0.3.3 quicker knew the totals of each format. The
+    samples on which they timed unreleased states, 9,966 PDFs and 14,242 Office files, hold none of these files. A
+    trial of this timer is the exception. On the morning of 23 December it read 400 of these files of each format, all
+    from the open half, with two unreleased states of 0.3.3 beside 0.3.2. We passed on which formats had become
+    slower, so that this could be repaired before the release. Rule 13 of [CONDITIONS-032.md](CONDITIONS-032.md) holds
+    for 0.3.3, with the changes below. The files, the 424 blocks, the warm-up files, the kind of machine, the limits
+    and the versions of the other readers are those of 22 December. **Every reader reads every block again, the slow
+    ones too, so that no time of 22 December stands beside a time of this run. The result is published whatever it
+    is.**
+    - **0.3.2 beside 0.3.3.** The release before is timed in the same blocks, `load()` and `ingest()`, each in a
+      process of its own, from its wheel on PyPI. It is there for the changelog only. It stands in no table with the
+      other readers, and it does not decide which files such a table holds. In every block it runs directly beside the
+      new release, behind it in one block and in front of it in the next. The order of the other ways of reading is
+      that of 22 December. The changelog compares the two over the files from which both got text. It calls the new
+      release quicker by the rule for every other reader: the interval lies above 1, and the ratio holds in each of
+      the two halves. Where the interval lies below 1, the changelog says that the new release is slower.
+    - **Not tried again.** The other readers and 0.3.2 are not given again what they did not finish in the reading of
+      all files, as on 22 December. 0.3.3 is given every file, because its own reading of all files runs only at the
+      same time as this run. What it does not finish here, by an error or after 300 seconds, counts as not read here.
+      So each of the 104,049 files is given to at least one reader; on 22 December 27 files were given to none. The
+      failures of 0.3.3 change no ratio, because a ratio takes only files from which both readers got text; a slow
+      file that 0.3.2 had not finished and 0.3.3 reads now is in the ratios of 0.3.3. The numbers of files over 300
+      seconds are not comparable, though: those of 0.3.3 are all that it has, those of the others come on top of what
+      they had not finished before. Every text that shows them says so.
+    - **The pair decides.** A sentence that one reader is quicker than another rests on the ratio of the two over all
+      files that both read. The table of all readers holds fewer files and decides nothing: on 22 December it had Tika
+      behind `load()` on PDF (1.03), while the pair showed no clear difference (0.98), because long PDFs that a third
+      reader did not finish were missing from the table.
+    - **Threads.** Every reader runs with its own default, as before. 0.3.3 reads a PDF of two pages or more and
+      larger Office files on up to 4 threads; 0.3.2 did so for a PDF of four pages or more and for nothing else. The
+      processor time stands in the rows, beside the time on the clock.
+    - **Which block comes next.** First the 12 blocks of the 2,000 files, then the others by the time that each took
+      on 22 December, the longest first. The rule of 22 December said that no measured time decides which block comes
+      next; now that holds for the times of this run. The change ends the run about an hour earlier. If blocks are
+      missing at the end, they are those that took the least time on 22 December, and every text says so, with the
+      number of files that were read.
+    - **The check.** 0.3.2 and the five other readers read the same blocks on 22 December. The report sets each of
+      them beside itself, now and then, first on the 12 blocks of the 2,000 files. A difference changes none of these
+      rules. If the check shows a fault of the set-up, the run stops, all its times are thrown away, and this page
+      says so.
+    - **The end.** The run ends when every block is read, when it has cost 120 USD, or at 08:00 on 24 December
+      (Taipei). All its machines are spot machines, up to 120 at a time. *A correction for 22 December:* that run cost
+      about 65 USD and not 93. The counter had counted machines that had shut themselves down as running until the
+      end, and had left out the traffic between the zones, about 7 USD.
 14. **The references** are those of 0.3.2, those of the Excel files as they were made again on 22 December, with the kinds of
     rules 17 to 19 added for PDF and PPTX files. Before any score, a program writes down for each format how many files have
     no reference, and why. If a format has more of them than in the results of 0.3.2, nothing is scored until the reason
