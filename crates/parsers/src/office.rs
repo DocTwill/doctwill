@@ -1339,6 +1339,12 @@ fn render_table(
         }
         grid.push(values);
     }
+    // On a slide a table without a word is a drawing or an empty form.
+    let more = !(nested.is_empty() && charts.is_empty() && alt_chunks.is_empty());
+    let says = more || grid.iter().flatten().any(|cell| !cell.is_empty());
+    if !says && matches!(source, Source::Slide { .. }) {
+        return Ok(());
+    }
     let table_index = out.doc.tables.len();
     doctwill_renderers::grid(out, &grid, merges, source.clone())?;
     if let Some(table) = out.doc.tables.get_mut(table_index) {
