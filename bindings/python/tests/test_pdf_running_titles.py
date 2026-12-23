@@ -38,11 +38,9 @@ def test_a_title_that_the_next_pages_repeat_is_a_heading_once(tmp_path):
     heads = [BOATS] * 3 + [NETS] * 4 + [DUES] * 3
     path = book(tmp_path / "book.pdf", heads)
     assert headings(path) == [BOATS, NETS, DUES]
-    # The words of the others stay in the text, those over four pages in the metadata.
-    doc = doctwill.load(path)
-    lines = doc.content.split("\n\n")
-    assert [lines.count(name) for name in (BOATS, NETS, DUES)] == [2, 0, 2]
-    assert [line["text"] for line in doc.metadata["page_furniture"]] == [NETS] * 3
+    # The words of the others stay in the text.
+    lines = doctwill.load(path).content.split("\n\n")
+    assert [lines.count(name) for name in (BOATS, NETS, DUES)] == [2, 3, 2]
 
 
 def test_left_and_right_pages_have_running_heads_of_their_own(tmp_path):

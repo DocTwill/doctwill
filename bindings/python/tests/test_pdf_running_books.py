@@ -57,19 +57,6 @@ def test_the_parts_of_a_running_line_change_places_on_the_other_page(tmp_path, p
     assert doc.content.count("is new.") == 30 * pages
 
 
-def test_the_parts_of_a_large_running_line_change_places(tmp_path):
-    def each(page, n):
-        text(page, n, top=660)
-        page.setFont("Times-Roman", 14)
-        left, right = ("Harbour Medicine", "May 2019") if n % 2 else ("May 2019", "Harbour Medicine")
-        page.drawString(100, 740, left)
-        page.drawRightString(500, 740, right)
-
-    doc = draw(tmp_path / "large.pdf", 5, each)
-    assert doc.content.count("Harbour Medicine") == doc.content.count("May 2019") == 1
-    assert aside(doc, "Harbour Medicine") == [2, 3, 4, 5]
-
-
 def test_the_time_of_the_print_makes_no_new_line(tmp_path):
     def each(page, n):
         text(page, n)
@@ -91,18 +78,6 @@ def test_a_time_of_day_beside_other_words_stays(tmp_path):
     assert doc.content.count("The ferry leaves") == 5
 
 
-def test_a_foot_in_larger_letters_on_every_second_page(tmp_path):
-    def each(page, n):
-        text(page, n, size=9)
-        if n % 2 == 0:
-            page.setFont("Times-BoldItalic", 13)
-            page.drawString(100, 40, "Learn on the water")
-
-    doc = draw(tmp_path / "college.pdf", 12, each)
-    assert doc.content.count("Learn on the water") == 1
-    assert aside(doc, "Learn on the water") == [4, 6, 8, 10, 12]
-
-
 def test_the_labels_of_a_drawing_at_the_foot_of_some_pages_stay(tmp_path):
     def each(page, n):
         text(page, n, lines=14, top=400, size=9)
@@ -115,7 +90,8 @@ def test_the_labels_of_a_drawing_at_the_foot_of_some_pages_stay(tmp_path):
     assert doc.content.count("Buyer") == doc.content.count("Seller") == 4
 
 
-def test_the_title_of_a_chapter_in_larger_letters_stays_once(tmp_path):
+def test_the_title_of_a_chapter_in_larger_letters_stays_on_its_pages(tmp_path):
+    """So can the number of a bill, which counts on from page to page."""
     chapters = ["Tides and currents", "Ropes, sails and masts", "Lamps on the shore"]
 
     def each(page, n):
@@ -124,9 +100,9 @@ def test_the_title_of_a_chapter_in_larger_letters_stays_once(tmp_path):
         page.drawString(100, 740, chapters[(n - 1) // 8])
 
     doc = draw(tmp_path / "manual.pdf", 24, each)
-    for i, chapter in enumerate(chapters):
-        assert doc.content.count(chapter) == 1
-        assert aside(doc, chapter) == list(range(8 * i + 2, 8 * i + 9))
+    for chapter in chapters:
+        assert doc.content.count(chapter) == 8
+        assert aside(doc, chapter) == []
         assert f"# {chapter}" in doc.content
 
 

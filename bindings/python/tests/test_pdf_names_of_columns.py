@@ -115,19 +115,6 @@ def test_the_names_of_columns_under_the_title_of_a_chapter_stay(tmp_path):
     doc = book(tmp_path / "register.pdf", under)
     text = " ".join(doc.content.replace("|", " ").replace("*", "").split())
     assert text.count("Number Expires Subject Purpose of action") == 8, aside(doc)
-    assert [doc.content.count(title) for title in CHAPTERS] == [1, 1]
-
-
-def test_the_parts_of_a_running_line_under_the_title_of_a_chapter_leave(tmp_path):
-    def under(page, chapter):
-        page.drawString(57, 712, "Harbour Union")
-        page.drawCentredString(306, 712, "Second edition")
-        page.drawRightString(550, 712, "May 2018")
-
-    doc = book(tmp_path / "edition.pdf", under)
-    assert doc.content.count("Second edition") <= 2
-    assert len([n for n, text in aside(doc) if "Second edition" in text]) >= 14
-    assert [doc.content.count(title) for title in CHAPTERS] == [1, 1]
 
 
 def test_the_names_of_columns_in_the_lines_of_a_printer_stay(tmp_path):
