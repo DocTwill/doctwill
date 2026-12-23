@@ -174,6 +174,45 @@ pub(super) fn beside(units: &[Unit]) -> usize {
     lines.sum::<usize>() / 2
 }
 
+/// Joins the rows of a table that stand far from each other, each painted as a block of its own: they
+/// have the same fields, three or more, and each field stands at one place in all of them.
+pub(super) fn spread(groups: Vec<Group>) -> Vec<Group> {
+    const FAR: f32 = 10.;
+    let next = |above: &Group, below: &Group| {
+        let (Some(a), Some(b)) = (above.rows.last(), below.rows.first()) else {
+            return false;
+        };
+        let em = a.em().max(b.em());
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5 * em;
+        let same = |(a, b): (&Cell, &Cell)| {
+            near(a.x0, b.x0) || near(a.x1, b.x1) || near((a.x0 + a.x1) / 2., (b.x0 + b.x1) / 2.)
+        };
+        above.axis == below.axis
+            && a.cells.len() >= 3
+            && a.cells.len() == b.cells.len()
+            && (0.45 * em..FAR * em).contains(&(a.low() - b.top()))
+            && a.cells.iter().zip(&b.cells).all(same)
+    };
+    let mut runs: Vec<Vec<Group>> = Vec::with_capacity(groups.len());
+    for g in groups {
+        match runs.last_mut() {
+            Some(run) if run.last().is_some_and(|last| next(last, &g)) => run.push(g),
+            _ => runs.push(vec![g]),
+        }
+    }
+    let mut out = Vec::with_capacity(runs.len());
+    for run in runs {
+        if run.len() > 1 {
+            let axis = run[0].axis;
+            let rows = run.into_iter().flat_map(|g| g.rows);
+            out.push(Group::of(axis, rows.collect()));
+        } else {
+            out.extend(run);
+        }
+    }
+    out
+}
+
 fn parallel(units: &[Unit]) -> bool {
     let prose: Vec<_> = units.iter().filter(|u| u.prose()).take(200).collect();
     prose

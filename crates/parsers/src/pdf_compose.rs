@@ -1734,6 +1734,7 @@ fn compose<'a>(
             continue;
         }
         let groups = gaps::beside(paint::groups(pieces), &composer.page);
+        let groups = arrange::spread(groups);
         let groups = columns::headed(weave::rows(groups));
         if paint::layered(&groups) || columns::stacked(&groups) {
             return None;
@@ -3881,6 +3882,39 @@ pub(super) mod tests {
         for rise in [4., 5.7, 7.] {
             assert_eq!(read(rise), [text], "raised by {rise}");
         }
+    }
+
+    #[test]
+    fn rows_painted_far_from_each_other_are_one_table() {
+        // Each row is a block of its own, further from the next one than rows of a block are.
+        let rows = |names: &[[&str; 4]], step: f32| {
+            let mut spans = Vec::new();
+            for (i, row) in names.iter().enumerate() {
+                for (x, value) in [72., 200., 330., 460.].into_iter().zip(row) {
+                    spans.push(run(value, x, 700. - step * i as f32, 4., spans.len()));
+                }
+            }
+            bodies(&spans).0
+        };
+        assert_eq!(rows(&TABLE, 60.), [want()]);
+        // Two rows of a form whose fields do not stand below each other are none.
+        let mut spans = Vec::new();
+        for (y, row) in [
+            (700., [("Name", 72.), ("Street", 190.), ("Town", 300.)]),
+            (
+                640.,
+                [
+                    ("Boat", 110.),
+                    ("Harbour", 245.),
+                    ("Pilot of the day", 380.),
+                ],
+            ),
+        ] {
+            for (text, x) in row {
+                spans.push(run(text, x, y, 4., spans.len()));
+            }
+        }
+        assert!(bodies(&spans).0.is_empty());
     }
 
     #[test]
