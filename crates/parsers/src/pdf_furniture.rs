@@ -830,6 +830,8 @@ struct Mark {
     turned: Vec<String>,
     /// The letters and digits of each of these parts.
     parts: Vec<String>,
+    /// Its words with the number at one end of it moved to the other one, however close it stands.
+    moved: Vec<String>,
     /// A number at one end of it stands apart from the words, as that of a page.
     apart: bool,
 }
@@ -846,6 +848,7 @@ impl Mark {
             words,
             turned: Vec::new(),
             parts: Vec::new(),
+            moved: Vec::new(),
             apart: false,
         }
     }
@@ -864,7 +867,9 @@ impl Mark {
         let wide = |m: &Mark| m.x1 - m.x0;
         let there = self.aligned(other) || (wide(self) - wide(other)).abs() <= PLACE;
         let alike = !a.is_empty() && there && same_words(a, b, distance);
-        alike.then(|| a != b)
+        let moved =
+            || !self.moved.is_empty() && there && same_words(&self.moved, &other.words, distance);
+        alike.then(|| a != b).or_else(|| moved().then_some(true))
     }
 
     fn aligned(&self, other: &Mark) -> bool {
@@ -913,6 +918,13 @@ fn marks_of(runs: &[(Rect, String)]) -> Vec<Mark> {
             }
             parts.sort_by_cached_key(|part| named(squeeze(part)));
         }
+        let ends = (alone(text[0]), alone(text[last]));
+        let moved = match ends {
+            _ if last == 0 => Vec::new(),
+            (true, false) => words(&format!("{} {}", text[1..].join(" "), text[0])),
+            (false, true) => words(&format!("{} {}", text[last], text[..last].join(" "))),
+            _ => Vec::new(),
+        };
         Mark {
             apart,
             y: core.y,
@@ -926,6 +938,7 @@ fn marks_of(runs: &[(Rect, String)]) -> Vec<Mark> {
             words: words(&shown),
             turned: parts.iter().flat_map(|part| words(part)).collect(),
             parts: parts.iter().map(|part| squeeze(part)).collect(),
+            moved,
         }
     };
     if lines.len() > 2 * MAX_MARKS {
@@ -1283,6 +1296,36 @@ impl Margins {
             there.any(|m| m.parts.iter().any(named))
         });
         pages.nth(1).is_some()
+    }
+
+    /// Whether the lowest line of page `page` is its number, wherever the text above it ends. The lowest
+    /// lines of pages close by are numbers too then, at one place across the sheet, and two of them count
+    /// on from it, page by page or, where a page takes two sheets, one after the other.
+    fn ends(&self, row: &Row, page: usize) -> bool {
+        let last = |j: usize| self.page(j)?.iter().min_by(|a, b| a.y.total_cmp(&b.y));
+        let number = |m: &Mark| {
+            let words = m.words.join(" ");
+            alone(&words).then(|| value(&words))?
+        };
+        let own = last(page).filter(|m| m.under(row));
+        let Some((own, n)) = own.and_then(|m| Some((m, number(m)?))) else {
+            return false;
+        };
+        let near = |j: usize| Some((j, last(j).filter(|m| m.aligned(own)).and_then(number)?));
+        let goes_on = |&(k, (j, m)): &(usize, (usize, usize))| {
+            let by = if j < page {
+                n.checked_sub(m)
+            } else {
+                m.checked_sub(n)
+            };
+            by.is_some_and(|by| by == page.abs_diff(j) || by == k + 1)
+        };
+        let count = |pages: &mut dyn Iterator<Item = usize>| {
+            let numbers = pages.filter_map(near).enumerate().take(FEW);
+            numbers.take_while(goes_on).count()
+        };
+        let before = count(&mut (page.saturating_sub(AROUND)..page).rev());
+        before + count(&mut (page + 1..=page + AROUND)) >= FEW
     }
 
     /// More than one page has the words of a line, perhaps with other numbers
@@ -2021,7 +2064,7 @@ impl Furniture {
             let mut parts = some.then(|| row.parts(page, whole))?;
             // Beside a name, a number or a letter makes no other line.
             let name = |part: &String| letters(part) >= MIN_LETTERS;
-            if named && parts.iter().any(name) {
+            if (named || counts) && parts.iter().any(name) {
                 parts.retain(name);
             }
             parts.retain(|part| !rest(part));
@@ -2127,7 +2170,22 @@ impl Furniture {
             let mut copies = again.iter().filter(|c| c.mark.under(r));
             copies.any(|c| c.row >= CHAPTER || margins.pages(c.mark, true) >= margins.many())
         };
+        let ends = rows
+            .last()
+            .is_some_and(|r| alone(&r.text) && margins.ends(r, page));
+        let ends = |r: &Row| ends && rows.last().is_some_and(|last| std::ptr::eq(last, r));
         let cue = |r: &Row| {
+            if ends(r) {
+                return Some(Cue {
+                    leaves: Leaves::Always,
+                    again: true,
+                    counts: true,
+                    turns: false,
+                    runs: true,
+                    said: false,
+                    apart: true,
+                });
+            }
             // The title of a page can go on in a second line, which fewer pages have.
             let size = |next: &&Row| next.size.max(r.size) <= NOT_LARGER * next.size.min(r.size);
             let goes_on = |next: &Row| r.y - next.y <= APART * LEADING * r.size && !steady(next);
@@ -2198,7 +2256,8 @@ impl Furniture {
         let never = |_: &Row, _: &Row, _: bool| false;
         // The rows of a table can end alike. They have one type.
         let under = |r: &Row, next: &Row| text(next) && r.face() != next.face() && most(r, true);
-        let mut foot = edge(&rows, &order, pitch, foot, cue, never, under);
+        let deep = |r: &Row| if ends(r) { 0. } else { foot(r) };
+        let mut foot = edge(&rows, &order, pitch, deep, cue, never, under);
         if few || head.len() + foot.len() + 2 > rows.len() {
             // The text of the page stays, and with one or two lines of it a
             // page shows too little to tell the others by their place. One

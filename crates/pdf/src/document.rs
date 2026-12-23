@@ -379,6 +379,11 @@ const TURNED: (usize, usize) = (500, 32);
 /// lines (`MAX_ROWS` in doctwill-parsers) looks at no more than these.
 pub const BAND_RUNS: usize = 5_000;
 
+/// Modified by DocTwill: the lowest line of a page is one of its margins too,
+/// wherever it stands, if it is no longer than a page number with its word:
+/// points between its runs, and signs.
+const LAST_LINE: (f32, usize) = (2.0, 24);
+
 /// Modified by DocTwill: the depth of these bands, in parts of the height of
 /// the page. Deeper than the band of the signatures: a letterhead or the head
 /// of a form has several lines.
@@ -16054,6 +16059,17 @@ impl PdfDocument {
             }
             let mut seen_this_page: std::collections::HashMap<String, String> =
                 std::collections::HashMap::new();
+            // Modified by DocTwill: the number of a page can stand right below its text, high on a
+            // sheet that is only partly filled.
+            let level = |s: &&TextSpan| {
+                let shown = !s.is_invisible && !s.text.trim().is_empty();
+                shown && s.rotation_degrees == 0.0 && s.bbox.y.is_finite()
+            };
+            let lowest = body.iter().filter(level).map(|s| s.bbox.y);
+            let lowest = lowest.fold(f32::INFINITY, f32::min) + LAST_LINE.0;
+            let last = body.iter().filter(level).filter(|s| s.bbox.y <= lowest);
+            let mut last = last.flat_map(|s| s.text.trim().chars());
+            let short = last.nth(LAST_LINE.1).is_none();
             // Modified by DocTwill: a field in a margin can say the same on every page.
             let fields = self.fields_in_margins(pi, |place| {
                 Self::in_chrome_band(place, page_width, page_height, vertical)
@@ -16074,7 +16090,7 @@ impl PdfDocument {
                 let b = &s.bbox;
                 let finite = [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite());
                 let margin = b.y - page_bottom < deep || page_height - b.y - b.height < head;
-                if (margin || said)
+                if (margin || said || short && b.y <= lowest)
                     && !vertical
                     && s.rotation_degrees == 0.0
                     && finite
