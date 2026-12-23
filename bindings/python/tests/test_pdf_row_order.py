@@ -1073,3 +1073,47 @@ def test_labels_painted_after_all_values_stand_in_their_rows(tmp_path, step):
     content = doctwill.load(path).content
     assert tables(content) == [rows]
     assert " ".join(text) in " ".join(content.split())
+
+
+@pytest.mark.parametrize("names_first", [True, False])
+@pytest.mark.parametrize("group", [2, 4, 7])
+def test_a_budget_painted_in_groups_of_rows_below_a_ruled_table_keeps_them(tmp_path, group, names_first):
+    """The names of a group of rows are painted one after the other, and their values before or behind them.
+    Neither the order of the paint nor that of the columns has whole rows."""
+    path = tmp_path / "budget.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 9)
+    for i in range(4):
+        page.line(72, 740 - 14 * i, 500, 740 - 14 * i)
+    for x in (72, 200, 350, 500):
+        page.line(x, 740, x, 698)
+    for i, row in enumerate([["Bus", "Seats", "Year"], ["North", "44", "2019"], ["South", "52", "2021"]]):
+        for x, text in zip((76, 204, 354), row, strict=True):
+            page.drawString(x, 730 - 14 * i, text)
+    rows = {
+        "Growth of the town": ["2.50%", "2.75%", "3.00%"],
+        "Hours on the road": ["4,529.00", "4,630.00", "7,020.00"],
+        "Costs of an hour": ["97.50", "104.00", "113.69"],
+        "Costs of all hours": ["441,577.50", "471,016.00", "798,100.00"],
+        "Rent of the halls": ["12,300.00", "14,200.00", "15,100.00"],
+        "Fuel and oil": ["1,066.00", "1,097.00", "1,125.20"],
+        "All costs": ["454,943.50", "486,313.00", "814,325.20"],
+    }
+    lines = list(enumerate(rows.items()))
+    for start in range(0, len(lines), group):
+        names = [(72, i, name) for i, (name, _) in lines[start : start + group]]
+        values = [
+            (left, i, text)
+            for i, (_, texts) in lines[start : start + group]
+            for x, value in zip((260, 330, 400), texts, strict=True)
+            for left, text in ((x, "$"), (x + 60 - 5 * len(value), value))
+        ]
+        for x, i, text in names + values if names_first else values + names:
+            page.drawString(x, 650 - 15 * i, text)
+    page.save()
+    content = re.sub(r"[|$*]", " ", doctwill.load(path).content)
+    lines = [" ".join(line.split()) for line in content.split("\n")]
+    for name, values in rows.items():
+        row = " ".join(values)
+        assert f"{name} {row}" in " ".join(" ".join(lines).split()) or f"{row} {name}" in lines, content
+    assert "North 44 2019" in lines
