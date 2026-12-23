@@ -2791,7 +2791,8 @@ impl MarkdownOutputConverter {
             {
                 current_line_all_mono = true;
                 current_line_aside = true;
-                current_line_note = false;
+                // The next entry of a list is no value of the one above it.
+                current_line_note = places[idx].is_some_and(|place| place.turn == Turn::Next);
                 indent = programs.indent(&sorted, idx);
                 column = indent;
             }

@@ -1715,6 +1715,45 @@ def test_a_typist_sets_two_blanks_behind_a_sentence(tmp_path, font, below):
     assert blocks(tmp_path)[-1] == brief(" ".join(lines))
 
 
+@pytest.mark.parametrize(
+    ("numbers", "entries"),
+    [((38, 40, 42, 44, 54), True), ((5, 5, 9, 12, 13), True), ((1, 2, 3, 4, 5), False)],
+    ids=["pages", "two on a page", "numbers of lines"],
+)
+def test_the_number_of_a_page_begins_an_entry_of_contents(tmp_path, numbers, entries):
+    """The longest line fills its column. The numbers of the lines of a text grow by one each."""
+    titles = [
+        "The mill",
+        "The flood of the last spring and its cost",
+        "The wheel and its stones",
+        "What the river gives",
+        "Names",
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, 13)
+    for i, (number, title) in enumerate(zip(numbers, titles, strict=True)):
+        canvas.drawString(72, 700 - 16 * i, str(number))
+        canvas.drawString(108, 700 - 16 * i, title)
+    canvas.save()
+    text = doctwill.load(tmp_path / "a.pdf").content.strip()
+    found = [part for part in text.split("\n\n") if part[0].isdigit()]
+    assert (len(found) == len(titles)) == entries, text
+
+
+def test_the_numbers_beside_the_lines_of_a_law_are_no_pages(tmp_path):
+    """The scan has lost some of them, so they do not grow by one each."""
+    lines = broken(f"{WORDS} {MORE}", 380)
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, 10)
+    for i, line in enumerate(lines):
+        if i not in (2, 4):
+            canvas.drawString(72, 700 - 14 * i, str(14 + i))
+        canvas.drawString(100, 700 - 14 * i, line)
+    canvas.save()
+    text = doctwill.load(tmp_path / "a.pdf").content.strip()
+    assert "\n\n" not in text, text
+
+
 @pytest.mark.parametrize("line", ["26 April 2021", "3760 Mill Street, Suite 100", "$750.00"])
 def test_a_title_takes_no_line_with_a_number_below_it(tmp_path, line):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
