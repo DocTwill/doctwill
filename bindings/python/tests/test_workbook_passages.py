@@ -473,7 +473,8 @@ def test_the_first_of_many_questions_names_no_columns(tmp_path, form):
     f = tmp_path / "t.xlsx"
     with writer.Workbook(f) as book:
         sheet = book.add_worksheet("Test")
-        first, _ = [ask(sheet, 6 * q, f"{q + 1}.", form, 5) for q in range(60)][0]
+        asked = [ask(sheet, 6 * q, f"{q + 1}.", form, 5) for q in range(60)]
+        first, _ = asked[0]
     (doc,) = doctwill.ingest(f, chunk_size=1000)
     found = rows(doc)
     assert len(found) > 3
