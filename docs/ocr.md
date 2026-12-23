@@ -80,7 +80,18 @@ With OCR enabled, inspect `metadata["ocr"]` for counts and `readings` for indivi
 
 Without OCR, an EMF or WMF picture in a text document or a slide deck still gives the text that it draws itself: its text records, joined into lines in reading order, or, where Office for Mac keeps a PDF of the picture beside them, the text of that PDF. DOCX, DOC, PPTX, PPT, RTF, ODT and ODP files are read this way. A run of text comes out only where the drawing surely shows it: inside the clips in force, on another colour than its own, large enough to be read, and with nothing painted over it later. Of a run that a clip cuts, the words that stand inside come out when the record says how wide each letter is. Other runs stay out, and the document says "Left out 2 runs of text in a picture: they may be hidden.". The crop of a picture in a DOCX, PPTX or PPT file counts like a clip. A picture that the file draws at no size, or crops in another way, gives no text, and neither does one without any run that surely shows; the document then says "The text of a picture is not read: parts of it may be hidden.". A crop, a clip or a hidden run beside a PDF leaves the text records alone to speak. The text stands at the place of the picture, and its reading names the provider `file` and the model `EMF text records`, `WMF text records` or `PDF in EMF`. An identical picture at another place has its text once, at the first place. Runs written as glyph numbers or in a symbol font do not say which characters they draw: they are left out and counted in one warning. White letters with nothing painted below them, letters outside the drawing and letters clipped to nothing stay out too. On a slide of a PPT or PPS file white letters come out where everything below the picture is surely dark: its own fill or, without one, the shapes drawn before it, those of the master and the background of the slide. With OCR, such a picture is read by OCR as before.
 
-Pictures that are not read by rule: pictures on PPTX slide layouts and masters, the copy for old readers in `\nonshppict` (the same picture as `\shppict`) and XHTML read as XML.
+These pictures are not read:
+
+- In DOCX and PPTX files, a picture that fills a shape or a cell of a table, lies behind a page or a slide, or stands on a layout, on a master, in a footnote, an endnote or a comment. Each has a reading with the status `skipped` and the reason, and one warning names them with their slides.
+- In RTF files, the copy for old readers in `\nonshppict`. It is the same picture as `\shppict`.
+- Pictures in XHTML that is read as XML.
+
+Others are left out on purpose:
+
+- Pictures on hidden slides and sheets. `metadata["hidden_content"]` counts these slides and sheets, and a warning gives the number of hidden slides.
+- Pictures in PDF layers that are off. Nothing counts them.
+- Pictures in deleted or moved text of a DOCX file. Like the deleted words they are not counted.
+- Pictures that the file only links to. The reader opens no address and no other file. For OpenDocument files and drawings each link has a `skipped` reading, and `metadata["ocr"]["linked"]` counts those of a web page. DOCX and PPTX files give no notice of them.
 
 Drawings use the fonts installed on the machine. The reader targets 42 pixels per line of small text at 100–600 dpi. Without a usable text size it starts at 200 dpi. It can reduce the resolution to fit `max_pixels` and keep the longer side at or below 65,535 pixels. A drawing that fits the canvas can still exceed the rendering work allowance. A dual EMF+ file uses its standard EMF representation once. Missing fonts, unavailable glyphs and unsupported metafile records can leave a partial picture. The document reports these omissions in its warnings.
 
