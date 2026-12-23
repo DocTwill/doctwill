@@ -59,3 +59,15 @@ def test_a_markdown_file_keeps_its_numbers():
 def test_a_backslash_that_a_text_file_holds_stays():
     page = doctwill.convert(named("list.txt", b"2. two\n\n5\\. no item\n"), to="html")
     assert "5\\. no item" in page and 'value="5"' not in page
+
+
+@pytest.mark.parametrize(
+    "name, data",
+    [
+        ("lines.rtf", rb"{\rtf1\ansi {\b The first line\line 1. is the second}\par}"),
+        ("lines.html", b"<p><b>The first line<br>1. is the second</b></p>"),
+    ],
+)
+def test_a_number_behind_a_line_break_begins_no_item(name, data):
+    text = doctwill.load_bytes(name, data).content
+    assert " ".join(text.split()) == "**The first line 1\\. is the second**"
