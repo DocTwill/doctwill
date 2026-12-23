@@ -71,6 +71,31 @@ pub(super) fn apart(md: &str) -> (Cow<'_, str>, HashSet<&str>) {
     (shown(md), addresses)
 }
 
+/// A text with links at its words that are themselves among the `known` addresses of another reading, as
+/// that one has them. The file gives such a word no area.
+pub(super) fn again(text: &str, known: &HashSet<&str>) -> Option<String> {
+    let sign = |c: char| !c.is_alphanumeric() && c != '/';
+    let mut links = LINK.find_iter(text).peekable();
+    let (mut out, mut done) = (String::new(), 0);
+    for word in text.split_whitespace() {
+        let bare = word.trim_matches(sign);
+        let from = bare.as_ptr() as usize - text.as_ptr() as usize;
+        let to = from + bare.len();
+        while links.next_if(|link| link.end() <= from).is_some() {}
+        if bare.is_empty() || links.peek().is_some_and(|link| link.start() < to) {
+            continue;
+        }
+        let mail = format!("mailto:{bare}");
+        let address = [bare, &mail].into_iter().find(|a| known.contains(a));
+        if let Some(address) = address {
+            out.push_str(&text[done..from]);
+            out.push_str(&format!("[{bare}]({address})"));
+            done = to;
+        }
+    }
+    (done > 0).then(|| out + &text[done..])
+}
+
 /// One link for the words of a phrase that lead to one address. A file gives
 /// each line of a phrase its own link area, and each line becomes a link of
 /// its own: "[Knowlton, N., 1998. New dates](u) [and new rates](u)". Links
@@ -127,6 +152,32 @@ mod tests {
 
     fn entries<const N: usize>(entries: [(&str, Object); N]) -> Object {
         Object::Dictionary(entries.map(|(key, value)| (key.to_owned(), value)).into())
+    }
+
+    #[test]
+    fn an_address_that_another_reading_links_is_a_link_again() {
+        let view = "Mail [a@x.org](mailto:a@x.org), [b@x.org](mailto:b@x.org) or [https://x.org/1](https://x.org/1)";
+        let (_, known) = apart(view);
+        let linked = |text| again(text, &known);
+        // The signs around it stay outside.
+        assert_eq!(
+            linked("**Mail: a@x.org**, (b@x.org); <https://x.org/1>.").as_deref(),
+            Some(
+                "**Mail: [a@x.org](mailto:a@x.org)**, ([b@x.org](mailto:b@x.org)); <[https://x.org/1](https://x.org/1)>."
+            )
+        );
+        // An address in a link has one, and another address or a part of one is none.
+        for text in [
+            "[a@x.org](https://x.org/2) and [write to a@x.org here](mailto:c@x.org)",
+            "c@x.org, aa@x.org, https://x.org/12, x.org",
+            "Mail",
+            "",
+        ] {
+            assert_eq!(linked(text), None, "{text}");
+        }
+        let text = "[a@x.org](mailto:a@x.org) a@x.org";
+        let both = "[a@x.org](mailto:a@x.org) [a@x.org](mailto:a@x.org)";
+        assert_eq!(linked(text).as_deref(), Some(both));
     }
 
     #[test]

@@ -1635,8 +1635,29 @@ impl Titles {
 }
 
 impl Composer<'_> {
+    /// Whether each field of a row is a heading of the first view, and they stand far apart: the titles of
+    /// tables beside each other, painted in one line. Elsewhere such a line can be the names of columns or
+    /// the marks of a chart.
+    fn titles(&self, row: &Row) -> bool {
+        let known = |c| self.headings.contains_key(&clean_key(&paint::cell_text(c)));
+        let mut pairs = row.cells.windows(2);
+        self.evidence.paired
+            && (2..=4).contains(&row.cells.len())
+            && pairs.all(|pair| pair[1].x0 - pair[0].x1 > 2.5 * row.em())
+            && row.cells.iter().all(known)
+    }
+
     fn text(&mut self, rows: &[Row]) {
         if rows.is_empty() {
+            return;
+        }
+        if let [row] = rows
+            && self.titles(row)
+        {
+            for cell in &row.cells {
+                let cells = vec![cell.clone()];
+                self.text(&[Row { cells }]);
+            }
             return;
         }
         // The lines of captions side by side belong together, however short they are.
@@ -3158,6 +3179,42 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
 /// of the page, `tagged`, has the right order: only contents speak against it, where they are most of
 /// the page.
 pub(super) fn recover(
+    spans: &[TextSpan],
+    seen: (&str, &Listed, bool, bool),
+    marks: &HeadingMarks,
+    links: &Links,
+    values: &super::pdf_numbers::Values,
+    (height, sheet): (f32, Option<&crate::pdf_sheet::Sheet>),
+    pages: &dyn Fn() -> usize,
+) -> Option<Better> {
+    let mut better = chosen(spans, seen, marks, links, values, (height, sheet), pages)?;
+    if let Better::Page(parts) = &mut better {
+        addressed(parts, seen.0, links, height);
+    }
+    Some(better)
+}
+
+/// Writes links at the addresses which a page shows in its text and to which the file gives no area, as
+/// its view does. "[f](x)" can be a formula, and a running line with a link would not leave the page.
+fn addressed(parts: &mut [Part], view: &str, links: &Links, height: f32) {
+    let (_, mut known) = super::links::apart(view);
+    known.retain(|address| address.contains(':') && !links.known.contains_key(*address));
+    if known.is_empty() {
+        return;
+    }
+    let inside = |part: &&mut Part| !super::margin(part.rect.y, height);
+    for part in parts.iter_mut().filter(inside) {
+        if let Body::Text(text) | Body::Heading(text, _) = &mut part.body
+            && !text.starts_with("```")
+            && let Some(linked) = super::links::again(text, &known)
+        {
+            *text = linked;
+        }
+    }
+}
+
+/// The page as it was painted or its view, whichever is better; see `recover`.
+fn chosen(
     spans: &[TextSpan],
     (view, listed, tagged, by_rows): (&str, &Listed, bool, bool),
     marks: &HeadingMarks,

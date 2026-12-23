@@ -55,6 +55,8 @@ pub(crate) struct Piece<'a> {
 pub(crate) enum Joint {
     /// As it was painted after it.
     Painted,
+    /// It is the name of a row whose figures went behind it.
+    Name,
     /// It went behind the name of its row.
     Behind,
     /// It has no name, and is no line of the field before it.
@@ -983,6 +985,16 @@ impl<'a> Group<'a> {
             && p.y > top + 0.45 * em
             && lone_bullet(&p.text())
             && lone_bullet(&row.cells[0].lines[0].text());
+        // A line far above the first row of a table that also begins far to the left of it, in sizes of its
+        // letters, is the title of the page and not one of the table.
+        let joined = |row: &Row| {
+            let mut lines = row.cells.iter().flat_map(|cell| &cell.lines);
+            lines.any(|line| line.joint == Joint::Behind)
+        };
+        let far = low - p.y > 4.5 * p.em && row.x0() < p.x0 - 3. * p.em;
+        if p.joint == Joint::Name && far && !joined(row) {
+            return Some(p);
+        }
         let cell = row.cells.last_mut().unwrap();
         if n.max(cell.lines.len()) > 400 {
             return Some(p);
