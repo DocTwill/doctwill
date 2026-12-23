@@ -223,6 +223,35 @@ def test_a_medical_picture_tells_nothing_about_the_patient():
     )
 
 
+@pytest.mark.parametrize("signed", [False, True])
+def test_the_window_of_a_medical_picture_counts_all_its_bits(signed):
+    """A JPEG 2000 frame of 12 bits, shown from the first to the last value and through a narrow window."""
+
+    def value(group, element, kind, data):
+        data += b"\0" * (len(data) & 1)
+        return struct.pack("<HH2sH", group, element, kind, len(data)) + data
+
+    def scan(middle, width):
+        frame = FILES["grey-twelve-bits.j2k"]
+        if signed:
+            # The same codes stand for values that begin at -2048.
+            frame, middle = frame[:42] + bytes([frame[42] | 128]) + frame[43:], middle - 2048
+        frame += b"\0" * (len(frame) & 1)
+        sizes = [(2, 1), (0x10, 20), (0x11, 32), (0x100, 16), (0x101, 12), (0x102, 11), (0x103, int(signed))]
+        head = value(2, 0x10, b"UI", b"1.2.840.10008.1.2.4.91")
+        head += b"".join(value(0x28, element, b"US", struct.pack("<H", v)) for element, v in sizes)
+        head += value(0x28, 0x1050, b"DS", b"%d" % middle) + value(0x28, 0x1051, b"DS", b"%d" % width)
+        head += struct.pack("<HH2sHI", 0x7FE0, 0x10, b"OB", 0, 0xFFFFFFFF)
+        items = struct.pack("<HHIHHI", 0xFFFE, 0xE000, 0, 0xFFFE, 0xE000, len(frame)) + frame
+        (png,) = doctwill.to_png(bytes(128) + b"DICM" + head + items + struct.pack("<HHI", 0xFFFE, 0xE0DD, 0))
+        return pixels(png)
+
+    assert distance(scan(2048, 4096), drawing("grey")) < 0.6
+    # Half of the values: the darker steps are twice as far apart, and all above are white.
+    steps = [min(255, 2 * v) for v in drawing("grey")[1]]
+    assert distance(scan(1024, 2048), ((32, 20), steps)) < 1.5
+
+
 @pytest.mark.parametrize("name", KINDS)
 def test_a_damaged_picture_is_refused_or_shown_and_nothing_else(name):
     data = FILES[name]
