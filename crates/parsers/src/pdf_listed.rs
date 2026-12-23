@@ -176,8 +176,10 @@ mod tests {
         assert_eq!(listed.mark(lines).as_deref(), Some(view));
         // No sentence begins with a bullet.
         assert_eq!(listed.mark("• Salt\n").as_deref(), Some("- Salt\n"));
-        // An item with its box is one already.
-        assert_eq!(listed.mark("- ☐ Honey\n").as_deref(), Some("- ☐ Honey\n"));
+        // A line can be written as an item already.
+        for line in ["- ☐ Honey\n", "- **☐ Honey**\n", "- Flour from the mill\n"] {
+            assert_eq!(listed.mark(line).as_deref(), Some(line));
+        }
         // The first view has no such items, or the sign is something else.
         for line in [
             "– Come in, said the cook.",

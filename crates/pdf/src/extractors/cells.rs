@@ -112,8 +112,9 @@ fn even(glyphs: &[Glyph], at: usize) -> usize {
         return at + 1;
     };
     let same = |glyph: &&Glyph| (glyph.gap - second.gap).abs() <= ROUNDED;
-    let more = glyphs[at + 1..].iter().take(LONGEST).take_while(same);
-    at + 1 + more.count()
+    // The gap of two moves beyond the numbers is no number, and equals nothing, not even itself.
+    let more = glyphs[at + 2..].iter().take(LONGEST - 1).take_while(same);
+    at + 2 + more.count()
 }
 
 /// Of each word in even gaps, the width of a cell for both ways to leave room.

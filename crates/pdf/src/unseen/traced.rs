@@ -646,6 +646,11 @@ fn parts(c: char) -> bool {
     matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
 }
 
+/// Whether a letter or a sign is as wide as its font is high.
+pub(super) fn broad(c: char) -> bool {
+    parts(c) || matches!(c, '\u{ff01}'..='\u{ff60}' | '\u{ffe0}'..='\u{ffe6}')
+}
+
 /// Whether a character leaves nothing to draw.
 fn empty(c: char) -> bool {
     match c {

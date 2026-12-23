@@ -167,6 +167,17 @@ impl<'a> Pieces<'a> {
         true
     }
 
+    /// How many texts the table of a workbook holds.
+    pub fn texts(mut self) -> u32 {
+        let mut count = 0;
+        if self.skip(8).is_some() {
+            while self.rich().is_some() {
+                count += 1;
+            }
+        }
+        count
+    }
+
     pub fn bytes<const N: usize>(&mut self) -> Option<[u8; N]> {
         let mut bytes = [0; N];
         for byte in &mut bytes {

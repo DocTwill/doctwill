@@ -55,6 +55,19 @@ fn beside(lines: &[Piece]) -> bool {
     lines.windows(2).any(|w| level(&w[0], &w[1]))
 }
 
+/// Whether a drawn row looks like several rows: three texts at least stand in it, and all have as many
+/// lines, two or more.
+pub fn several(row: &[Vec<Piece>]) -> bool {
+    let mut lines = row.iter().map(Vec::len).filter(|n| *n > 0);
+    let first = lines.next().unwrap_or(0);
+    let (mut count, mut same) = (1, true);
+    for n in lines {
+        count += 1;
+        same &= n == first;
+    }
+    first > 1 && same && count > 2
+}
+
 /// Whether a sign stands before the items of a list and is no value, as crosses and ticks can be.
 fn bullet(c: char) -> bool {
     "•▪●○■□◦‣·➢►▶❖".contains(c) || ('\u{e000}'..='\u{f8ff}').contains(&c)

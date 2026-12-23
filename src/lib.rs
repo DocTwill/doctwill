@@ -84,12 +84,22 @@ impl Loader {
         doctwill_parsers::project_input(path, data, self.options.limits)
     }
 
-    /// [Self::load] for a caller that may need no more than the text. A digest that takes longer
-    /// than the document comes after it, and until then its place in the metadata is empty.
+    /// [Self::load] for a caller that may need no more than the text. The digest of the file comes
+    /// when it is asked for, and until then its place in the metadata is empty.
     #[doc(hidden)]
     pub fn begin(&self, path: impl AsRef<Path>) -> Result<(Document, Option<Digest>)> {
         let path = path.as_ref();
-        self.services.begin(path, self.read(path)?, self.options)
+        self.begin_bytes(path, self.read(path)?)
+    }
+
+    /// The same for buffered input.
+    #[doc(hidden)]
+    pub fn begin_bytes(
+        &self,
+        name: impl AsRef<Path>,
+        data: Vec<u8>,
+    ) -> Result<(Document, Option<Digest>)> {
+        self.services.begin(name.as_ref(), data, self.options)
     }
 
     /// Read buffered input. A signature takes precedence over the name. A known text

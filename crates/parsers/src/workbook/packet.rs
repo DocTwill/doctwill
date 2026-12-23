@@ -127,6 +127,13 @@ pub struct Packet {
     pub(super) cost: (usize, usize),
 }
 
+/// Whether a text shows the title of the sheet that stands above another one as well: each part of it,
+/// for others can stand between them there.
+fn tells(text: &str, over: &str) -> bool {
+    let mut parts = over.split(" › ").skip(1).peekable();
+    parts.peek().is_some() && parts.all(|title| text.contains(&format!(" › {title}")))
+}
+
 impl Packet {
     /// Leaves out the signs that no viewer shows, and says how many the passage had. The cells have
     /// lost theirs before.
@@ -182,13 +189,8 @@ impl Packet {
         }
     }
 
-    /// Whether the text shows the title of the sheet that stands above the other one as well.
-    fn tells(&self, next: &Self) -> bool {
-        !next.over.is_empty() && self.text.contains(&next.over)
-    }
-
     fn absorb(&mut self, mut next: Packet) {
-        let over = match self.tells(&next) {
+        let over = match tells(&self.text, &next.over) {
             true => std::mem::take(&mut next.over),
             false => String::new(),
         };
@@ -905,7 +907,9 @@ impl<'m> Maker<'m> {
     pub fn join(&mut self, from: usize) {
         let mut joined: Vec<Packet> = Vec::new();
         for mut packet in self.packets.split_off(from) {
-            let told = joined.last().is_some_and(|last| last.tells(&packet));
+            let told = joined
+                .last()
+                .is_some_and(|last| tells(&last.text, &packet.over));
             let again = if told { self.count(&packet.over) } else { 0 };
             if let Some(last) = joined.last_mut()
                 && last.kind == packet.kind
@@ -978,7 +982,7 @@ impl<'m> Maker<'m> {
                 let mut cost = self.count(&unit.text);
                 let over = joined
                     .last()
-                    .filter(|(last, _)| last.text.contains(&unit.over));
+                    .filter(|(last, _)| tells(&last.text, &unit.over));
                 let over = over.map_or("", |_| &*unit.over);
                 if !over.is_empty() {
                     cost = cost.saturating_sub(self.count(over));

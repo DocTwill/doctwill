@@ -362,15 +362,12 @@ def test_the_search_finds_the_table_and_the_text_beside_it_each_for_itself(tmp_p
     # The empty line below the table is part of neither.
     a, b = packet["evidence"][1]["span"]
     assert [u["span"] for u in (table, below)] == [[a, b], [b + 2, len(text)]]
-    # It cites its own block, and a hit gives the table with the text that was found, or the text with the table.
+    # It cites its own block, and a hit gives the whole passage, which holds what belongs together.
     ids = [e["id"] for e in packet["evidence"]]
     assert [u["source_ids"] for u in packet.units] == [[key] for key in ids]
-    rows = text[a:b]
-    assert all(rows in unit["excerpt"] for unit in packet.units)
-    assert above["excerpt"].startswith("# Zużycie\nEnergia zużyta") and "frase 1:" in above["excerpt"]
-    assert below["excerpt"].startswith(f"# Zużycie\n{rows}\n\nUwaga") and below["excerpt"].endswith(note)
-    # No two give the same text.
-    assert len({u["excerpt"] for u in packet.units}) == 3
+    for unit in packet.units:
+        assert unit["excerpt"] == text and unit["excerpt_span"] == [0, len(text)] and unit["lead"] == 0
+        assert unit["excerpt_source_ids"] == ids
 
 
 @pytest.mark.parametrize("size", [40, 150, 230])
@@ -380,7 +377,7 @@ def test_a_small_table_and_a_short_text_are_one_unit(tmp_path, size):
     text = packet["text"]
     assert len(cut(packet)) == 3 and count_tokens(text) <= EXCERPT
     if size > UNIT // 2:
-        # A text that fills half a unit by itself is found better alone, and gives a part of the passage.
+        # A text that fills half a unit by itself is found better alone.
         assert len(packet.units) == 3
         return
     (unit,) = packet.units
