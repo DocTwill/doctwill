@@ -207,10 +207,66 @@ def test_a_question_that_is_said_again_tells_how_far_it_reaches(tmp_path, names)
     assert again > 12
 
 
+@pytest.mark.parametrize("names, many, size", [((), 5, 128), (("Topic", "Letter", "Text"), 26, 512)])
+def test_answers_stand_below_their_own_question_where_a_topic_has_several(tmp_path, names, many, size):
+    letters = [f"{a}{b}" for a in "AB" for b in "abcdefghijklm"][:many]
+    rows = quiz(12, letters, "down")
+    for q in range(12):
+        # A topic is merged down over four questions with their answers.
+        rows[q * (many + 1)][:1] = [f"{4 * (many + 1)}^Topic {q // 4}"] if q % 4 == 0 else []
+    seen = 0
+    for packet in passages(table(tmp_path / "a.html", rows, names), size):
+        for text in (packet["text"], *(unit["excerpt"] for unit in packet.units)):
+            asked = None
+            for line in body(text, bool(names)):
+                if found := re.search(r"Question (\d+):", line):
+                    asked = found[1]
+                elif found := re.search(r"Answer (\d+)[AB]", line):
+                    assert asked in (None, found[1]), text
+                    seen += asked is not None
+    assert seen > 10 * many
+
+
+@pytest.mark.parametrize("size", [100, 300])
+@pytest.mark.parametrize("names", [(), ("Limit", "Key", "Name", "Soil", "Air")])
+def test_a_record_says_nothing_about_the_ones_below_it(tmp_path, names, size):
+    """Also where these lack their first value, and have another one that it lacks."""
+    rows = [
+        [
+            "" if n % 8 else f"0.{n + 10}",
+            "C" if n % 2 else "",
+            f"Substance {n}",
+            f"{n + 100}",
+            f"{n}1" if n % 4 else "",
+        ]
+        for n in range(160)
+    ]
+    packets = passages(table(tmp_path / "a.html", rows, names), size)
+    assert len(packets) > 8
+    text = "\n".join(packet["text"] for packet in packets)
+    assert [text.count(f"Substance {n} |") for n in range(160)] == [1] * 160
+
+
+def test_a_whole_stands_above_each_part_of_the_rows_about_its_parts(tmp_path):
+    rows = []
+    for n in range(8):
+        rows += [
+            [f"{n + 1}", f"Road {n}", f"{n}53", "", ""],
+            *(["", "", "", f"Field {n}-{k}", f"9{k}"] for k in range(50)),
+        ]
+    packets = passages(table(tmp_path / "a.html", rows, ("No.", "Road", "Metres", "Field", "Area")), 256)
+    assert len(packets) > 12
+    for packet in packets:
+        first, *others = body(packet["text"], True)
+        assert re.match(r"\| \d+ \| Road", first), packet["text"][:300]
+        n = re.search(r"Road (\d+) \| \1?53 ", first)[1]
+        assert f"Field {n}-" in others[0], packet["text"][:300]
+
+
 def test_a_row_that_is_said_again_keeps_its_values_in_their_columns(tmp_path):
     rows = []
     for n in range(12):
-        rows += [[f"Pump {n}", f"2*for the harbour and quay {n}", "", f"7{n}"]]
+        rows += [[f"Pump {n}", f"2*for the harbour and quay {n}", "", f"by hand {n}"]]
         rows += [["", f"oil {k}", f"water {k}", f"salt {k}", f"8{k}"] for k in range(30)]
     packets = passages(table(tmp_path / "a.html", rows, ("Goods", "In", "Out", "Lost", "Stock")), 300)
     again = [body(packet["text"], True)[0] for packet in packets]
@@ -219,7 +275,7 @@ def test_a_row_that_is_said_again_keeps_its_values_in_their_columns(tmp_path):
     for line in again:
         n = re.match(r"\| Pump (\d+) ", line)[1]
         here = f"for the harbour and quay {n}"
-        assert line in (f"| Pump {n} | {here} | {there} |  | 7{n} |" for there in ("←", here))
+        assert line in (f"| Pump {n} | {here} | {there} |  | by hand {n} |" for there in ("←", here))
     assert any("←" in line for line in again)
 
 

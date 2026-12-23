@@ -7,6 +7,7 @@
 use super::{
     Desk, Positions, clean_key,
     compose::{Links, displayed},
+    level::mispaired,
     links, paint, row_order,
 };
 use crate::pdf_numbers::Values;
@@ -70,6 +71,9 @@ pub(super) fn read(
     let view = crate::pdf_signs::restore(&spans, &view).unwrap_or(view);
     let view = crate::pdf_spaces::restore(pdf, page, &spans, &view).unwrap_or(view);
     let view = unlabelled(&view).unwrap_or(view);
+    if mispaired(&spans, &view) {
+        return None;
+    }
     let furniture = lines.iter().zip(apart).map(|((rect, above), mut runs)| {
         runs.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
         let words: Vec<&str> = runs.iter().map(|s| s.text.trim()).collect();

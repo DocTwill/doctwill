@@ -1,8 +1,12 @@
-"""The numbers of the run on all public files (rule 13 of ../claims/CONDITIONS-032.md), counted from its rows.
+"""The numbers of the run on all public files (rule 13 of ../claims/CONDITIONS-032.md and CONDITIONS-033.md), counted
+from its rows.
 
-python evaluate.py numbers FOLDER [--sample] [--out FILE]
+python evaluate.py numbers FOLDER [--sample] [--before] [--out FILE]
     Prints how many times as long as DocTwill each other reader took, with its interval; FILE gets every table, ratio,
-    interval and memory number as JSON. --sample takes only the 12 blocks that hold the 2,000 files timed before.
+    interval and memory number as JSON. --sample takes only the 12 blocks that hold the 2,000 files timed before. Where
+    DocTwill's release before was timed in the same blocks (readers doctwill-before and doctwill-ingest-before), it stands
+    in no table, only beside the new release in the pairs `doctwill|doctwill-before` and
+    `doctwill-ingest|doctwill-ingest-before`; --before gives every number with that release in DocTwill's place.
     FOLDER holds
       rows-FORMAT.csv.gz  one line for each file and reader: the block, the number of the file in its block, the half,
                           the reader, how it ended (ok: the file gave text), milliseconds, milliseconds of processor
@@ -37,6 +41,8 @@ from pathlib import Path
 import numpy as np
 
 READERS = ("doctwill", "doctwill-ingest", "tika", "xberg", "markitdown", "docling", "pymupdf4llm")
+# the two ways of reading of DocTwill's release before (as in cut.py)
+BEFORE = {"doctwill": "doctwill-before", "doctwill-ingest": "doctwill-ingest-before"}
 FORMATS = ("pdf", "docx", "pptx", "xlsx", "xlsm", "doc", "xls", "ppt", "dwg", "dxf")
 FIVE, OFFICE = FORMATS[:5], FORMATS[:8]
 # the readers that take no file of a format (as in cut.py)
@@ -47,6 +53,7 @@ NOT = {
     "dwg": {"pymupdf4llm", "docling", "markitdown", "xberg"},
 }
 WAYS = {f: tuple(e for e in READERS if e not in NOT.get(f, ())) for f in FORMATS}
+TIMED = {f: (*WAYS[f], *BEFORE.values()) for f in FORMATS}
 # the readers in the table of a format: those that take it, without Tika for drawings, because it gives no text on most
 # of them and a table counts only the files from which every reader in it got text
 TABLE = {f: tuple(e for e in WAYS[f] if not (e == "tika" and f in ("dwg", "dxf"))) for f in FORMATS}
@@ -132,7 +139,7 @@ def merge(run, folder):
     chosen, twice = first_tries(run)
     count, seen = (
         collections.Counter({"blocks read twice": twice}),
-        {e: set() for e in READERS},
+        {e: set() for e in (*READERS, *BEFORE.values())},
     )
     named = {f: [] for f in FORMATS}
     public = {f: [] for f in FORMATS}
@@ -173,7 +180,7 @@ def merge(run, folder):
         # the number of a file is its place by the time of load(), so that it says nothing about its name
         by_time = sorted(files, key=lambda s: (files[s].get("doctwill", {}).get("ms") or 0, s))
         for number, sha in enumerate(by_time, 1):
-            for engine in WAYS[fmt]:
+            for engine in TIMED[fmt]:
                 if not (r := files[sha].get(engine)):
                     continue
                 more = {k: r.get(k) for k in (*NAMED, "disturbed", "chars")}
@@ -181,11 +188,11 @@ def merge(run, folder):
                 times = [r["ms"], r.get("cpu_ms"), r.get("peak_mib"), r.get("chars")]
                 tail = (*times, r["attempt"], int(bool(r.get("disturbed"))))
                 public[fmt].append((b, number, half(sha), engine, r["status"], *tail))
-    # what must have been read: every file of a block that is there, by every reader that finished it before
+    # what must have been read: every file of a block that is there, by every reader of the block that finished it before
     missing = 0
     for b in heads:
         for sha in (n.split(".")[0] for n in plan[b]["files"]):
-            ways = [e for e in WAYS[plan[b]["format"]] if e not in facts[sha]["skip"]]
+            ways = [e for e in plan[b]["order"] if e not in facts[sha]["skip"]]
             missing += sum(sha not in seen[e] for e in ways)
     folder.mkdir(parents=True, exist_ok=True)
     (run / "rows").mkdir(exist_ok=True)
@@ -223,21 +230,31 @@ def read_table(path):
         yield from csv.DictReader(f)
 
 
-def load(folder, fmt, sample):
+def in_place(rows, before):
+    """The rows as they are; with `before`, those of DocTwill's release before under the names of the new release, whose
+    own rows are left out"""
+    names = {old: new for new, old in BEFORE.items()}
+    for r in rows:
+        if before and r["reader"] in BEFORE:
+            continue
+        yield {**r, "reader": names.get(r["reader"], r["reader"])} if before else r
+
+
+def load(folder, fmt, sample, before=False):
     """One format as arrays, file x reader: milliseconds, processor time, memory, characters, ok, tried; block and half
     of each file; the ends."""
     index, block, half, rows = {}, [], [], []
     status = collections.defaultdict(collections.Counter)
-    for r in read_table(folder / f"rows-{fmt}.csv.gz"):
+    for r in in_place(read_table(folder / f"rows-{fmt}.csv.gz"), before):
         if sample and not r["block"].startswith("s-"):
             continue
         i = index.setdefault((r["block"], r["number"]), len(index))
         if i == len(block):
             block.append(r["block"])
             half.append(r["half"])
-        rows.append((i, WAYS[fmt].index(r["reader"]), r))
+        rows.append((i, column(fmt, r["reader"]), r))
         status[r["reader"], r["half"]][r["end"]] += 1
-    shape = len(index), len(WAYS[fmt])
+    shape = len(index), len(TIMED[fmt])
     a = {k: np.full(shape, np.nan) for k in ("ms", "cpu_ms", "peak_mib", "characters")}
     ok, tried = np.zeros(shape, bool), np.zeros(shape, bool)
     for i, j, r in rows:
@@ -284,7 +301,7 @@ DRAWN = {}
 
 
 def column(fmt, reader):
-    return WAYS[fmt].index(reader)
+    return TIMED[fmt].index(reader)
 
 
 def same_files(data, formats, ways, mask):
@@ -387,7 +404,7 @@ def group_numbers(job):
     ends = {e: collections.Counter() for e in every}
     for f in formats:
         for (e, h), c in data[f]["status"].items():
-            if not half or h == half:
+            if e in ends and (not half or h == half):
                 ends[e].update(c)
     out["ends"][g] = {e: dict(c) for e, c in ends.items()}
     out["timeouts"][g] = {e: ends[e].get("timeout", 0) for e in every}
@@ -405,16 +422,19 @@ def group_numbers(job):
             here = [f for f in formats if a in WAYS[f] and b in WAYS[f]]
             if here and (g != "five" or len(here) == len(formats)) and (p := pair(data, here, a, b)):
                 out["pairs"][f"{a}|{b}|{g}"] = p
+    for new, old in BEFORE.items():
+        if p := pair(data, formats, new, old):
+            out["pairs"][f"{new}|{old}|{g}"] = p
     return out
 
 
-def first_documents(folder, sample):
+def first_documents(folder, sample, before):
     """From the start of a process to the end of its first file: the median over the processes that read PDF files.
     Only the process that began a block counts; a later one follows a stop."""
     first, by_format, warm = (collections.defaultdict(list) for _ in range(3))
     restarts, dropped = collections.Counter(), collections.Counter()
-    for r in read_table(folder / "processes.csv"):
-        if sample and not r["block"].startswith("s-"):
+    for r in in_place(read_table(folder / "processes.csv"), before):
+        if r["reader"] not in READERS or sample and not r["block"].startswith("s-"):
             continue
         fmt = r["block"].split("-")[1]
         if r["process"] != "1":
@@ -448,10 +468,10 @@ def load_job(job):
     return load(*job)
 
 
-def numbers(folder, sample):
+def numbers(folder, sample, before=False):
     blocks = [b for b in read_table(folder / "blocks.csv") if not sample or b["block"].startswith("s-")]
     read = [b for b in blocks if b["machine"]]
-    for f, d in zip(FORMATS, every(load_job, [(folder, f, sample) for f in FORMATS]), strict=True):
+    for f, d in zip(FORMATS, every(load_job, [(folder, f, sample, before) for f in FORMATS]), strict=True):
         if not len(d["block"]):
             continue
         DATA[None][f], DRAWN[f] = d, weights(f, len(d["blocks"]))
@@ -485,7 +505,7 @@ def numbers(folder, sample):
         "files_in_blocks": with_groups(in_blocks),
         "given": with_groups(given),
         "given_halves": halves,
-        **first_documents(folder, sample),
+        **first_documents(folder, sample, before),
         **parts[None],
         "half": {h: parts[h] for h in ("open", "closed")},
     }
@@ -501,17 +521,18 @@ def main():
     n = todo.add_parser("numbers")
     n.add_argument("folder", type=Path)
     n.add_argument("--sample", action="store_true")
+    n.add_argument("--before", action="store_true")
     n.add_argument("--out", type=Path)
     args = p.parse_args()
     if args.todo == "merge":
         return merge(args.run, args.folder)
     began = time.time()
-    whole = numbers(args.folder, args.sample)
+    whole = numbers(args.folder, args.sample, args.before)
     if args.out:
         files = sorted(f for f in args.folder.iterdir() if f.name.endswith((".csv", ".csv.gz")))
         made = {
             "made": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "by": "evaluate.py",
+            "by": "evaluate.py" + " --before" * args.before,
             "sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "rows_sha256": {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files},
         }
@@ -521,7 +542,7 @@ def main():
     print("seconds of the other reader over DocTwill's, on the files from which both got text [middle 95 %]")
     for g in ("five", *FORMATS):
         for a in ("doctwill", "doctwill-ingest"):
-            found = [(b, pairs[k]) for b in READERS if (k := f"{a}|{b}|{g}") in pairs]
+            found = [(b, pairs[k]) for b in (*READERS, BEFORE[a]) if (k := f"{a}|{b}|{g}") in pairs]
             line = "; ".join(f"{b} {p['ratio']:.2f} [{p['low']:.2f}, {p['high']:.2f}]" for b, p in found)
             if line:
                 print(f"{g:5} {a:15}", line)

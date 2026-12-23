@@ -285,7 +285,7 @@ fn plain(line: &[InlineContent]) -> String {
 
 /// Whether a text is nothing but the mark of an entry: `a.`, `(iv)`, `3)`, a bullet, or a box to tick
 /// with the code of the answer behind it, `☐ 3`. A number alone can be a value.
-fn is_mark(text: &str) -> bool {
+pub(crate) fn is_mark(text: &str) -> bool {
     let sign = |c: char| {
         matches!(c, '•' | '‣' | '⁃' | '∙' | '·' | '\u{25a0}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}'
             | '\u{e000}'..='\u{f8ff}' | '\u{1f300}'..='\u{1faff}')
@@ -313,7 +313,7 @@ fn is_mark(text: &str) -> bool {
 }
 
 /// Whether a text is an amount, a date or a time.
-fn is_amount(text: &str) -> bool {
+pub(crate) fn is_amount(text: &str) -> bool {
     text.contains(|c: char| c.is_ascii_digit()) && !text.contains(char::is_alphabetic)
 }
 
