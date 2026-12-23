@@ -831,6 +831,35 @@ def test_a_table_without_entries_keeps_its_names(tmp_path, rows, header):
     assert of_merged(tmp_path, [bold(*rows[0]), rows[1]])[1] == header
 
 
+@pytest.mark.parametrize("place", ["", "______________"])
+def test_captions_in_brackets_below_the_places_of_a_form_make_no_names(tmp_path, place):
+    def of(*rows):
+        return of_merged(tmp_path, [bold(*rows[0]), *rows[1:]])[1]
+
+    signed = [("Head of the harbour office", 2, 1), place, "A. Berg"]
+    captions = [("", 2, 1), "(signature)", "(full name)"]
+    assert of(signed, captions, [("Board of the port", 2, 1), "", ""]) == []
+    assert of(captions) == of(captions, [("Agreed:", 4, 1)]) == []
+    codes = [["3.", "0112010", "0731", "Nursing"], ["", "(code of the plan)", "(code (of the kind))", "(name)"]]
+    assert of(*codes, ["4.", "Sum", "813,200", "crowns"]) == []
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        [["Item", "Price", "Weight"], ["", "(crowns)", "(tons)"]],
+        [["", "2025", "2024"], ["", "(audited)", "(not audited)"]],
+        [["", "2025.", "2024."], ["", "(audited)", "(not audited)"]],
+        [["(old) Item", "(new) Price", "(new) Weight (net)"]],
+        [["(Item)", "(Price new)", "(Weight net)"]],
+        [["", "(Group one)", "(Group two)"]],
+    ],
+)
+def test_words_in_brackets_below_a_name_belong_to_it(tmp_path, names):
+    rows = [[f"Rope {n}", f"{n}7", f"{n}2"] for n in range(1, 5)]
+    assert of_merged(tmp_path, [*(bold(*row) for row in names), *rows])[1] == [*range(1, len(names) + 1)]
+
+
 JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:", "Ruler, pencil"]]
 
 

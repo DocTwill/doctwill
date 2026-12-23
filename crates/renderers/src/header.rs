@@ -509,6 +509,16 @@ fn in_brackets(text: &str) -> bool {
     text.starts_with(['(', '（', '[']) && text.ends_with([')', '）', ']'])
 }
 
+/// Whether one pair of round brackets stands around a whole text, which can have others inside.
+fn in_one_pair(text: &str) -> bool {
+    let mut open = 0;
+    let first = text.char_indices().find_map(|(at, c)| {
+        open += i32::from(matches!(c, '(' | '（')) - i32::from(matches!(c, ')' | '）'));
+        (open <= 0).then_some(at + c.len_utf8())
+    });
+    first == Some(text.len()) && text.starts_with(['(', '（'])
+}
+
 /// The signs of a text without blanks, one for each number in it.
 fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
     let mut number = false;
@@ -888,7 +898,8 @@ impl<'a> Lines<'a> {
                 None => return 0..0,
             },
         };
-        if self.form(head) || self.tells(head) {
+        let captions = (head..lines.len().min(head + 2)).any(|row| self.captions(row));
+        if captions || self.form(head) || self.tells(head) {
             return 0..0;
         }
         let top = self.outer(head);
@@ -1726,6 +1737,41 @@ impl<'a> Lines<'a> {
         let below = (first + 1..self.cells.len()).filter(|&row| self.own(row).len() > 1);
         let below: Vec<_> = below.map(labels).collect();
         labels(first) && below.iter().filter(|&&labels| labels).count() * 2 > below.len()
+    }
+
+    /// Whether a row says in brackets what belongs above it, as `(signature) | (name)` does on a form. The unit of
+    /// a name or a year stands below it, and is often the same for all. One of the captions stands below an empty
+    /// place, a line to write on or a number. Names in brackets stand above numbers, or first of several rows.
+    fn captions(&self, row: usize) -> bool {
+        let line = self.own(row);
+        let letters = |text: &str| text.chars().filter(|c| c.is_alphabetic()).count();
+        let words = line.iter().filter(|cell| letters(self.text(cell)) > 2);
+        let differ = |cell: &&Cell| self.text(cell) != self.text(line[0]);
+        if line.len() < 2
+            || !line.iter().all(|cell| in_one_pair(self.text(cell)))
+            || !line.iter().any(differ)
+            || words.count() * 2 <= line.len()
+        {
+            return false;
+        }
+        let mut below = self.cells[row + 1..].iter().filter(|line| !line.is_empty());
+        if self.cells[..row].iter().all(Vec::is_empty) {
+            return below.all(|line| line.len() < 2);
+        }
+        let numbers = below.next().map_or(0, |below| {
+            let number = |cell: &&&Cell| {
+                over(below, cell.column).is_some_and(|below| below.kind == Shown::Number)
+            };
+            line.iter().filter(number).count()
+        });
+        let free = |cell: &&Cell| {
+            over(&self.cells[row - 1], cell.column).is_none_or(|above| {
+                let text = self.text(above);
+                let year = Shown::of(text.trim_end_matches('.'));
+                !matches!(year, Shown::Year | Shown::Date) && !text.contains(char::is_alphabetic)
+            })
+        };
+        numbers * 2 < line.len() && line.iter().any(free)
     }
 
     /// Whether half of a row are sentences, above others that are as well, or longer than any name. Such a
