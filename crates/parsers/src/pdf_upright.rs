@@ -770,7 +770,7 @@ fn turn_page(update: &mut Update, id: ObjectRef, page: usize, turn: &Turn) -> Op
     if notes.len() > MAX_ITEMS || update.is_full() {
         return None;
     }
-    update.set_apart(&mut entries);
+    update.set_apart(&mut entries, "Resources");
     let visible = pdf.get_page_visible_box(page).ok()?.into();
     let matrix = turn.matrix();
     content.insert(
@@ -813,7 +813,7 @@ fn view(update: &mut Update, tree: ObjectRef, stamp: &Stamp, turn: &Turn) -> Opt
     let around = page.as_dict()?.get("Resources").filter(|_| stamp.bare);
     if let Some(around) = around {
         entries.insert("Resources".into(), around.clone());
-        update.set_apart(&mut entries);
+        update.set_apart(&mut entries, "Resources");
     }
     let form = vec![(name, stamp.form)];
     if around.is_none() || update.let_draw(&mut entries, form.clone()).is_none() {

@@ -440,6 +440,29 @@ def test_a_long_list_that_pages_share_costs_time_once(place, tmp_path):
     assert many < 4 * few + 1, (few, many)
 
 
+@pytest.mark.parametrize("place", ["lists", "object", "node"])
+def test_pages_that_draw_too_much_share_what_they_keep(place, tmp_path):
+    """400 pages draw a form that stands for a billion others, and name 3,000 labels: each page read all the labels
+    and kept a list of its own."""
+
+    def seconds(names):
+        forms = {f"T{n}": (f"/T{n + 1} Do " * 12, True) for n in range(9)} | {"T9": ("0 0 1 1 re f", True)}
+        forms |= {f"X{n}": (word(f"SEEN-form-{n % 7}"), True) for n in range(names)}
+        pages = [
+            f"{word(f'SEEN-page-{n}', 300, 60 + n * 37 % 600)} q 1 0 0 1 20 {60 + n * 53 % 600} cm /X{n % 5} Do Q /T0 Do"
+            for n in range(400)
+        ]
+        start = time.process_time()
+        doc, status, passages = read(book(pages, "/F 3 0 R", forms, place), tmp_path)
+        expected = {f"SEEN-page-{n}" for n in range(400)} | {f"SEEN-form-{n}" for n in range(5)}
+        assert set(words(doc.content)) == expected == set(passages) and status == "partial"
+        assert doc.warnings[0] == "Page 1: over-budget forms omitted."
+        return time.process_time() - start
+
+    few, many = seconds(5), seconds(3000)
+    assert many < 4 * few + 1, (few, many)
+
+
 def test_what_a_damaged_file_lost_does_not_turn_up_as_something_else(tmp_path):
     """A file without its table names forms that are gone. A page that is written again without its hidden word
     must not take their numbers."""

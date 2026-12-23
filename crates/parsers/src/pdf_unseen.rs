@@ -16,10 +16,7 @@ use doctwill_pdf::{
     PdfDocument, ShownForm, ShownPage,
     object::{Object, ObjectRef},
 };
-use std::{
-    collections::HashMap,
-    hash::{DefaultHasher, Hash, Hasher},
-};
+use std::collections::HashMap;
 
 /// Entries that describe the data of a stream as the file holds it.
 const DATA: [&str; 7] = [
@@ -116,8 +113,6 @@ struct Copies<'a> {
     /// The forms that were written, with those that they leave to the list of
     /// what draws them.
     forms: HashMap<String, (ObjectRef, Drawn)>,
-    /// The contents that were written, by two hashes. Pages can share one.
-    contents: HashMap<[u64; 2], ObjectRef>,
 }
 
 impl<'a> Copies<'a> {
@@ -133,7 +128,6 @@ impl<'a> Copies<'a> {
             update,
             ids,
             forms: HashMap::new(),
-            contents: HashMap::new(),
         })
     }
 
@@ -146,7 +140,7 @@ impl<'a> Copies<'a> {
         let Object::Dictionary(mut page) = pdf.get_page(index).ok()? else {
             return None;
         };
-        self.update.set_apart(&mut page);
+        self.update.set_apart(&mut page, "Resources");
         let mut drawn = Drawn::new();
         for form in shown.forms {
             self.form(form, &mut drawn)?;
@@ -159,18 +153,7 @@ impl<'a> Copies<'a> {
             let notes = self.stamped(notes, shown.notes)?;
             page.insert("Annots".into(), notes);
         }
-        let mut hash = DefaultHasher::new();
-        shown.content.hash(&mut hash);
-        let first = hash.finish();
-        hash.write_u8(1);
-        let content = self.contents.entry([first, hash.finish()]);
-        let content = content.or_insert_with(|| {
-            self.update.add(&Object::Stream {
-                dict: Default::default(),
-                data: shown.content.into(),
-            })
-        });
-        page.insert("Contents".into(), Object::Reference(*content));
+        page.insert("Contents".into(), self.update.content(shown.content));
         self.update
             .replace(self.ids[index], &Object::Dictionary(page));
         Some(())

@@ -10,6 +10,7 @@ use doctwill_pdf::{
     object::{Dict, Object, ObjectRef},
 };
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Cursor, Result, Write};
 
 #[cfg(test)]
@@ -53,8 +54,10 @@ pub(super) struct Update<'a> {
     /// Dictionaries that change once more with each page that names them. They
     /// are written at the end.
     open: BTreeMap<u32, (ObjectRef, Dict)>,
-    /// The objects made of resources, by the address of their entries.
+    /// The objects made of parts of others, by the address of their entries.
     apart: HashMap<usize, (Dict, ObjectRef)>,
+    /// The contents of pages that were written, by two hashes.
+    contents: HashMap<[u64; 2], ObjectRef>,
     /// An object was to be written in two ways.
     broken: bool,
 }
@@ -75,6 +78,7 @@ impl<'a> Update<'a> {
             next: FIRST,
             open: BTreeMap::new(),
             apart: HashMap::new(),
+            contents: HashMap::new(),
             broken: false,
         })
     }
@@ -161,10 +165,28 @@ impl<'a> Update<'a> {
         ObjectRef::new(self.next - 1, 0)
     }
 
-    /// Make an object of the resources that stand in a page, one for all pages
-    /// that have them from the same node.
-    pub fn set_apart(&mut self, page: &mut Dict) {
-        let Some(Object::Dictionary(own)) = page.get("Resources") else {
+    /// The content of a page. Many pages can have the same.
+    pub fn content(&mut self, data: Vec<u8>) -> Object {
+        let mut hash = DefaultHasher::new();
+        data.hash(&mut hash);
+        let first = hash.finish();
+        hash.write_u8(1);
+        let key = [first, hash.finish()];
+        let id = self.contents.get(&key).copied().unwrap_or_else(|| {
+            let dict = Default::default();
+            let data = data.into();
+            let id = self.add(&Object::Stream { dict, data });
+            self.contents.insert(key, id);
+            id
+        });
+        Object::Reference(id)
+    }
+
+    /// Make an object of a dictionary that stands in another one, a single one
+    /// for all that share it. Pages can have their resources from the node above
+    /// them.
+    pub fn set_apart(&mut self, owner: &mut Dict, key: &str) {
+        let Some(Object::Dictionary(own)) = owner.get(key) else {
             return;
         };
         let id = match self.apart.get(&own.address()) {
@@ -177,7 +199,7 @@ impl<'a> Update<'a> {
                 id
             }
         };
-        page.insert("Resources".into(), Object::Reference(id));
+        owner.insert(key.into(), Object::Reference(id));
     }
 
     /// Let a page or form draw these forms, too. Others can share the list of
@@ -579,7 +601,7 @@ mod tests {
         let mut update = Update::new(&pdf).unwrap();
         for index in 0..4 {
             let mut page = entries(&pdf, index);
-            update.set_apart(&mut page);
+            update.set_apart(&mut page, "Resources");
             let new = vec![(format!("New{index}"), form)];
             update.let_draw(&mut page, new).unwrap();
             update.replace(
