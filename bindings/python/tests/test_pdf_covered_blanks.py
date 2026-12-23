@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import doctwill
 import pytest
-from test_pdf_scripts import read, w
+from test_pdf_scripts import read, stream, w, write
 
 BLANK = w(b" ", 1) * 1000
 
@@ -74,3 +75,32 @@ def test_a_blank_that_is_shown_by_itself_stays(tmp_path):
         b"/F1 8.06 Tf 1.07 0 0 0.931 %.3f 700 Tm (Blekinge) Tj ET" % (end, end)
     )
     assert "og Blekinge" in read(tmp_path, text)
+
+
+@pytest.mark.parametrize(
+    ("shown", "words"),
+    [
+        # Code 147 is the joined fi, and the pen stands 0.012 em inside it behind the blank.
+        (b"[(The of\\223) 284 ( ) 6 (ce in the \\223) 284 ( ) 6 (eld)] TJ", "The office in the field"),
+        # The joined letter ends at 33.35.
+        (b"(The of\\223 ) Tj 33.05 0 Td (ce) Tj", "The office"),
+        # A plain letter: the two words may stand as close as this where the widths are not right.
+        (b"[(The end) 284 ( ) 6 (of all)] TJ", "The end of all"),
+        # Far inside the joined letter: another text begins there.
+        (b"[(The of\\223) 400 ( ) 6 (ce)] TJ", "The offi ce"),
+    ],
+)
+def test_the_next_letter_may_reach_into_a_joined_one(tmp_path, shown, words):
+    path = tmp_path / "joined.pdf"
+    write(
+        path,
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+            4: stream(b"BT /F1 10 Tf 72 700 Td %s ET" % shown),
+            5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</BaseEncoding/WinAnsiEncoding"
+            b"/Differences[147/fi]>>>>",
+        },
+    )
+    assert words in doctwill.load(path).content

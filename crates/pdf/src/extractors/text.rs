@@ -2502,11 +2502,31 @@ struct TjBuffer {
     /// Where the last letter ends, as a place in text space, and how wide the
     /// blanks are that were painted behind it.
     letter_end: (f32, f32),
+    /// Whether that letter is a joined one.
+    ends_joined: bool,
 }
 
 /// Modified by DocTwill: how far, in em, the next letter may stand from the end of the last
 /// one if a blank between them is only painted over it. The two touch, but for rounding.
 const COVERED_BLANK: f32 = 0.01;
+/// How far it may reach into a joined letter. Programs that paint blanks over one place the
+/// next letter by the widths of the single letters.
+const INTO_JOINED: f32 = 0.1;
+
+/// Modified by DocTwill: whether a text ends with a joined letter. Its letters have equal parts
+/// of its width, or one width in common.
+fn ends_joined(text: &str, widths: &[f32]) -> bool {
+    let mut last = text.chars().rev();
+    let ends = (last.next(), last.next());
+    matches!(ends, (Some('b' | 'f' | 'h'..='l' | 't'), Some('f' | 't')))
+        && (matches!(widths, [.., a, b] if a == b) || widths.len() != text.chars().count())
+}
+
+/// Modified by DocTwill: whether the next letter, `gap` em behind the last one, touches it.
+fn touches(gap: f32, joined: bool) -> bool {
+    let into = if joined { INTO_JOINED } else { COVERED_BLANK };
+    (-into..=COVERED_BLANK).contains(&gap)
+}
 
 /// Modified by DocTwill: take away the blanks between two runs, at the end of the first or at
 /// the start of the second one, if they are painted over a letter: then the next letter begins
@@ -2544,12 +2564,13 @@ fn drop_blanks_over_letters(last: &mut TextSpan, next: &mut TextSpan) {
     };
     // The way back to the end of the last letter is as long as the blanks.
     let gap = next.bbox.x - last.bbox.right() + blanks;
+    let ends = last.text.trim_end_matches(' ');
+    let kept = last.char_widths.len() - (last.text.len() - ends.len()).min(last.char_widths.len());
+    let joined = ends_joined(ends, &last.char_widths[..kept]);
+    let is_covered = touches(gap / last.font_size, joined);
     let span = if behind { last } else { next };
     let letters = span.char_widths.len();
-    if blanks <= 0.1 * span.font_size
-        || gap.abs() > COVERED_BLANK * span.font_size
-        || letters != span.text.chars().count()
-    {
+    if blanks <= 0.1 * span.font_size || !is_covered || letters != span.text.chars().count() {
         return;
     }
     if behind {
@@ -2743,9 +2764,11 @@ impl TjBuffer {
         }
         let shown = self.unicode.get(at..).unwrap_or_default();
         let letters = shown.trim_end_matches(' ').len();
-        let blanks = self.char_widths.iter().rev().take(shown.len() - letters);
-        let blanks = blanks.sum::<f32>();
+        let count = shown.len() - letters;
+        let blanks = self.char_widths.iter().rev().take(count).sum::<f32>();
         if letters > 0 {
+            let widths = self.char_widths.len().saturating_sub(count);
+            self.ends_joined = ends_joined(&shown[..letters], &self.char_widths[..widths]);
             self.letter_end = (self.accumulated_width + self.pen_offset - blanks, blanks);
         } else {
             self.letter_end.1 += blanks;
@@ -2759,7 +2782,7 @@ impl TjBuffer {
         let (end, blanks) = self.letter_end;
         let em = (self.font_size * self.horizontal_scaling / 100.0).abs();
         let pen = self.accumulated_width + self.pen_offset + way;
-        if blanks <= 0.1 * em || (pen - end).abs() > COVERED_BLANK * em {
+        if blanks <= 0.1 * em || !touches((pen - end) / em, self.ends_joined) {
             return false;
         }
         let letters = self.unicode.trim_end_matches(' ').len();
@@ -2884,6 +2907,7 @@ impl TjBuffer {
             last_shown: (0.0, 0),
             under_pen: None,
             letter_end: (0.0, 0.0),
+            ends_joined: false,
         }
     }
 
