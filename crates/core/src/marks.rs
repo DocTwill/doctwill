@@ -130,8 +130,9 @@ const SIGNS: [bool; 256] = {
 /// of them, and with `^`.
 fn first_sign(bytes: &[u8]) -> Option<usize> {
     let sign = |b: &u8| SIGNS[usize::from(*b)];
+    // The six signs from `[` to the backtick stand side by side.
     let near =
-        |b: u8| (b >= b'[') & (b <= b'`') | (b == b'&') | (b == b'*') | (b == b'<') | (b == b'~');
+        |b: u8| (b.wrapping_sub(b'[') < 6) | (b == b'&') | (b == b'*') | (b == b'<') | (b == b'~');
     let (blocks, rest) = bytes.as_chunks::<16>();
     for (i, block) in blocks.iter().enumerate() {
         if block.iter().fold(false, |any, &b| any | near(b))
