@@ -188,7 +188,12 @@ fn named(text: &str) -> Option<Part<'_>> {
         None => word(text),
     };
     let short = || rest.starts_with('.') && LISTS[2].contains(small(name).as_str());
-    if name.is_empty() || !(name.starts_with('§') || names(name) || short()) {
+    // "section 6" refers to a part. The letters of Georgian are all of one kind.
+    let refers = |c: char| c.is_lowercase() && !('\u{10d0}'..='\u{10ff}').contains(&c);
+    if name.is_empty()
+        || name.starts_with(refers)
+        || !(name.starts_with('§') || names(name) || short())
+    {
         return None;
     }
     let mut rest = rest.trim_start_matches([' ', '\u{a0}', '.', ':', '-', '–', '—', '№']);
@@ -394,6 +399,7 @@ mod tests {
             ("附录A", "附录", "A", ""),
             ("المادة (5)", "المادة", "5", ""),
             ("अध्याय 3", "अध्याय", "3", ""),
+            ("მუხლი 5", "მუხლი", "5", ""),
             ("ANNEX", "ANNEX", "", ""),
             ("PŘÍLOHA", "PŘÍLOHA", "", ""),
         ];
@@ -404,6 +410,8 @@ mod tests {
         let words = [
             "Article 5(2) of the Treaty",
             "Article 5, paragraph 2",
+            "section 6",
+            "art. 5",
             "Section CIVIL",
             "Part time",
             "Chapter and verse",

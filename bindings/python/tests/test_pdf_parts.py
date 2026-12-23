@@ -313,3 +313,10 @@ def test_a_part_is_no_value_and_no_item(tmp_path):
     ]
     path = page_of(tmp_path / "items.pdf", parts, center=False)
     assert headings(path) == ["1 artikla", "2. artikla"]
+
+
+def test_small_letters_refer_to_a_part(tmp_path):
+    """Below the name of a schedule stands the section that it belongs to."""
+    parts = [[("Schedule 1 Dictionary", "bold")], [("section 6", "")], TEXT, [("art. 5", "")], TEXT]
+    found = headings(page_of(tmp_path / "reference.pdf", parts))
+    assert not {"section 6", "art. 5"} & set(found)
