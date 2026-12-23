@@ -1653,3 +1653,18 @@ def test_an_entry_whose_number_stands_apart(tmp_path):
         canvas.drawString(LEFT + 30, 760 - 16 * i, text)
     canvas.save()
     assert blocks(tmp_path) == [brief(f"{i} {text}") for i, text in enumerate(entries, 1)]
+
+
+@pytest.mark.parametrize("line", ["26 April 2021", "3760 Mill Street, Suite 100", "$750.00"])
+def test_a_title_takes_no_line_with_a_number_below_it(tmp_path, line):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica-Bold", 16)
+    canvas.drawString(72, 740, "The mill and its wheels")
+    canvas.setFont("Helvetica", 10)
+    canvas.drawString(72, 718, line)
+    for i, text in enumerate(simpleSplit(WORDS, "Helvetica", 10, 440)):
+        canvas.drawString(72, 690 - 12 * i, text)
+    canvas.save()
+    title, below, words = doctwill.load(tmp_path / "a.pdf").content.strip().split("\n\n")
+    assert title.lstrip("# ") == "The mill and its wheels"
+    assert (below, words) == (line, WORDS)

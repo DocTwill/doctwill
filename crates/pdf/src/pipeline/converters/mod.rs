@@ -942,6 +942,10 @@ impl Inks {
 /// which shows nothing, so a file that has it in its text loses no word here.
 pub(crate) const ASIDE_SENTINEL: char = '\u{1}';
 
+/// Modified by DocTwill: stands behind a title that has more text on its line, far to the right. No
+/// text has this character: it is none of Unicode.
+pub(crate) const BESIDE_SENTINEL: char = '\u{fdd7}';
+
 /// Modified by DocTwill: stands for a star of the page that is raised at its word
 /// or in a heading while the text of a page is put together. A heading loses its
 /// emphasis, but not the mark of its note. No text has this character: it is none
@@ -987,7 +991,9 @@ pub(crate) fn names_part(line: &str) -> bool {
 /// alphabetic text (no trailing punctuation that would indicate a complete
 /// sentence).
 ///
-/// Modified by DocTwill: a line that begins with [`ASIDE_SENTINEL`] is neither.
+/// Modified by DocTwill: a line that begins with [`ASIDE_SENTINEL`] is neither. A title is only a label
+/// if it ends with [`BESIDE_SENTINEL`]: a date, an address or the first value of a column below it is
+/// none of its words.
 pub(crate) fn merge_key_value_pairs(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() < 2 {
@@ -1040,8 +1046,12 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
     // does not end with sentence-terminal punctuation.  We also reject lines
     // that are themselves value-only (to avoid merging two values).
     fn is_label_line(line: &str) -> bool {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with(ASIDE_SENTINEL) {
+        let line = line.trim();
+        let trimmed = line.trim_end_matches(BESIDE_SENTINEL);
+        if trimmed.is_empty()
+            || trimmed.starts_with(ASIDE_SENTINEL)
+            || trimmed.starts_with('#') && trimmed.len() == line.len()
+        {
             return false;
         }
         // Must not itself be a value-only line

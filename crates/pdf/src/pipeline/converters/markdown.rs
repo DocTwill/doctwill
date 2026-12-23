@@ -2350,6 +2350,10 @@ impl MarkdownOutputConverter {
                     if !current_line.is_empty() {
                         if let Some(level) = current_heading_level {
                             push_title(&mut result, &current_line, level);
+                            // Modified by DocTwill: only what stands on its line can be a value of a title.
+                            if same_line && result.ends_with("\n\n") {
+                                result.insert(result.len() - 2, super::BESIDE_SENTINEL);
+                            }
                         } else {
                             push_plain_paragraph(
                                 &mut result,
@@ -2892,6 +2896,9 @@ impl MarkdownOutputConverter {
         final_result = super::merge_key_value_pairs(&final_result);
         if final_result.contains(super::ASIDE_SENTINEL) {
             final_result = final_result.replace(super::ASIDE_SENTINEL, "");
+        }
+        if final_result.contains(super::BESIDE_SENTINEL) {
+            final_result = final_result.replace(super::BESIDE_SENTINEL, "");
         }
         if final_result.contains(super::STAR_SENTINEL) {
             final_result = final_result.replace(super::STAR_SENTINEL, "*");
