@@ -20,7 +20,9 @@ from the texts of the measurement of 0.3.2. No text of 0.4.0 exists yet. The oth
 nothing of 0.4.0 is scored before that.
 
 1. **The reader** is DocTwill 0.4.0 as people install it: the wheel on PyPI, tag v0.4.0. The commit is entered here when
-   the tag is made, before the first score.
+   the tag is made, before the first score. The files are read with the wheel of the release run on GitHub as soon as it is
+   built, because PyPI gets the same file half an hour later. No answer is graded and no total is made before PyPI lists
+   a file with the same SHA-256. *The last two sentences were added on 23 December 2026, 15:55.*
 2. **One version.** As before: every number of the public texts is 0.4.0's, and the way there from 0.3.2 stands only in the
    changelog and the release notes. Until the texts are made from 0.4.0's numbers they keep those of 0.3.2 and say so in
    one sentence.
@@ -57,6 +59,12 @@ nothing of 0.4.0 is scored before that.
    the afternoon of 23 December on, with those of the state from which 0.4.0 is to be made. An answer counts only if the
    wheel on PyPI gives the same request, letter for letter. The model is asked no question of set F, with any reader,
    before the tag exists. No answer of this measurement is graded before the tag.
+   **Between the tag and the wheel** the model is asked the questions of set F too, with the passages of our own build of the
+   tag's commit. The rule for an answer stays the same. A program shows whether it is met: it compares every text and
+   every packet that the wheel gives for the files of the index, and the lists of what was read, with those of our build.
+   If all are equal to the byte, so are the requests, and the answers are taken over. If one differs, the requests are
+   built again, and only the equal ones keep their answer. *Added on 23 December 2026, 15:55, before any question of set F
+   was asked and before anything of 0.4.0 was scored.*
 6. **The corrected pipeline.**
    - **The grader** knows the refusals of the languages of set F. A program read the names of these 34 languages from the
      questions. A check with 238 made-up sentences showed that the grader knew no refusal in Romansh and missed one or more

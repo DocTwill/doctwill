@@ -28,6 +28,7 @@ mkdir -p "$NEW"
 run() { # run NAME FOLDER COMMAND...: once, logged; FOLDER.done marks a finished step (a failed one is run again)
   local name=$1 folder=$2
   shift 2
+  while [ -e "$folder.begun" ] && [ ! -e "$folder.done" ]; do sleep 5; done # another script makes it beside this one
   if [ -e "$folder.done" ]; then
     step "$name: done before"
     return
