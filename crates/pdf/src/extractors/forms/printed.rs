@@ -825,12 +825,14 @@ pub(super) fn squares(paths: &[PathContent], printed: &[Rect], signs: &[Point]) 
             lift: 0.0,
         };
         match same {
-            // Its place stays the first one, for the others are sorted by it.
-            Some((own, other)) if other.sides == 0 && sides > 0 => {
-                *own = i;
-                other.sides = sides;
+            // Its place stays the first one, for the others are sorted by it. A ground of its own says more than lines do.
+            Some((own, other)) => {
+                if other.sides == 0 && sides > 0 && i != apart || *own == apart {
+                    *own = i;
+                }
+                other.sides |= sides;
+                other.bare |= square.bare;
             }
-            Some((_, other)) => other.bare |= square.bare,
             None => all.push((i, square)),
         }
     }
