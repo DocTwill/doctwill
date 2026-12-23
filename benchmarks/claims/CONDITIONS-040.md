@@ -384,13 +384,13 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     - **Blanks.** A run of blanks becomes one blank and a run of four or more dashes becomes three, for every reader, in
       what is searched and in what the model gets. **This helps Docling and nobody else:** it draws its tables to an
       even width, and 79 % of the characters of its passages are such runs, against 0 to 3 % for the others. Without
-      this rule they would have filled its 8,000 characters. The first search has no such rule. - **The engine of the
-      answering model changes, too.** It is Qwen3.8 Flash Next in four bits, as before, but in the version that NVIDIA
-      has published (`nvidia/Qwen3.8-Flash-Next-NVFP4`, commit `fc694b54`) on vLLM 0.35.0. The engine of the first
-      search takes one request after the other, 0.8 a second; this one answers 6.3 a second on one rented machine. On
-      200 requests of set D the grader gave the same outcome (right, wrong, refused) to 194 replies of the two engines;
-      right were 123 with the first and 126 with this one. The weights of the first search in a third engine agreed with
-      the first in 193. So the two results differ by the search and, much less, by the engine.
+      this rule they would have filled its 8,000 characters. The first search has no such rule.
+    - **The engine of the answering model changes, too.** It is Qwen3.8 Flash Next in four bits, as before, but in the
+      version that NVIDIA has published (`nvidia/Qwen3.8-Flash-Next-NVFP4`, commit `fc694b54`) on vLLM 0.35.0. The
+      engine of the first search takes one request after the other, 0.8 a second; this one answers 6.3 a second on one
+      rented machine. On 200 requests of set D the grader gave the same outcome (right, wrong, refused) to 194 replies
+      of the two engines; right were 123 with the first and 126 with this one. The weights of the first search in a
+      third engine agreed with the first in 193. So the two results differ by the search and, much less, by the engine.
     - **Where it ran.** Texts of files with a public address were encoded on a rented graphics card and on others that
       are not ours alone, those of the others on our own machine only. The answering model runs on rented servers of our
       own set-up, as in the first search.
