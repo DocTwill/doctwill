@@ -3,7 +3,7 @@
 //! Only trust paint order when several successive rows agree geometrically.
 use super::columns::{Gaps, parted};
 use super::compose::{Links, bullet, displayed};
-use super::{clean_key, contents, links, paint, pdf_evidence, pdf_numbers};
+use super::{clean_key, contents, grow, links, paint, pdf_evidence, pdf_numbers};
 use doctwill_core::is_currency;
 use doctwill_pdf::{
     layout::{TextSpan, had_room, line_runs_on},
@@ -252,6 +252,8 @@ const WIDE_LINES: usize = 1000;
 /// The most lines of a paragraph, and paragraphs with the same first line to look at.
 const PARAGRAPH_LINES: usize = 100;
 const ALIKE: usize = 8;
+/// The most rows that a table gets above it, and below it.
+const MORE_ROWS: usize = 64;
 /// How often two lines of a page are compared with each other to put them in order.
 const MAX_LOOKS: usize = 1_000_000;
 /// The longest number that is asked whether two lines have made it.
@@ -1038,6 +1040,123 @@ fn mended<'a>(
     out
 }
 
+/// The rows right above or below a table that stand in its columns, the nearest first, each with the
+/// lines that are its pieces: up to the last one whose value is painted apart from its name. `order`
+/// are the lines from the top of the page to its foot.
+fn beyond<'a>(
+    rows: &[Line<'a>],
+    order: &[usize],
+    table: Range<usize>,
+    up: bool,
+    taken: &[bool],
+) -> Vec<(Line<'a>, Vec<usize>)> {
+    let edge = if up { table.start } else { table.end - 1 };
+    let (mut y, em, axis) = (rows[edge].y, rows[edge].em, rows[edge].axis);
+    let own = &rows[table];
+    let (from, to) = own.iter().map(sides).fold(sides(&rows[edge]), |all, side| {
+        (all.0.min(side.0), all.1.max(side.1))
+    });
+    let values: Vec<_> = own
+        .iter()
+        .flat_map(|row| &row.cells[1..])
+        .map(|cell| cell.ink)
+        .collect();
+    let second = values.iter().map(|ink| ink.0).fold(f32::INFINITY, f32::min);
+    let beside = |&i: &usize| {
+        let away = if up { rows[i].y - y } else { y - rows[i].y };
+        rows[i].axis == axis && away > 0.35 * em && overlap(sides(&rows[i]), (from, to)) > 0.
+    };
+    let mut lines: Vec<usize> = order.iter().copied().filter(beside).collect();
+    if up {
+        lines.reverse();
+    }
+    let mut found = vec![];
+    // How many of them count: up to the last row with a value, if one of them is torn.
+    let (mut torn, mut count) = (false, 0);
+    let level = |a: &usize, b: &usize| (rows[*a].y - rows[*b].y).abs() <= 0.35 * em;
+    for pieces in lines.chunk_by(level).take(MORE_ROWS) {
+        let mut pieces = pieces.to_vec();
+        pieces.sort_by(|&a, &b| sides(&rows[a]).0.total_cmp(&sides(&rows[b]).0));
+        let mut row = rows[pieces[0]].clone();
+        for &piece in &pieces[1..] {
+            row.cells.extend(rows[piece].cells.iter().cloned());
+            row.digits |= rows[piece].digits;
+        }
+        let near = (0.45..=2.5).contains(&((row.y - y).abs() / em));
+        let clash = |pair: &[Cell]| pair[0].ink.1 > pair[1].ink.0;
+        if !near || row.cells.windows(2).any(clash) || pieces.iter().any(|&piece| taken[piece]) {
+            break;
+        }
+        y = row.y;
+        let (name, rest) = (&row.cells[0], &row.cells[1..]);
+        let under = |cell: &Cell| values.iter().any(|&ink| overlap(cell.ink, ink) > 0.);
+        let value = |&piece: &usize| rows[piece].cells.iter().all(|cell| grow::value(&cell.text));
+        if rest.is_empty() {
+            // The name of a group, or another line of a name.
+            if name.ink.0 < from - 0.5 * em || name.ink.1 > second {
+                break;
+            }
+        } else if (name.ink.0 - from).abs() > 0.5 * em
+            || !name.text.contains(char::is_alphabetic)
+            || !row.digits
+            || !rest.iter().all(under)
+            || pieces.len() > 1 && !pieces[1..].iter().any(value)
+        {
+            break;
+        } else {
+            torn |= pieces.len() > 1;
+            count = found.len() + 1;
+        }
+        found.push((row, pieces));
+    }
+    found.truncate(if torn { count } else { 0 });
+    found
+}
+
+/// Adds the rows to the tables that `beyond` finds above and below them.
+fn extended<'a>(rows: Vec<Line<'a>>, table: &mut Vec<bool>) -> Vec<Line<'a>> {
+    let order = by_height(&rows);
+    let mut taken = table.clone();
+    // The rows with their places: before or behind an old one.
+    let mut more: Vec<((usize, isize), Line)> = vec![];
+    let mut last = 0;
+    while let Some(first) = (last..rows.len()).find(|&i| table[i]) {
+        last = first + table[first..].iter().take_while(|&&inside| inside).count();
+        for (edge, step) in [(first, -1), (last - 1, 1)] {
+            let found = beyond(&rows, &order, first..last, step < 0, &taken);
+            let mut all = rows[first..last].to_vec();
+            all.extend(found.iter().map(|(row, _)| row.clone()));
+            all.sort_by(|a, b| b.y.total_cmp(&a.y));
+            // They have a column for each cell, as the table has.
+            if columns(&all).is_none() && columns(&rows[first..last]).is_some() {
+                continue;
+            }
+            for (n, (row, pieces)) in (1..).zip(found) {
+                pieces.iter().for_each(|&piece| taken[piece] = true);
+                more.push(((edge, step * n), row));
+            }
+        }
+    }
+    if more.is_empty() {
+        return rows;
+    }
+    let left = rows
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| table[*i] || !taken[*i]);
+    let left = left.map(|(i, row)| ((i, 0), row, table[i]));
+    let mut all: Vec<_> = left
+        .chain(more.into_iter().map(|(at, row)| (at, row, true)))
+        .collect();
+    all.sort_by_key(|(at, ..)| *at);
+    let (rows, inside) = all
+        .into_iter()
+        .map(|(_, row, inside)| (row, inside))
+        .unzip();
+    *table = inside;
+    rows
+}
+
 /// Whether the lines between the first and the last of these rows belong to the table of both: they follow
 /// each other as closely as the lines of a table do, begin with a name in its first column, and what else
 /// they hold stands in its other columns. The sign of a currency can stand in the blank before a value.
@@ -1355,6 +1474,7 @@ pub(super) fn recover(
         (rows, table) = left.unzip();
     }
     rows = mended(rows, &mut table, whole);
+    rows = extended(rows, &mut table);
     rows.iter_mut().for_each(Line::sign_amounts);
     // A producer can paint the caption and column labels last. Move that
     // group only on a single table with at least three aligned columns.

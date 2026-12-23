@@ -33,7 +33,7 @@ pub(super) fn leads(c: &Cell) -> bool {
 /// Whether a field holds a value: a number, a day or a dash, a figure with its unit or currency as
 /// in "7,50 EUR", or figures with a few letters as in "0.7 (n = 12)". A word before the figures, as in
 /// "Phone 081 810 15 64", makes a label of them.
-fn value(text: &str) -> bool {
+pub(super) fn value(text: &str) -> bool {
     let formula = text.contains(['∫', '∑', '∏', '√', '∂']);
     if formula || LEADERS.iter().any(|dots| text.contains(dots)) {
         return false;
