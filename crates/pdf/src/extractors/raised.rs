@@ -17,6 +17,10 @@
 //! and is told from the others there: 33⅓ reads 33 1/3 and not 331/3. A font can
 //! have digits of its own for fractions, on the line and in the size of the text.
 //! They are known by their width.
+//!
+//! A program that reads a picture has measured the text layer of a scan. Small
+//! numbers off the line are listed there too, but only the whole file can tell
+//! whether they are those of notes, see [`Scripts::scan`].
 use crate::geometry::Rect;
 use crate::layout::{Color, TextSpan};
 use crate::text::rtl_detector::is_rtl_text;
@@ -110,6 +114,8 @@ const TRIES: usize = 48;
 const CLOSE: f32 = 0.85;
 /// Larger pages are drawings.
 const MAX_RUNS: usize = 60_000;
+/// How many runs of a scan are looked at for the pieces of its numbers.
+const MAX_PIECES: usize = 1 << 24;
 
 /// A raised or lowered run.
 #[derive(Clone, Debug, PartialEq)]
@@ -144,6 +150,9 @@ pub struct Scripts {
     pub parts: Vec<usize>,
     /// In the order of the text.
     pub runs: Vec<Script>,
+    /// The page is a scan, and these are the small numbers of its text layer. They are
+    /// notes only where they count up through the file.
+    pub scan: bool,
     /// The spans of the runs that are signs only, and those of the numbers that go to the
     /// line of their note: the number of each, the line of its word, and its height above
     /// that line in em of its own.
@@ -477,9 +486,9 @@ impl<'a> Digits<'a> {
     }
 }
 
-/// The runs that can be compared: upright, visible, with ink. Spaces at their
-/// ends are cut off.
-fn runs<'a>(spans: &'a [TextSpan], after: &HashMap<usize, f32>) -> Vec<Run<'a>> {
+/// The runs that can be compared: upright, visible, with ink, or those of the text
+/// layer of a `scan`. Spaces at their ends are cut off.
+fn runs<'a>(spans: &'a [TextSpan], after: &HashMap<usize, f32>, scan: bool) -> Vec<Run<'a>> {
     let mut found = Vec::with_capacity(spans.len());
     let mut digits = Digits {
         spans,
@@ -490,7 +499,7 @@ fn runs<'a>(spans: &'a [TextSpan], after: &HashMap<usize, f32>) -> Vec<Run<'a>> 
         let known = [size, b.x, b.y, b.width, span.text_rise];
         if span.rotation_degrees != 0.0
             || span.wmode != 0
-            || span.is_invisible
+            || span.is_invisible != scan
             || span.mirrored
             || size <= 0.0
             || known.iter().any(|v| !v.is_finite())
@@ -1038,19 +1047,75 @@ fn bar(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
 
 /// The raised and lowered runs among the runs of a page. None if it has none.
 pub(crate) fn find(spans: &[TextSpan], after: &HashMap<usize, f32>) -> Option<Scripts> {
-    search(spans, after, Rows::close)
+    let unseen = spans.iter().filter(|span| span.is_invisible).count();
+    match unseen > 0 && unseen * 10 >= spans.len() * 9 {
+        true => scanned(spans, after),
+        false => search(spans, after, false, Rows::close),
+    }
+}
+
+/// The small numbers behind the words of a scan, where they can be those of notes.
+/// Nothing of the page is moved for them.
+fn scanned(spans: &[TextSpan], after: &HashMap<usize, f32>) -> Option<Scripts> {
+    let mut found = search(spans, after, true, Rows::close)?;
+    found.scan = true;
+    found.signs.clear();
+    found.bases.clear();
+    let digits = |run: &Script| run.shown.bytes().all(|c| c.is_ascii_digit());
+    let note = |run: &Script| run.raised && !run.before && !run.mixed && digits(run);
+    // A number can be read as two words: 1 and 57.
+    found.runs.dedup_by(|next, last| {
+        let one = note(next) && note(last) && next.at.start == last.at.end;
+        if one {
+            last.at.end = next.at.end;
+            last.shown.push_str(&next.shown);
+        }
+        one
+    });
+    // Its last digit can be read in the size of the text: 13 and 9.
+    let mut left = MAX_PIECES;
+    for run in &mut found.runs {
+        let rest = &found.text[run.at.end..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if !note(run) || digits == 0 || run.shown.len() + digits > 3 || left < spans.len() {
+            continue;
+        }
+        left -= spans.len();
+        let (end, em) = (run.bbox.x + run.bbox.width, run.bbox.height);
+        let piece = |span: &TextSpan| {
+            span.text.trim() == &rest[..digits]
+                && (span.bbox.x - end).abs() < em * WITHIN[1]
+                && (span.bbox.y - run.bbox.y).abs() < em
+        };
+        if spans.iter().any(piece) {
+            run.shown.push_str(&rest[..digits]);
+            run.at.end += digits;
+        }
+    }
+    let text = &found.text;
+    found.runs.retain(|run| {
+        // A note is told behind a word or the sign that ends a part of a sentence.
+        let last = text[run.line.start..run.at.start].chars().next_back();
+        let word = match run.after.chars().next_back() {
+            None => last.is_some_and(char::is_alphabetic),
+            Some(sign) => last.is_some() && ".,;:!?'\"’”»)]*".contains(sign),
+        };
+        note(run) && word && run.shown.len() <= 3 && !run.shown.starts_with('0')
+    });
+    (!found.runs.is_empty()).then_some(found)
 }
 
 /// The same, among the rows that `close` leaves.
 fn search(
     spans: &[TextSpan],
     after: &HashMap<usize, f32>,
+    scan: bool,
     close: fn(&Rows, &[Run]) -> Vec<bool>,
 ) -> Option<Scripts> {
     if spans.len() > MAX_RUNS {
         return None;
     }
-    let mut all = runs(spans, after);
+    let mut all = runs(spans, after, scan);
     let rows = Rows::of(&mut all);
     let close = close(&rows, &all);
     let mut found = all.iter().any(|run| !run.upper.is_empty());
@@ -1686,11 +1751,11 @@ mod tests {
             }
             let page = page(&parts);
             let short = find(&page, &HashMap::new());
-            let whole = search(&page, &HashMap::new(), |rows, _| {
+            let whole = search(&page, &HashMap::new(), false, |rows, _| {
                 vec![true; rows.rows.len()]
             });
             assert_eq!(short, whole, "{parts:?}");
-            let mut runs = super::runs(&page, &HashMap::new());
+            let mut runs = super::runs(&page, &HashMap::new(), false);
             let rows = Rows::of(&mut runs);
             some += usize::from(whole.is_some());
             none += usize::from(rows.close(&runs).contains(&false));
@@ -1857,6 +1922,35 @@ mod tests {
             ("or", 12., 0., -15.5),
         ]);
         assert_eq!(shown(&above), [(false, "0".into(), "x[0]".into())]);
+    }
+
+    #[test]
+    fn the_numbers_of_a_scan_are_listed_and_nothing_is_moved() {
+        let mut page = page(&[
+            ("in its effect.", 10., 0., 0.),
+            ("1", 7., 3.2, 0.),
+            ("57", 7., 3.2, 1.),
+            ("We say", 10., 0., 4.),
+            ("4", 7., 3.2, 0.),
+            ("8", 10., 0., 0.5),
+            ("and 10", 10., 0., 4.),
+            ("3", 7., 3.2, 0.),
+            ("and H", 10., 0., 4.),
+            ("2", 7., -2., 0.),
+            ("1", 7., 3.2, 30.),
+            ("Department", 10., 0., 1.),
+            ("dl -", 10., 0., 30.),
+            ("5", 7., 3.2, 0.),
+        ]);
+        assert!(!find(&page, &HashMap::new()).unwrap().scan);
+        for span in &mut page {
+            span.is_invisible = true;
+        }
+        let found = find(&page, &HashMap::new()).unwrap();
+        let numbers: Vec<_> = found.runs.iter().map(|run| &*run.shown).collect();
+        assert_eq!((found.scan, numbers), (true, vec!["157", "48"]));
+        assert_eq!(&found.text[found.runs[1].at.clone()], "48");
+        assert!(found.bases.is_empty() && found.signs.is_empty());
     }
 
     #[test]
