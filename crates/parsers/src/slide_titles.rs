@@ -253,11 +253,17 @@ fn small_end(text: &str) -> bool {
     last.chars().count() < 4 && !last.is_empty() && last.chars().all(char::is_lowercase)
 }
 
+/// Whether somebody typed the mark of a list before a line.
+pub(crate) fn marked(text: &str) -> bool {
+    let first = text.split_whitespace().next();
+    matches!(first, Some("-" | "–" | "•" | "·" | "*"))
+}
+
 /// Whether somebody typed the mark or the number of a list before a line.
 fn point(text: &str) -> bool {
     let first = text.split_whitespace().next().unwrap_or_default();
     let number = first.trim_start_matches('(').strip_suffix(['.', ')']);
-    matches!(first, "-" | "–" | "•" | "·" | "*")
+    marked(text)
         || number.is_some_and(|own| {
             (1..=2).contains(&own.len()) && own.bytes().all(|own| own.is_ascii_digit())
         })

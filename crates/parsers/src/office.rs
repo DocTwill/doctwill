@@ -896,7 +896,7 @@ fn read(
             // The shared reader gives the title of a slide the level of the deck.
             for element in &mut section.elements {
                 if let Element::Heading(title) = element {
-                    title.level = crate::slide_titles::LEVEL;
+                    title.level = title.level.max(crate::slide_titles::LEVEL);
                 }
             }
             // Each picture is named by its place among those of its slide.
