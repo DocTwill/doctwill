@@ -12,6 +12,7 @@ use doctwill_pdf::PdfDocument;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 /// Tables that go on from one page to the next.
@@ -74,7 +75,7 @@ fn running(near: &[(usize, &Frame)], frame: &Frame) -> Vec<bool> {
 }
 
 struct Page {
-    sheet: Sheet,
+    sheet: Arc<Sheet>,
     running: Vec<Vec<bool>>,
 }
 
@@ -222,7 +223,7 @@ pub struct Parts {
 impl Parts {
     /// Add the next page. A pair is compared once the two pages behind it are
     /// known, because only repetition tells a running header from a row.
-    pub fn add(&mut self, pdf: &PdfDocument, sheet: Sheet) {
+    pub fn add(&mut self, pdf: &PdfDocument, sheet: Arc<Sheet>) {
         let page = sheet.page;
         if self.window.back().is_none_or(|p| p.sheet.page + 1 != page) {
             self.finish(pdf);

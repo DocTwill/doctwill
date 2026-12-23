@@ -26,7 +26,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::cell::{Cell, LazyCell, OnceCell};
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 #[path = "pdf_continuation.rs"]
 mod continuation;
@@ -981,7 +981,7 @@ struct View<'p> {
     /// Whether the page itself paints slanted lines, and not only a field of it.
     crossed: bool,
     drawings: std::sync::Arc<Vec<Vec<TextSpan>>>,
-    sheet: Option<Sheet>,
+    sheet: Option<Arc<Sheet>>,
     /// Whether ruled tables decide how the page is read, and these tables.
     ruled: bool,
     regions: Option<Vec<ruled::Region>>,
@@ -1013,6 +1013,14 @@ struct Whole<'a> {
     notes: &'a links::Annotations,
     edges: &'a Edges,
     turns: &'a BTreeMap<usize, Turn>,
+}
+
+/// What is kept of the pages one after the other, by whichever thread has settled the last one.
+#[derive(Default)]
+struct InTurn {
+    secondary: Secondary,
+    wrapped: super::pdf_wrapped::Wrapped,
+    parts: super::pdf_parts::Parts,
 }
 
 /// Whether a page stands as the file draws it, or as a viewer shows it once turned. Running heads and page
@@ -1078,12 +1086,12 @@ impl<'p> View<'p> {
         let ahead = whole
             .filter(|_| regions.as_ref().is_some_and(Vec::is_empty))
             .and_then(|whole| {
-                let view = (&*text, &listed, size, sheet.as_ref());
+                let view = (&*text, &listed, size, sheet.as_deref());
                 quietly(|| Ahead::of(pdf, i, &spans, view, cells, whole.notes)).ok()?
             });
         let around = whole.zip(regions.as_deref()).and_then(|(whole, regions)| {
             let regions = &regions[..grids(regions)];
-            let (view, sheet) = ((&*text, &listed), (size.1, sheet.as_ref()));
+            let (view, sheet) = ((&*text, &listed), (size.1, sheet.as_deref()));
             let of_all = (whole.pages, whole.notes);
             let compose = || Composed::of(pdf, i, &spans, view, regions, sheet, of_all);
             (!regions.is_empty()).then(|| quietly(compose).ok())?
@@ -1092,7 +1100,11 @@ impl<'p> View<'p> {
             .filter(|whole| regions.is_some() && is_level(pdf, whole.turns, i))
             .and_then(|whole| {
                 let page = (i, visible(pdf, i, media));
-                let find = || whole.edges.of(pdf, page, &spans, sheet.as_ref(), &drawings);
+                let find = || {
+                    whole
+                        .edges
+                        .of(pdf, page, &spans, sheet.as_deref(), &drawings)
+                };
                 quietly(find).ok()
             });
         Ok(Self {
@@ -1129,14 +1141,19 @@ impl<'p> View<'p> {
     }
 
     /// Ask the second reader, and with `all` also do the steps in which it can
-    /// be asked again. It has the pages in their order, as it counts what it
-    /// reads in the whole document.
+    /// be asked again, and those which look at the pages in their order. That
+    /// reader has them in this order too, as it counts what it reads in the
+    /// whole document.
     fn settle(
         &mut self,
         pdf: &PdfDocument,
         i: usize,
         cells: usize,
-        secondary: &mut Secondary,
+        InTurn {
+            secondary,
+            wrapped,
+            parts,
+        }: &mut InTurn,
         all: bool,
     ) {
         if let Some(doubt) = self.doubt.take()
@@ -1153,6 +1170,14 @@ impl<'p> View<'p> {
             let tables = (self.sheet.take(), self.regions.take());
             let settled = Settled::of(pdf, i, page, &self.text, tables, cells, secondary);
             self.settled = Some(settled);
+            wrapped.read(i + 1, &self.spans);
+        }
+        if all {
+            let settled = self.settled.as_ref();
+            let sheet = settled.map_or(&self.sheet, |settled| &settled.sheet);
+            if let Some(sheet) = sheet {
+                parts.add(pdf, Arc::clone(sheet));
+            }
         }
     }
 }
@@ -1214,7 +1239,7 @@ fn readable(pdf: &PdfDocument, md: &str) -> bool {
 /// A page after the steps in which the second reader has a say.
 struct Settled {
     text: String,
-    sheet: Option<Sheet>,
+    sheet: Option<Arc<Sheet>>,
     regions: Vec<ruled::Region>,
     values: pdf_numbers::Values,
     /// The text is that of the second reader.
@@ -1231,7 +1256,7 @@ impl Settled {
         i: usize,
         (spans, size, asks): (&[TextSpan], (f32, f32), bool),
         text: &str,
-        (mut sheet, regions): (Option<Sheet>, Option<Vec<ruled::Region>>),
+        (mut sheet, regions): (Option<Arc<Sheet>>, Option<Vec<ruled::Region>>),
         cells: usize,
         secondary: &mut Secondary,
     ) -> Self {
@@ -1589,7 +1614,11 @@ fn drawn(
     size: (f32, f32),
     spans: &[TextSpan],
     cells: usize,
-) -> (Option<Sheet>, Vec<ruled::Region>, Option<Vec<PathContent>>) {
+) -> (
+    Option<Arc<Sheet>>,
+    Vec<ruled::Region>,
+    Option<Vec<PathContent>>,
+) {
     let Ok(mut paths) = pdf.extract_paths(i) else {
         return (None, Vec::new(), None);
     };
@@ -1607,7 +1636,7 @@ fn drawn(
         paths.retain(PathContent::is_table_primitive);
         paths
     });
-    (Some(sheet), regions, rules)
+    (Some(Arc::new(sheet)), regions, rules)
 }
 
 /// A PDF whose cross-reference table, catalog or page tree cannot be read,
@@ -1849,14 +1878,14 @@ pub fn parse(out: &mut Builder, bytes: Bytes, session: &mut Session) -> Result<(
     });
     let pictures = session.media() || session.options.image_references || estimate;
     let view = |i: usize| View::of(pdf, i, ruled, cells, ahead, pictures);
-    let secondary = Mutex::new(Secondary::default());
+    let in_turn = Mutex::new(InTurn::default());
     // A page that OCR reads whole needs no more than the first question.
     let all = !session.ocr();
     let settle = |i: usize, view: &mut Result<View<'_>>| {
         if let Ok(view) = view
             && skipped.binary_search_by_key(&i, |(page, _)| *page).is_err()
         {
-            view.settle(pdf, i, cells, &mut lock(&secondary), all);
+            view.settle(pdf, i, cells, &mut lock(&in_turn), all);
         }
     };
     super::pdf_ahead::in_turn(pages, steady, view, settle, |view| {
@@ -1867,13 +1896,13 @@ pub fn parse(out: &mut Builder, bytes: Bytes, session: &mut Session) -> Result<(
             pages,
             (&corners, &notes, &hidden),
             (&skipped, &plain, rebuilt, &partial),
-            (view, &secondary),
+            (view, &in_turn),
         )
     })
 }
 
-fn lock(secondary: &Mutex<Secondary>) -> MutexGuard<'_, Secondary> {
-    secondary.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock(in_turn: &Mutex<InTurn>) -> MutexGuard<'_, InTurn> {
+    in_turn.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn write<'p>(
@@ -1883,7 +1912,7 @@ fn write<'p>(
     pages: usize,
     (corners, notes, unseen): (&[(f32, f32)], &links::Annotations, &[usize]),
     bounded: super::pdf_budget::Reduced<'_>,
-    (view, secondary): (&mut dyn FnMut(usize) -> Result<View<'p>>, &Mutex<Secondary>),
+    (view, in_turn): (&mut dyn FnMut(usize) -> Result<View<'p>>, &Mutex<InTurn>),
 ) -> Result<()> {
     let super::pdf_upright::Upright {
         pdf,
@@ -1900,9 +1929,7 @@ fn write<'p>(
     let mut coded = Vec::new();
     let mut silent = WithoutText::default();
     let mut tracker = continuation::Tracker::default();
-    let mut parts = super::pdf_parts::Parts::default();
     let mut words = super::pdf_divided::Divided::default();
-    let mut wrapped = super::pdf_wrapped::Wrapped::default();
     let mut raised = super::pdf_raised::Raised::default();
     let mut linked = super::pdf_linked::Linked::default();
     let mut signs = super::pdf_marks::Signs::default();
@@ -1918,6 +1945,8 @@ fn write<'p>(
     // The corner of each page that its boxes are measured from.
     let mut origins = Vec::new();
     let estimate = session.options.estimate_ocr && !session.media();
+    // Whether `View::settle` has kept what it finds on the pages in their order.
+    let settles = !session.ocr();
     let mut distinct = HashSet::new();
     let mut page_inputs = 0usize;
     // Bound repeated hashing of shared, compressed XObjects. Past the
@@ -2201,7 +2230,8 @@ fn write<'p>(
                 let clear = !crossed && drawings.is_empty();
                 let own = (&*spans, (x2 - x, height), clear && !second);
                 let tables = (sheet.take(), regions);
-                Settled::of(pdf, i, own, &md, tables, cell_limit, &mut lock(secondary))
+                let secondary = &mut lock(in_turn).secondary;
+                Settled::of(pdf, i, own, &md, tables, cell_limit, secondary)
             });
             if settled.recovered {
                 recovered.push(page);
@@ -2230,11 +2260,13 @@ fn write<'p>(
                     let edges = edges.get_or_insert_with(|| Edges::new(pdf, pages));
                     edges.look(pdf);
                     let place = (i, Rect::from_points(vx, vy, vx2, vy2));
-                    edges.of(pdf, place, &spans, sheet.as_ref(), &drawings)
+                    edges.of(pdf, place, &spans, sheet.as_deref(), &drawings)
                 });
                 desk.start(found, close.unwrap_or_default());
             }
-            wrapped.read(page, &spans);
+            if !settles {
+                lock(in_turn).wrapped.read(page, &spans);
+            }
             // The text around the grids, as it was painted or as the first view reads it, and the text of the page
             // without them with its last steps.
             let (mut composed, mut outer, mut finish) = (None, None, None);
@@ -2250,7 +2282,7 @@ fn write<'p>(
                     let view = || Some(outside::text(&outside.get_or_init(read).as_ref()?.1));
                     let same = |all: &Composed| all.view == md && all.areas == areas;
                     let laid = ready.take().filter(same).unwrap_or_else(|| {
-                        let (view, sheet) = ((&*md, &listed), (height, sheet.as_ref()));
+                        let (view, sheet) = ((&*md, &listed), (height, sheet.as_deref()));
                         Composed::of(pdf, i, &spans, view, regions, sheet, (pages, notes))
                     });
                     let laid = laid.laid.and_then(|laid| laid.unless(view));
@@ -2289,10 +2321,10 @@ fn write<'p>(
                 {
                     let own = (&*spans, (x2 - x, height), false);
                     let none = (None, Some(Vec::new()));
-                    let (view, secondary) = (&*other.text, &mut lock(secondary));
+                    let (view, secondary) = (&*other.text, &mut lock(in_turn).secondary);
                     let settled = Settled::of(pdf, i, own, view, none, cell_limit, secondary);
                     let view = (&*settled.text, &other.listed, false);
-                    let geometry = (height, sheet.as_ref());
+                    let geometry = (height, sheet.as_deref());
                     let last = Finish::of(pdf, i, &spans, view, &settled.values, geometry, notes)
                         .with(&regions);
                     let view = last.view(&settled.text, pdf.follows_tags(i));
@@ -2318,7 +2350,7 @@ fn write<'p>(
                 // The text that the tags hide is welcome, but not another order
                 // of the lines of the page.
                 if let Some(alt) = untagged.complete(i, &spans, &md, before)
-                    && compose::keeps_lines(&spans, &md, &alt, (height, blanks(sheet.as_ref())))
+                    && compose::keeps_lines(&spans, &md, &alt, (height, blanks(sheet.as_deref())))
                 {
                     md = alt;
                     tagged = true;
@@ -2345,7 +2377,7 @@ fn write<'p>(
                         ahead.reading
                     }
                     _ => {
-                        let geometry = (height, sheet.as_ref());
+                        let geometry = (height, sheet.as_deref());
                         let view = (&*md, &listed, tagged);
                         Finish::of(pdf, i, &spans, view, &values, geometry, notes)
                             .read(pdf, i, &spans, &md, how)
@@ -2382,7 +2414,7 @@ fn write<'p>(
                     let items = again.then(|| listed.mark(view)).flatten();
                     let text = (items.as_deref().unwrap_or(view), key);
                     let pages = || pages;
-                    let drawn = sheet.as_ref().map_or(&[][..], Sheet::boxes);
+                    let drawn = sheet.as_deref().map_or(&[][..], Sheet::boxes);
                     let known = gaps::Page::new(view, &pages, drawn).placed(&spans);
                     page_text(
                         out,
@@ -2411,7 +2443,7 @@ fn write<'p>(
                 converted.push(page);
                 let merged = merged::Tables::of(pdf, i);
                 let place = (page, height);
-                let drawn = sheet.as_ref().map_or(&[][..], Sheet::boxes);
+                let drawn = sheet.as_deref().map_or(&[][..], Sheet::boxes);
                 outside_page(
                     out,
                     texts,
@@ -2511,7 +2543,7 @@ fn write<'p>(
         let blocks = first_block..out.doc.blocks.len();
         let contents = entries::settle(&mut out.doc, blocks.clone(), &|| pages);
         titles.leave(contents.lines, contents.entries);
-        if let Some(current) = sheet.as_ref().filter(|_| !read) {
+        if let Some(current) = sheet.as_deref().filter(|_| !read) {
             titles.read(&out.doc, &boxes, (current, height, &desk), blocks);
         }
         if let Some(turn) = upright.get(&i) {
@@ -2558,8 +2590,8 @@ fn write<'p>(
         }
         origins.push(at);
         desk.finish(page);
-        if let Some(sheet) = sheet.filter(|_| !read) {
-            parts.add(pdf, sheet);
+        if let Some(sheet) = sheet.filter(|_| !read && !settles) {
+            lock(in_turn).parts.add(pdf, sheet);
         }
         if !read {
             for font in pdf.coded_fonts(i) {
@@ -2602,7 +2634,12 @@ fn write<'p>(
                 .into(),
         );
     }
-    if lock(secondary).large {
+    let InTurn {
+        secondary,
+        wrapped,
+        parts,
+    } = std::mem::take(&mut *lock(in_turn));
+    if secondary.large {
         out.warn(format!(
             "Complex pages were not read a second time: the object streams of this PDF would take more than {} GiB of memory. Some painted labels may be missing.",
             super::pdf_held::MAX_HELD >> 30
@@ -3394,7 +3431,7 @@ mod tests {
         assert!(ahead.first && ahead.text == text);
         let visual = super::super::pdf_flow::visual_order(&spans);
         let values = pdf_numbers::Values::positioned(&spans, visual.as_deref());
-        let geometry = (800., sheet.as_ref());
+        let geometry = (800., sheet.as_deref());
         let view_ = (&*text, &listed, false);
         let later = Finish::of(&pdf, 0, &spans, view_, &values, geometry, &notes);
         let later = later.read(&pdf, 0, &spans, &text, (false, true));
