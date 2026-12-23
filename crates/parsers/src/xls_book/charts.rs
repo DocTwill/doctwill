@@ -548,6 +548,21 @@ impl Chart {
         }
     }
 
+    /// Leaves out the names of the categories where no series has a value. They stand in the cells, and
+    /// say nothing more beside empty ones.
+    pub fn bare(&mut self) {
+        let valued = |(_, series): (usize, &Series)| !series.sources[1].points.is_empty();
+        let told = |label: &Label| label.text.is_some();
+        if self.drawn().any(valued) || self.labels.iter().any(told) {
+            return;
+        }
+        for series in &mut self.series {
+            let categories = &mut series.sources[2];
+            categories.points.clear();
+            categories.levels.clear();
+        }
+    }
+
     /// The sheets whose cells the series need, each with the number of the series.
     pub fn asks(&self) -> impl Iterator<Item = (usize, usize)> {
         self.drawn().flat_map(|(number, series)| {

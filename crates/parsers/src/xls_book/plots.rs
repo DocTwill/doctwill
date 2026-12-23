@@ -90,6 +90,7 @@ impl Plots {
                 chart.fill(series, entry, &cells, &mut left);
             }
         }
+        chart.bare();
         let mut part = Parts::new(usize::MAX);
         let written = chart.write(&mut part, &self.globals, &mut left);
         self.room -= room - left;

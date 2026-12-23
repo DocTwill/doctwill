@@ -300,12 +300,14 @@ def test_charts_of_a_sheet_come_from_the_top_to_the_bottom():
 
 def test_a_chart_without_values_says_so():
     lines = [*rows([["Part", "Price", "Count"], ["Bolt"], ["Nut"]]), *placed(prices())]
-    doc = doctwill.load_bytes("lager.xls", book(("Lager", 0, lines), tail=places(0)))
-    drawing = doc.content.split("## ")[1]
-    assert drawing.startswith(
-        "Column chart\n\nChart, Lager!G2:J10. The file stores no values for this chart. "
-    )
-    assert drawing.endswith(f"\n\n| Category | Price | Count |\n{RULE}\n| Bolt |  |  |\n| Nut |  |  |")
+    data = book(("Lager", 0, lines), tail=places(0))
+    doc = doctwill.load_bytes("lager.xls", data)
+    # The names of the categories stand in the cells. Beside no values they say nothing more.
+    said = "Chart, Lager!G2:J10. Series: Price, Count. The file stores no values for this chart."
+    where = "Categories: Lager!$A$2:$A$3. Values: Price Lager!$B$2:$B$3; Count Lager!$C$2:$C$3."
+    assert doc.content.split("## ")[1] == f"Column chart\n\n{said} {where}"
+    with doctwill.read_workbook(data, filename="lager.xls") as opened:
+        assert opened.sheets[0].charts[0].series[0].categories == ("Bolt", "Nut")
 
 
 @pytest.mark.parametrize("kind", ["xls", "pptx"])
