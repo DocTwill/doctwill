@@ -1,5 +1,7 @@
 """A title in bold type of the size of the text heads its section. Stressed words, labels and heads do not."""
 
+from textwrap import wrap
+
 import doctwill
 import pytest
 from test_pdf_paint import canvas
@@ -629,3 +631,26 @@ def test_a_roman_number_can_stand_apart_from_its_title(tmp_path):
         y -= 56 + 14 * len(TEXT)
     page.save()
     assert headings(path) == ["I. BOATS", "II. NETS AND ROPES", "IV. LETTERS", "A. Answers"]
+
+
+def test_a_reference_can_stand_beside_a_title(tmp_path):
+    """The number of a reference stands apart from its words, as the cell of a table does."""
+    path = tmp_path / "references.pdf"
+    page = canvas(path)
+    titles = ["Competing interests", "Thanks to the harbour"]
+    text = [(words, False) for words in wrap(" ".join(BODY), 52)]
+    lines = [*text, ("", False), (titles[0], True), *text, ("", False), (titles[1], True), *text]
+    for n, (words, bold) in enumerate(lines):
+        page.setFont("Helvetica-Bold" if bold else "Helvetica", 9)
+        page.drawString(54, 700 - 12 * n, words)
+    page.setFont("Helvetica", 9)
+    # The titles stand level with the numbers of two references.
+    first = lines.index((titles[0], True)) % 2
+    for n in range(first, len(lines), 2):
+        y = 700 - 12 * n
+        page.drawString(306, y, f"{n // 2 + 1}.")
+        page.drawString(326, y, "Doe J, Roe A. The boats of the harbour and the")
+        page.drawString(326, y - 12, f"people of the town. Town Letters 20{10 + n}; {n + 3}: 27.")
+    page.save()
+    assert lines.index((titles[1], True)) % 2 == first
+    assert headings(path) == titles

@@ -1819,9 +1819,17 @@ fn counts(cell: &Cell, x: f32) -> bool {
     cell.x1 < x && (number || letters(&cell.text) < 2)
 }
 
-/// Whether a cell is part of a column of running text: it or a line near it is as wide as one and does
-/// not run over `beside`.
+/// Whether a cell is part of a column of running text, or the number before such a part, as in a list of
+/// references.
 fn column(lines: &[Line], at: usize, cell: &Cell, beside: Option<(f32, f32)>) -> bool {
+    let behind = |c: &&Cell| (0. ..3. * cell.size.max(1.)).contains(&(c.x0 - cell.x1));
+    let text = || lines[at].cells.iter().take(CELLS).find(behind);
+    let numbers = || counts(cell, f32::MAX) && text().is_some_and(|c| wide(lines, at, c, beside));
+    wide(lines, at, cell, beside) || numbers()
+}
+
+/// Whether a cell or a line near it is as wide as a column of running text and does not run over `beside`.
+fn wide(lines: &[Line], at: usize, cell: &Cell, beside: Option<(f32, f32)>) -> bool {
     let em = cell.size.max(1.);
     let over = |c: &Cell, (x0, x1): (f32, f32)| c.x0 < x1 && c.x1 > x0;
     let wide = |c: &Cell| {
