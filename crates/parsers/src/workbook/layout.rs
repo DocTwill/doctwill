@@ -651,23 +651,30 @@ impl<'a> Reader<'a, '_> {
             let other = tall.and_then(|_| across(next, cell.column));
             other.is_some() && other == across(cell.row, cell.column)
         };
+        // Whether a line has several cells below this one, which reaches as far as that column.
+        let divides = |line: &Line<'_>, cell: &Cell, right: u32| {
+            let before = line.cells.partition_point(|c| c.column < cell.column);
+            line.cells.partition_point(|c| c.column <= right) > before + 1
+        };
         // Whether the next line divides a name over several columns.
         let divided = |at: usize, line: usize| {
-            let below = lines[line + 1].cells;
             lines[line].cells.iter().any(|cell| {
                 across(cell.row, cell.column).is_some_and(|right| {
-                    let inside = below.partition_point(|c| c.column <= right)
-                        - below.partition_point(|c| c.column < cell.column);
                     let name = bottom(cell) == cell.row && is_label(cell);
-                    inside > 1 && name && !question(at, cell)
+                    name && divides(&lines[line + 1], cell, right) && !question(at, cell)
                 })
             })
         };
-        // Whether the columns below a name over several ones go on under the label, without one text over
-        // all of them again and again.
+        // Whether the columns below a name that is divided beside the label go on under the label, without
+        // one text over all of them again and again. The label itself and a name that reaches down as far
+        // can stand above values that take the same columns.
         let goes_on = |at: usize, to: usize| {
             lines[at].cells.iter().all(|name| {
-                let Some(right) = across(name.row, name.column) else {
+                let right = across(name.row, name.column);
+                let mut beside = lines[at + 1..to].iter();
+                let Some(right) =
+                    right.filter(|&right| beside.any(|line| divides(line, name, right)))
+                else {
                     return true;
                 };
                 let (mut whole, mut parts) = (0, 0);

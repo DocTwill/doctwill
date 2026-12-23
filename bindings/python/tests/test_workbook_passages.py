@@ -741,6 +741,34 @@ def test_the_fields_of_a_form_beside_its_label_are_no_names(tmp_path, full):
     assert "Call for yards | Language | English" in lines
 
 
+@pytest.mark.parametrize("days", [False, True])
+def test_names_over_several_columns_that_reach_down_are_no_group(tmp_path, days):
+    """The label at the left and a name beside it take several columns, as the values below them do. Only what the
+    next row divides is a group."""
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        last = 1 + days
+        sheet.merge_range(0, 0, last, 1, "Yard")
+        sheet.merge_range(0, 2, 0, 5, "Boats in week")
+        sheet.merge_range(0, 6, last, 8, "Master")
+        sheet.write_row(1, 2, [1, 2, 3, 4])
+        if days:
+            sheet.write_row(2, 2, ["Mon", "Tue", "Wed", "Thu"])
+        crews = [("North", "Berg"), ("South", "Lund"), ("East", "Dahl"), ("West", "Moe")]
+        for n, (yard, master) in enumerate(crews):
+            sheet.merge_range(last + 1 + n, 0, last + 1 + n, 1, yard)
+            sheet.write_row(last + 1 + n, 2, [f"crew {n}", None, None, f"shift {n}"])
+            sheet.merge_range(last + 1 + n, 6, last + 1 + n, 8, master)
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    names = ["1 Mon", "2 Tue", "3 Wed", "4 Thu"] if days else ["1", "2", "3", "4"]
+    assert packet["text"].splitlines()[1:3] == [
+        " | ".join(["Yard", *(f"Boats in week {name}" for name in names), "Master"]),
+        "North | crew 0 | | | shift 0 | Berg",
+    ]
+
+
 @pytest.mark.parametrize("deep", [4, 6])
 def test_names_of_words_beside_a_label_stand_out_by_their_look(tmp_path, deep):
     f = tmp_path / "t.xlsx"
