@@ -7,13 +7,18 @@
 use doctwill_pdf::{
     PdfDocument,
     encryption::{EncryptionHandler, EncryptionWriteHandler},
-    object::{Object, ObjectRef},
+    object::{Dict, Object, ObjectRef},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Result, Write};
 
 #[cfg(test)]
 mod short_rc4;
+
+/// So many bytes can be written for one document, or for a larger one eight times
+/// its own. Its pages can share what they draw and list, and each page that is
+/// written gets some of it for itself.
+const MOST: usize = 512 << 20;
 
 /// Encrypted files open without a password or not at all.
 struct Cipher {
@@ -39,6 +44,13 @@ pub(super) struct Update<'a> {
     /// Where the data of each appended stream lies in the tail.
     streams: Vec<(ObjectRef, std::ops::Range<usize>)>,
     next: u32,
+    /// Dictionaries that change once more with each page that names them. They
+    /// are written at the end.
+    open: BTreeMap<u32, (ObjectRef, Dict)>,
+    /// The objects made of resources, by the address of their entries.
+    apart: HashMap<usize, (Dict, ObjectRef)>,
+    /// An object was to be written in two ways.
+    broken: bool,
 }
 
 impl<'a> Update<'a> {
@@ -57,6 +69,9 @@ impl<'a> Update<'a> {
             offsets: BTreeMap::new(),
             streams: Vec::new(),
             next: size.and_then(|size| size.try_into().ok()).unwrap_or(1),
+            open: BTreeMap::new(),
+            apart: HashMap::new(),
+            broken: false,
         })
     }
 
@@ -101,7 +116,13 @@ impl<'a> Update<'a> {
         self.tail.len()
     }
 
+    /// Whether no other page can be written.
+    pub fn is_full(&self) -> bool {
+        self.tail.len() > MOST.max(self.pdf.source_bytes.len().saturating_mul(8))
+    }
+
     pub fn replace(&mut self, id: ObjectRef, object: &Object) {
+        self.broken |= self.open.contains_key(&id.id);
         self.tail.push(b'\n');
         let start = self.pdf.source_bytes.len() + self.tail.len();
         self.offsets.insert(id.id, (id, start));
@@ -122,15 +143,82 @@ impl<'a> Update<'a> {
 
     /// The reference to a new object.
     pub fn add(&mut self, object: &Object) -> ObjectRef {
+        let id = self.reserve();
+        self.replace(id, object);
+        id
+    }
+
+    fn reserve(&mut self) -> ObjectRef {
         loop {
             let id = ObjectRef::new(self.next, 0);
             self.next += 1;
             // The trailer of a damaged file can state too small a size.
             if matches!(self.pdf.load_object(id), Ok(Object::Null) | Err(_)) {
-                self.replace(id, object);
                 return id;
             }
         }
+    }
+
+    /// Make an object of the resources that stand in a page, one for all pages
+    /// that have them from the same node.
+    pub fn set_apart(&mut self, page: &mut Dict) {
+        let Some(Object::Dictionary(own)) = page.get("Resources") else {
+            return;
+        };
+        let id = match self.apart.get(&own.address()) {
+            Some((_, id)) => *id,
+            None => {
+                let own = own.clone();
+                let id = self.reserve();
+                self.open.insert(id.id, (id, own.clone()));
+                self.apart.insert(own.address(), (own, id));
+                id
+            }
+        };
+        page.insert("Resources".into(), Object::Reference(id));
+    }
+
+    /// Let a page or form draw these forms, too. Others can share the list of
+    /// its forms, or all its resources, so nobody may use the new names in
+    /// another way.
+    pub fn let_draw(&mut self, owner: &mut Dict, forms: Vec<(String, ObjectRef)>) -> Option<()> {
+        let own = owner.get_mut("Resources")?;
+        let place = own.as_reference();
+        let list = self.entries(own)?;
+        let list = list.get("XObject").and_then(Object::as_reference);
+        let entries = match (list, place) {
+            (Some(list), _) => self.change(list)?,
+            (None, Some(place)) => part(self.change(place)?)?,
+            (None, None) => match own {
+                Object::Dictionary(own) => part(own)?,
+                _ => return None,
+            },
+        };
+        let forms = forms.into_iter();
+        entries.extend(forms.map(|(name, id)| (name, Object::Reference(id))));
+        Some(())
+    }
+
+    /// The entries of a dictionary as they are now.
+    fn entries(&self, object: &Object) -> Option<Dict> {
+        let known = |id: ObjectRef| Some(self.open.get(&id.id)?.1.clone());
+        let known = object.as_reference().and_then(known);
+        known.or_else(|| self.pdf.held(object).ok()?.entries().cloned())
+    }
+
+    /// A dictionary that is written once, however often it changes. None if it
+    /// is none, or if another object was written in its place.
+    fn change(&mut self, id: ObjectRef) -> Option<&mut Dict> {
+        if !self.open.contains_key(&id.id) {
+            let Object::Dictionary(entries) = self.pdf.load_object(id).ok()? else {
+                return None;
+            };
+            if self.offsets.contains_key(&id.id) {
+                return None;
+            }
+            self.open.insert(id.id, (id, entries));
+        }
+        self.open.get_mut(&id.id).map(|(_, entries)| entries)
     }
 
     fn write(&mut self, id: ObjectRef, object: &Object) -> Result<()> {
@@ -203,6 +291,12 @@ impl<'a> Update<'a> {
     }
 
     fn reopen(mut self, pages: usize, fonts: Option<bool>) -> Option<PdfDocument> {
+        for (id, entries) in std::mem::take(&mut self.open).into_values() {
+            self.replace(id, &Object::Dictionary(entries));
+        }
+        if self.broken {
+            return None;
+        }
         self.table().ok()?;
         let copy = [&self.pdf.source_bytes[..], &self.tail].concat();
         let copy = PdfDocument::from_bytes(copy).ok()?;
@@ -217,6 +311,15 @@ impl<'a> Update<'a> {
                     if stored[..] == self.tail[data.clone()])
             });
         complete.then_some(copy)
+    }
+}
+
+/// The forms and pictures that stand in resources.
+fn part(resources: &mut Dict) -> Option<&mut Dict> {
+    let list = resources.entry("XObject".into());
+    match list.or_insert_with(|| Object::Dictionary(Dict::default())) {
+        Object::Dictionary(list) => Some(list),
+        _ => None,
     }
 }
 

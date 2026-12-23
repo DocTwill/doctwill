@@ -44,6 +44,7 @@ use shape::{
 use smallvec::SmallVec;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -89,9 +90,7 @@ const LONG: usize = 64;
 pub struct ShownPage {
     /// The content of the page, all its streams as one.
     pub content: Vec<u8>,
-    /// What the names in the content stand for, without `forms`.
-    pub resources: Object,
-    /// Forms that the new content draws.
+    /// Forms that the new content draws. The resources do not list them.
     pub forms: Vec<ShownForm>,
     /// Annotations with hidden text: their places in the list of the page, in
     /// order, and their appearances without that text. None without one.
@@ -105,13 +104,12 @@ pub struct ShownPage {
 
 /// A form without the text that it does not show at one of its places.
 pub struct ShownForm {
-    /// A name that the resources around it do not have. Empty for the
-    /// appearance of an annotation.
+    /// A name that the resources around it do not have. Forms with the same
+    /// name are the same, on all pages.
     pub name: String,
     /// The form as the file holds it.
     pub source: ObjectRef,
     pub content: Vec<u8>,
-    pub resources: Object,
     pub forms: Vec<ShownForm>,
 }
 
@@ -2603,16 +2601,14 @@ impl<'d> Walk<'d> {
                 at = range.end;
             }
             content.extend_from_slice(&frame.content[at..]);
-            let resources = Object::clone(&frame.scope.resources);
             let inner = std::mem::take(&mut forms[index]);
             let (source, parent, operands) = match frame.drawn.clone() {
                 Drawn::Form(source, parent, operands) => (source, parent, operands),
                 Drawn::Note(source) => {
                     let look = ShownForm {
-                        name: String::new(),
+                        name: new_name(source, &content),
                         source,
                         content,
-                        resources,
                         forms: inner,
                     };
                     looks.insert(index, look);
@@ -2624,7 +2620,6 @@ impl<'d> Walk<'d> {
                     let notes = notes.into_iter().map(|note| (note.index, look(note)));
                     return Some(ShownPage {
                         content,
-                        resources,
                         forms: inner,
                         notes: notes.collect(),
                         withheld,
@@ -2634,7 +2629,7 @@ impl<'d> Walk<'d> {
             };
             let around = &self.frames[parent].scope;
             let taken = |name: &String| around.drawn(self.doc, name).is_some();
-            let mut name = format!("Shown{index}");
+            let mut name = new_name(source, &content);
             while taken(&name) {
                 name.push('x');
             }
@@ -2643,12 +2638,22 @@ impl<'d> Walk<'d> {
                 name,
                 source,
                 content,
-                resources,
                 forms: inner,
             });
         }
         None
     }
+}
+
+/// A name for a form with new content. The content names the forms that it
+/// draws, so it tells all of it.
+fn new_name(source: ObjectRef, content: &[u8]) -> String {
+    let mut hash = std::hash::DefaultHasher::new();
+    source.hash(&mut hash);
+    content.hash(&mut hash);
+    let first = hash.finish();
+    hash.write_u8(1);
+    format!("Shown{first:016x}{:016x}", hash.finish())
 }
 
 /// The points of a glyph for which something holds.

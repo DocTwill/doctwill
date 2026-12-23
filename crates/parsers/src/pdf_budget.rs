@@ -707,14 +707,15 @@ pub(super) fn rebuild(update: &mut Update, pages: usize) -> Option<Vec<ObjectRef
         let mut entry = pdf
             .get_page(index)
             .ok()
-            .and_then(|p| p.as_dict().cloned())
+            .and_then(|p| p.entries().cloned())
             .unwrap_or_default();
+        update.set_apart(&mut entry);
         entry.insert("Type".into(), Object::Name("Page".into()));
         entry.insert("Parent".into(), Object::Reference(parent));
         entry
             .entry("MediaBox".into())
             .or_insert_with(|| Object::Array([0, 0, 612, 792].map(Object::Integer).to_vec()));
-        ids.push(update.add(&Object::Dictionary(entry.into())));
+        ids.push(update.add(&Object::Dictionary(entry)));
     }
     let kids = ids.iter().copied().map(Object::Reference).collect();
     let tree = Names::from([
@@ -803,7 +804,7 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
         let mut page = pdf
             .get_page(index)
             .ok()
-            .and_then(|p| p.as_dict().cloned())
+            .and_then(|p| p.entries().cloned())
             .unwrap_or_default();
         if pdf
             .load_object(id)
@@ -842,7 +843,8 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
             }
             _ => unreachable!(),
         }
-        update.replace(id, &Object::Dictionary(page.into()));
+        update.set_apart(&mut page);
+        update.replace(id, &Object::Dictionary(page));
     }
     let copy = update.open(pages).ok_or_else(failed)?;
     for &(index, _) in &skipped {

@@ -764,12 +764,13 @@ fn concat(Matrix { a, b, c, d, e, f }: Matrix) -> String {
 
 fn turn_page(update: &mut Update, id: ObjectRef, page: usize, turn: &Turn) -> Option<()> {
     let pdf = update.pdf;
-    let mut entries = pdf.get_page_for_debug(page).ok()?.as_dict()?.clone();
+    let mut entries = pdf.get_page_for_debug(page).ok()?.entries()?.clone();
     let mut content = list(pdf, entries.get("Contents"))?;
     let notes = list(pdf, entries.get("Annots")).unwrap_or_default();
-    if notes.len() > MAX_ITEMS {
+    if notes.len() > MAX_ITEMS || update.is_full() {
         return None;
     }
+    update.set_apart(&mut entries);
     let visible = pdf.get_page_visible_box(page).ok()?.into();
     let matrix = turn.matrix();
     content.insert(
@@ -784,7 +785,7 @@ fn turn_page(update: &mut Update, id: ObjectRef, page: usize, turn: &Turn) -> Op
     entries.insert("MediaBox".into(), array(moved(&matrix, turn.media)));
     entries.insert("CropBox".into(), array(moved(&matrix, visible)));
     entries.insert("Rotate".into(), Object::Integer(0));
-    update.replace(id, &Object::Dictionary(entries.into()));
+    update.replace(id, &Object::Dictionary(entries));
     Some(())
 }
 
@@ -792,31 +793,38 @@ fn turn_page(update: &mut Update, id: ObjectRef, page: usize, turn: &Turn) -> Op
 fn view(update: &mut Update, tree: ObjectRef, stamp: &Stamp, turn: &Turn) -> Option<Object> {
     let pdf = update.pdf;
     let visible = pdf.get_page_visible_box(stamp.page).ok()?.into();
-    // A form without fonts of its own uses those of the page.
-    let page = pdf.get_page_for_debug(stamp.page).ok()?;
-    let resources = page.as_dict()?.get("Resources").filter(|_| stamp.bare);
-    let resources = resources.and_then(|resources| pdf.resolve_object(resources).ok());
-    let mut resources = match resources {
-        Some(Object::Dictionary(resources)) => resources,
-        _ => Dict::default(),
-    };
-    let form = [("S".to_owned(), Object::Reference(stamp.form))];
-    resources.insert("XObject".into(), Object::Dictionary(form.into()));
+    let name = format!("Stamp{}", stamp.form.id);
     let matrix = turn.matrix();
-    let content = concat(matrix) + &concat(stamp.matrix) + "/S Do";
+    let content = concat(matrix) + &concat(stamp.matrix) + &format!("/{name} Do");
     let entries = [
         ("Type", Object::Name("Page".into())),
         ("Parent", Object::Reference(tree)),
         ("MediaBox", array(moved(&matrix, turn.media))),
         ("CropBox", array(moved(&matrix, visible))),
-        ("Resources", Object::Dictionary(resources)),
         (
             "Contents",
             Object::Reference(update.add(&instructions(content))),
         ),
     ];
-    let entries = entries.map(|(key, value)| (key.to_owned(), value));
-    Some(Object::Dictionary(entries.into()))
+    let mut entries = Dict::from(entries.map(|(key, value)| (key.to_owned(), value)));
+    // A form without fonts of its own uses those of the page. This document has
+    // no other pages, so the name takes the place of any other.
+    let page = pdf.get_page_for_debug(stamp.page).ok()?;
+    let around = page.as_dict()?.get("Resources").filter(|_| stamp.bare);
+    if let Some(around) = around {
+        entries.insert("Resources".into(), around.clone());
+        update.set_apart(&mut entries);
+    }
+    let form = vec![(name, stamp.form)];
+    if around.is_none() || update.let_draw(&mut entries, form.clone()).is_none() {
+        let form = form
+            .into_iter()
+            .map(|(name, id)| (name, Object::Reference(id)));
+        let form = Object::Dictionary(form.collect());
+        let own = Object::Dictionary([("XObject".to_owned(), form)].into());
+        entries.insert("Resources".into(), own);
+    }
+    Some(Object::Dictionary(entries))
 }
 
 /// The lines of all stamps by page, read from a document of such pages.
@@ -833,6 +841,9 @@ fn sides(
     let tree = page_tree(pdf)?;
     let mut views = Vec::new();
     for stamp in stamps {
+        if update.is_full() {
+            break;
+        }
         let turn = Turn {
             way: stamp.way,
             shown: false,

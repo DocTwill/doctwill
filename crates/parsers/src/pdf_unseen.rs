@@ -16,6 +16,10 @@ use doctwill_pdf::{
     PdfDocument, ShownForm, ShownPage,
     object::{Object, ObjectRef},
 };
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 /// Entries that describe the data of a stream as the file holds it.
 const DATA: [&str; 7] = [
@@ -66,127 +70,174 @@ impl Unseen {
 /// its pages in any order.
 pub(super) fn shown(pdf: PdfDocument, pages: usize, steady: bool) -> (PdfDocument, Unseen) {
     let read = |page| quietly(|| pdf.shown_page(page)).ok().flatten();
-    let found = super::pdf_ahead::in_order(pages, steady, read, |read| {
-        let pages = (0..pages).take_while(|_| cancel::check().is_ok());
-        let found = pages.filter_map(|page| Some((page, read(page)?)));
-        found.collect::<Vec<_>>()
+    let mut unseen = Unseen::default();
+    let mut found = Vec::new();
+    // A page is written before the next one is looked at, so that no more of
+    // them are held than are read ahead.
+    let copies = super::pdf_ahead::in_order(pages, steady, read, |read| {
+        let mut copies = None;
+        for page in (0..pages).take_while(|_| cancel::check().is_ok()) {
+            let Some(shown) = read(page) else {
+                continue;
+            };
+            found.push(page);
+            unseen.withheld += shown.withheld;
+            unseen.unclear.extend(shown.unclear.then_some(page));
+            let copies: &mut Option<_> = copies.get_or_insert_with(|| Copies::of(&pdf, pages));
+            if copies
+                .as_mut()
+                .and_then(|all| all.page(page, shown))
+                .is_none()
+            {
+                unseen.closed.push(page);
+            }
+        }
+        copies.flatten()
     });
     if found.is_empty() {
-        return (pdf, Unseen::default());
+        return (pdf, unseen);
     }
-    let numbers = found.iter().map(|(index, _)| *index).collect();
-    let unclear = found.iter().filter(|(_, page)| page.unclear);
-    let mut unseen = Unseen {
-        withheld: found.iter().map(|(_, page)| page.withheld).sum(),
-        unclear: unclear.map(|(index, _)| *index).collect(),
-        closed: Vec::new(),
-    };
-    match replaced(&pdf, pages, found) {
+    match copies.and_then(|copies| copies.update.open_pages(pages)) {
         Some(copy) => (copy, unseen),
         None => {
-            unseen.closed = numbers;
+            unseen.closed = found;
             (pdf, unseen)
         }
     }
 }
 
-fn replaced(
-    pdf: &PdfDocument,
-    pages: usize,
-    found: Vec<(usize, ShownPage)>,
-) -> Option<PdfDocument> {
-    let mut update = Update::new(pdf)?;
-    let tree = super::pdf_upright::page_tree(pdf).and_then(|id| pdf.load_object(id).ok());
-    let count = tree.and_then(|tree| tree.as_dict()?.get("Count")?.as_integer());
-    // The library does not believe a count above that of the objects, but the
-    // update adds some.
-    let ids = super::pdf_upright::page_ids(pdf, pages).filter(|_| count == Some(pages as i64));
-    let ids = ids.or_else(|| super::pdf_budget::rebuild(&mut update, pages))?;
-    for (index, shown) in found {
+/// Forms by their names in what draws them.
+type Drawn = Vec<(String, ObjectRef)>;
+
+/// Pages that are written again.
+struct Copies<'a> {
+    update: Update<'a>,
+    ids: Vec<ObjectRef>,
+    /// The forms that were written, with those that they leave to the list of
+    /// what draws them.
+    forms: HashMap<String, (ObjectRef, Drawn)>,
+    /// The contents that were written, by two hashes. Pages can share one.
+    contents: HashMap<[u64; 2], ObjectRef>,
+}
+
+impl<'a> Copies<'a> {
+    fn of(pdf: &'a PdfDocument, pages: usize) -> Option<Self> {
+        let mut update = Update::new(pdf)?;
+        let tree = super::pdf_upright::page_tree(pdf).and_then(|id| pdf.load_object(id).ok());
+        let count = tree.and_then(|tree| tree.as_dict()?.get("Count")?.as_integer());
+        // The library does not believe a count above that of the objects, but the
+        // update adds some.
+        let ids = super::pdf_upright::page_ids(pdf, pages).filter(|_| count == Some(pages as i64));
+        let ids = ids.or_else(|| super::pdf_budget::rebuild(&mut update, pages))?;
+        Some(Self {
+            update,
+            ids,
+            forms: HashMap::new(),
+            contents: HashMap::new(),
+        })
+    }
+
+    /// None if the page cannot be written.
+    fn page(&mut self, index: usize, shown: ShownPage) -> Option<()> {
+        if self.update.is_full() {
+            return None;
+        }
+        let pdf = self.update.pdf;
         let Object::Dictionary(mut page) = pdf.get_page(index).ok()? else {
             return None;
         };
-        let content = update.add(&Object::Stream {
-            dict: Default::default(),
-            data: shown.content.into(),
-        });
-        page.insert("Contents".into(), Object::Reference(content));
-        if !shown.forms.is_empty() {
-            let resources = with(&mut update, shown.resources, shown.forms)?;
-            page.insert("Resources".into(), resources);
+        self.update.set_apart(&mut page);
+        let mut drawn = Drawn::new();
+        for form in shown.forms {
+            self.form(form, &mut drawn)?;
+        }
+        if !drawn.is_empty() {
+            self.update.let_draw(&mut page, drawn)?;
         }
         if !shown.notes.is_empty() {
             let notes = pdf.resolve_object(page.get("Annots")?).ok()?;
-            let notes = stamped(&mut update, notes, shown.notes)?;
+            let notes = self.stamped(notes, shown.notes)?;
             page.insert("Annots".into(), notes);
         }
-        update.replace(ids[index], &Object::Dictionary(page));
+        let mut hash = DefaultHasher::new();
+        shown.content.hash(&mut hash);
+        let first = hash.finish();
+        hash.write_u8(1);
+        let content = self.contents.entry([first, hash.finish()]);
+        let content = content.or_insert_with(|| {
+            self.update.add(&Object::Stream {
+                dict: Default::default(),
+                data: shown.content.into(),
+            })
+        });
+        page.insert("Contents".into(), Object::Reference(*content));
+        self.update
+            .replace(self.ids[index], &Object::Dictionary(page));
+        Some(())
     }
-    update.open_pages(pages)
-}
 
-/// Resources that name some more forms.
-fn with(update: &mut Update, resources: Object, forms: Vec<ShownForm>) -> Option<Object> {
-    let Object::Dictionary(mut resources) = resources else {
-        return None;
-    };
-    let Object::Dictionary(mut drawn) =
-        update.pdf.resolve_object(resources.get("XObject")?).ok()?
-    else {
-        return None;
-    };
-    for mut form in forms {
-        let name = std::mem::take(&mut form.name);
-        drawn.insert(name, Object::Reference(written(update, form)?));
-    }
-    resources.insert("XObject".into(), Object::Dictionary(drawn));
-    Some(Object::Dictionary(resources))
-}
-
-fn written(update: &mut Update, form: ShownForm) -> Option<ObjectRef> {
-    let Object::Stream { mut dict, .. } = update.pdf.load_object(form.source).ok()? else {
-        return None;
-    };
-    for key in DATA {
-        dict.remove(key);
-    }
-    if !form.forms.is_empty() {
-        let resources = with(update, form.resources, form.forms)?;
-        dict.insert("Resources".into(), resources);
-    }
-    Some(update.add(&Object::Stream {
-        dict,
-        data: form.content.into(),
-    }))
-}
-
-/// The annotations of a page with stamps in the place of some. Without an
-/// appearance nothing is left of one.
-fn stamped(
-    update: &mut Update,
-    notes: Object,
-    changed: Vec<(usize, Option<ShownForm>)>,
-) -> Option<Object> {
-    let Object::Array(mut notes) = notes else {
-        return None;
-    };
-    for (index, look) in changed.into_iter().rev() {
-        let note = update.pdf.resolve_object(notes.get(index)?).ok()?;
-        let Some(look) = look else {
-            notes.remove(index);
-            continue;
+    /// Write a form that a page or another form draws. Without resources of its
+    /// own it uses those of what draws it, and lists there what it draws.
+    fn form(&mut self, form: ShownForm, around: &mut Drawn) -> Option<ObjectRef> {
+        if let Some((id, left)) = self.forms.get(&form.name) {
+            around.extend_from_slice(left);
+            around.push((form.name, *id));
+            return Some(*id);
+        }
+        let pdf = self.update.pdf;
+        let Object::Stream { mut dict, .. } = pdf.load_object(form.source).ok()? else {
+            return None;
         };
-        let look = Object::Reference(written(update, look)?);
-        let kept = ["Rect", "F", "OC"].into_iter();
-        let kept = kept.filter_map(|key| Some((key, note.as_dict()?.get(key)?.clone())));
-        let own = [
-            ("Type", Object::Name("Annot".into())),
-            ("Subtype", Object::Name("Stamp".into())),
-            ("AP", Object::Dictionary([("N".into(), look)].into())),
-        ];
-        let stamp = kept.chain(own).map(|(key, value)| (key.into(), value));
-        let stamp = update.add(&Object::Dictionary(stamp.collect()));
-        notes[index] = Object::Reference(stamp);
+        for key in DATA {
+            dict.remove(key);
+        }
+        let mut drawn = Drawn::new();
+        for inner in form.forms {
+            self.form(inner, &mut drawn)?;
+        }
+        let own = dict.get("Resources").map(|own| pdf.held(own).is_ok());
+        if own == Some(true) && !drawn.is_empty() {
+            self.update
+                .let_draw(&mut dict, std::mem::take(&mut drawn))?;
+        }
+        let id = self.update.add(&Object::Stream {
+            dict,
+            data: form.content.into(),
+        });
+        around.extend_from_slice(&drawn);
+        around.push((form.name.clone(), id));
+        self.forms.insert(form.name, (id, drawn));
+        Some(id)
     }
-    Some(Object::Array(notes))
+
+    /// The annotations of a page with stamps in the place of some. Without an
+    /// appearance nothing is left of one.
+    fn stamped(
+        &mut self,
+        notes: Object,
+        changed: Vec<(usize, Option<ShownForm>)>,
+    ) -> Option<Object> {
+        let Object::Array(mut notes) = notes else {
+            return None;
+        };
+        for (index, look) in changed.into_iter().rev() {
+            let note = self.update.pdf.resolve_object(notes.get(index)?).ok()?;
+            let Some(look) = look else {
+                notes.remove(index);
+                continue;
+            };
+            let look = Object::Reference(self.form(look, &mut Drawn::new())?);
+            let kept = ["Rect", "F", "OC"].into_iter();
+            let kept = kept.filter_map(|key| Some((key, note.as_dict()?.get(key)?.clone())));
+            let own = [
+                ("Type", Object::Name("Annot".into())),
+                ("Subtype", Object::Name("Stamp".into())),
+                ("AP", Object::Dictionary([("N".into(), look)].into())),
+            ];
+            let stamp = kept.chain(own).map(|(key, value)| (key.into(), value));
+            let stamp = self.update.add(&Object::Dictionary(stamp.collect()));
+            notes[index] = Object::Reference(stamp);
+        }
+        Some(Object::Array(notes))
+    }
 }
