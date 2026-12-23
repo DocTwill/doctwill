@@ -137,10 +137,16 @@ impl<'a> Merged<'a> {
         }
     }
 
-    /// Whether a merged cell at the left reaches down to a line. The line belongs to its rows.
-    fn labels(&self, line: &Line<'_>) -> bool {
-        let left = self.open.range(..line.cells[0].column);
-        left.rev().any(|(_, &(last, ..))| last >= line.row)
+    /// Whether a merged cell at the left reaches down to a line. The line belongs to its rows. Cells
+    /// that end above it go, so that no line looks at them again.
+    fn labels(&mut self, line: &Line<'_>) -> bool {
+        while let Some(first) = self.open.first_entry() {
+            if first.get().0 >= line.row {
+                return *first.key() < line.cells[0].column;
+            }
+            first.remove();
+        }
+        false
     }
 
     /// The merged cell that covers this column of a line, and whether its text stands there again. One

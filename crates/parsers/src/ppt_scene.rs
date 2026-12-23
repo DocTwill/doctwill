@@ -9,10 +9,10 @@ use crate::{
     picture_signs::{LEAST, Picture},
     ppt_lists::Text,
     ppt_pictures::{
-        CHILD_ANCHOR, CLIENT_ANCHOR, DG_CONTAINER, DRAWING, FSP, GROUP, PATRIARCH, PROPERTIES,
-        SHAPE, fill, mark, pib, properties, records, shape,
+        CHILD_ANCHOR, CLIENT_ANCHOR, DG_CONTAINER, DRAWING, FSP, GROUP, GROUP_SPACE, PATRIARCH,
+        PROPERTIES, SHAPE, fill, mark, pib, properties, records, shape, sides_on_slide,
     },
-    ppt_tables::{read_i32, read_u16, shape_is_table, shape_wordart, wordart_paragraph},
+    ppt_tables::{read_i32, shape_is_table, shape_wordart, wordart_paragraph},
     slide_order::{self, Letters, Node, Order, Side, Thing},
 };
 use office_oxide::{
@@ -21,7 +21,6 @@ use office_oxide::{
 };
 use std::ops::Range;
 
-const GROUP_SPACE: u16 = 0xF009;
 const CLIENT_DATA: u16 = 0xF011;
 const TEXT_BOX: u16 = 0xF00D;
 const OBJECT_REFERENCE: u16 = 0x0BC1;
@@ -99,15 +98,7 @@ impl<'a> Parts<'a> {
         if let Some(data) = self.inner {
             return Some(space.put(sides(data)?));
         }
-        let data = self.outer?;
-        let [top, left, right, bottom] = if data.len() < 16 {
-            let side =
-                |at: usize| read_u16(data, 2 * at).map(|value| f64::from(value.cast_signed()));
-            [side(0)?, side(1)?, side(2)?, side(3)?]
-        } else {
-            sides(data)?
-        };
-        Some([left, top, right, bottom])
+        Some(sides_on_slide(self.outer?, self.space)?.map(f64::from))
     }
 }
 

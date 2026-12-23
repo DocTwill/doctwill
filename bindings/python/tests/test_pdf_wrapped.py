@@ -32,6 +32,83 @@ def test_a_word_divided_at_the_end_of_a_line(tmp_path):
     assert "decompo-" not in doc.content
 
 
+def spaced(path, lines):
+    """Lines with their distance from the top of the page and the size of their letters."""
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
+        str(path), pagesize=(612, 792), invariant=1
+    )
+    for down, size, line in lines:
+        canvas.setFont("Times-Roman", size)
+        canvas.drawString(72, 792 - down, line)
+    canvas.save()
+    return " ".join(doctwill.load(path).content.split())
+
+
+def test_no_paragraph_ends_inside_a_divided_word(tmp_path):
+    """The lines around a picture or at the edge of a scan stand further apart."""
+    lines = [
+        "In the first hour the solid falls apart, and the decompo-",
+        "sition gases leave the vessel by the upper of the two pipes.",
+    ]
+    ahead = [
+        "The vessel is filled at noon and closed by hand. A lamp shows",
+        "that the lid is shut. The pump then starts to run by itself.",
+    ]
+    text = [(90 + 13 * n, 11, line) for n, line in enumerate([*ahead, lines[0]])]
+    for gap in (16, 20, 25):
+        out = spaced(tmp_path / f"gap-{gap}.pdf", [*text, (116 + gap, 11, lines[1])])
+        assert "the decomposition gases leave" in out, (gap, out)
+    # A word has letters of one size: here a note stands below the last line of the page.
+    out = spaced(tmp_path / "note.pdf", [*text, (116 + 20, 9, lines[1])])
+    assert "decomposition" not in out, out
+
+
+def styled(path, lines):
+    """Lines of words in several faces: how far down they stand, and the words with their face."""
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
+        str(path), pagesize=(612, 792), invariant=1
+    )
+    for down, words in lines:
+        text = canvas.beginText(72, 792 - down)
+        for face, size, part in words:
+            text.setFont(face, size)
+            text.textOut(part)
+        canvas.drawText(text)
+    canvas.save()
+    return doctwill.load(path).content
+
+
+def test_a_bold_word_makes_no_title_of_a_line_that_goes_on(tmp_path):
+    """The programme of a trip: a new line for each place, whose name is bold."""
+    body, bold = "Times-Roman", "Times-Bold"
+    lines = [
+        (90, [(body, 14, "After lunch in the old town the trip goes on to")]),
+        (114, [(bold, 14, "Emden"), (body, 14, " in the north, with its old har-")]),
+        (131, [(body, 14, "bour, the house of the parents of the")]),
+        (148, [(body, 14, "first doctor of the town")]),
+        (171, [(body, 14, "At the end there is tea for all guests in the hall.")]),
+        (194, [(body, 14, "The bus is back in the town at half past six.")]),
+    ]
+    out = styled(tmp_path / "bold.pdf", lines)
+    assert "**Emden** in the north, with its old harbour, the house of the parents of the first" in (
+        " ".join(out.split())
+    ), out
+    assert "#" not in out, out
+
+
+def test_a_title_stays_one_where_its_own_word_is_divided(tmp_path):
+    body, bold = "Times-Roman", "Times-Bold"
+    lines = [
+        (90, [(body, 11, "The board of the club was elected in the spring of the year.")]),
+        (130, [(bold, 16, "The change of the govern-")]),
+        (149, [(bold, 16, "ment of the town")]),
+        (176, [(body, 11, "In the summer the town voted, and the old mayor went home.")]),
+        (189, [(body, 11, "The new one is a teacher and comes from the north.")]),
+    ]
+    out = styled(tmp_path / "title.pdf", lines)
+    assert "# The change of the government of the town\n" in out, out
+
+
 def test_a_compound_divided_at_the_end_of_a_line(tmp_path):
     doc = page(
         tmp_path / "compound.pdf",
@@ -57,6 +134,75 @@ def test_the_word_in_one_piece_decides(tmp_path):
         ],
     )
     assert "and overall it is high" in doc.content
+
+
+def test_two_words_that_share_their_end_keep_the_first_hyphen(tmp_path):
+    """The pair inside a line proves it, whatever a slip has written elsewhere."""
+    doc = page(
+        tmp_path / "pair.pdf",
+        [
+            "Im Lehr- und Forschungsbereich stehen die Pressen, und der Lehrund",
+            "Forschungsbereich hat eigene Mittel. Jeder Lehr-",
+            "und Forschungsbereich berichtet einmal im Jahr.",
+        ],
+    )
+    text = " ".join(doc.content.split())
+    assert text.startswith("Im Lehr- und Forschungsbereich stehen")
+    assert "Jeder Lehr- und Forschungsbereich berichtet" in text
+
+
+def test_a_word_that_only_ends_as_a_joining_word_is_joined(tmp_path):
+    doc = page(
+        tmp_path / "name.pdf",
+        [
+            "Ferdinand Wagenseil and Richard Koch spoke in May, and later Ferdin-",
+            "and Sauerbruch did so too, as the under-",
+            "and overground lines were open.",
+        ],
+    )
+    text = " ".join(doc.content.split())
+    assert "later Ferdinand Sauerbruch" in text and "the under- and overground" in text
+
+
+def test_one_letter_behind_a_hyphen_ends_no_word(tmp_path):
+    # The sign of an item, and the file writes "lo" as a word too.
+    lines = ["O chefe deve cumprir a lei, pois quem lo manda responde por ela:", "l-"]
+    lines += ["o acesso ao documento, e o prazo de cinco dias para a resposta;"]
+    text = page(tmp_path / "item.pdf", lines).content
+    assert "l-o acesso" in " ".join(text.split()).replace("- ", "-"), text
+    # An apostrophe binds the letter to the next word.
+    lines = ["Le mura dell'antica casa e la porta del-", "l'orto guardano verso il mare."]
+    text = page(tmp_path / "article.pdf", lines).content
+    assert "la porta dell'orto guardano" in " ".join(text.split()), text
+
+
+def test_an_adverb_before_a_participle_keeps_its_hyphen(tmp_path):
+    doc = page(
+        tmp_path / "adverb.pdf",
+        [
+            "The commit-",
+            "tee saw children with an impair-",
+            "ment and compared them with typically-",
+            "developing children of the same district, ana-",
+            "lyzed by the same per-",
+            "sons over two years.",
+        ],
+    )
+    text = " ".join(doc.content.split())
+    assert "The committee saw" in text and "typically-developing children" in text
+
+
+def test_the_name_of_a_class_is_not_the_word_in_one_piece(tmp_path):
+    doc = page(
+        tmp_path / "class.pdf",
+        [
+            "The class LineTracing holds the settings, and LineTracing writes a log.",
+            "Good line-tracing needs a chart of ten metres, and each line-",
+            "tracing step takes two minutes.",
+        ],
+    )
+    text = " ".join(doc.content.split())
+    assert "Good line-tracing needs" in text and "each line-tracing step" in text
 
 
 def test_names_and_addresses_keep_their_hyphens(tmp_path):
@@ -127,6 +273,19 @@ def test_a_file_that_divides_its_words_divides_those_of_two_words_too(tmp_path):
     assert "the carefully of it" in text, text
     assert "the throughout of it" in text, text
     assert "the equilibrium of it" in text, text
+
+
+def test_a_word_that_joins_others_is_a_frequent_one(tmp_path):
+    # In Dutch "en" joins two words. Here it stands once, in a title.
+    filler = "Die Sterne stehen am Himmel und der Mond scheint hell in der Nacht."
+    lines = [*paragraph(MANY), *[filler] * 42, "Das Buch En route liegt auf dem Tisch,"]
+    lines += ["und dazu eine Geschichte der Observatori-", "en und ihrer alten Uhren."]
+    text = page(tmp_path / "rare.pdf", lines, top=740, lead=11, size=8).content
+    assert "der Observatorien und ihrer" in " ".join(text.split()), text
+    lines = ["They went to the town and to the sea, and to the hills", "for a short-"]
+    lines += ["to medium-term stay, and then back to the farm and to work."]
+    text = page(tmp_path / "frequent.pdf", lines).content
+    assert "a short- to medium-term stay" in " ".join(text.split()), text
 
 
 def test_the_file_shows_elsewhere_what_the_parts_of_a_word_are(tmp_path):

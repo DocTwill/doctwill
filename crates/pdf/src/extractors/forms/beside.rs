@@ -2,7 +2,7 @@
 //!
 //! A field has a rectangle and no line. What it shows is read with the words beside it, so it
 //! takes their line, their size and, on a page with tags, their marked content.
-use super::{is_box, Words, FIELD_FONT, TICKED};
+use super::{is_box, Words, FIELD_FONT, NOTE_FONT, TICKED};
 use crate::geometry::Rect;
 use crate::layout::{TextSpan, STAMP};
 use crate::structure::McidScope;
@@ -43,6 +43,13 @@ pub(super) struct Mark {
     pub note: Option<usize>,
     /// Where the strokes or blanks begin and end that the page prints for it.
     pub room: Option<(f32, f32)>,
+}
+
+impl Mark {
+    fn font(&self) -> String {
+        let name = self.note.map_or(FIELD_FONT, |_| NOTE_FONT);
+        name.to_owned()
+    }
 }
 
 /// Which words of the page stand on the line of a field.
@@ -489,7 +496,7 @@ impl Beside {
             let size = line.size.min(self.usual);
             let run = TextSpan {
                 bbox: Rect::new(x, y, length, size),
-                font_name: FIELD_FONT.to_owned(),
+                font_name: mark.font(),
                 font_size: size,
                 rotation_degrees: degrees,
                 text: mark.words.text,
@@ -567,7 +574,7 @@ impl Beside {
         };
         let run = TextSpan {
             bbox: Rect::new(left, y, right - left, size),
-            font_name: FIELD_FONT.to_owned(),
+            font_name: mark.font(),
             font_size: size,
             char_widths: widths,
             // A text of the file is stored in reading order (ISO 32000-1, 7.9.2.2).

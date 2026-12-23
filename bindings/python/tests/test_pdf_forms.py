@@ -872,6 +872,69 @@ def test_a_note_says_what_its_look_paints(tmp_path):
             assert f"SEEN {words}" in text, (words, text)
 
 
+def note_with_a_look(place, words, number):
+    """A typed note of one or more lines, and the object that paints it."""
+    x0, y0, x1, y1 = place
+    rows = " T* ".join(f"({row}) Tj" for row in words)
+    kept = "\\r".join(words)
+    note = (
+        f"<</Type/Annot/Subtype/FreeText/F 4/Rect[{x0} {y0} {x1} {y1}]/DA(/Helv 10 Tf 0 g)"
+        f"/Contents({kept})/AP<</N {number} 0 R>>>>"
+    )
+    return note, look(f"BT /F 10 Tf 12 TL 2 {y1 - y0 - 11} Td {rows} ET", x1 - x0, y1 - y0)
+
+
+def test_a_note_above_the_text_changes_nothing_in_its_order(tmp_path):
+    """Three lines typed over the middle of a page made it look like one with columns."""
+    rows = [
+        (231.1, 672, 8.4, "Losses of the water works in the last year"),
+        (279.1, 645.7, 7.3, "2018"),
+        (225.9, 629.2, 7.3, "*** The data of this report are right by 88 of 100 points. ***"),
+        (199.9, 511.2, 7.3, "Water without revenue as a share of the water supplied:"),
+        (420.2, 511.2, 7.3, "26.8%"),
+        (202.8, 498.3, 7.3, "Water without revenue as a share of the running costs:"),
+        (231.8, 396.1, 7.3, "Index of the leaks in the mains [now / at best]:"),
+    ]
+    draw = "".join(f"BT /F {size} Tf 82 Tz {x} {y} Td ({text}) Tj ET\n" for x, y, size, text in rows)
+    more = {
+        1: "<</Type/Catalog/Pages 2 0 R/MarkInfo<</Marked true>>/StructTreeRoot 50 0 R>>",
+        4: stream(f"/P<</MCID 0>>BDC\n{draw}EMC".encode()),
+        50: "<</Type/StructTreeRoot/K 51 0 R>>",
+        51: "<</S/Document/P 50 0 R/K[52 0 R]>>",
+        52: "<</S/P/P 51 0 R/Pg 100 0 R/K 0>>",
+    }
+    title = ["City of Bergen", "Schedule of the water works", "30 June 2018"]
+    note, painted = note_with_a_look((220, 720, 400, 772), title, 60)
+    plain = said(form(tmp_path / "plain.pdf", [], [], more=more))
+    typed = said(form(tmp_path / "typed.pdf", [], [note], more=more | {60: painted}))
+    assert typed == f"{' '.join(title)} {plain}"
+
+
+def test_the_title_below_a_stamped_number_stays(tmp_path):
+    """Two of many papers in one file have the same title in the same place. It is no running head."""
+    font = "/Resources<</Font<</F 5 0 R>>>>"
+    more, notes = {}, {}
+    for page in range(12):
+        top = "THE CORPORATION OF THE TOWN" if page in (5, 7) else f"Paper {page} of the council"
+        rows = [(738 if page in (5, 7) else 745, top), (712, f"Order {31 + page}")]
+        rows += [
+            (680 - 14 * n, f"Line {n} of paper {page} says something of its own, {n * page}.")
+            for n in range(14)
+        ]
+        draw = "".join(f"BT /F 11 Tf 72 {y} Td ({row}) Tj ET\n" for y, row in rows)
+        if page in (5, 7):
+            stamp = [f"10.{3 if page == 5 else 4}"]
+            notes[page], more[300 + page] = note_with_a_look((520, 768, 560, 784), stamp, 300 + page)
+            more[400 + page] = notes[page]
+        more[200 + page] = stream(draw.encode())
+        marks = f"/Annots[{400 + page} 0 R]" if page in notes else ""
+        more[100 + page] = (
+            f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {200 + page} 0 R{font}{marks}>>"
+        )
+    found = doctwill.load(form(tmp_path / "papers.pdf", [], [], pages=12, more=more)).content
+    assert found.count("THE CORPORATION OF THE TOWN") == 2
+
+
 def test_two_boxes_laid_over_each_other_are_one(tmp_path):
     words = [HEAD, (92, 700, 10, "Adult"), (150, 700, 10, "Child"), (210, 700, 10, "Guest")]
     fields = []

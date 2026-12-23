@@ -517,5 +517,7 @@ fn emit_band(
             },
         )?;
     }
-    grid.finish(out)
+    grid.finish(out)?;
+    doctwill_renderers::part_titles(out);
+    Ok(())
 }
