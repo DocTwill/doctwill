@@ -43,8 +43,33 @@ pub(super) fn xr(bytes: &[u8], limits: &Limits) -> Result<Page> {
     ))
 }
 
-pub(super) fn jp2(bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
-    use hayro_jpeg2000::{DecodeSettings, DecoderContext, Image};
+/// The samples of a grey JPEG 2000 picture with all their bits, for a DICOM file. Those with a sign
+/// are kept as their two's complement.
+pub(super) fn jp2_grey(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, Vec<u16>)> {
+    let im = jp2_opened(bytes, limits)?;
+    if im.color_space().num_channels() != 1 || im.has_alpha() {
+        return Err(invalid("another number of colours than the header says"));
+    }
+    let mut ctx = hayro_jpeg2000::DecoderContext::default();
+    let done = im.decode(&mut ctx).map_err(invalid)?;
+    let part = &done.components()[0];
+    // The header of the codestream tells the sign. The decoder moves all samples up by half of their
+    // range, which is right for those without one.
+    let signed = bytes.starts_with(b"\xff\x4f\xff\x51") && bytes.get(42).is_some_and(|b| *b > 127);
+    let down = if signed {
+        1 << (part.bit_depth().clamp(1, 16) - 1)
+    } else {
+        0
+    };
+    let word = |v: &f32| (v.round() as i32 - down) as u16;
+    let data: Vec<u16> = part.samples().iter().map(word).collect();
+    if data.len() != im.width() as usize * im.height() as usize {
+        return Err(invalid("wrong component sizes"));
+    }
+    Ok((im.width(), im.height(), data))
+}
+
+fn jp2_opened<'a>(bytes: &'a [u8], limits: &Limits) -> Result<hayro_jpeg2000::Image<'a>> {
     let max = super::allocation(limits).max_alloc.unwrap_or(u64::MAX);
     doctwill_pdf::decoders::check_jpx(bytes, limits.max_pixels, max).map_err(|error| {
         if error.to_string().contains("max_pixels") {
@@ -53,15 +78,21 @@ pub(super) fn jp2(bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
             invalid(error)
         }
     })?;
-    let im = Image::new(bytes, &DecodeSettings::default()).map_err(invalid)?;
+    let settings = hayro_jpeg2000::DecodeSettings::default();
+    let im = hayro_jpeg2000::Image::new(bytes, &settings).map_err(invalid)?;
+    check(limits, im.width(), im.height())?;
+    Ok(im)
+}
+
+pub(super) fn jp2(bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
+    let im = jp2_opened(bytes, limits)?;
     let (w, h) = (im.width(), im.height());
-    check(limits, w, h)?;
     let channels = im.color_space().num_channels();
     let alpha = im.has_alpha();
     if !matches!(channels, 1 | 3 | 4) {
         return Err(invalid("unsupported colour space"));
     }
-    let mut ctx = DecoderContext::default();
+    let mut ctx = hayro_jpeg2000::DecoderContext::default();
     let data = im.decode(&mut ctx).map_err(invalid)?.data_u8();
     let expected = w as usize * h as usize;
     let stride = usize::from(channels) + usize::from(alpha);

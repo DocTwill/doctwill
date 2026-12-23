@@ -173,17 +173,17 @@ pub(super) fn read(bytes: &[u8], limits: &Limits) -> Result<Page> {
             }
             "4.50" | "4.51" | "4.57" | "4.70" | "4.80" | "4.81" => jpeg::samples(&frame, limits)?,
             "4.90" | "4.91" | "4.201" | "4.202" | "4.203" => {
-                let image = modern::jp2(&frame, limits)?;
-                let channels = usize::from(image.color().channel_count());
-                if signed || channels != 1 || bits <= 8 {
+                if channels != 1 || room <= 8 {
+                    let image = modern::jp2(&frame, limits)?;
                     return Ok(Page::new(image, Orientation::NoTransforms));
                 }
+                let (width, height, data) = modern::jp2_grey(&frame, limits)?;
                 Samples {
-                    width: image.width(),
-                    height: image.height(),
+                    width,
+                    height,
                     channels,
                     top: 65535,
-                    data: image.into_luma16().into_raw(),
+                    data,
                     colours: Colours::Plain,
                     short: false,
                 }
