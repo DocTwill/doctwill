@@ -46,8 +46,9 @@ fn possible(content: &str) -> bool {
         return false;
     }
     let mut open: Vec<Item> = Vec::new();
-    let mut apart = true;
-    for line in content.split('\n') {
+    let (mut apart, mut start) = (true, 0);
+    for end in memchr::memchr_iter(b'\n', content.as_bytes()).chain([content.len()]) {
+        let line = &content[std::mem::replace(&mut start, end + 1)..end];
         let (length, column) = blanks(line, 0);
         let words = line[length..].trim_ascii_end();
         if words.is_empty() {

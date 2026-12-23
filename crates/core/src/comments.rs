@@ -1,23 +1,21 @@
 //! Comments in a Markdown file, which no viewer shows.
-use memchr::memmem;
 use std::ops::Range;
 
 /// The part of each line that a viewer shows. A comment begins at the start of a line and can go on over
 /// many. One inside a line is a matter of whoever reads that line.
 pub struct Comments<'t> {
     text: &'t str,
-    /// Where the last sign for an end stands. Behind it no comment begins, or it would hide all the rest.
-    last: usize,
+    /// Where the last sign for an end stands, once it is asked for. Behind it no comment begins, or it
+    /// would hide all the rest.
+    last: Option<usize>,
     open: bool,
 }
 
 impl<'t> Comments<'t> {
     pub fn new(text: &'t str) -> Self {
-        let bytes = text.as_bytes();
-        let ends = |_| memmem::find_iter(bytes, b"-->").last();
         Self {
             text,
-            last: memmem::find(bytes, b"<!--").and_then(ends).unwrap_or(0),
+            last: None,
             open: false,
         }
     }
@@ -27,7 +25,7 @@ impl<'t> Comments<'t> {
         let mut at = line.start;
         // Few lines begin with a comment.
         let begins = |first: Option<&u8>| matches!(first, Some(b'<' | b' '));
-        if !self.open && (at >= self.last || !begins(self.text.as_bytes().get(at))) {
+        if !self.open && !begins(self.text.as_bytes().get(at)) {
             return line;
         }
         loop {
@@ -42,7 +40,14 @@ impl<'t> Comments<'t> {
             }
             let words = rest.trim_start_matches(' ');
             let blanks = rest.len() - words.len();
-            if at >= self.last || blanks > 3 || !words.starts_with("<!--") {
+            if blanks > 3 || !words.starts_with("<!--") {
+                return at..line.end;
+            }
+            let last = || {
+                let mut ends = memchr::memrchr_iter(b'>', self.text.as_bytes());
+                ends.find(|at| self.text[..*at].ends_with("--"))
+            };
+            if at >= *self.last.get_or_insert_with(|| last().unwrap_or(0)) {
                 return at..line.end;
             }
             self.open = true;
