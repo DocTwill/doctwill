@@ -159,7 +159,7 @@ nothing of 0.4.0 is scored before that.
       was handed out. All its machines are spot machines, up to 120 at a time. *A correction for 22 December:* that run
       cost about 65 USD and not 93. The counter had counted machines that had shut themselves down as running until the
       end, and had left out the traffic between the zones, about 7 USD.
-    - **The result.** *Added on 23 December, 22:52, after the run:* every block was read, all 104,049 files, by 116
+    - **The result.** *Added on 23 December, 22:51, after the run:* every block was read, all 104,049 files, by 116
       machines between 19:58 on 23 December and 22:46 on 23 December, for 75 USD. 9 tries were broken off, each
       because AWS took the machine back, and the block was done again from the start elsewhere; nothing of a broken
       try is used. For the 4 blocks that would end last, a second try ran on 4 machines on demand from 21:45 on, in
