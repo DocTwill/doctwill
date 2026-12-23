@@ -262,10 +262,24 @@ def test_a_text_that_begins_with_a_short_line():
         ("Sehr geehrte Damen und Herren", False),
         ("Hi all", False),
         ("Hello everyone!", False),
+        ("會議記錄", True),
+        ("令和6年度事業計画書", True),
+        ("2019年度第3回議事録", True),
+        ("敬啟者", False),
+        ("親愛的王先生", False),
+        ("お客様各位", False),
+        ("中華民國113年3月12日", False),
+        ("令和6年3月12日（火）", False),
+        ("二〇二四年三月十二日", False),
     ],
 )
 def test_a_letter_has_no_title(first, title):
     assert headings(first, TEXT, MORE) == (["# " + first] if title else [])
+
+
+@pytest.mark.parametrize("first", ["Dear Harbour Office:", "To whom it may concern:", "尊敬的客户："])
+def test_the_opening_of_a_letter_is_no_title_however_it_is_set(first):
+    assert headings((first, BOLD), TEXT, ("Gates", BOLD), MORE) == ["# Gates"]
 
 
 def test_a_short_sentence_is_a_text():

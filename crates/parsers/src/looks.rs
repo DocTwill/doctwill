@@ -64,6 +64,8 @@ const UNIT: usize = 3;
 /// Words of a place before a date, and letters of the small words in one: `New York`, `den`.
 const PLACE: usize = 3;
 const MINOR: usize = 3;
+/// Letters of a day of the week in Chinese or Japanese: `星期二`.
+const WEEKDAY: usize = 3;
 /// How the first line of a letter speaks to its reader, whoever that is.
 const ADDRESSES: &[&str] = &[
     "to whom it may concern",
@@ -73,6 +75,17 @@ const ADDRESSES: &[&str] = &[
     "prezad",
     "szanown",
     "уважаем",
+    "敬啟者",
+    "敬启者",
+    "親愛的",
+    "亲爱的",
+    "尊敬的",
+    "各位",
+    "拝啓",
+    "謹啓",
+    "前略",
+    "존경하는",
+    "친애하는",
 ];
 /// Words that do so alone or before one of the readers below: `Dear Ms Doe`, `Hello`, `Hi all`.
 const GREETINGS: &[&str] = &[
@@ -105,6 +118,10 @@ const GREETINGS: &[&str] = &[
     "olá",
     "caros",
     "beste",
+    "大家好",
+    "您好",
+    "你好",
+    "안녕하세요",
 ];
 const READERS: &[&str] = &[
     // English
@@ -1688,7 +1705,7 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
     let (mut letters, mut digits, mut commas) = (0, 0, 0);
     let (mut round, mut square, mut open) = (0, 0, false);
     // Signs that ask for a closer look
-    let (mut stops, mut points, mut lines, mut place) = (0, 0, 0, false);
+    let (mut stops, mut points, mut lines, mut place, mut year) = (0, 0, 0, false, false);
     for c in words.chars() {
         match c {
             'a'..='z' | 'A'..='Z' => letters += 1,
@@ -1706,6 +1723,7 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
             '_' => lines += 1,
             '/' | '@' => place = true,
             _ => {
+                year |= c == '年';
                 letters += usize::from(c.is_alphabetic());
                 digits += usize::from(c.is_numeric());
             }
@@ -1725,7 +1743,7 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
         && !words.ends_with([',', ';', '，', '；', '،', '/', '&', '-', '–', '—', '('])
         // Who shouts names nothing: `Please turn over!!`
         && !(words.ends_with("!!") || words.ends_with("！！"))
-        && !(words.ends_with([':', '：']) && count > COLON && !numbered)
+        && !(words.ends_with([':', '：']) && (count > COLON && !numbered || greets(words)))
         && !(stops > 0 && sentence_inside(words))
         // The names of authors, with the numbers of their notes
         && commas < 3
@@ -1733,7 +1751,7 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
         && !((place || stops > 0) && address(words))
         && !(open && cites(words))
         && !quoted()
-        && !(digits > 4 && dated(words))
+        && !((digits > 4 || year) && dated(words))
 }
 
 /// Whether nothing but an amount stands behind a colon.
@@ -1780,13 +1798,48 @@ fn cites(text: &str) -> bool {
 
 /// Whether a text is a date: a year, another number, and two other words at the most.
 fn dated(text: &str) -> bool {
+    if eastern(text) {
+        return true;
+    }
     let numbers = text.split(|c: char| !c.is_numeric());
     let numbers: Vec<_> = numbers.filter(|part| !part.is_empty()).take(6).collect();
     let year = |part: &&str| part.len() == 4 && (part.starts_with("19") || part.starts_with("20"));
     let words = text
         .split_whitespace()
         .filter(|word| word.contains(char::is_alphabetic) && !word.contains(char::is_numeric));
-    numbers.len() >= 2 && numbers.iter().any(year) && words.take(3).count() < 3
+    let few = || match text.contains(unspaced) {
+        // `2019年度第3回議事録` has more words than a date.
+        true => {
+            let sign = |c: &char| !c.is_numeric() && !matches!(c, '年' | '月' | '日');
+            count(&text.chars().filter(sign).collect::<String>()) < 3
+        }
+        false => words.take(3).count() < 3,
+    };
+    numbers.len() >= 2 && numbers.iter().any(year) && few()
+}
+
+/// Whether a text is a date in Chinese or Japanese, perhaps with a place or a reign before it and
+/// the day of the week behind it: `令和6年3月12日（火）`
+fn eastern(text: &str) -> bool {
+    let number = |c: char| c.is_numeric() || "元一二三四五六七八九十".contains(c);
+    let (Some((before, rest)), true) = (text.split_once('年'), text.contains('日')) else {
+        return false;
+    };
+    let Some((month, rest)) = rest.split_once('月') else {
+        return false;
+    };
+    let Some((day, behind)) = rest.split_once('日') else {
+        return false;
+    };
+    let place = before.trim_end().trim_end_matches(number);
+    let numbers = |text: &str| !text.trim().is_empty() && text.trim().chars().all(number);
+    let behind = behind.trim_matches(|c: char| !c.is_alphanumeric());
+    let week = behind.contains(['曜', '期', '週', '周']);
+    place.len() < before.trim_end().len()
+        && count(place) <= PLACE
+        && numbers(month)
+        && numbers(day)
+        && behind.chars().count() <= if week { WEEKDAY } else { 1 }
 }
 
 /// Whether a line is only a date, perhaps behind a place or a day of the week: a day, one long word
@@ -1826,19 +1879,24 @@ fn greets(line: &str) -> bool {
         rest.is_empty()
             || rest.starts_with(signs)
                 && (first.is_none_or(|word| READERS.contains(&word))
-                    || *start == "dear" && readers.next().is_none())
+                    || *start == "dear" && (line.ends_with(':') || readers.next().is_none()))
     };
-    ADDRESSES.iter().any(|start| line.starts_with(start)) || GREETINGS.iter().any(greeting)
+    ADDRESSES.iter().any(|start| line.starts_with(start))
+        || GREETINGS.iter().any(greeting)
+        // To all customers, to all shareholders: `お客様各位`
+        || line.ends_with("各位")
+}
+
+/// Whether a letter belongs to a script without spaces between the words.
+fn unspaced(c: char) -> bool {
+    c >= '\u{e00}'
+        && matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+            | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+            | '\u{20000}'..='\u{3ffff}')
 }
 
 /// The words of a text. Scripts without spaces have about one in two letters.
 pub(crate) fn count(text: &str) -> usize {
-    let unspaced = |c: char| {
-        c >= '\u{e00}'
-            && matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
-                | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
-                | '\u{20000}'..='\u{3ffff}')
-    };
     // `at` is the place of a sign in its word.
     let (mut at, mut words, mut letters, mut single) = (0, 0, 0, true);
     for c in text.chars() {
@@ -1968,6 +2026,7 @@ mod tests {
         for text in [
             "Dear Ms Doe",
             "Dear Jane",
+            "Dear Harbour Office:",
             "Hi all",
             "HELLO",
             "Hello everyone!",
@@ -1980,6 +2039,13 @@ mod tests {
             "Estimados colegas",
             "Beste collega’s",
             "Уважаемые коллеги",
+            "敬啟者",
+            "親愛的王先生",
+            "各位同仁",
+            "大家好！",
+            "拝啓",
+            "お客様各位",
+            "안녕하세요",
         ] {
             assert!(greets(text), "{text}");
         }
@@ -1995,8 +2061,30 @@ mod tests {
             "Liebe und Tod in Venedig",
             "Estimados de costos",
             "Bestellung 12/2024",
+            "致各位股东的信",
+            "會議記錄",
         ] {
             assert!(!greets(text), "{text}");
+        }
+        for text in [
+            "中華民國113年3月12日",
+            "令和6年3月12日（火）",
+            "令和元年5月1日",
+            "2024年3月12日 星期二",
+            "臺北市，民國113年3月12日",
+            "二〇二四年三月十二日",
+            "12 March 2024",
+        ] {
+            assert!(dated(text), "{text}");
+        }
+        for text in [
+            "令和6年3月12日理事会",
+            "令和6年3月分報告書",
+            "2024年3月12日会議記録",
+            "2019年度第3回議事録",
+            "一年の月と日",
+        ] {
+            assert!(!dated(text), "{text}");
         }
     }
 
